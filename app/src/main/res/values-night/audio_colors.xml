@@ -1,0 +1,4 @@
+<resources>
+    <color name="audio_controls_surface">#484848</color>
+    <color name="audio_controls_icon">#FFFFFF</color>
+</resources>

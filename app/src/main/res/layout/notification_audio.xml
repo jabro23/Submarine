@@ -1,0 +1,15 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="48dp" android:gravity="center_vertical" android:orientation="horizontal">
+    <TextView android:id="@+id/track_name" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:ellipsize="end" android:maxLines="2" android:textAppearance="@style/TextAppearance.Compat.Notification.Title" />
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="42dp"
+        android:layout_marginStart="4dp"
+        android:clipToOutline="true" android:background="@drawable/audio_control_background"
+        android:orientation="horizontal">
+        <ImageButton android:id="@+id/audio_previous" android:layout_width="40dp" android:layout_height="42dp" android:padding="9dp" android:background="@drawable/audio_control_press" android:tint="@color/audio_controls_icon" android:scaleType="fitCenter" />
+        <ImageButton android:id="@+id/audio_toggle" android:layout_width="40dp" android:layout_height="42dp" android:padding="9dp" android:background="@drawable/audio_control_press" android:tint="@color/audio_controls_icon" android:scaleType="fitCenter" />
+        <ImageButton android:id="@+id/audio_next" android:layout_width="40dp" android:layout_height="42dp" android:padding="9dp" android:background="@drawable/audio_control_press" android:tint="@color/audio_controls_icon" android:scaleType="fitCenter" />
+    </LinearLayout>
+    <ImageButton android:id="@+id/audio_close" android:layout_width="42dp" android:layout_marginStart="4dp" android:layout_height="42dp" android:padding="9dp" android:background="@drawable/audio_close_background" android:tint="#FFFFFFFF" android:scaleType="fitCenter" />
+</LinearLayout>

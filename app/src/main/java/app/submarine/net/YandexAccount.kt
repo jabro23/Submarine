@@ -1,0 +1,125 @@
+package app.submarine.net
+
+import android.content.Context
+import app.submarine.data.EncryptedFiles
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.URL
+import java.net.URLEncoder
+import javax.net.ssl.HttpsURLConnection
+
+/** Pending PKCE state and tokens never reach UI or diagnostic logs. */
+class YandexAccount(context: Context) {
+    private val context = context.applicationContext
+    companion object { private val lock = Mutex() }
+    private fun read(files: EncryptedFiles) = if(files.exists("yandex-account")) JSONObject(files.read("yandex-account").toString(Charsets.UTF_8)) else JSONObject()
+    private fun save(files: EncryptedFiles, value: JSONObject) = files.write("yandex-account",value.toString().toByteArray())
+    internal suspend fun accessToken(): String = withContext(Dispatchers.IO) { lock.withLock {
+        val state = read(EncryptedFiles(context))
+        val token = state.optString("access_token")
+        check(token.isNotEmpty()) { "Сначала войдите через Яндекс" }
+        check(state.optLong("expires_in") <= 0 || (System.currentTimeMillis()-state.optLong("received_at"))/1000 < state.optLong("expires_in")) { "Срок входа истёк. Войдите заново." }
+        token
+    } }
+    suspend fun isSignedIn(): Boolean = withContext(Dispatchers.IO) { lock.withLock {
+        val state = read(EncryptedFiles(context))
+        state.optString("access_token").isNotEmpty() && (state.optLong("expires_in") <= 0 ||
+            (System.currentTimeMillis()-state.optLong("received_at"))/1000 < state.optLong("expires_in"))
+    } }
+    suspend fun status(): String = withContext(Dispatchers.IO) { lock.withLock {
+        val state = read(EncryptedFiles(context))
+        when {
+            state.optString("access_token").isNotEmpty() -> "Вход сохранён. Проверьте доступ к папке приложения."
+            state.optLong("pending_until") > System.currentTimeMillis() -> "Ожидаем код со страницы Яндекса"
+            else -> "Яндекс не подключён"
+        }
+    } }
+    suspend fun begin(): String = withContext(Dispatchers.IO) { lock.withLock {
+        val files = EncryptedFiles(context); val state = read(files)
+        val verifier = YandexAuthorization.verifier()
+        state.put("verifier",verifier).put("pending_until",System.currentTimeMillis()+600_000)
+        save(files,state)
+        YandexAuthorization.url(YandexAuthorization.CLIENT_ID,verifier)
+    } }
+    suspend fun complete(code: String) = withContext(Dispatchers.IO) { lock.withLock {
+        require(code.isNotEmpty() && YandexAuthorization.normalizeCodeInput(code) == code) { "Введите код подтверждения Яндекса, не токен или ссылку" }
+        val files = EncryptedFiles(context); val state = read(files)
+        check(state.optLong("pending_until") > System.currentTimeMillis() && state.optString("verifier").isNotEmpty()) { "Вход устарел. Начните вход заново." }
+        val body = linkedMapOf("grant_type" to "authorization_code", "code" to code, "client_id" to YandexAuthorization.CLIENT_ID, "code_verifier" to state.getString("verifier"))
+            .entries.joinToString("&") { URLEncoder.encode(it.key,"UTF-8") + "=" + URLEncoder.encode(it.value,"UTF-8") }
+        val reply = request("https://oauth.yandex.ru/token",body = body)
+        check(reply.optString("access_token").isNotEmpty()) { "Яндекс не вернул токен. Повторите вход." }
+        check(reply.optString("token_type").equals("bearer",true)) { "Неожиданный тип авторизации" }
+        val scopes = reply.optString("scope")
+        check(scopes.isEmpty() || YandexAuthorization.SCOPE in scopes.split(' ')) { "Не выдан доступ к папке приложения" }
+        save(files,JSONObject().put("access_token",reply.getString("access_token"))
+            .put("received_at",System.currentTimeMillis()).put("expires_in",reply.optLong("expires_in",0)))
+    } }
+    suspend fun checkFolder(): String = withContext(Dispatchers.IO) { lock.withLock {
+        val state = read(EncryptedFiles(context)); val token = state.optString("access_token")
+        check(token.isNotEmpty()) { "Сначала войдите через Яндекс" }
+        val seconds = state.optLong("expires_in")
+        check(seconds <= 0 || (System.currentTimeMillis()-state.optLong("received_at"))/1000 < seconds) { "Срок входа истёк. Войдите заново." }
+        val result = request("https://cloud-api.yandex.net/v1/disk/resources?path=app%3A%2F&fields=type",token = token)
+        check(result.optString("type") == "dir") { "Папка приложения не подтверждена" }
+        "Доступ к папке приложения подтверждён. Загрузка и обмен сообщениями ещё не проверены."
+    } }
+    suspend fun disconnect() = withContext(Dispatchers.IO) { lock.withLock { save(EncryptedFiles(context),JSONObject()) } }
+    private fun request(address: String, body: String? = null, token: String? = null): JSONObject {
+        val connection = URL(address).openConnection() as HttpsURLConnection
+        try {
+            connection.connectTimeout = 10_000; connection.readTimeout = 10_000
+            connection.instanceFollowRedirects = false; connection.useCaches = false
+            connection.setRequestProperty("Accept","application/json")
+            if(token != null) connection.setRequestProperty("Authorization","OAuth $token")
+            if(body != null) {
+                connection.requestMethod = "POST"; connection.doOutput = true
+                connection.setRequestProperty("Content-Type","application/x-www-form-urlencoded")
+                connection.outputStream.use { it.write(body.toByteArray()) }
+            }
+            val status = connection.responseCode
+            if(status !in 200..299) {
+                val error = runCatching {
+                    connection.errorStream?.use { stream ->
+                        val buffer = ByteArray(4096); val count = stream.read(buffer)
+                        if(count > 0) JSONObject(String(buffer,0,count,Charsets.UTF_8)).optString("error") else ""
+                    }
+                }.getOrNull()
+                // Only known provider error identifiers are shown. Never expose raw responses.
+                val detail = when(error) {
+                    "invalid_grant" -> "Код неверный, уже использован или истёк. Начните новый вход именно с кнопки Submarine; код из тестового скрипта не подходит."
+                    "bad_verification_code" -> "Яндекс не принял формат кода. Скопируйте код из последнего входа, открытого Submarine."
+                    "invalid_client" -> "Яндекс не распознал OAuth-приложение. Нужно проверить ClientID и настройки приложения."
+                    "unauthorized_client" -> "Яндекс не разрешил вход этому приложению: оно может ожидать модерации или быть заблокировано."
+                    "invalid_scope" -> "Яндекс не выдал запрошенные права. Проверьте разрешение cloud_api:disk.app_folder и начните вход заново."
+                    "invalid_request" -> "Яндекс отклонил параметры запроса. Проверьте Redirect URI и повторите вход."
+                    else -> null
+                }
+                if(detail != null) throw IllegalStateException("$detail\nОшибка Яндекса: $error (HTTP $status)")
+                throw IllegalStateException(when(status) {
+                400 -> "Яндекс отклонил код или настройки приложения. Проверьте Redirect URI и повторите вход."
+                401 -> "Яндекс отклонил авторизацию. Войдите заново."
+                403 -> "Нет разрешения на папку приложения. Проверьте права в Яндекс OAuth."
+                404 -> "Папка приложения пока не найдена. Её создание будет следующим этапом."
+                429 -> "Яндекс ограничил запросы. Подождите перед повторной проверкой."
+                else -> "Яндекс вернул HTTP $status. Повторите позже."
+                })
+            }
+            val output = java.io.ByteArrayOutputStream()
+            connection.inputStream.use { input ->
+                val buffer = ByteArray(4096)
+                while(true) { val count = input.read(buffer); if(count < 0) break
+                    check(output.size()+count <= 65_536) { "Слишком большой ответ Яндекса" }; output.write(buffer,0,count) }
+            }
+            return JSONObject(output.toString("UTF-8"))
+        } catch(e: IllegalStateException) { throw e }
+        catch(_: java.net.SocketTimeoutException) { throw IllegalStateException("Яндекс не ответил вовремя. Проверьте сеть и повторите. Код мог истечь — при необходимости начните вход заново.") }
+        catch(_: java.net.UnknownHostException) { throw IllegalStateException("Не удалось найти сервер Яндекса (DNS). Проверьте доступ к сети.") }
+        catch(_: javax.net.ssl.SSLException) { throw IllegalStateException("Не удалось подтвердить защищённое соединение с Яндексом. Проверьте дату и время телефона и сетевое подключение.") }
+        catch(_: Exception) { throw IllegalStateException("Не удалось связаться с Яндексом или прочитать его ответ. Проверьте сеть и повторите.") }
+        finally { connection.disconnect() }
+    }
+}

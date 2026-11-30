@@ -1,0 +1,95 @@
+package app.submarine.ui
+
+import android.os.Bundle
+import android.view.Gravity
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.animation.core.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.res.painterResource
+import app.submarine.R
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+
+class OriginPlayerActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState:Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.setBackgroundDrawableResource(android.R.color.transparent)
+        window.setGravity(Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+        setFinishOnTouchOutside(true)
+        setContent {
+            LaunchedEffect(SharedAudio.fileId){ if(SharedAudio.fileId==null) finish() }
+            MaterialTheme(colorScheme=darkColorScheme()) {
+                Surface(shape=RoundedCornerShape(28.dp)) {
+                    Column(Modifier.widthIn(max=320.dp).padding(12.dp)) {
+                        Row(verticalAlignment=Alignment.CenterVertically) {
+                            Image(painterResource(R.drawable.ic_launcher_foreground),null,Modifier.size(38.dp))
+                            Text(SharedAudio.trackTitle,Modifier.weight(1f).padding(start=8.dp),
+                                maxLines=1,overflow=TextOverflow.Ellipsis)
+                            PlaybackBars(SharedAudio.playing)
+                            IconButton(onClick={SharedAudio.close();finish()}) { Icon(Icons.Default.Close,"Закрыть плеер") }
+                        }
+                        var dragging by remember(SharedAudio.fileId){ mutableStateOf<Float?>(null) }
+                        val duration=SharedAudio.duration.coerceAtLeast(1)
+                        val position=dragging ?: SharedAudio.position.toFloat()
+                        Row(verticalAlignment=Alignment.CenterVertically) {
+                            Text(playerTime(position.toInt()),style=MaterialTheme.typography.labelSmall)
+                            Slider(value=position.coerceIn(0f,duration.toFloat()),onValueChange={dragging=it},
+                                onValueChangeFinished={dragging?.let {SharedAudio.seek(it.toInt())};dragging=null},
+                                valueRange=0f..duration.toFloat(),enabled=SharedAudio.ready,modifier=Modifier.weight(1f))
+                            Text(playerTime(duration),style=MaterialTheme.typography.labelSmall)
+                        }
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) {
+                            IconButton(onClick={SharedAudio.skip(-1)},enabled=SharedAudio.hasPrevious) { Icon(Icons.Default.SkipPrevious,"Предыдущий трек") }
+                            IconButton(onClick=SharedAudio::toggle) {
+                                Icon(if(SharedAudio.playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    if(SharedAudio.playing) "Пауза" else "Воспроизвести")
+                            }
+                            IconButton(onClick={SharedAudio.skip(1)},enabled=SharedAudio.hasNext) { Icon(Icons.Default.SkipNext,"Следующий трек") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun playerTime(ms:Int):String {
+    val seconds=ms.coerceAtLeast(0)/1000
+    return "${seconds/60}:${(seconds%60).toString().padStart(2,'0')}"
+}
+
+@Composable private fun PlaybackBars(playing:Boolean) {
+    val amplitude by animateFloatAsState(if(playing) 1f else 0f,tween(240),label="Высота полосок")
+    val phase=if(playing || amplitude>0f) {
+        rememberInfiniteTransition(label="Воспроизведение").animateFloat(
+            0f,6.283185f,infiniteRepeatable(tween(1080,easing=LinearEasing)),label="Движение").value
+    } else 0f
+    Canvas(Modifier.size(24.dp,18.dp)) {
+        val colors=listOf(Color(0xffffc161),Color(0xffffad45),Color(0xffff993c),Color(0xffff8536),Color(0xfff57744))
+        val width=3.dp.toPx()
+        colors.forEachIndexed { i,color ->
+            val x=size.width*(i+0.5f)/colors.size
+            val base=size.height-width/2
+            val height=width*0.12f+amplitude*(size.height-width)*(.55f+.42f*kotlin.math.sin(phase+i*1.9f))
+            drawLine(color,Offset(x,base),Offset(x,base-height),width,StrokeCap.Round)
+        }
+    }
+}

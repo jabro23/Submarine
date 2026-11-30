@@ -1,0 +1,139 @@
+package app.submarine
+
+import android.content.ContextWrapper
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.activity.compose.setContent
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.collectAsState
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import app.submarine.core.*
+import app.submarine.data.Repository
+import app.submarine.net.*
+import app.submarine.ui.CallScreen
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+
+class CallAuthorizationUiTest {
+    private val instrumentation=InstrumentationRegistry.getInstrumentation()
+
+    @Test fun expiredPrimarySelectsDistinctReceivedInvitation(): Unit = runBlocking {
+        val target = instrumentation.targetContext
+        val directory = File(target.cacheDir, "invite-test-${newId()}").apply { mkdirs() }
+        lateinit var fixture: SubmarineApp
+        val context = object : ContextWrapper(target) {
+            override fun getApplicationContext() = fixture
+            override fun getFilesDir() = directory
+            override fun checkPermission(permission: String, pid: Int, uid: Int) =
+                if (permission == android.Manifest.permission.RECORD_AUDIO) android.content.pm.PackageManager.PERMISSION_GRANTED
+                else super.checkPermission(permission, pid, uid)
+        }
+        try {
+            fixture = android.app.Instrumentation.newApplication(SubmarineApp::class.java, context) as SubmarineApp
+            val peer = "c".repeat(64)
+            val primary = "https://vk.ru/call/join/expired_fixture"
+            val backup = "https://vk.ru/call/join/contact_fixture"
+            val repo = fixture.repository
+            repo.load()
+            repo.addPeer(Invitation(fingerprint = peer, name = "Test", hosts = listOf("127.0.0.1")), "127.0.0.1")
+            repo.acceptVkInvites(true)
+            repo.receiveVkInvite(peer, SharedVkInvite(1, backup))
+            fixture.vkTurn.configure(true, primary)
+            fixture.vkTurn.expired(primary)
+            val controller = CallController(context, repo, DirectTransport(repo)) { throw VkLinkExpired() }
+            instrumentation.runOnMainSync {
+                controller.start(peer)
+                controller.microphoneGranted()
+            }
+            val deadline = SystemClock.elapsedRealtime() + 5000
+            while (controller.state.value?.awaitingVk != true && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(25)
+            assertEquals(backup, controller.state.value?.verificationPage)
+            assertNotNull(controller.state.value?.authorizationAttempt)
+        } finally {
+            check(directory.canonicalFile.parentFile == target.cacheDir.canonicalFile)
+            directory.deleteRecursively()
+        }
+    }
+
+    private fun findText(node: AccessibilityNodeInfo?, text: String): AccessibilityNodeInfo? {
+        if (node == null || node.text?.toString() == text) return node
+        for (i in 0 until node.childCount) findText(node.getChild(i), text)?.let { return it }
+        return null
+    }
+
+    private fun click(text:String) {
+        val deadline=SystemClock.elapsedRealtime()+8000
+        while(SystemClock.elapsedRealtime()<deadline) {
+            val root=instrumentation.uiAutomation.rootInActiveWindow
+            var node=findText(root, text)
+            while(node!=null) {
+                if(node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
+                node=node.parent
+            }
+            SystemClock.sleep(80)
+        }
+        fail("Кнопка не появилась: $text")
+    }
+
+    @Test fun openAndCloseVerificationWithoutLeavingOutgoingCall(): Unit = runBlocking {
+        val app=instrumentation.targetContext
+        val directory=File(app.cacheDir,"auth-ui-${newId()}").apply { mkdirs() }
+        val context=object:ContextWrapper(app) {
+            // The production service observes the application controller, not this isolated test controller.
+            override fun startForegroundService(service: android.content.Intent) = service.component
+            override fun stopService(service: android.content.Intent) = true
+            override fun getFilesDir()=directory
+            override fun checkPermission(permission:String,pid:Int,uid:Int)=
+                if(permission==android.Manifest.permission.RECORD_AUDIO) android.content.pm.PackageManager.PERMISSION_GRANTED
+                else super.checkPermission(permission,pid,uid)
+        }
+        try {
+            val repo=Repository(context);repo.load()
+            val peer="c".repeat(64)
+            repo.addPeer(Invitation(fingerprint=peer,name="UI test",hosts=listOf("127.0.0.1")),"127.0.0.1")
+            val controller=CallController(context,repo,DirectTransport(repo)) { throw VkSessionMissing(true) }
+            ActivityScenario.launch(MainActivity::class.java).use { screen ->
+                screen.onActivity { activity ->
+                    controller.start(peer,true)
+                    controller.microphoneGranted()
+                    val pending=controller.state.value!!
+                    controller.openAuthorization(pending.id,"https://vk.ru/")
+                    controller.cancelAuthorization(pending.id,controller.state.value!!.authorizationAttempt!!)
+                    activity.setContent {
+                        val call=controller.state.collectAsState().value
+                        if(call!=null) MaterialTheme { CallScreen(call,null,controller,false,false) {} }
+                    }
+                }
+                val before=controller.state.value!!
+                click("Открыть проверку VK")
+                click("Закрыть")
+                val deadline=SystemClock.elapsedRealtime()+4000
+                while(controller.state.value?.authorizationAttempt!=null && SystemClock.elapsedRealtime()<deadline) SystemClock.sleep(50)
+                val after=controller.state.value!!
+                assertNull(after.authorizationAttempt)
+                assertTrue(after.awaitingVk)
+                assertTrue(after.detail.contains("закрыта"))
+                assertEquals(before.id,after.id)
+                assertEquals(before.peer,after.peer)
+                assertEquals(before.videoRequest,after.videoRequest)
+                assertEquals(before.startedAt,after.startedAt)
+                assertTrue(repo.state.value.callHistory.isEmpty())
+                screen.onActivity {
+                    controller.openAuthorization(after.id,"https://vk.ru/")
+                    val attempt=controller.state.value!!.authorizationAttempt!!
+                    val now=System.currentTimeMillis()
+                    val fixture=TurnConfiguration(listOf(TurnServer(listOf("turn:192.0.2.1:3478"),"fixture","fixture")),now,now+300_000)
+                    controller.authorizationSucceeded(after.id,attempt,fixture)
+                    try {
+                        assertEquals(after.id,controller.state.value!!.id)
+                        assertEquals(CallPhase.OUTGOING,controller.state.value!!.phase)
+                        assertNull(controller.state.value!!.authorizationAttempt)
+                    } finally { controller.end();controller.dismiss() }
+                }
+            }
+        } finally { check(directory.canonicalFile.parentFile==app.cacheDir.canonicalFile); directory.deleteRecursively() }
+    }
+}

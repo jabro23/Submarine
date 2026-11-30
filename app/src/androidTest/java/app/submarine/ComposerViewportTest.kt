@@ -1,0 +1,58 @@
+package app.submarine
+
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import app.submarine.ui.followComposer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import org.junit.Assert.*
+import org.junit.Test
+
+class ComposerViewportTest {
+    @Test fun panelResizeFollowsLastMessageAndKeepsHistoryPosition() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val panel=mutableIntStateOf(0)
+        lateinit var list:LazyListState
+        lateinit var scope:CoroutineScope
+        var step=0
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.setContent {
+                list=rememberLazyListState()
+                scope=rememberCoroutineScope()
+                step=with(LocalDensity.current){16.dp.roundToPx()}
+                Column(Modifier.fillMaxSize().systemBarsPadding()) {
+                    LazyColumn(Modifier.fillMaxWidth().weight(1f).followComposer(list),state=list,contentPadding=PaddingValues(12.dp)) {
+                        items(80) {Text("Сообщение "+it,Modifier.height(48.dp))}
+                    }
+                    Spacer(Modifier.height(panel.intValue.dp))
+                }
+            } }
+            fun settle() {ins.waitForIdleSync();Thread.sleep(60);ins.waitForIdleSync()}
+            settle()
+            fun resize(height:Int) {scenario.onActivity {panel.intValue=height};settle()}
+            scenario.onActivity {scope.launch {list.scrollToItem(79)}};settle()
+            fun endGap():Int {
+                val info=list.layoutInfo
+                val last=info.visibleItemsInfo.last()
+                assertEquals(79,last.index)
+                return info.viewportEndOffset-info.afterContentPadding-last.offset-last.size
+            }
+            val gap=endGap()
+            for(i in listOf(16,32,64,128,192,128,64,32,0)) {resize(i);assertTrue(kotlin.math.abs(endGap()-gap)<=2)}
+            scenario.onActivity {scope.launch {list.scrollToItem(list.firstVisibleItemIndex,list.firstVisibleItemScrollOffset-step)}};settle()
+            val near=endGap()
+            assertTrue(near<0)
+            for(i in listOf(32,64,32,0)) {resize(i);assertTrue(kotlin.math.abs(endGap()-near)<=2)}
+            scenario.onActivity {scope.launch {list.scrollToItem(10,step)}};settle()
+            for(i in listOf(32,128,64,0)) {resize(i);assertEquals(10,list.firstVisibleItemIndex);assertEquals(step,list.firstVisibleItemScrollOffset)}
+        }
+    }
+}

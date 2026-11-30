@@ -1,0 +1,4 @@
+<resources>
+    <color name="audio_controls_surface">@android:color/system_accent2_700</color>
+    <color name="audio_controls_icon">@android:color/system_accent2_50</color>
+</resources>

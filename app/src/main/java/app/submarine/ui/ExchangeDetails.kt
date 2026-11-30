@@ -1,0 +1,196 @@
+package app.submarine.ui
+
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.submarine.core.*
+import app.submarine.net.DiskTransport
+import kotlinx.coroutines.delay
+
+private data class QueueData(val type: String, val content: String)
+
+private fun describe(event: Event, groups: Map<String, String>): QueueData {
+    val reference = "Сообщение № " + event.messageId.take(8)
+    val file = event.attachment?.name
+    return when (event.kind) {
+        Kind.MESSAGE -> QueueData(if (file == null) "Сообщение" else "Вложение",
+            listOfNotNull(file, event.text.takeIf { it.isNotBlank() }).joinToString(" · ").ifBlank { reference })
+        Kind.EDIT -> QueueData("Правка сообщения", event.text.ifBlank { reference })
+        Kind.DELETE -> QueueData("Удаление сообщения", reference)
+        Kind.READ -> QueueData("Отметка о прочтении", reference)
+        Kind.REACTION -> QueueData("Реакция", listOf(event.reactionSelection(), reference).filter { it.isNotBlank() }.joinToString(" · "))
+        Kind.GROUP -> {
+            val wire = runCatching { codec.decodeFromString(GroupWire.serializer(), event.text) }.getOrNull()
+            val type = when (wire?.op) {
+                "directPin", "pinState", "pin" -> "Закрепление сообщения"
+                "invite" -> "Приглашение в группу"
+                "line", "say" -> "Сообщение группы"
+                "mark", "react" -> "Реакция в группе"
+                "editLine" -> "Правка сообщения группы"
+                "removeLine" -> "Удаление сообщения группы"
+                "roster", "join", "leave", "kick" -> "Состав группы"
+                "wallpaper" -> "Фон группы"
+                "status" -> "Статус группы"
+                else -> "Обновление группы"
+            }
+            val content = when (wire?.op) {
+                "say", "editLine", "invite", "status" -> wire.value
+                "line" -> wire.line?.text
+                else -> null
+            }
+            QueueData(type, listOfNotNull(wire?.let { groups[it.group] }, file, content)
+                .filter { it.isNotBlank() }.distinct().joinToString(" · ").ifBlank { type })
+        }
+    }
+}
+
+@Composable
+internal fun ExchangeDetails(state: VaultState, pending: List<Event>, uploaded: Set<String>, disk: DiskTransport,
+                            onClose: () -> Unit, onRetry: (String) -> Unit, onCancel: (String) -> Unit) {
+    var service by rememberSaveable { mutableStateOf(false) }
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    val snapshot by produceState(disk.queueSnapshot(), disk) {
+        while (true) { value = disk.queueSnapshot(); delay(2000) }
+    }
+    val contacts = remember(state.peers) { state.peers.associate { it.id to it.displayName } }
+    val groups = remember(state.groups) { state.groups.associate { it.id to it.title } }
+    fun recipient(id: String) = contacts[id] ?: "Контакт · " + id.take(8)
+    fun stage(event: Event) = when {
+        event.id in uploaded -> "На Диске · ждёт подтверждения"
+        event.chatId + ":" + event.id in snapshot.attachments -> "Идёт передача вложения"
+        event.id in snapshot.errors -> "Ошибка отправки"
+        else -> "Ожидает отправки"
+    }
+    AlertDialog(onDismissRequest = onClose, title = { Text("Подробности обмена") }, text = {
+        Column(Modifier.fillMaxWidth().fillMaxHeight(0.65f)) {
+            ExchangeTabs(service) { service = it }
+            Crossfade(service, modifier = Modifier.weight(1f), animationSpec = tween(150), label = "Вкладка обмена") { serviceTab ->
+                Column(Modifier.fillMaxSize()) {
+                    if (serviceTab) {
+                        val status by disk.status.collectAsStateWithLifecycle()
+                        val peers = (snapshot.acknowledgements.keys + snapshot.signals.keys + snapshot.profiles)
+                            .sortedWith(compareBy({ recipient(it) }, { it }))
+                        LazyColumn {
+                            item { Text("Передаются вложения · " + snapshot.attachments.size, Modifier.padding(vertical = 12.dp)) }
+                            if (peers.isEmpty()) item { Text("Служебных пакетов в очереди нет") }
+                            items(peers, key = { it }) { id ->
+                                Column(Modifier.padding(vertical = 8.dp)) {
+                                    Text(recipient(id), style = MaterialTheme.typography.titleSmall)
+                                    snapshot.acknowledgements[id]?.let { Text("Подтверждения получения · " + it) }
+                                    snapshot.signals[id]?.let { Text("Сигналы звонка · " + it) }
+                                    if (id in snapshot.profiles) Text("Передаётся профиль")
+                                }
+                                HorizontalDivider()
+                            }
+                            item { Text(status, Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.bodySmall) }
+                        }
+                    } else {
+                        val deliveredToDisk = pending.count { it.id in uploaded }
+                        Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            QueueCount("К отправке", pending.size - deliveredToDisk)
+                            QueueCount("Ожидают доставки", deliveredToDisk)
+                        }
+                        LazyColumn {
+                            if (pending.isEmpty()) item { Text("Нет данных, ожидающих доставки") }
+                            items(pending, key = { it.id }) { event ->
+                                val data = remember(event, groups) { describe(event, groups) }
+                                Column(Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(MaterialTheme.shapes.medium)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                                    .clickable { selected = event.id }.padding(12.dp)) {
+                                    Text(recipient(event.chatId) + " · " + data.type, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.labelLarge)
+                                    Text(data.content.replace('\n', ' '), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Crossfade(stage(event), animationSpec = tween(150), label = "Этап доставки") { status ->
+                                    Text(status, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }, confirmButton = { SettingsActionButton("Закрыть", onClose) })
+    val event = selected?.let { id -> pending.find { it.id == id } }
+    if (event != null) {
+        val data = remember(event, groups) { describe(event, groups) }
+        AlertDialog(onDismissRequest = { selected = null }, title = { Text(data.type) }, text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(recipient(event.chatId), style = MaterialTheme.typography.titleSmall)
+                Text(data.content)
+                Text(stage(event))
+                if (event.id !in uploaded) {
+                    snapshot.errors[event.id]?.let { Text(it) }
+                    if (event.kind == Kind.MESSAGE) {
+                        SettingsActionButton("Повторить отправку") { onRetry(event.id) }
+                        SettingsActionButton("Отменить отправку") { onCancel(event.id) }
+                    }
+                }
+            }
+        }, confirmButton = { SettingsActionButton("Назад") { selected = null } })
+    }
+}
+
+@Composable
+private fun ExchangeTabs(service: Boolean, select: (Boolean) -> Unit) {
+    val labels = remember { listOf("Данные", "Служебные") }
+    val style = MaterialTheme.typography.labelLarge
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val widths = labels.map { with(density) { measurer.measure(it, style).size.width.toDp() + 16.dp } }
+    BoxWithConstraints(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraLarge)
+        .background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(4.dp).selectableGroup()) {
+        val stacked = widths[0] + widths[1] > maxWidth
+        val segments: @Composable () -> Unit = {
+            labels.forEachIndexed { index, label ->
+                val active = service == (index == 1)
+                val background by animateColorAsState(if (active) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.surfaceContainerHighest, tween(160), label = "Фон вкладки")
+                val foreground by animateColorAsState(if (active) MaterialTheme.colorScheme.onPrimary
+                    else MaterialTheme.colorScheme.onSurfaceVariant, tween(160), label = "Текст вкладки")
+                val width = if (stacked) maxWidth else widths[index] + (maxWidth - widths[0] - widths[1]) / 2
+                Box(Modifier.width(width).heightIn(min = 48.dp).clip(CircleShape).background(background)
+                    .selectable(active, role = Role.Tab, onClick = { select(index == 1) }).padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center) {
+                    Text(label, color = foreground, style = style, maxLines = 1, softWrap = false)
+                }
+            }
+        }
+        if (stacked) Column { segments() } else Row { segments() }
+    }
+}
+
+@Composable
+internal fun QueueCount(label: String, count: Int) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(label, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall)
+        Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.secondaryContainer) {
+            Text(count.toString(), Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}

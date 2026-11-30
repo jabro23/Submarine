@@ -1,0 +1,75 @@
+package app.submarine.ui
+
+import android.os.SystemClock
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.dp
+import app.submarine.net.CallController
+import app.submarine.net.CallPhase
+import app.submarine.net.CallState
+import kotlin.math.cos
+
+private enum class WaitingEffect { STILL, RING, SCAN, CONNECT }
+
+@Composable
+internal fun CallSonar(call: CallState, controller: CallController) {
+    val effect = when {
+        call.phase == CallPhase.ENDED || call.phase == CallPhase.ACTIVE -> WaitingEffect.STILL
+        call.incoming -> WaitingEffect.RING
+        call.phase == CallPhase.OUTGOING -> WaitingEffect.SCAN
+        call.phase == CallPhase.CONNECTING -> WaitingEffect.CONNECT
+        else -> WaitingEffect.STILL
+    }
+    val ink = if (MaterialTheme.colorScheme.surface.luminance() > .5f) Color(0xff207750) else Color(0xff82eaa4)
+    Crossfade(effect, modifier = Modifier.requiredSize(140.dp), animationSpec = tween(240), label = "callEffect") { mode ->
+        if (mode == WaitingEffect.STILL) return@Crossfade
+        val loop = if (mode == WaitingEffect.SCAN) controller.sonarLoop.collectAsState().value else null
+        key(call.id, loop) {
+            val period = loop?.durationMs ?: if (mode == WaitingEffect.RING) 2000 else 2200
+            val offset = remember { loop?.let { ((SystemClock.elapsedRealtime() - it.startMs) % period).toInt() } ?: 0 }
+            val progress = rememberInfiniteTransition(label = "callWaiting").animateFloat(
+                0f, 1f, infiniteRepeatable(tween(period, easing = LinearEasing),
+                    initialStartOffset = StartOffset(offset, StartOffsetType.FastForward)), label = "sonarPhase"
+            )
+            val beam = remember(ink) { Brush.sweepGradient(0f to Color.Transparent, .78f to Color.Transparent,
+                .995f to ink.copy(alpha = .55f), 1f to Color.Transparent) }
+            Canvas(Modifier.requiredSize(140.dp)) {
+                val t = progress.value
+                val radius = 68.dp.toPx()
+                when (mode) {
+                    WaitingEffect.RING -> {
+                        val pulse = ((1 - cos(t * 2 * Math.PI)) / 2).toFloat()
+                        drawCircle(ink.copy(alpha = .28f + .54f * pulse), (54 + 8 * pulse).dp.toPx(), style = Stroke(2.dp.toPx()))
+                    }
+                    WaitingEffect.SCAN -> {
+                        drawCircle(ink.copy(alpha = .16f), radius, style = Stroke(1.dp.toPx()))
+                        drawCircle(ink.copy(alpha = .10f), 59.dp.toPx(), style = Stroke(1.dp.toPx()))
+                        rotate(t * 360f) { drawCircle(beam, radius) }
+                        drawCircle(ink.copy(alpha = .75f * (1 - t)), (50 + 18 * t).dp.toPx(), style = Stroke(1.5.dp.toPx()))
+                    }
+                    WaitingEffect.CONNECT -> {
+                        val r = 58.dp.toPx()
+                        repeat(2) { arc ->
+                            drawArc(ink, t * 360 + arc * 180, 78f, false, center - Offset(r,r), Size(2*r,2*r),
+                                style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
+                        }
+                    }
+                    WaitingEffect.STILL -> Unit
+                }
+            }
+        }
+    }
+}

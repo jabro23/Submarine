@@ -1,0 +1,563 @@
+package app.submarine.net
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.os.SystemClock
+import androidx.core.content.ContextCompat
+import app.submarine.CallService
+import app.submarine.core.*
+import app.submarine.data.Repository
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.webrtc.*
+
+enum class CallPhase { PERMISSION, OUTGOING, INCOMING, CONNECTING, ACTIVE, ENDED }
+data class CallState(val id: String,val peer: String,val phase: CallPhase,val incoming: Boolean = false,val connectedAt: Long = 0,val rttMs: Long? = null,val muted: Boolean = false,val speaker: Boolean = false,val detail: String = "",val startedAt: Long = System.currentTimeMillis(),val recording:Boolean=false,val canInvite:Boolean=false,val inviting:Boolean=false,val member:RoomMember?=null,val videoAvailable:Boolean=false,val localVideo:Boolean=false,val remoteVideo:Boolean=false,val frontCamera:Boolean=true,val conferenceInvite:Boolean=false,val videoRequest:Boolean=false,val turnFailure:Boolean=false,val verificationPage:String?=null,val awaitingVk:Boolean=false,val needsVkSetup:Boolean=false,val authorizationAttempt:String?=null,val automaticVkAttempted:Boolean=false)
+
+/** Audio never starts before an explicit user action and RECORD_AUDIO grant. */
+class CallController(private val context: Context,private val repo: Repository,private val transport: DirectTransport,
+    private val outgoingTurn:suspend ()->TurnConfiguration? = { (context.applicationContext as app.submarine.SubmarineApp).vkTurn.outgoing() }) {
+    private val scope = CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+    private val mutable = MutableStateFlow<CallState?>(null)
+    val state = mutable.asStateFlow()
+    private var factory: PeerConnectionFactory? = null
+    @Volatile private var recorder: CallRecording? = null
+    private var audioDevice: org.webrtc.audio.JavaAudioDeviceModule? = null
+    private var pc: PeerConnection? = null
+    private var source: AudioSource? = null
+    private var track: AudioTrack? = null
+    private val closedCalls = mutableMapOf<String,Long>()
+    val contacts get()=repo.state.value.peers
+    private var control:CallControl?=null
+    private var room:CallRoom?=null
+    private var egl:EglBase?=null
+    internal var video:CallVideo?=null
+        private set
+    private var peerVideo=false
+    private var speakerBeforeVideo:Boolean?=null
+    private var activeTurn: TurnConfiguration? = null
+    private val turnStore get() = (context.applicationContext as app.submarine.SubmarineApp).vkTurn
+    private var preparing: String? = null
+    private var remoteOffer: String? = null
+    private val waitingTone = CallWaitingTone(context)
+    internal val sonarLoop get() = waitingTone.loop
+    private var pendingVideoSpeaker:Job?=null
+    private val proximity:CallProximity = CallProximity(context,::protectEarpiece)
+    private var dismissJob: Job? = null
+    private var deadline: Job? = null
+    private var stats: Job? = null
+    private var poorSince = 0L
+    private var lastQualityCue = 0L
+    private val earlyIce = mutableListOf<Pair<String,CallSignal>>()
+    private val pendingIce = mutableListOf<IceCandidate>()
+    private var remoteSet = false
+    private var localAnnounced = false
+    private val localIce = mutableListOf<IceCandidate>()
+    private val audio = context.getSystemService(AudioManager::class.java)
+    private var oldMode = AudioManager.MODE_NORMAL
+    private var oldSpeaker = false
+    private var audioConfigured = false
+    private var focusRequest: android.media.AudioFocusRequest? = null
+    init { transport.onCallSignal = { peer,signal -> scope.launch { receive(peer,signal) } } }
+    fun start(peer: String,videoRequest:Boolean=false) {
+        if(!repo.state.value.callsEnabled) return
+        if(mutable.value?.phase?.let { it != CallPhase.ENDED } == true) return
+        if(repo.state.value.peers.none { it.id == peer }) return
+        activeTurn = null; remoteOffer = null
+        mutable.value = CallState(newId(),peer,CallPhase.PERMISSION,videoRequest=videoRequest,detail = "Для звонка нужен доступ к микрофону")
+    }
+    fun accept() { if(!repo.state.value.callsEnabled) return; val s = mutable.value ?: return; if(s.phase == CallPhase.INCOMING) mutable.value = s.copy(phase = CallPhase.PERMISSION,detail = "Для ответа нужен доступ к микрофону") }
+    fun microphoneDenied() { mutable.value?.takeIf { it.phase == CallPhase.PERMISSION }?.let { mutable.value = it.copy(detail = "Микрофон не разрешён. Разрешите доступ, чтобы продолжить звонок.") } }
+    internal fun openAuthorization(id:String,page:String) {
+        val call=mutable.value ?: return
+        if(call.id!=id || !call.awaitingVk || call.authorizationAttempt!=null || !trustedVkPage(page)) return
+        mutable.value=call.copy(verificationPage=page,authorizationAttempt=newId(),detail="Ожидаем подтверждения VK")
+    }
+    private fun authorizing(id:String,attempt:String)=mutable.value?.takeIf {
+        it.id==id && it.awaitingVk && it.phase==CallPhase.PERMISSION && it.authorizationAttempt==attempt
+    }
+    internal fun cancelAuthorization(id:String,attempt:String) {
+        val call=authorizing(id,attempt) ?: return
+        mutable.value=call.copy(authorizationAttempt=null,detail="Проверка закрыта. Вызов ожидает подключения.")
+    }
+    internal fun authorizationFailed(id:String,attempt:String,reason:String) {
+        val call=authorizing(id,attempt) ?: return
+        val backup = receivedVkLink(call)
+        if (turnStore.state.value.enabled && backup != null && backup != call.verificationPage) {
+            mutable.value=call.copy(verificationPage=backup,authorizationAttempt=newId(),detail="Пробуем ссылку собеседника…")
+        } else mutable.value=call.copy(authorizationAttempt=null,detail=reason)
+    }
+    // Native provider callback. A navigation or JavaScript message is not proof of authorization.
+    internal fun authorizationSucceeded(id:String,attempt:String,configuration:TurnConfiguration) {
+        val call=authorizing(id,attempt) ?: return
+        if(!validTurnConfiguration(configuration)) {
+            authorizationFailed(id,attempt,"Параметры звонка недействительны. Повторите проверку.")
+            return
+        }
+        if(ContextCompat.checkSelfPermission(context,Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED) {
+            authorizationFailed(id,attempt,"Разрешите доступ к микрофону и повторите проверку.")
+            return
+        }
+        continuePendingCall(call,false,configuration)
+    }
+    fun resumeAfterVk(id:String,direct:Boolean=false) {
+        val call=mutable.value ?: return
+        if(call.id!=id || !call.awaitingVk || call.phase!=CallPhase.PERMISSION || call.authorizationAttempt!=null) return
+        continuePendingCall(call,direct)
+    }
+    private fun continuePendingCall(call:CallState,direct:Boolean,configuration:TurnConfiguration?=null) {
+        mutable.value=call.copy(awaitingVk=false,needsVkSetup=false,authorizationAttempt=null,verificationPage=null,detail="Подготавливаем соединение")
+        prepareCall(direct,configuration)
+    }
+    fun microphoneGranted() = prepareCall(false)
+    private fun prepareCall(direct:Boolean,authorizedTurn:TurnConfiguration?=null) {
+        val s = mutable.value ?: return
+        if(!repo.state.value.callsEnabled || s.awaitingVk || s.phase != CallPhase.PERMISSION || ContextCompat.checkSelfPermission(context,Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        scope.launch {
+            try {
+                if(preparing == s.id) return@launch
+                preparing = s.id
+                if(!s.incoming && runCatching { prepareAudioRoute(s) }.isSuccess) {
+                    proximity.start()
+                    waitingTone.start()
+                }
+                val config = try {
+                    if(s.incoming) activeTurn?.takeIf { turnStore.enabled() && validTurnConfiguration(it) } else if(direct) null else authorizedTurn ?: outgoingTurn()
+                } catch(e: CancellationException) {
+                    throw e
+                } catch(e: VkVerificationRequired) {
+                    if(mutable.value?.id==s.id && mutable.value?.phase==CallPhase.PERMISSION && !s.incoming) {
+                        val page=e.page.takeIf { it.isNotEmpty() }
+                        pauseForVk(s,if(page==null) "VK запросил проверку, но не передал ссылку на неё. Можно открыть приглашение VK вручную." else "Ожидаем подтверждения VK",page,needsSetup=page==null)
+                    }
+                    return@launch
+                } catch(e: Exception) {
+                    if(mutable.value?.id == s.id && mutable.value?.phase == CallPhase.PERMISSION) {
+                        val detail=when(e) {
+                            is VkLinkExpired -> VK_LINK_EXPIRED
+                            is VkSessionMissing -> e.message.orEmpty()
+                            else -> "Не удалось подготовить VK TURN для звонка."
+                        }
+                        if(s.incoming) finish(detail,true,turnFailure=true) else pauseForVk(s,detail,null,needsSetup=e is VkSessionMissing || e is VkLinkExpired)
+                    }
+                    return@launch
+                }
+                if(!repo.state.value.callsEnabled || mutable.value?.id != s.id || mutable.value?.phase != CallPhase.PERMISSION) return@launch
+                activeTurn = config
+                ContextCompat.startForegroundService(context,Intent(context,CallService::class.java))
+                configure(s)
+                proximity.start()
+                mutable.value = s.copy(phase = if(s.incoming) CallPhase.CONNECTING else CallPhase.OUTGOING,detail = if(s.incoming) "Устанавливаем соединение" else "Вызываем собеседника")
+                if(!s.incoming) waitingTone.start()
+                timeout(s.id,if(s.incoming) 45_000 else CALL_RING_TIMEOUT_MS)
+                if(s.incoming) setRemote(SessionDescription(SessionDescription.Type.OFFER,remoteOffer ?: error("Нет приглашения"))) { createDescription(false) }
+                else createDescription(true)
+            } catch(e: CancellationException) { throw e } catch(_: Exception) { finish("Не удалось открыть аудио. Проверьте разрешение микрофона и повторите звонок.",true) }
+        }
+    }
+    private fun receivedVkLink(call:CallState):String? {
+        val state=repo.state.value
+        return state.contactVkInvites[call.peer]?.link?.takeIf {
+            state.acceptVkInvites && validVkCallLink(it) && it != turnStore.state.value.link
+        }
+    }
+    private fun pauseForVk(call:CallState,detail:String,page:String?,needsSetup:Boolean=false) {
+        preparing=null
+        waitingTone.stop()
+        proximity.stop()
+        releaseAudioRoute()
+        val status = turnStore.state.value
+        val candidate = page ?: status.link.takeIf {
+            status.enabled && status.message != VK_LINK_EXPIRED && validVkCallLink(it)
+        } ?: receivedVkLink(call)
+        val automatic = status.enabled && !call.automaticVkAttempted && candidate != null
+        mutable.value=call.copy(
+            awaitingVk=true,
+            needsVkSetup=needsSetup || candidate==null,
+            verificationPage=candidate,
+            authorizationAttempt=if(automatic) newId() else null,
+            automaticVkAttempted=call.automaticVkAttempted || automatic,
+            detail=if(automatic) "Подключаемся к VK…" else detail
+        )
+    }
+    private fun prepareAudioRoute(call:CallState) {
+        if(audioConfigured) return
+        focusRequest = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            .setOnAudioFocusChangeListener { change -> if(change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) scope.launch { if(mutable.value?.id==call.id) finish("Звонок прерван другим аудиовызовом",true) } }.build()
+        check(audio.requestAudioFocus(focusRequest!!) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        oldMode = audio.mode; oldSpeaker = audio.isSpeakerphoneOn; audioConfigured = true
+        audio.mode = AudioManager.MODE_IN_COMMUNICATION; setSpeaker(false)
+    }
+    private fun releaseAudioRoute() {
+        if(audioConfigured) { if(android.os.Build.VERSION.SDK_INT >= 31) audio.clearCommunicationDevice() else audio.isSpeakerphoneOn = oldSpeaker; audio.mode = oldMode; audioConfigured = false }
+        focusRequest?.let { audio.abandonAudioFocusRequest(it) }; focusRequest = null
+    }
+    private fun configure(call: CallState) {
+        if(factory == null) {
+            PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())
+            audioDevice = org.webrtc.audio.JavaAudioDeviceModule.builder(context)
+                .setSamplesReadyCallback { samples -> if(mutable.value?.muted==false) recorder?.append(samples,true) }
+                .setPlaybackSamplesReadyCallback { samples -> recorder?.append(samples,false) }
+                .createAudioDeviceModule()
+            egl=runCatching { EglBase.create() }.getOrNull()
+            val builder=PeerConnectionFactory.builder().setAudioDeviceModule(audioDevice)
+            egl?.let {
+                builder.setVideoEncoderFactory(DefaultVideoEncoderFactory(it.eglBaseContext,true,true))
+                builder.setVideoDecoderFactory(DefaultVideoDecoderFactory(it.eglBaseContext))
+            }
+            factory=builder.createPeerConnectionFactory()
+        }
+        prepareAudioRoute(call)
+        val config = PeerConnection.RTCConfiguration(activeTurn?.servers?.map { server -> PeerConnection.IceServer.builder(server.urls.map { it.substringBefore('?')+"?transport=tcp" }.distinct()).setUsername(server.username).setPassword(server.credential).createIceServer() } ?: listOf(
+            PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer(),
+            PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer()))
+        if(activeTurn!=null) config.iceTransportsType=PeerConnection.IceTransportsType.RELAY
+        config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+        if(repo.state.value.experimentalVideo && (!call.incoming || remoteOffer?.contains("m=video ")==true)) {
+            video=egl?.let { CallVideo(context,it,factory!!) }
+        }
+        val remoteFrames=video?.remote
+        pc = factory!!.createPeerConnection(config,object : PeerConnection.Observer {
+            override fun onSignalingChange(s: PeerConnection.SignalingState) { app.submarine.Diagnostics.info { "rtc signaling=$s" } }
+            override fun onIceConnectionChange(s: PeerConnection.IceConnectionState) {
+                app.submarine.Diagnostics.info { "rtc ice=$s incoming=${call.incoming}" }
+                scope.launch { if(mutable.value?.id != call.id || mutable.value?.phase == CallPhase.ENDED) return@launch
+                    when(s) {
+                        PeerConnection.IceConnectionState.CONNECTED,PeerConnection.IceConnectionState.COMPLETED -> {
+                            waitingTone.stop()
+                            deadline?.cancel()
+                            if(mutable.value?.phase != CallPhase.ACTIVE) scope.launch { app.submarine.ui.playCallCue(true) }
+                            mutable.value = mutable.value!!.copy(phase = CallPhase.ACTIVE,connectedAt = mutable.value!!.connectedAt.takeIf { it > 0 } ?: SystemClock.elapsedRealtime(),detail = "Защищённый голосовой канал")
+                            pollStats(call.id)
+                        }
+                        PeerConnection.IceConnectionState.FAILED -> if(activeTurn != null && mutable.value?.connectedAt == 0L) {
+                            finish("Через VK TURN не удалось соединить устройства. Проверьте сеть на обоих телефонах.",true,turnFailure=true)
+                        } else finish("Не удалось установить голосовой канал. Проверьте доступность сети на обоих устройствах.",true)
+                        PeerConnection.IceConnectionState.DISCONNECTED -> { if(mutable.value?.phase == CallPhase.ACTIVE) scope.launch { app.submarine.ui.playCallCue(false) }; mutable.value = mutable.value!!.copy(phase = CallPhase.CONNECTING,detail = "Восстанавливаем соединение"); timeout(call.id,45_000) }
+                        else -> Unit
+                    }
+                }
+            }
+            override fun onIceConnectionReceivingChange(receiving: Boolean) {}
+            override fun onIceGatheringChange(s: PeerConnection.IceGatheringState) { app.submarine.Diagnostics.info { "rtc gathering=$s" } }
+            override fun onIceCandidate(c: IceCandidate) { app.submarine.Diagnostics.info { "rtc local candidate type="+c.sdp.substringAfter(" typ ","unknown").substringBefore(" ") }; scope.launch { if(mutable.value?.id == call.id && mutable.value?.phase != CallPhase.ENDED) if(localAnnounced) send(CallSignalKind.ICE,c.sdp,c.sdpMid.orEmpty(),c.sdpMLineIndex) else if(localIce.size < 128) localIce.add(c) } }
+            override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) {}
+            override fun onAddStream(stream: MediaStream) {}
+            override fun onRemoveStream(stream: MediaStream) {}
+            override fun onAddTrack(receiver:RtpReceiver,mediaStreams:Array<out MediaStream>) {
+                if(remoteFrames!=null) (receiver.track() as? VideoTrack)?.addSink(remoteFrames)
+            }
+            override fun onDataChannel(channel: DataChannel) {}
+            override fun onRenegotiationNeeded() {}
+        }) ?: error("Не удалось создать WebRTC")
+        source = factory!!.createAudioSource(MediaConstraints())
+        track = factory!!.createAudioTrack("microphone",source)
+        pc!!.addTrack(track,listOf("submarine"))
+        video?.let { pc!!.addTrack(it.track,listOf("submarine")) }
+        fun hello(requestReply:Boolean) {
+            control?.send(org.json.JSONObject().put("t","hello").put("video",video!=null).put("requestReply",requestReply))
+        }
+        control=CallControl(scope,pc!!,{
+            scope.launch {
+                repeat(4) { attempt ->
+                    val current=mutable.value
+                    if(current?.id!=call.id || current.phase==CallPhase.ENDED || attempt>0 && current.canInvite) return@launch
+                    hello(true)
+                    delay(1500)
+                }
+            }
+        },{ data ->
+            val current=mutable.value
+            if(current!=null && current.id==call.id && current.phase!=CallPhase.ENDED) when(data.optString("t")) {
+                "hello" -> {
+                    if(data.optBoolean("requestReply")) hello(false)
+                    peerVideo=data.optBoolean("video")
+                    mutable.value=current.copy(canInvite=true,videoAvailable=video!=null && peerVideo && current.member==null && !current.inviting)
+                }
+                "camera" -> if(current.videoAvailable) setRemoteCamera(data.optBoolean("on"))
+                else -> room?.fromPrimary(data)
+            }
+        })
+        room=CallRoom(call,repo,scope,{ peer,id,emit,fail,open,message ->
+            ConferenceLeg(peer,id,scope,factory!!,config,track!!,emit,fail,open,message)
+        },{ control?.send(it)==true },{ peer,signal ->
+            runCatching {
+                if(signal.kind==CallSignalKind.END) transport.discardCall(peer,signal.callId)
+                transport.signal(peer,signal.copy(turn=activeTurn.takeIf { signal.kind==CallSignalKind.OFFER }))
+            }.isSuccess
+        },{ member,pending ->
+            if(member!=null || pending) {
+                stopCamera(); setRemoteCamera(false)
+            }
+            mutable.value=mutable.value?.copy(member=member,inviting=pending,videoAvailable=member==null && !pending && video!=null && peerVideo)
+        },::notice)
+    }
+    private fun observer(onCreated: (SessionDescription)->Unit = {},onSet: ()->Unit = {}): SdpObserver {
+        val session = mutable.value?.id
+        return object : SdpObserver {
+        override fun onCreateSuccess(sdp: SessionDescription) { scope.launch { if(mutable.value?.id == session && mutable.value?.phase != CallPhase.ENDED) onCreated(sdp) } }
+        override fun onSetSuccess() { scope.launch { if(mutable.value?.id == session && mutable.value?.phase != CallPhase.ENDED) onSet() } }
+        override fun onCreateFailure(error: String) { scope.launch { if(mutable.value?.id == session) finish("Не удалось подготовить параметры звонка",true) } }
+        override fun onSetFailure(error: String) { scope.launch { if(mutable.value?.id == session) finish("Не удалось согласовать параметры звонка",true) } }
+    }
+    }
+    private fun createDescription(offer: Boolean) {
+        val callback = observer(onCreated = { sdp -> pc?.setLocalDescription(observer(onSet = { val session = mutable.value?.id
+            scope.launch {
+                // Disk signaling has high per-packet latency: include gathered candidates in SDP.
+                delay(1200)
+                if(mutable.value?.id != session || mutable.value?.phase == CallPhase.ENDED) return@launch
+                val description = pc?.localDescription?.description ?: return@launch
+                val body=if(offer && mutable.value?.videoRequest==true) description.replaceFirst("m=", "a=x-submarine-video-call:1\r\nm=") else description
+                send(if(offer) CallSignalKind.OFFER else CallSignalKind.ANSWER,body)
+                localAnnounced = true
+                // Only trickle candidates not already included in the description.
+                localIce.filterNot { description.contains(it.sdp.trim()) }.forEach { send(CallSignalKind.ICE,it.sdp,it.sdpMid.orEmpty(),it.sdpMLineIndex) }
+                localIce.clear()
+            } }),sdp) })
+        if(offer) pc?.createOffer(callback,MediaConstraints()) else pc?.createAnswer(callback,MediaConstraints())
+    }
+    private fun setRemote(sdp: SessionDescription,done: ()->Unit = {}) {
+        pc?.setRemoteDescription(observer(onSet = { remoteSet = true; pendingIce.forEach { val accepted = pc?.addIceCandidate(it); app.submarine.Diagnostics.info { "rtc buffered candidate accepted=$accepted" } }; pendingIce.clear(); done() }),sdp)
+    }
+    private fun send(kind: CallSignalKind,body: String = "",mid: String = "",line: Int = 0) {
+        val s = mutable.value ?: return
+        val invite=turnStore.state.value.invite.takeIf { kind==CallSignalKind.OFFER && !s.incoming && it.revision>0 }
+        runCatching { transport.signal(s.peer,CallSignal(callId = s.id,kind = kind,body = body,mid = mid,line = line,turn=activeTurn.takeIf { kind==CallSignalKind.OFFER },sharedInvite=invite)) }
+            .onFailure { error ->
+                app.submarine.Diagnostics.warning { "rtc enqueue failed kind=$kind type=${error.javaClass.simpleName} at=${error.stackTrace.firstOrNull()}" }
+                if(kind == CallSignalKind.OFFER || kind == CallSignalKind.ANSWER) finish("Не удалось передать сигнал вызова",true)
+            }
+    }
+    private fun receive(peer: String,signal: CallSignal) {
+        if(!repo.state.value.callsEnabled) return
+        app.submarine.Diagnostics.info { "rtc receive kind=${signal.kind} ageMs=${System.currentTimeMillis()-signal.createdAt} phase=${mutable.value?.phase} remoteSet=$remoteSet" }
+        if(!validCallSignal(signal) || repo.state.value.peers.none { it.id == peer }) return
+        signal.sharedInvite?.let { invitation -> scope.launch { repo.receiveVkInvite(peer,invitation) } }
+        if(room?.receiveDisk(peer,signal)==true) return
+        closedCalls.entries.removeIf { it.value < System.currentTimeMillis()-CALL_SIGNAL_TTL_MS }
+        val closedKey = "$peer:${signal.callId}"
+        if(signal.kind == CallSignalKind.END || signal.kind == CallSignalKind.BUSY) closedCalls[closedKey] = System.currentTimeMillis()
+        val current = mutable.value
+        earlyIce.removeAll { !validCallSignal(it.second) }
+        if(signal.kind == CallSignalKind.ICE && (current == null || current.id != signal.callId || current.phase == CallPhase.ENDED)) {
+            if(closedKey !in closedCalls && earlyIce.size < 128) earlyIce.add(peer to signal)
+            return
+        }
+        if(signal.kind == CallSignalKind.OFFER) {
+            if(closedKey in closedCalls) {
+                if(repo.state.value.callHistory.none { it.id == signal.callId }) scope.launch {
+                    repo.recordCall(CallLog(signal.callId,peer,true,signal.createdAt,0,"Пропущенный входящий вызов"))
+                }
+                return
+            }
+            if(current != null && current.phase != CallPhase.ENDED) {
+                if(current.id != signal.callId) {
+                    closedCalls[closedKey] = System.currentTimeMillis()
+                    scope.launch { repo.recordCall(CallLog(signal.callId,peer,true,signal.createdAt,0,"Пропущен: другой звонок")) }
+                    runCatching { transport.signal(peer,CallSignal(callId = signal.callId,kind = CallSignalKind.BUSY)) }
+                }
+                return
+            }
+            if(current?.id == signal.callId) return
+            earlyIce.filter { it.first == peer && it.second.callId == signal.callId }.forEach {
+                pendingIce.add(IceCandidate(it.second.mid,it.second.line,it.second.body))
+            }
+            earlyIce.removeAll { it.first == peer && it.second.callId == signal.callId }
+            activeTurn = signal.turn; remoteOffer = signal.body
+            mutable.value = CallState(signal.callId,peer,CallPhase.INCOMING,true,detail = if(signal.conference) "Приглашение в групповой звонок" else "Входящий звонок",startedAt = signal.createdAt,conferenceInvite=signal.conference,videoRequest=!signal.conference && signal.body.lineSequence().any {it=="a=x-submarine-video-call:1"})
+            timeout(signal.callId); return
+        }
+        if(current == null || current.id != signal.callId || current.peer != peer || current.phase == CallPhase.ENDED) return
+        when(signal.kind) {
+            CallSignalKind.ANSWER -> if(!current.incoming && current.phase == CallPhase.OUTGOING) { waitingTone.stop(); mutable.value = current.copy(phase = CallPhase.CONNECTING,detail = "Устанавливаем соединение"); timeout(current.id,45_000); setRemote(SessionDescription(SessionDescription.Type.ANSWER,signal.body)) }
+            CallSignalKind.ICE -> { val candidate = IceCandidate(signal.mid,signal.line,signal.body); if(remoteSet) { val accepted = pc?.addIceCandidate(candidate); app.submarine.Diagnostics.info { "rtc remote candidate accepted=$accepted" } } else if(pendingIce.size < 128) pendingIce.add(candidate) }
+            CallSignalKind.END -> finish("Звонок завершён",false)
+            CallSignalKind.BUSY -> finish("Собеседник занят",false)
+            else -> Unit
+        }
+    }
+    private fun timeout(id: String,waitMillis: Long = CALL_RING_TIMEOUT_MS) { deadline?.cancel(); deadline = scope.launch { delay(waitMillis); if(mutable.value?.id == id && mutable.value?.phase != CallPhase.ACTIVE) finish("Нет ответа или недоступен канал связи",true) } }
+    private fun pollStats(id: String) {
+        if(stats?.isActive == true) return
+        stats = scope.launch { while(isActive && mutable.value?.id == id) {
+            pc?.getStats { report ->
+                val rtt = report.statsMap.values.firstOrNull { it.type == "candidate-pair" && it.members["state"] == "succeeded" && it.members["nominated"] == true }?.members?.get("currentRoundTripTime") as? Number
+                scope.launch { if(mutable.value?.id == id && mutable.value?.phase == CallPhase.ACTIVE) {
+                    val milliseconds = rtt?.let { (it.toDouble()*1000).toLong() }
+                    mutable.value = mutable.value?.copy(rttMs = milliseconds)
+                    val now = SystemClock.elapsedRealtime()
+                    if(milliseconds != null && milliseconds >= 700) {
+                        if(poorSince == 0L) poorSince = now
+                        if(now-poorSince >= 6000 && (lastQualityCue == 0L || now-lastQualityCue >= 60000)) { lastQualityCue = now; scope.launch { app.submarine.ui.playCallCue() } }
+                    } else poorSince = 0L
+                } }
+            }; delay(2000)
+        } }
+    }
+    private fun setSpeaker(enabled: Boolean) {
+        if(android.os.Build.VERSION.SDK_INT >= 31) {
+            if(enabled) audio.availableCommunicationDevices.firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }?.let { audio.setCommunicationDevice(it) }
+            else {
+                audio.clearCommunicationDevice()
+                val headset = audio.availableCommunicationDevices.firstOrNull { it.type in setOf(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO,android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET,android.media.AudioDeviceInfo.TYPE_USB_HEADSET) }
+                (headset ?: audio.availableCommunicationDevices.firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE })?.let { audio.setCommunicationDevice(it) }
+            }
+        } else audio.isSpeakerphoneOn = enabled
+        proximity.refresh()
+    }
+    fun invite(peer:String) {
+        val s=mutable.value ?: return
+        if(s.phase==CallPhase.ACTIVE && s.canInvite && !s.inviting && s.member==null) room?.invite(peer)
+    }
+    private fun notice(text:String) {
+        android.widget.Toast.makeText(context,text,android.widget.Toast.LENGTH_SHORT).show()
+    }
+    private fun privateOutput():Boolean {
+        val privateTypes=setOf(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO,android.media.AudioDeviceInfo.TYPE_BLE_HEADSET,
+            android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET,android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,android.media.AudioDeviceInfo.TYPE_USB_HEADSET)
+        return audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type in privateTypes }
+    }
+    private fun protectEarpiece() {
+        pendingVideoSpeaker?.cancel()
+        val s=mutable.value ?: return
+        if(s.speaker && speakerBeforeVideo==false) {
+            speakerBeforeVideo=null
+            setSpeaker(false)
+            mutable.value=s.copy(speaker=false)
+        }
+    }
+
+    private fun requestVideoSpeaker(callId:String) {
+        if(!proximity.allowsAutomaticSpeaker || privateOutput()) return
+        pendingVideoSpeaker?.cancel()
+        pendingVideoSpeaker=scope.launch {
+            // Let Android deliver a simultaneous near-ear event before changing the route.
+            delay(250)
+            val s=mutable.value ?: return@launch
+            if(s.id!=callId || s.phase!=CallPhase.ACTIVE || (!s.localVideo && !s.remoteVideo) || s.speaker ||
+                !proximity.allowsAutomaticSpeaker || privateOutput()) return@launch
+            speakerBeforeVideo=false
+            setSpeaker(true)
+            mutable.value=s.copy(speaker=true)
+        }
+    }
+    private fun changeVideo(local:Boolean,remote:Boolean) {
+        val s=mutable.value ?: return
+        var speaker=s.speaker
+        if((local && !s.localVideo || remote && !s.remoteVideo && repo.state.value.incomingVideoSpeaker) && !speaker && !privateOutput()) {
+            requestVideoSpeaker(s.id)
+        }
+        if(!local && !remote) {
+            pendingVideoSpeaker?.cancel()
+            speakerBeforeVideo?.let { if(it!=speaker) { speaker=it; setSpeaker(it) } }
+            speakerBeforeVideo=null
+        }
+        if(s.phase==CallPhase.ACTIVE) proximity.start()
+        mutable.value=s.copy(localVideo=local,remoteVideo=remote,speaker=speaker)
+    }
+    private fun setRemoteCamera(on:Boolean) {
+        val s=mutable.value ?: return
+        if(s.remoteVideo!=on) changeVideo(s.localVideo,on)
+    }
+    fun startCamera(callId:String) {
+        val s=mutable.value ?: return
+        val media=video ?: return
+        if(s.id!=callId || s.phase!=CallPhase.ACTIVE || !s.videoAvailable || s.localVideo ||
+            ContextCompat.checkSelfPermission(context,Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED) return
+        fun cameraFailed() { scope.launch { if(video===media && mutable.value?.localVideo==true) { stopCamera(); notice("Камера недоступна") } } }
+        try {
+            val front=media.start(object:CameraVideoCapturer.CameraEventsHandler {
+                override fun onCameraError(error:String)=cameraFailed()
+                override fun onCameraDisconnected()=cameraFailed()
+                override fun onCameraFreezed(error:String)=cameraFailed()
+                override fun onCameraOpening(name:String) {}
+                override fun onFirstFrameAvailable() {}
+                override fun onCameraClosed() {}
+            })
+            if(control?.send(org.json.JSONObject().put("t","camera").put("on",true))!=true) { media.stop(); notice("Канал управления недоступен"); return }
+            changeVideo(true,s.remoteVideo)
+            mutable.value=mutable.value?.copy(frontCamera=front)
+        } catch(_:Exception) { media.stop(); notice("Не удалось включить камеру") }
+    }
+    fun stopCamera() {
+        val s=mutable.value ?: return
+        if(!s.localVideo) return
+        video?.stop(); control?.send(org.json.JSONObject().put("t","camera").put("on",false))
+        changeVideo(false,s.remoteVideo)
+    }
+    fun switchCamera() {
+        val media=video ?: return
+        media.switch(object:CameraVideoCapturer.CameraSwitchHandler {
+            override fun onCameraSwitchDone(front:Boolean) { scope.launch { if(video===media) mutable.value=mutable.value?.copy(frontCamera=front) } }
+            override fun onCameraSwitchError(error:String) { scope.launch { notice("Не удалось переключить камеру") } }
+        })
+    }
+    fun toggleRecording() {
+        val call=mutable.value ?: return
+        if(call.phase!=CallPhase.ACTIVE) return
+        if(recorder!=null) {
+            recorder?.stop(); recorder=null
+            mutable.value=call.copy(recording=false)
+            return
+        }
+        if(!repo.state.value.callRecordingEnabled) return
+        lateinit var session:CallRecording
+        session=CallRecording(context) { ok -> scope.launch {
+            if(recorder===session) recorder=null
+            android.widget.Toast.makeText(context,if(ok) "Запись сохранена в Music/Submarine" else "Не удалось сохранить запись",android.widget.Toast.LENGTH_LONG).show()
+            mutable.value?.takeIf { it.id==call.id && recorder==null }?.let { mutable.value=it.copy(recording=false) }
+        } }
+        recorder=session
+        mutable.value=call.copy(recording=true)
+        session.start()
+    }
+    fun toggleMute() { val s = mutable.value ?: return; if(s.phase != CallPhase.ACTIVE) return; track?.setEnabled(s.muted); mutable.value = s.copy(muted = !s.muted) }
+    fun toggleSpeaker() { val s = mutable.value ?: return; if(s.phase != CallPhase.ACTIVE) return; pendingVideoSpeaker?.cancel(); speakerBeforeVideo=null; setSpeaker(!s.speaker); mutable.value = s.copy(speaker = !s.speaker) }
+    fun end() = finish("Звонок завершён",true)
+    fun dismiss() { if(mutable.value?.phase == CallPhase.ENDED) { dismissJob?.cancel(); mutable.value = null } }
+    private fun finish(reason: String,notify: Boolean,turnFailure: Boolean=false) {
+        val s = mutable.value ?: return
+        if(s.phase == CallPhase.ENDED) return
+        app.submarine.Diagnostics.info { "rtc finish phase=${s.phase} reason=$reason" }
+        waitingTone.stop()
+        pendingVideoSpeaker?.cancel()
+        proximity.stop()
+        if(s.phase != CallPhase.PERMISSION) scope.launch { app.submarine.ui.playCallCue(false) }
+        poorSince = 0; lastQualityCue = 0
+        closedCalls["${s.peer}:${s.id}"] = System.currentTimeMillis()
+        recorder?.stop(); recorder=null
+        transport.discardCall(s.peer,s.id)
+        if(notify && (s.phase != CallPhase.PERMISSION || s.incoming)) send(CallSignalKind.END)
+        deadline?.cancel(); stats?.cancel(); stats = null
+        room?.close(); room=null
+        control?.close(); control=null
+        peerVideo=false; speakerBeforeVideo=null
+        video?.stop()
+        pc?.close(); pc?.dispose(); video?.release(); video=null; pc = null; track?.dispose(); track = null; source?.dispose(); source = null
+        pendingIce.clear(); localIce.clear(); localAnnounced = false; remoteSet = false; remoteOffer = null; activeTurn=null
+        releaseAudioRoute()
+        context.stopService(Intent(context,CallService::class.java))
+        val result = if(s.connectedAt > 0) reason else when {
+            reason == "Звонок завершён" && notify && s.incoming -> "Входящий вызов отклонён"
+            reason == "Звонок завершён" && notify -> "Исходящий вызов отменён"
+            reason == "Звонок завершён" && s.incoming -> "Пропущенный входящий вызов"
+            reason == "Звонок завершён" -> "Собеседник завершил вызов"
+            s.incoming && reason == "Нет ответа или недоступен канал связи" -> "Пропущенный входящий вызов"
+            else -> reason
+        }
+        mutable.value = s.copy(phase = CallPhase.ENDED,detail = result,turnFailure=turnFailure,verificationPage=null,authorizationAttempt=null,awaitingVk=false,needsVkSetup=false)
+        dismissJob?.cancel()
+        dismissJob = if(turnFailure) null else scope.launch {
+            delay(3350)
+            if(mutable.value?.id == s.id && mutable.value?.phase == CallPhase.ENDED) mutable.value = null
+        }
+        scope.launch { runCatching { repo.recordCall(CallLog(s.id,s.peer,s.incoming,s.startedAt,if(s.connectedAt > 0) (SystemClock.elapsedRealtime()-s.connectedAt)/1000 else 0,result,s.connectedAt > 0)) } }
+    }
+}
+
