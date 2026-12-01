@@ -24,6 +24,12 @@ Submarine — мессенджер для Android 10 и новее. Контак
 
 Результат сборки находится в `app/build/outputs/apk/release/app-release.apk`. Номер версии задаётся в `version.properties`.
 
+Для выпуска четырёх APK по архитектурам и одного универсального APK выполните
+
+```sh
+./gradlew --init-script scripts/release-all.init.gradle :app:assembleRelease
+```
+
 Для Windows также предусмотрены скрипты подготовки локальных инструментов и выпуска APK. Для загрузки инструментов нужен Node.js.
 
 ```powershell
