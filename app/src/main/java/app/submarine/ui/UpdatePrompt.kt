@@ -154,7 +154,12 @@ internal fun UpdatePrompt() {
                 if (loading) {
                     val animated by animateFloatAsState(progress, label = "Прогресс")
                     Text("Загрузка · " + (progress * 100).toInt() + "%")
-                    LinearProgressIndicator(progress = { animated }, modifier = Modifier.fillMaxWidth())
+                    LinearProgressIndicator(
+                        progress = { animated },
+                        modifier = Modifier.fillMaxWidth(),
+                        gapSize = 0.dp,
+                        drawStopIndicator = {}
+                    )
                 } else Text(error.ifEmpty { "Обновление Submarine из GitHub Releases" })
             }
         } }, confirmButton = { if (!busy) SettingsActionButton("Обновить") {
