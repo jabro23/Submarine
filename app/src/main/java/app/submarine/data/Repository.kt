@@ -49,6 +49,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         check(ready.value) { "Хранилище ещё не открыто" }
         mutex.withLock { val current = mutable.value; val next = block(current); if(next != current) { files.write("history", codec.encodeToString(next).toByteArray()); mutable.value = next } }
     }
+    suspend fun checkUpdatesOnLaunch(enabled: Boolean) = change { it.copy(checkUpdatesOnLaunch = enabled) }
     suspend fun showActivity(enabled:Boolean)=change { it.copy(showActivity=enabled) }
     suspend fun bubbleStyle(style:BubbleStyle)=change { it.copy(bubbleStyle=style) }
     suspend fun showEachMessageTime(enabled:Boolean)=change { it.copy(showEachMessageTime=enabled) }

@@ -467,6 +467,16 @@ private val LocalActionWidth=compositionLocalOf { 48.dp }
                 }
             }
         }
+        SettingsHeading("Обновления")
+        val settings by repo.state.collectAsState()
+        val updateScope = rememberCoroutineScope()
+        Toggle("Проверять обновления при запуске", settings.checkUpdatesOnLaunch) { value ->
+            updateScope.launch { repo.checkUpdatesOnLaunch(value) }
+        }
+        Text("Источник обновлений · GitHub Releases")
+        SettingsActionButton("GitHub · jabro23/Submarine") {
+            runCatching { uri.openUri(UPDATE_REPOSITORY) }.onFailure { feedback("Не удалось открыть GitHub", false) }
+        }
         SettingsHeading("Возможности")
         Text("Защищённые сообщения через Яндекс Диск, видеозвонки и голосовые разговоры с участием до трёх человек. Фото, GIF, документы и альбомы. Ответы, пересылка и Сохранённое.")
         FilledTonalButton(onClick = details,modifier = Modifier.fillMaxWidth()) { Text("Подробнее"); Spacer(Modifier.width(8.dp)); Icon(Icons.Outlined.ChevronRight,null) }

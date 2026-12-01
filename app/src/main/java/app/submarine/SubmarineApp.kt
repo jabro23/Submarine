@@ -16,15 +16,9 @@ class SubmarineApp : Application() {
     val incomingCalls by lazy { IncomingCalls(this) }
     val vkTurn by lazy { app.submarine.net.VkTurn(this) }
     val calls by lazy { app.submarine.net.CallController(this,repository,transport) }
-    var launchSlogan = "На связи даже на глубине"
-        private set
+    val launchSlogan = "Слышно даже на глубине"
     override fun onCreate() {
         super.onCreate()
-        val slogans=listOf("На связи даже на глубине", "Ближе, чем кажется", "Твой голос сквозь океан", "Связь с теми, кто важен", "На одной волне", "Разговоры с глубиной")
-        val preferences=getSharedPreferences("launch-slogan", MODE_PRIVATE)
-        val index=preferences.getInt("next",0).mod(slogans.size)
-        launchSlogan=slogans[index]
-        preferences.edit().putInt("next",(index+1)%slogans.size).apply()
         androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(app.submarine.ui.AudioNotice.visibilityObserver)
         Diagnostics.load(this)
         appLock.start()

@@ -53,6 +53,7 @@ internal fun parseNickTint(data:String?):NickTint? {
     val callsEnabled:Boolean=true,
     val videoShortcut:Boolean=true,val answerWithCamera:Boolean=false,val voiceMessages:Boolean=true,val voiceStartVibration:Boolean=true,val showSavedChat:Boolean=true, val chatOrder:List<String> = emptyList(), val saveGifInCache:Boolean=false, val callRecordingEnabled:Boolean=false, val incomingVideoSpeaker:Boolean=false, val experimentalVideo:Boolean=true, val profileComplete:Boolean=true, val alignMessageTextRight:Boolean=false, val showActivity:Boolean=true, val groups: List<SubGroup> = emptyList(), val deliveryMode:String="Расширенный", val name: String = "Искатель", val status: String = "На своей волне 🌊", val dark: Boolean = true, val themeMode: String = "legacy",
     val fontScale: Float = 1f, val fontStyle: String = "system", val boldText: Boolean = false,
+    val checkUpdatesOnLaunch: Boolean = true,
     val customFontStyle: String = "", val customFontName: String = "",
     val peers: List<Peer> = emptyList(), val events: List<Event> = emptyList(),
     val outbox: List<String> = emptyList(), val delivered: Set<String> = emptySet(),

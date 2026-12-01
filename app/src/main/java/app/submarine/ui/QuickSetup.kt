@@ -30,6 +30,7 @@ import androidx.lifecycle.*
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.submarine.MessageNotifications
 import app.submarine.data.Repository
+import kotlinx.coroutines.launch
 
 @Composable fun QuickSetup(repo:Repository) {
     val context=LocalContext.current
@@ -113,6 +114,17 @@ import app.submarine.data.Repository
         SettingsHint("Для документов Android открывает системный выбор файла. Доступ ко всему хранилищу не требуется.")
         SettingsHeading("4. Вид входящего вызова")
         IncomingCallSettings(showHeading=false)
+        SettingsHeading("Обновления Submarine")
+        val updateState by repo.state.collectAsState()
+        val updateScope = rememberCoroutineScope()
+        Toggle("Проверять обновления при запуске", updateState.checkUpdatesOnLaunch) { value ->
+            updateScope.launch { repo.checkUpdatesOnLaunch(value) }
+        }
+        val installAllowed = remember(revision) { context.packageManager.canRequestPackageInstalls() }
+        if (installAllowed) SettingsHint("Установка обновлений разрешена")
+        else SettingsActionButton("Разрешить установку обновлений") {
+            openSettings(PermissionResult("Установка обновлений", false, updatePermissionIntent(context)))
+        }
         SettingsHeading("5. VK TURN · по желанию")
         VkTurnSettings()
     }
@@ -157,6 +169,7 @@ private fun permissionReport(context: Context): List<PermissionResult> {
         }))
         add(PermissionResult("Уведомления", NotificationManagerCompat.from(context).areNotificationsEnabled(), notificationSettings,
             permissions = if (sdk >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS)) listOf(Manifest.permission.POST_NOTIFICATIONS) else emptyList()))
+        add(PermissionResult("Установка обновлений", context.packageManager.canRequestPackageInstalls(), updatePermissionIntent(context)))
         add(PermissionResult("Работа без ограничений батареи",
             context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName),
             Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, details.data)))

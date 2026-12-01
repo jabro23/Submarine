@@ -285,6 +285,7 @@ class MainActivity : ComponentActivity() {
     val activity=remember(state.showActivity,state.events,state.callHistory,state.groups,state.statusActivity) { if(state.showActivity) activityTimes(state) else null }
     CompositionLocalProvider(LocalNickTints provides state.nickTints,LocalAudioChat provides (groupPage ?: chat),LocalActivityTimes provides activity,LocalMessageTextRight provides false) {
     SubmarineTheme(dark,state.themePalette,state.fontScale,state.fontStyle,state.boldText) {
+        if (ready && state.checkUpdatesOnLaunch) UpdatePrompt()
         SideEffect {
             (context as? android.app.Activity)?.window?.let { window ->
                 window.statusBarColor = android.graphics.Color.TRANSPARENT
