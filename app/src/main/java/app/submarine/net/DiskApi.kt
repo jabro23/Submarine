@@ -3,6 +3,7 @@ import kotlinx.coroutines.ensureActive
 
 import android.util.Base64
 import android.content.Context
+import android.os.SystemClock
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -13,29 +14,56 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.URL
 import java.net.URLEncoder
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.HttpsURLConnection
 
 class DiskHttpException(val status: Int,message: String): IllegalStateException(message)
 
+internal fun diskRetryDelayMillis(header: String?, nowMillis: Long): Long {
+    val value = header?.trim().orEmpty()
+    value.toLongOrNull()?.let { seconds -> return seconds.coerceIn(1, 3600) * 1000 }
+    val date = runCatching { ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant() }.getOrNull()
+    return date?.let { (it.toEpochMilli() - nowMillis).coerceIn(1000, 3_600_000) } ?: 30_000
+}
+
 class DiskApi(private val account: YandexAccount) {
     private val partRequests = Semaphore(4)
+    private val rateLimitedUntil = AtomicLong()
     private val base = "https://cloud-api.yandex.net/v1/disk"
     private fun query(params: Map<String,String>) = params.entries.joinToString("&") { URLEncoder.encode(it.key,"UTF-8")+"="+URLEncoder.encode(it.value,"UTF-8") }
     suspend fun api(method: String,endpoint: String,params: Map<String,String>,authorized: Boolean = true,allowConflict: Boolean = false,body: JSONObject? = null): JSONObject {
+        checkRateLimit()
         val token = if(authorized) account.accessToken() else null
         return withContext(Dispatchers.IO) {
+            checkRateLimit()
             val connection = URL("$base$endpoint?${query(params)}").openConnection() as HttpsURLConnection
             try {
                 connection.requestMethod = method; connection.connectTimeout = 10000; connection.readTimeout = 10000; connection.instanceFollowRedirects = false; connection.useCaches = false; connection.setRequestProperty("Cache-Control","no-cache")
                 if(token != null) connection.setRequestProperty("Authorization","OAuth $token")
                 if(body != null) { val bytes = body.toString().toByteArray(); connection.doOutput = true; connection.setRequestProperty("Content-Type","application/json"); connection.setFixedLengthStreamingMode(bytes.size); connection.outputStream.use { it.write(bytes) } }
                 val code = connection.responseCode
+                if (code == 429) {
+                    val retryAt = SystemClock.elapsedRealtime() + diskRetryDelayMillis(connection.getHeaderField("Retry-After"), System.currentTimeMillis())
+                    rateLimitedUntil.accumulateAndGet(retryAt, ::maxOf)
+                    throw rateLimitError()
+                }
                 if(allowConflict && code == 409) return@withContext JSONObject()
-                if(code !in 200..299) throw DiskHttpException(code, when(code) { 401 -> "Диск: войдите в аккаунт заново"; 403 -> "Диск: недостаточно прав для этой операции"; 429 -> "Диск: слишком много запросов, повторим позже"; else -> "Диск: HTTP $code" })
+                if(code !in 200..299) throw DiskHttpException(code, when(code) { 401 -> "Диск: войдите в аккаунт заново"; 403 -> "Диск: недостаточно прав для этой операции"; else -> "Диск: HTTP $code" })
                 connection.inputStream.use { input -> val bytes = bounded(input,1_048_576); if(bytes.isEmpty()) JSONObject() else JSONObject(bytes.toString(Charsets.UTF_8)) }
             } finally { connection.disconnect() }
         }
     }
+
+    internal fun rateLimitRemainingMillis(): Long =
+        (rateLimitedUntil.get() - SystemClock.elapsedRealtime()).coerceAtLeast(0)
+
+    private fun checkRateLimit() {
+        if (rateLimitRemainingMillis() > 0) throw rateLimitError()
+    }
+
+    private fun rateLimitError() = DiskHttpException(429, "Диск: слишком много запросов, повторим позже")
     suspend fun mkdir(path: String) {
         require(path.startsWith("app:/submarine-"))
         // Existing parent folders can report 423 while a descendant operation is running.
@@ -107,7 +135,7 @@ class DiskApi(private val account: YandexAccount) {
         error("Диск: пакет ещё загружается")
     }
     suspend fun upload(path: String,bytes: ByteArray) {
-        require(path.startsWith("app:/submarine-") && bytes.size <= 17*1024*1024)
+        require(path.startsWith("app:/submarine-") && bytes.size <= app.submarine.core.MAX_ENVELOPE)
         val href = api("GET","/resources/upload",mapOf("path" to path,"overwrite" to "true")).getString("href")
         try { transfer(href,bytes) }
         catch(timeout:java.net.SocketTimeoutException) {
@@ -173,7 +201,7 @@ class DiskApi(private val account: YandexAccount) {
         } catch(e: IllegalStateException) { if(e !is DiskHttpException || e.status != 404) throw e }
     }
 
-    suspend fun list(publicUrl: String,path: String): List<String> {
+    suspend fun list(publicUrl: String,path: String,onFile:(String,String)->Unit={ _,_ -> }): List<String> {
         require(validPublicDiskUrl(publicUrl))
         val result = mutableListOf<String>(); var offset = 0
         while(offset < 10000) {
@@ -181,7 +209,7 @@ class DiskApi(private val account: YandexAccount) {
             val items = response.getJSONObject("_embedded").getJSONArray("items")
             for(i in 0 until items.length()) {
                 val item = items.getJSONObject(i); val name = item.optString("name")
-                if((item.optString("type") == "file" || (item.optString("type") == "dir" && name.endsWith(".meta"))) && name.matches(Regex("(?:ack-|call-[012]-|call-)?[a-f0-9-]{36}\\.(bin|meta)")) && item.optLong("size") <= 17*1024*1024) result.add(name)
+                if((item.optString("type") == "file" || (item.optString("type") == "dir" && name.endsWith(".meta"))) && name.matches(Regex("(?:ack-|call-[012]-|call-)?[a-f0-9-]{36}\\.(bin|meta)")) && item.optLong("size") <= app.submarine.core.MAX_ENVELOPE) { result.add(name); onFile(name,item.optString("modified")) }
             }
             if(items.length() < 100) return result
             offset += items.length()
@@ -207,7 +235,7 @@ class DiskApi(private val account: YandexAccount) {
                 if(bytes == null && code in listOf(301,302,303,307,308)) { address = URL(url,connection.getHeaderField("Location") ?: error("Нет адреса загрузки")).toString() }
                 else {
                     check(code in 200..299) { "Не удалось передать файл: HTTP $code" }
-                    return@withContext connection.inputStream.use { bounded(it,if(bytes == null) 17*1024*1024 else 65536) }
+                    return@withContext connection.inputStream.use { bounded(it,if(bytes == null) app.submarine.core.MAX_ENVELOPE else 65536) }
                 }
             } finally { connection.disconnect() }
         }

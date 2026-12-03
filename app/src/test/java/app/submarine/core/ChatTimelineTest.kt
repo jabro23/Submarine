@@ -2,6 +2,82 @@ package app.submarine.core
 import org.junit.Assert.*
 import org.junit.Test
 class ChatTimelineTest {
+    @Test fun groupUploadTracksMemberAndAdminPacketsSeparatelyFromReactions() {
+        fun packet(op:String,to:String,line:GroupLine?=null)=Event(chatId=to,origin="me",kind=Kind.GROUP,
+            text=codec.encodeToString(GroupWire.serializer(),GroupWire(op,"group",line=line)))
+        val say=packet("say","admin")
+        val own=GroupLine("line-id","me","Me","Hello",0L)
+        val a=packet("line","a",own)
+        val b=packet("line","b",own)
+        val map=groupLinePackets(listOf(say,a,b,packet("mark","a",own)),"group","me")
+        assertEquals(listOf(say.id),map[groupLineId(say)])
+        val ids=map.getValue(own.id)
+        assertEquals(listOf(a.id,b.id),ids)
+        assertEquals(DeliveryStage.QUEUED,groupDelivery(ids,setOf(a.id),emptySet()))
+        assertEquals(DeliveryStage.UPLOADED,groupDelivery(ids,setOf(a.id),setOf(b.id)))
+        assertEquals(DeliveryStage.DELIVERED,groupDelivery(ids,emptySet(),ids.toSet()))
+        assertNull(groupDelivery(emptyList(),emptySet(),emptySet()))
+    }
+
+    @Test fun groupedStatusFollowsLeastAdvancedItem() {
+        val event=Event(chatId="peer",origin="me",text="first")
+        val read=Message(event,event.text,false,false,true,true)
+        val pending=read.copy(base=event.copy(id=newId()),delivered=false,read=false)
+        val uploaded=setOf(pending.base.id)
+        assertEquals("в очереди",slowestDelivery(sequenceOf(read,pending),"me",emptySet()))
+        assertEquals("на Диске",slowestDelivery(sequenceOf(read,pending),"me",uploaded))
+        assertEquals("доставлено",slowestDelivery(sequenceOf(read,pending.copy(delivered=true)),"me",uploaded))
+        assertEquals("прочитано",slowestDelivery(sequenceOf(read),"me",emptySet()))
+        assertTrue(VaultState().mergeMinuteMessages)
+    }
+    @Test fun attachmentPreviewUsesTypeAndCaption() {
+        val file=Attachment("id","89e5-9121.mp4","video/mp4",100,"")
+        assertEquals("Получено · Видео",chatPreview(file.name,file,incoming=true))
+        assertEquals("Отправлено · Видео · Смотри",chatPreview("Смотри",file,incoming=false))
+        assertEquals("Получено · GIF-анимация",chatPreview("",file.copy(mime="image/gif"),incoming=true))
+        assertEquals("Видео",chatPreview(file.name,file))
+        assertEquals("Видео · Смотри",chatPreview("Смотри",file))
+        assertEquals("Видео",chatPreview("",file.copy(mime="application/octet-stream")))
+        assertEquals("GIF-анимация",chatPreview("",file.copy(name="img.GIF",mime="image/gif")))
+        assertEquals("Голосовое сообщение",chatPreview("",file.copy(mime="audio/x-submarine-voice")))
+        assertEquals("Фото",chatPreview("",file.copy(mime="image/jpeg")))
+        assertEquals("Аудио",chatPreview("",file.copy(mime="audio/ogg")))
+        assertEquals("Документ",chatPreview("",file.copy(mime="application/pdf")))
+        assertEquals("https://example.org",chatPreview("https://example.org",file.copy(mime=app.submarine.net.LINK_PREVIEW_MIME)))
+    }
+    @Test fun immediateReplyFollowsAlreadyReceivedMessage() {
+        val incoming=Event(chatId="peer",origin="peer",text="first",timestamp=1001)
+        val state=VaultState(events=listOf(incoming,incoming.copy(id=newId(),messageId=newId(),chatId="other",timestamp=6000)))
+        val reply=Event(chatId="peer",origin="self",text="reply",timestamp=state.nextMessageTime("peer",1000))
+        assertEquals(1002L,reply.timestamp)
+        assertEquals(1002L,state.nextMessageTime("peer",incoming.timestamp))
+        val stored=codec.decodeFromString(VaultState.serializer(),codec.encodeToString(VaultState.serializer(),state.copy(events=state.events+reply)))
+        assertEquals(listOf(incoming.id,reply.id),chatTimeline(messages(stored,"peer","self"),emptyList(),"peer").map { it.key })
+    }
+    @Test fun delayedIncomingUsesLocalArrivalOrderWithoutReadingOrMovingPendingMessages() {
+        val sent = Event(chatId="peer",origin="self",text="queued",timestamp=5_000)
+        val delayed = Event(chatId="peer",origin="peer",text="sent earlier",timestamp=1_000)
+        val initial = VaultState(events=listOf(sent),outbox=listOf(sent.id))
+        val legacy = initial.copy(events=initial.events+delayed)
+        assertEquals(listOf(delayed.id,sent.id),messages(legacy,"peer","self").map { it.base.id })
+
+        val arrived=initial.placeIncomingMessage(delayed,6_000).copy(events=legacy.events)
+        val saved=codec.decodeFromString(VaultState.serializer(),codec.encodeToString(VaultState.serializer(),arrived))
+        val pendingTimeline=chatTimeline(messages(saved,"peer","self"),emptyList(),"peer")
+        assertEquals(listOf(sent.id,delayed.id),pendingTimeline.map { it.key })
+        assertEquals(1_000L,pendingTimeline.last().timestamp)
+        assertEquals(listOf(delayed.id),unreadMessages(saved,"peer","self").map { it.base.id })
+        val acknowledged=saved.copy(outbox=emptyList(),delivered=setOf(sent.id))
+        assertEquals(pendingTimeline.map { it.key },chatTimeline(messages(acknowledged,"peer","self"),emptyList(),"peer").map { it.key })
+        val next=Event(chatId="peer",origin="self",timestamp=acknowledged.nextMessageTime("peer",6_000))
+        val withReply=acknowledged.copy(events=acknowledged.events+next)
+        assertEquals(listOf(sent.id,delayed.id,next.id),messages(withReply,"peer","self").map { it.base.id })
+        val ordinary=pendingTimeline.first().messages.single()
+        assertEquals(7_000L,ordinary.copy(base=ordinary.base.copy(timestamp=7_000)).timelineTime)
+        val reordered=pendingTimeline.last().messages.single()
+        assertEquals(6_000L,reordered.copy(delivered=true).timelineTime)
+    }
+
     @Test fun forwardedRunsAreSeparateAndStillRespectWidth() {
         val flags=listOf(false,false,true,true,true,false,false)
         val widths=listOf(100,100,100,100,200,200,200)
@@ -34,7 +110,7 @@ class ChatTimelineTest {
  }
  @Test fun failedCallAndSubsecondConversationAreDistinct() {
   val failed = CallLog(newId(),"peer",true,1000,0,"Пропущенный входящий вызов")
-  assertTrue(callDescription(failed).contains("Пропущенный"))
+  assertTrue(callDescription(failed).contains("пропущен"))
   assertTrue(callDescription(failed.copy(connected = true)).endsWith("0:00"))
   assertEquals("1:01:01",callDuration(3661))
  }

@@ -113,8 +113,8 @@ import kotlinx.coroutines.*
         SettingsHint("После полного перезапуска пароль требуется всегда. До истечения таймаута можно вернуться без повторного ввода. Содержимое скрыто на выключенном экране; снимки экрана и предпросмотр в недавних приложениях защищены.")
         TextButton(onClick = { show("disable") }) { Text("Отключить пароль") }
     }
-    SettingsHint("Пароль защищает вход в приложение. Фоновая доставка и выбранные настройки уведомлений продолжают действовать. Для скрытия сообщений в шторке отключите их предпросмотр.")
-    if(operation != null) AlertDialog(onDismissRequest = { if(!busy) operation = null },title = { Text(when(operation) { "password" -> if(state.enabled) "Изменить пароль" else "Установить пароль"; "disable" -> "Отключить защиту"; else -> "Настроить биометрию" }) },text = {
+    SettingsHint("Пароль блокирует экран приложения. Для шифрования истории используется отдельный ключ Android. Фоновая доставка продолжает работать. Чтобы скрыть текст сообщений в уведомлениях, отключите предпросмотр.")
+    if(operation != null) FrostedAlertDialog(onDismissRequest = { if(!busy) operation = null },title = { Text(when(operation) { "password" -> if(state.enabled) "Изменить пароль" else "Установить пароль"; "disable" -> "Отключить защиту"; else -> "Настроить биометрию" }) },text = {
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if(state.enabled) PasswordField(old,"Текущий пароль",!busy) { old = it }
             if(operation == "password") {

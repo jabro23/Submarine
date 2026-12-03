@@ -1,0 +1,402 @@
+package app.submarine
+
+import android.os.Bundle
+import android.graphics.Rect
+import android.content.ContextWrapper
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.Window
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.zIndex
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import app.submarine.ui.HistorySearchRow
+import app.submarine.ui.MessageHistorySearch
+import app.submarine.ui.GroupPage
+import app.submarine.ui.LocalBlurRadius
+import app.submarine.ui.LocalCardBackdrop
+import app.submarine.ui.MediaDialog
+import app.submarine.ui.SceneWallpaper
+import app.submarine.ui.WallpaperBackdrop
+import app.submarine.ui.cardBackdrop
+import app.submarine.ui.captureScrolledBackdrop
+import app.submarine.ui.drawScrolledBackdrop
+import app.submarine.ui.overlap
+import app.submarine.ui.rememberScrolledBackdrop
+import app.submarine.ui.scrollDecoration
+import app.submarine.ui.underlapScrollPanels
+import app.submarine.ui.videoCircleBubbles
+import app.submarine.core.Peer
+import app.submarine.core.SubGroup
+import app.submarine.core.VaultState
+import app.submarine.core.newId
+import app.submarine.data.Repository
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+import java.util.concurrent.atomic.AtomicReference
+
+class ConversationToolsUiTest {
+    private val instrumentation=InstrumentationRegistry.getInstrumentation()
+
+    @Test fun videoAudioEnvelopeKeepsShortStereoPulseSeparateFromSilence()=runBlocking<Unit> {
+        val rate=48000
+        val frames=rate*4
+        val dataSize=frames*4
+        val wav=java.nio.ByteBuffer.allocate(44+dataSize).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        wav.put("RIFF".toByteArray()).putInt(36+dataSize).put("WAVEfmt ".toByteArray()).putInt(16)
+        wav.putShort(1).putShort(2).putInt(rate).putInt(rate*4).putShort(4).putShort(16)
+        wav.put("data".toByteArray()).putInt(dataSize)
+        for(frame in 0 until frames) {
+            val ms=frame*1000/rate
+            val right=if(ms in 1208..1237) (10000*kotlin.math.sin(2*Math.PI*440*frame/rate)).toInt() else 0
+            wav.putShort(0).putShort(right.toShort())
+        }
+        val envelope=app.submarine.data.VoiceWaveform.videoLevels(wav.array())
+        assertEquals(0f,envelope.levelAt(1190))
+        assertTrue(envelope.levelAt(1220)>.07f)
+        assertEquals(0f,envelope.levelAt(1258))
+        assertEquals(0f,envelope.levelAt(4000))
+    }
+
+    @Test fun dialogWindowBlurFadesBeforeTheDialogIsRemoved() {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT>=31)
+        org.junit.Assume.assumeTrue(android.animation.ValueAnimator.areAnimatorsEnabled())
+        val shown=mutableStateOf(true)
+        val native=AtomicReference<Window>()
+        val close=AtomicReference<()->Unit>()
+        val fullRadius=java.util.concurrent.atomic.AtomicInteger()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                CompositionLocalProvider(LocalBlurRadius provides 22f) {
+                    if(shown.value) MediaDialog({shown.value=false}) { dismiss ->
+                        close.set(dismiss)
+                        native.set((LocalView.current.parent as DialogWindowProvider).window)
+                        fullRadius.set(with(LocalDensity.current) {22.dp.roundToPx()})
+                        Box(Modifier.size(180.dp))
+                    }
+                }
+            } } }
+            Thread.sleep(370)
+            val window=checkNotNull(native.get())
+            instrumentation.runOnMainSync { assertEquals(fullRadius.get(),window.attributes.blurBehindRadius) }
+            instrumentation.runOnMainSync { checkNotNull(close.get()).invoke() }
+            val observed=java.util.concurrent.atomic.AtomicBoolean(false)
+            repeat(30) {
+                instrumentation.runOnMainSync {
+                    if(shown.value && window.attributes.blurBehindRadius in 1 until fullRadius.get()) observed.set(true)
+                }
+                if(!shown.value) return@repeat
+                Thread.sleep(12)
+            }
+            assertTrue("The blur stayed at its full radius while the dialog closed",observed.get())
+            assertFalse(shown.value)
+        }
+    }
+
+    @Test fun listContinuesBehindBothGlassPanels() {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT>=31)
+        val frame=AtomicReference<Rect>()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                CompositionLocalProvider(LocalCardBackdrop provides WallpaperBackdrop(),LocalBlurRadius provides 6f) {
+                    val backdrop=rememberScrolledBackdrop()
+                    val scroll=rememberLazyListState(4)
+                    Column(Modifier.fillMaxSize().background(Color.Black).onGloballyPositioned {
+                        val position=it.localToScreen(Offset.Zero)
+                        frame.set(Rect(position.x.toInt(),position.y.toInt(),position.x.toInt()+it.size.width,position.y.toInt()+it.size.height))
+                    }) {
+                        val panel=Modifier.fillMaxWidth().height(64.dp).zIndex(1f)
+                        Box(panel.drawScrolledBackdrop(backdrop))
+                        LazyColumn(Modifier.weight(1f).fillMaxWidth().underlapScrollPanels(backdrop)
+                            .captureScrolledBackdrop(backdrop).scrollDecoration(scroll,transparentEdges=true),state=scroll,
+                            contentPadding=PaddingValues(vertical=backdrop.overlap)) {
+                            items(44) { Box(Modifier.fillMaxWidth().height(40.dp).background(Color.Red)) }
+                        }
+                        Box(panel.drawScrolledBackdrop(backdrop))
+                    }
+                }
+            } } }
+            instrumentation.waitForIdleSync()
+            val density=instrumentation.targetContext.resources.displayMetrics.density
+            fun pixels(dp:Int)=(dp*density).toInt()
+            repeat(20) {
+                Thread.sleep(120)
+                val bounds=frame.get() ?: return@repeat
+                val screenshot=instrumentation.uiAutomation.takeScreenshot()
+                try {
+                    fun red(y:Int)=android.graphics.Color.red(screenshot.getPixel(bounds.left+bounds.width()/4,y))
+                    if(red(bounds.top+pixels(54))>45 && red(bounds.bottom-pixels(54))>45) {
+                        assertTrue(red(bounds.top+pixels(14))<15)
+                        assertTrue(red(bounds.bottom-pixels(14))<15)
+                        return@use
+                    }
+                } finally { screenshot.recycle() }
+            }
+            fail("Scrolled content did not reach both glass panels")
+        }
+    }
+
+    @Test fun wallpaperIsSharpOutsideFloatingAndComposerSurfaces()=runBlocking<Unit> {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT>=31)
+        val app=instrumentation.targetContext
+        val root=java.nio.file.Files.createTempDirectory(app.cacheDir.toPath(),"frosted-wallpaper-").toFile()
+        val repo=Repository(object:ContextWrapper(app){override fun getFilesDir()=root})
+        try {
+            repo.load()
+            val image=android.graphics.Bitmap.createBitmap(480,900,android.graphics.Bitmap.Config.ARGB_8888)
+            val pixels=IntArray(480*900) { if((it%480)/6%2==0) android.graphics.Color.WHITE else android.graphics.Color.BLACK }
+            image.setPixels(pixels,0,480,0,0,480,900)
+            val file=root.resolve("stripes.png")
+            file.outputStream().use { image.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) }
+            image.recycle()
+            repo.wallpaper(false,android.net.Uri.fromFile(file))
+            val key=repo.state.value.chatWallpaper
+            val backdrop=WallpaperBackdrop()
+            val frame=AtomicReference<Rect>()
+            val previewOnly=mutableStateOf(false)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                    CompositionLocalProvider(LocalCardBackdrop provides backdrop,LocalBlurRadius provides 14f) {
+                        Box(Modifier.fillMaxSize().onGloballyPositioned {
+                            val point=it.localToScreen(Offset.Zero)
+                            frame.set(Rect(point.x.toInt(),point.y.toInt(),point.x.toInt()+it.size.width,point.y.toInt()+it.size.height))
+                        }) {
+                            if(previewOnly.value) {
+                                Box(Modifier.fillMaxSize().background(Color.Black))
+                                Box(Modifier.align(Alignment.Center).size(180.dp,76.dp)) {
+                                    SceneWallpaper(repo,key,brightness=1f)
+                                }
+                            } else {
+                                SceneWallpaper(repo,key,brightness=1f,regions=backdrop)
+                                Box(Modifier.align(Alignment.Center).size(112.dp,56.dp).cardBackdrop(CircleShape))
+                                Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(100.dp).cardBackdrop(0.dp))
+                            }
+                        }
+                    }
+                } } }
+                var contrasts=Triple(0,255,255)
+                for(attempt in 0 until 24) {
+                    Thread.sleep(100)
+                    val bounds=frame.get() ?: continue
+                    val screenshot=instrumentation.uiAutomation.takeScreenshot()
+                    try {
+                        val x=bounds.centerX()
+                        val y=bounds.centerY()
+                        val sample=bounds.width()/11
+                        val lower=bounds.bottom-(56*app.resources.displayMetrics.density).toInt()
+                        fun contrast(row:Int):Int {
+                            val values=(x-sample..x+sample).map { android.graphics.Color.green(screenshot.getPixel(it,row)) }
+                            return values.max()-values.min()
+                        }
+                        contrasts=Triple(contrast(y-bounds.height()/6),contrast(y),contrast(lower))
+                        if(contrasts.first>160 && contrasts.second<65 && contrasts.third<65) break
+                    } finally { screenshot.recycle() }
+                }
+                assertTrue("Wallpaper / floating panel / lower panel contrast: $contrasts",
+                    contrasts.first>160 && contrasts.second<65 && contrasts.third<65)
+                instrumentation.runOnMainSync { previewOnly.value=true }
+                instrumentation.waitForIdleSync()
+                Thread.sleep(400)
+                val bounds=checkNotNull(frame.get())
+                val screenshot=instrumentation.uiAutomation.takeScreenshot()
+                try {
+                    val x=bounds.centerX()
+                    val y=bounds.centerY()
+                    val range=x-bounds.width()/11..x+bounds.width()/11
+                    assertTrue(range.any { android.graphics.Color.green(screenshot.getPixel(it,y))>200 })
+                    assertTrue(range.all { android.graphics.Color.green(screenshot.getPixel(it,y-bounds.height()/10))<10 })
+                } finally { screenshot.recycle() }
+
+                val admin="a".repeat(64)
+                val group=SubGroup(newId(),admin,"Группа с обоями",setOf(repo.identity.id,admin))
+                scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                    GroupPage(repo,VaultState(groups=listOf(group),chatWallpaper=key,wallpaperBrightness=mapOf("group" to 1f)),
+                        group.id,open={},save={},forward={},close={})
+                } } }
+                var heading=checkNotNull(await { it.text?.toString()==group.title })
+                while(!heading.isClickable) heading=checkNotNull(heading.parent)
+                assertTrue(heading.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertNotNull(await { it.text?.toString()=="О группе" })
+                Thread.sleep(400)
+                val info=instrumentation.uiAutomation.takeScreenshot()
+                try {
+                    val row=(info.height*.78).toInt()
+                    val values=(info.width/4..info.width*3/4).map {android.graphics.Color.green(info.getPixel(it,row))}
+                    assertTrue("Group info covered its wallpaper",values.max()-values.min()>160)
+                } finally { info.recycle() }
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun composerAttachmentAppearsOnlyForEmptyText() {
+        val draft=mutableStateOf("")
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                MessageComposer("fixture",draft.value,{draft.value=it},false,"",emptyList(),false,{},{},{},
+                    attachmentInside=true)
+            } } }
+            val label="Прикрепить файл в поле ввода"
+            assertNotNull(await { it.contentDescription?.toString()==label })
+            assertNull(find { it.contentDescription?.toString()=="Прикрепить фото, GIF или файл" })
+            val emptyEditor=Rect()
+            checkNotNull(await { it.isEditable }).getBoundsInScreen(emptyEditor)
+            instrumentation.runOnMainSync {draft.value="Сообщение"}
+            awaitHidden { it.contentDescription?.toString()==label }
+            val filledEditor=Rect()
+            checkNotNull(await { it.isEditable }).getBoundsInScreen(filledEditor)
+            assertEquals(emptyEditor.height(),filledEditor.height())
+            instrumentation.runOnMainSync {draft.value=""}
+            assertNotNull(await { it.contentDescription?.toString()==label })
+        }
+    }
+
+    @Test fun searchSelectsTheMatchingMessage() {
+        val result=AtomicReference<String?>()
+        val shown=mutableStateOf(true)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                if(shown.value) MessageHistorySearch(listOf(HistorySearchRow("first","Архив оформления","",100L),
+                    HistorySearchRow("second","Кольцо иллюминатора","",200L)),onClose={shown.value=false},onResult=result::set)
+            } } }
+            val headerBefore=Rect()
+            checkNotNull(await {it.text?.toString()=="Поиск сообщений"}).getBoundsInScreen(headerBefore)
+            val editor=checkNotNull(await {it.isEditable})
+            assertTrue(editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,"иллюминатора")
+            }))
+            var match=checkNotNull(await { it.text?.toString()=="Кольцо иллюминатора" })
+            val headerAfter=Rect()
+            checkNotNull(await {it.text?.toString()=="Поиск сообщений"}).getBoundsInScreen(headerAfter)
+            assertEquals(headerBefore.top,headerAfter.top)
+            while(!match.isClickable) match=checkNotNull(match.parent)
+            assertTrue(match.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            awaitHidden { it.text?.toString()=="Поиск сообщений" }
+            instrumentation.waitForIdleSync()
+            assertEquals("second",result.get())
+        }
+    }
+
+    @Test fun keyboardKeepsComposerInReachInSavedChatDirectChatAndGroup() = runBlocking {
+        val app=instrumentation.targetContext
+        val root=java.nio.file.Files.createTempDirectory(app.cacheDir.toPath(),"frosted-composer-").toFile()
+        val repo=Repository(object:ContextWrapper(app){override fun getFilesDir()=root})
+        val peer=Peer("a".repeat(64),"Проверка","")
+        val group=SubGroup(newId(),repo.identity.id,"Группа проверки",setOf(repo.identity.id,peer.id))
+        try {
+            repo.load()
+            for (room in listOf("saved","direct","group")) {
+                ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                    val draft=mutableStateOf("")
+                    scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                        CompositionLocalProvider(LocalBlurRadius provides 8f) {
+                            if(room=="group") {
+                                GroupPage(repo,VaultState(groups=listOf(group)),group.id,open={},save={},forward={},close={})
+                            } else {
+                                val contact=peer.takeIf { room=="direct" }
+                                ChatScreen(repo,contact?.id ?: repo.identity.id,contact,emptyList(),null,draft.value,
+                                    {draft.value=it},"",false,emptyList(),false,back={},cancel={},attach={},send={},call={},
+                                    exportHistory={},clearHistory={},replySelection={},forwardSelection={},selected=emptySet(),
+                                    toggle={},clearSelection={},deleteSelection={},editSelection={},menu={},open={},save={},info={})
+                            }
+                        }
+                    } } }
+                    val editor=checkNotNull(await {it.isEditable}) {"Composer missing in $room"}
+                    val before=Rect().also(editor::getBoundsInScreen)
+                    assertTrue("Cannot focus $room composer",editor.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                    val moved=await { node ->
+                        if(!node.isEditable || !node.isFocused) false
+                        else Rect().also(node::getBoundsInScreen).bottom < before.bottom-40
+                    }
+                    assertNotNull("Keyboard did not move the $room composer into the visible area",moved)
+                }
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun loudCircleBubblesRiseAcrossTheWholeUpperArc() {
+        org.junit.Assume.assumeTrue(android.animation.ValueAnimator.areAnimatorsEnabled())
+        val bounds=AtomicReference<Rect>()
+        val volume=mutableStateOf(0f)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                MaterialTheme(colorScheme=darkColorScheme(onSurface=Color.White)) {
+                    Box(Modifier.fillMaxSize().background(Color.Black),contentAlignment=Alignment.Center) {
+                        Box(Modifier.size(250.dp,330.dp).onGloballyPositioned { coordinates ->
+                            val origin=coordinates.localToScreen(Offset.Zero)
+                            bounds.set(Rect(origin.x.toInt(),origin.y.toInt(),origin.x.toInt()+coordinates.size.width,origin.y.toInt()+coordinates.size.height))
+                        }.videoCircleBubbles(enabled=true,circleFraction=.86f,continuous=true,audioReactive=true){volume.value})
+                    }
+                }
+            } }
+            Thread.sleep(450)
+            instrumentation.runOnMainSync {
+                volume.value=1f
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ volume.value=0f },650)
+            }
+            val seen=mutableSetOf<Int>()
+            repeat(12) {
+                if(seen.size==3) return@use
+                Thread.sleep(220)
+                val area=bounds.get() ?: return@repeat
+                val screenshot=instrumentation.uiAutomation.takeScreenshot()
+                try {
+                    val upper=area.centerY()-area.width()/4
+                    for(y in area.top.coerceAtLeast(0) until upper.coerceAtMost(screenshot.height) step 3) {
+                        for(x in area.left.coerceAtLeast(0) until area.right.coerceAtMost(screenshot.width) step 3) {
+                            val pixel=screenshot.getPixel(x,y)
+                            if(android.graphics.Color.red(pixel)>155 && android.graphics.Color.green(pixel)>155 && android.graphics.Color.blue(pixel)>155) {
+                                val side=(x-area.left)*3/area.width()
+                                seen.add(side)
+                            }
+                        }
+                    }
+                } finally { screenshot.recycle() }
+            }
+            assertEquals(setOf(0,1,2),seen)
+        }
+    }
+
+    private fun find(matches: (AccessibilityNodeInfo)->Boolean): AccessibilityNodeInfo? {
+        fun visit(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            if(node==null || matches(node)) return node
+            for(index in 0 until node.childCount) visit(node.getChild(index))?.let { return it }
+            return null
+        }
+        return visit(instrumentation.uiAutomation.rootInActiveWindow)
+    }
+
+    private fun await(matches:(AccessibilityNodeInfo)->Boolean):AccessibilityNodeInfo? {
+        repeat(50) { find(matches)?.let { return it }; Thread.sleep(100) }
+        return null
+    }
+
+    private fun awaitHidden(matches:(AccessibilityNodeInfo)->Boolean) {
+        Thread.sleep(250)
+        repeat(50) { if(find(matches)==null) return; Thread.sleep(100) }
+        fail("UI element stayed visible")
+    }
+}

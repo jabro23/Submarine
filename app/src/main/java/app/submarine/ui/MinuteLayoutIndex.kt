@@ -16,6 +16,26 @@ internal class BubbleWidths {
     operator fun contains(key:String)=get(key)!=null
 }
 
+internal class ChatMeasurements {
+    val natural=BubbleWidths()
+    val displayed=BubbleWidths()
+    val footer=BubbleWidths()
+}
+
+private data class MeasurementKey(val profile:String,val chat:String,val width:Int,val density:Float,
+    val fontScale:Float,val typography:androidx.compose.material3.Typography,val deliveryMode:String,val eachTime:Boolean)
+private val recentMeasurements=android.util.LruCache<MeasurementKey,ChatMeasurements>(8)
+
+@androidx.compose.runtime.Composable
+internal fun rememberChatMeasurements(profile:String,chat:String,deliveryMode:String,eachTime:Boolean):ChatMeasurements {
+    val density=androidx.compose.ui.platform.LocalDensity.current
+    val key=MeasurementKey(profile,chat,androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp,
+        density.density,density.fontScale,androidx.compose.material3.MaterialTheme.typography,deliveryMode,eachTime)
+    return androidx.compose.runtime.remember(key) {
+        recentMeasurements.get(key) ?: ChatMeasurements().also { recentMeasurements.put(key,it) }
+    }
+}
+
 /** A merge never crosses a minute boundary. Measure only minutes requested by the lazy list. */
 internal class MinuteLayoutIndex<T>(private val rows:List<T>,private val author:(T)->String?,
     private val time:(T)->Long,private val width:(T)->Int,private val forwarded:(T)->Boolean) {

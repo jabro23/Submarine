@@ -34,7 +34,7 @@ class ProfileWelcomeTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
                 val repo=(activity.application as SubmarineApp).repository
-                activity.setContent { SubmarineTheme(dark=true) { ProfileWelcome(repo) } }
+                activity.setContent { SubmarineTheme(dark=true) { ProfileWelcome(repo) {} } }
             }
             assertNotNull(button("Импортировать профиль"))
             val create=button("Создать профиль")
@@ -46,6 +46,10 @@ class ProfileWelcomeTest {
             } finally {screenshot.recycle()}
             assertTrue(generateSequence(create){it.parent}.first {it.isClickable}.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             assertNotNull(button("Ваш профиль"))
+            SystemClock.sleep(350)
+            val back=button("Назад")
+            assertTrue(generateSequence(back){it.parent}.first {it.isClickable}.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertNotNull(button("Создать профиль"))
         }
     }
 }

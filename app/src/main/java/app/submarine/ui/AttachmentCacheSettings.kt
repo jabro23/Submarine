@@ -31,7 +31,7 @@ import kotlinx.coroutines.launch
             OutlinedButton(enabled = !clearing && sizes?.let { it.first + it.second > 0 } == true,onClick = {
                 keepGifs=true; confirm=true
             }) { Icon(Icons.Outlined.DeleteOutline,null); Spacer(Modifier.width(8.dp)); Text(if(clearing) "Очищаем…" else "Очистить кэш") }
-            if(confirm) AlertDialog(onDismissRequest={confirm=false},title={Text("Очистить кэш?")},text={Column {
+            if(confirm) FrostedAlertDialog(onDismissRequest={confirm=false},title={Text("Очистить кэш?")},text={Column {
                 RadioSetting("Сохранить GIF",keepGifs) { keepGifs=true }
                 RadioSetting("Очистить всё",!keepGifs) { keepGifs=false }
                 SettingsHint(if(keepGifs) "Удалятся только превью. Коллекция GIF останется в меню смайликов." else "Сохранённые GIF тоже будут удалены. Вложения в переписке сохранятся.")

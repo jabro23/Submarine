@@ -1,7 +1,10 @@
 package app.submarine
 
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.Alignment
 import app.submarine.ui.LocalMessageTextRight
 import android.graphics.Rect
@@ -12,6 +15,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
@@ -21,16 +28,205 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MessageCheckLayoutTest {
-    @Test fun shortBubbleTracksStatusWidthAndTextAlignment() {
-        val instrumentation=InstrumentationRegistry.getInstrumentation()
-        val status=mutableStateOf<String?>(null)
-        fun find(node:AccessibilityNodeInfo?,label:String):AccessibilityNodeInfo? {
+    @OptIn(androidx.compose.ui.InternalComposeUiApi::class)
+    @Test fun localAlbumStatusesFitUnderEachPhotoAtLargeFontSize() = kotlinx.coroutines.runBlocking<Unit> {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val root=kotlin.io.path.createTempDirectory(ins.targetContext.cacheDir.toPath(),"saved-album").toFile()
+        val context=object:android.content.ContextWrapper(ins.targetContext) { override fun getFilesDir()=root }
+        try {
+            val repo=app.submarine.data.Repository(context).also { it.load() }
+            val photos=List(2) {
+                val event=app.submarine.core.Event(chatId=repo.identity.id,origin=repo.identity.id,albumId="album")
+                app.submarine.core.Message(event,"",false,false,false,false)
+            }
+            val view=java.util.concurrent.CompletableFuture<android.view.View>()
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                    val rootView=androidx.compose.ui.platform.LocalView.current
+                    androidx.compose.runtime.SideEffect { view.complete(rootView) }
+                    val density=androidx.compose.ui.platform.LocalDensity.current
+                    CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density,2f)) {
+                        androidx.compose.foundation.layout.Box(Modifier.size(150.dp,240.dp)) {
+                            app.submarine.ui.AlbumBubble(repo,photos,true,{},{},{},{},mode="Расширенный")
+                        }
+                    }
+                } } }
+                val composeView=view.get(5,java.util.concurrent.TimeUnit.SECONDS) as androidx.compose.ui.node.RootForTest
+                val results=mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+                for(attempt in 0 until 40) {
+                    Thread.sleep(100)
+                    scenario.onActivity {
+                        results.clear()
+                        fun inspect(node:SemanticsNode) {
+                            if(node.config.getOrNull(SemanticsProperties.Text)?.any { it.text=="локально" }==true) {
+                                node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(results)
+                            }
+                            node.children.forEach(::inspect)
+                        }
+                        inspect(composeView.semanticsOwner.rootSemanticsNode)
+                    }
+                    if(results.size==2) break
+                }
+                assertEquals(2,results.size)
+                assertTrue(results.all { !it.hasVisualOverflow })
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun expandedAlbumHasIndividualStatusesAndOneClock() = kotlinx.coroutines.runBlocking<Unit> {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val root=kotlin.io.path.createTempDirectory(ins.targetContext.cacheDir.toPath(),"album-layout").toFile()
+        val context=object:android.content.ContextWrapper(ins.targetContext) { override fun getFilesDir()=root }
+        try {
+            val repo=app.submarine.data.Repository(context).also { it.load() }
+            val time=System.currentTimeMillis()
+            val first=app.submarine.core.Event(chatId="peer",origin=repo.identity.id,timestamp=time,albumId="album",text="Первое")
+            val a=app.submarine.core.Message(first,first.text,false,false,true,true)
+            val b=a.copy(base=first.copy(id=app.submarine.core.newId(),timestamp=time+60000),text="Второе",delivered=false,read=false)
+            val reacted=mutableStateOf(false)
+            val captionText=mutableStateOf(first.text)
+            val formatter=java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault())
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                    val density=androidx.compose.ui.platform.LocalDensity.current
+                    CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density,1.8f)) {
+                        val edited=captionText.value!=first.text
+                        val caption=a.copy(text=captionText.value,edited=edited,textEdited=edited)
+                        app.submarine.ui.AlbumBubble(repo,listOf(caption,if(reacted.value) b.copy(reactions=mapOf("peer" to "👍")) else b),true,{},{},{},{},mode="Расширенный",commonDelivery="в очереди")
+                    }
+                } } }
+                val read=bounds("прочитано")
+                val queued=bounds("в очереди")
+                val caption=bounds("Первое")
+                val clock=bounds(formatter.format(java.util.Date(time)))
+                assertTrue(read.right<=queued.left)
+                assertTrue(caption.top>=maxOf(read.bottom,queued.bottom))
+                assertTrue("The clock is below the caption: caption=$caption clock=$clock",clock.centerY()>caption.centerY())
+                scenario.onActivity { reacted.value=true }
+                Thread.sleep(500)
+                assertEquals(clock,bounds(formatter.format(java.util.Date(time))))
+                assertTrue(bounds("👍").top>clock.bottom)
+                assertTrue(bounds("Фото №2").right<=bounds("👍").left)
+                scenario.onActivity { reacted.value=false }
+                Thread.sleep(500)
+                assertEquals(clock,bounds(formatter.format(java.util.Date(time))))
+                assertNull(find(ins.uiAutomation.rootInActiveWindow,formatter.format(java.util.Date(time+60000))))
+                scenario.onActivity { captionText.value="Новая подпись" }
+                val editedCaption=bounds("Новая подпись")
+                val editedMarker=bounds("Изменено")
+                assertTrue("The edit marker belongs to the shared caption: caption=$editedCaption marker=$editedMarker",
+                    editedMarker.centerY()>editedCaption.centerY())
+                scenario.onActivity { captionText.value="" }
+                Thread.sleep(350)
+                assertTrue(bounds("Изменено").top>=maxOf(bounds("прочитано").bottom,bounds("в очереди").bottom))
+            }
+        } finally { root.deleteRecursively() }
+    }
+    @OptIn(androidx.compose.ui.InternalComposeUiApi::class)
+    @Test fun clockTracksBubbleEdgeThroughoutReactionResize() {
+        val reacted=mutableStateOf(false)
+        val frames=mutableListOf<Pair<Int,Int>>()
+        fun SemanticsNode.locate(match:(SemanticsNode)->Boolean):SemanticsNode? {
+            if(match(this)) return this
+            return children.firstNotNullOfOrNull { it.locate(match) }
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                val view=androidx.compose.ui.platform.LocalView.current
+                androidx.compose.runtime.DisposableEffect(view) {
+                    val listener=android.view.ViewTreeObserver.OnPreDrawListener {
+                        val tree=(view as androidx.compose.ui.node.RootForTest).semanticsOwner.rootSemanticsNode
+                        val bubble=tree.locate { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("bubble-frame")==true }?.boundsInRoot
+                        val clock=tree.locate { it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text=="21:50" }==true }?.boundsInRoot
+                        if(bubble!=null && clock!=null) frames.add(bubble.width.toInt() to (bubble.right-clock.right).toInt())
+                        true
+                    }
+                    view.viewTreeObserver.addOnPreDrawListener(listener)
+                    onDispose { view.viewTreeObserver.removeOnPreDrawListener(listener) }
+                }
+                androidx.compose.foundation.layout.Box {
+                    MessageBubbleContent(Modifier.semantics { contentDescription="bubble-frame" },4.dp,"21:50","доставлено","Расширенный",
+                        reactions=if(reacted.value) { { androidx.compose.foundation.layout.Spacer(Modifier.size(240.dp,18.dp)) } } else null) { Text("ок") }
+                }
+            } } }
+            Thread.sleep(800)
+            for(next in listOf(true,false)) {
+                scenario.onActivity { frames.clear(); reacted.value=next }
+                Thread.sleep(450)
+                scenario.onActivity {
+                    assertTrue("Expected intermediate widths: $frames",frames.map { it.first }.distinct().size>2)
+                    assertTrue("Clock inset changed independently of the bubble: $frames",frames.maxOf { it.second }-frames.minOf { it.second }<=1)
+                }
+            }
+        }
+    }
+
+    @Test fun narrowIncomingBubbleExpandsWithReactionsBeforeScrolling() {
+        val choices=mutableStateOf("👍")
+        var width=0
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                androidx.compose.foundation.layout.Box(Modifier.widthIn(max=180.dp).onSizeChanged { width=it.width }) {
+                    MessageBubbleContent(Modifier,4.dp,"12:34",null,"",mine=false,reactions={
+                        app.submarine.ui.ReactionList(mapOf("self" to choices.value),{it}) {}
+                    }) { Text("ок") }
+                }
+            } } }
+            Thread.sleep(800)
+            val one=scenario.withActivityValue { width }
+            scenario.onActivity { choices.value=app.submarine.core.reactionChoices.take(6).joinToString(" ") }
+            Thread.sleep(550)
+            val several=scenario.withActivityValue { width }
+            assertTrue("Several reactions should widen a short incoming bubble: $one -> $several",several>one)
+            scenario.onActivity { choices.value=app.submarine.core.reactionChoices.joinToString(" ") }
+            Thread.sleep(550)
+            val cap=scenario.withActivityValue { width }
+            assertTrue(cap>=several && cap<=Math.round(180*InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density))
+            scenario.onActivity { choices.value="👍" }
+            Thread.sleep(550)
+            assertEquals(one,scenario.withActivityValue { width })
+        }
+    }
+
+    private fun ActivityScenario<MainActivity>.withActivityValue(read:()->Int):Int {
+        var value=0
+        onActivity { value=read() }
+        return value
+    }
+
+    @Test fun editedBubbleAnimatesBothGrowthAndShrinkage() {
+        val lines=mutableStateOf(1)
+        val heights=java.util.concurrent.CopyOnWriteArrayList<Int>()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                androidx.compose.foundation.layout.Box(Modifier.onSizeChanged { heights.add(it.height) }) {
+                    MessageBubbleContent(Modifier,4.dp,"12:34",null,"",edited=true) {
+                        Text(List(lines.value) { "Строка" }.joinToString("\n"))
+                    }
+                }
+            } } }
+            val instrumentation=InstrumentationRegistry.getInstrumentation()
+            instrumentation.waitForIdleSync()
+            repeat(40) { if(heights.isEmpty()) Thread.sleep(50) }
+            assertTrue("Initial layout missing",heights.isNotEmpty())
+            Thread.sleep(300)
+            for(count in listOf(5,1)) {
+                scenario.onActivity { heights.clear(); lines.value=count }
+                Thread.sleep(550)
+                val frames=heights.distinct()
+                assertTrue("Expected intermediate heights for $count lines: $frames",frames.size>=2)
+                assertEquals(count==5,frames.last()>frames.first())
+            }
+        }
+    }
+    private fun find(node:AccessibilityNodeInfo?,label:String):AccessibilityNodeInfo? {
             if(node==null) return null
             if(node.text?.toString()==label || node.contentDescription?.toString()==label) return node
             for(i in 0 until node.childCount) find(node.getChild(i),label)?.let {return it}
             return null
         }
-        fun bounds(label:String):Rect {
+    private fun bounds(label:String):Rect {
+            val instrumentation=InstrumentationRegistry.getInstrumentation()
             repeat(30) {
                 if(android.os.Build.VERSION.SDK_INT>=33) instrumentation.uiAutomation.clearCache()
                 find(instrumentation.uiAutomation.rootInActiveWindow,label)?.let {return Rect().also(it::getBoundsInScreen)}
@@ -38,6 +234,58 @@ class MessageCheckLayoutTest {
             }
             error("Missing $label")
         }
+    @Test fun interactiveBubbleKeepsWidthWithManyReactions() {
+        val reacted=mutableStateOf(false)
+        var size=androidx.compose.ui.unit.IntSize.Zero
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                androidx.compose.foundation.layout.Box {
+                    MessageBubbleContent(Modifier.onSizeChanged { size=it },4.dp,"21:50",null,"",mine=false,
+                        reactionsBelowMedia=true,reactions=if(reacted.value) { { app.submarine.ui.ReactionList(mapOf("self" to app.submarine.core.reactionChoices.joinToString(" ")),{it}) {} } } else null) {
+                        androidx.compose.foundation.layout.Spacer(Modifier.size(90.dp))
+                    }
+                }
+            } } }
+            val deadline=android.os.SystemClock.uptimeMillis()+3000
+            while(scenario.withActivityValue { size.height }==0 && android.os.SystemClock.uptimeMillis()<deadline) Thread.sleep(16)
+            val initialWidth=scenario.withActivityValue { size.width }
+            val initialHeight=scenario.withActivityValue { size.height }
+            assertTrue(initialHeight>0)
+            scenario.onActivity { reacted.value=true }
+            Thread.sleep(550)
+            scenario.onActivity {
+                assertEquals(initialWidth,size.width)
+                assertTrue("Card must grow beneath its content: $initialHeight -> $size",size.height>initialHeight)
+            }
+        }
+    }
+
+    @Test fun gifReactionsLeaveClockInPlaceAndGrowBelowIt() {
+        val reacted=mutableStateOf(false)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                androidx.compose.foundation.layout.Box { MessageBubbleContent(Modifier.semantics { contentDescription="gif-bubble" },3.dp,"21:50",null,"",mine=false,
+                    reactionsBelowMedia=true,reactions=if(reacted.value) { {Text("👍")} } else null) {
+                    androidx.compose.foundation.layout.Spacer(Modifier.size(180.dp))
+                } }
+            } } }
+            val clock=bounds("21:50")
+            val bubble=bounds("gif-bubble")
+            scenario.onActivity { reacted.value=true }
+            Thread.sleep(450)
+            assertEquals(clock,bounds("21:50"))
+            val emoji=bounds("👍")
+            val density=InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density
+            assertTrue(emoji.top-clock.bottom>=11*density)
+            assertTrue(bounds("gif-bubble").height()>=bubble.height()+emoji.height()+11*density)
+            scenario.onActivity { reacted.value=false }
+            Thread.sleep(450)
+            assertEquals(clock,bounds("21:50")); assertEquals(bubble,bounds("gif-bubble"))
+        }
+    }
+
+    @Test fun extendedStatusPrecedesClockAndOutgoingReactionsUseSeparateRow() {
+        val status=mutableStateOf<String?>(null)
         val reacting=mutableStateOf(false)
         val right=mutableStateOf(false)
         val mode=mutableStateOf("Галочки")
@@ -75,23 +323,26 @@ class MessageCheckLayoutTest {
             Thread.sleep(400)
             val textBubble=bounds("bubble")
             val shortTime=bounds("12:34")
-            scenario.onActivity {status.value="доставлено"}
-            Thread.sleep(400)
-            val longTime=bounds("12:34")
-            assertTrue("long=$longTime short=$shortTime",longTime.left<shortTime.left)
-            assertTrue(bounds("bubble").width()>textBubble.width())
-            assertEquals(textBubble.right,bounds("bubble").right)
-            assertEquals(shortTime.centerY(),longTime.centerY())
-            scenario.onActivity {status.value="на Диске"}
-            Thread.sleep(400)
-            assertEquals(shortTime,bounds("12:34"))
+            scenario.onActivity {right.value=false}
+            Thread.sleep(200)
+            assertTrue(bounds("я").left<shortTime.left)
+            for(label in listOf("в очереди","доставлено","прочитано","на Диске")) {
+                scenario.onActivity {status.value=label}
+                Thread.sleep(350)
+                assertEquals(textBubble,bounds("bubble"))
+                assertEquals(shortTime,bounds("12:34"))
+                assertTrue(bounds(label).right<=bounds("·").left && bounds("·").right<=shortTime.left)
+            }
             val bodyBefore=bounds("я")
             val heightBefore=bounds("bubble").height()
             scenario.onActivity { reacting.value=true }
+            Thread.sleep(400)
             val reaction=bounds("👍 2")
-            assertEquals(heightBefore,bounds("bubble").height())
+            assertTrue(heightBefore<bounds("bubble").height())
             assertEquals(bodyBefore.top,bounds("я").top)
-            assertTrue("reaction hit area=$reaction, clock=$shortTime",shortTime.centerY() in reaction.top..reaction.bottom)
+            val clock=bounds("12:34")
+            assertEquals(shortTime.right,clock.right)
+            assertTrue("clock=$clock reaction target=$reaction",reaction.centerY()>clock.centerY() && reaction.centerX()<clock.left)
         }
     }
 }

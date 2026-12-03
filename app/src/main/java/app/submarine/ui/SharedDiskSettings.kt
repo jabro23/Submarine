@@ -52,13 +52,13 @@ import java.util.Date
         finally { busy=false }
     }
     LaunchedEffect(api) { refresh() }
-    AlertDialog(onDismissRequest={if(!busy || listing==null) close()},shape=RoundedCornerShape(26.dp),
+    FrostedAlertDialog(onDismissRequest={if(!busy || listing==null) close()},shape=RoundedCornerShape(26.dp),
         title={Text("Большие файлы на Диске")},
         text={ Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Text("Файлы доступны по публичным ссылкам. После удаления ссылка из переписки перестанет открываться.",style=MaterialTheme.typography.bodySmall)
             Box {
                 FilledTonalButton(enabled=listing!=null && !busy,onClick={choosing=true}) { Text("Хранение · "+periods[days]) }
-                DropdownMenu(expanded=choosing,onDismissRequest={choosing=false}) {
+                FrostedDropdownMenu(expanded=choosing,onDismissRequest={choosing=false}) {
                     periods.forEach { (value,label) -> DropdownMenuItem(text={Text(label)},onClick={choosing=false; if(value!=days) policy=value}) }
                 }
             }
@@ -88,7 +88,7 @@ import java.util.Date
                 Button(modifier=Modifier.weight(1f),enabled=!busy || listing==null,onClick=close,contentPadding=PaddingValues(horizontal=8.dp)) { Text("Закрыть") }
             }
         })
-    if(targets.isNotEmpty()) AlertDialog(onDismissRequest={targets=emptyList()},title={Text("Удалить с Диска?")},
+    if(targets.isNotEmpty()) FrostedAlertDialog(onDismissRequest={targets=emptyList()},title={Text("Удалить с Диска?")},
         text={Text(if(targets.size==1) targets.first().title else "Выбрано файлов: ${targets.size}. Их публичные ссылки перестанут работать.")},
         dismissButton={TextButton(onClick={targets=emptyList()}) {Text("Отмена")}},confirmButton={TextButton(onClick={
             val selected=targets; targets=emptyList(); busy=true; notice=""
@@ -104,7 +104,7 @@ import java.util.Date
             }
         }) {Text("Удалить")} })
     policy?.let { value ->
-        AlertDialog(onDismissRequest={policy=null},title={Text("Изменить срок хранения?")},
+        FrostedAlertDialog(onDismissRequest={policy=null},title={Text("Изменить срок хранения?")},
             text={Text(if(value==0) "Автоудаление будет выключено." else "Срок считается от загрузки и действует также для уже отправленных файлов. При следующей фоновой проверке файлы старше выбранного срока будут удалены. Сохранённые собеседником копии останутся.")},
             dismissButton={TextButton(onClick={policy=null}) {Text("Отмена")}},confirmButton={TextButton(onClick={
                 val folder=listing?.folder ?: return@TextButton

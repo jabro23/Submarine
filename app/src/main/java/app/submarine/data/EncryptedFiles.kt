@@ -34,18 +34,29 @@ class EncryptedFiles(context: Context) {
     fun delete(name: String) { file(name).delete() }
     fun exists(name: String) = file(name).baseFile.exists() || File(file(name).baseFile.path + ".bak").exists()
     fun write(name: String, bytes: ByteArray) {
-        require(bytes.size <= if(name.startsWith("file-")) MAX_ATTACHMENT else 8 * 1024 * 1024) { "Превышен лимит записи: 10 МБ вложения или 8 МБ истории" }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key); updateAAD(name.toByteArray()) }
-        val data = byteArrayOf(1) + cipher.iv + cipher.doFinal(bytes)
+        require(bytes.size <= if(name.startsWith("file-")) MAX_ATTACHMENT else 8 * 1024 * 1024) { "Превышен лимит записи: 15 МБ вложения или 8 МБ истории" }
+        val data = encrypt(name, bytes)
         val target = file(name); val stream = target.startWrite()
         try { stream.write(data); target.finishWrite(stream) } catch (e: Exception) { target.failWrite(stream); throw e }
     }
     fun read(name: String): ByteArray {
         val limit = if(name.startsWith("file-")) MAX_ATTACHMENT else 8 * 1024 * 1024
         val data = file(name).openRead().use { require(it.channel.size() <= limit + 32) { "Файл хранилища превышает допустимый размер" }; it.readBytes() }
-        require(data.size >= 29 && data[0] == 1.toByte()) { "Повреждено хранилище" }
+        return decrypt(name, data, limit + 3)
+    }
+
+    internal fun encrypt(name: String, bytes: ByteArray, secret: SecretKey = key): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.ENCRYPT_MODE, secret)
+            updateAAD(name.toByteArray())
+        }
+        return byteArrayOf(1) + cipher.iv + cipher.doFinal(bytes)
+    }
+
+    internal fun decrypt(name: String, data: ByteArray, limit: Int, secret: SecretKey = key): ByteArray {
+        require(data.size in 29..(limit + 29) && data[0] == 1.toByte()) { "Повреждено хранилище" }
         return Cipher.getInstance("AES/GCM/NoPadding").run {
-            init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, data.copyOfRange(1,13)))
+            init(Cipher.DECRYPT_MODE, secret, GCMParameterSpec(128, data.copyOfRange(1,13)))
             updateAAD(name.toByteArray()); doFinal(data,13,data.size-13)
         }
     }

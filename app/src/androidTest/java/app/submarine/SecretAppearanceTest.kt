@@ -12,6 +12,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.newId
 import app.submarine.data.Repository
 import app.submarine.ui.AboutScreen
+import app.submarine.ui.SceneWallpaper
 import app.submarine.ui.SettingsFeedbackHost
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -19,6 +20,70 @@ import org.junit.Test
 import java.io.File
 
 class SecretAppearanceTest {
+    @Test fun customWallpaperFadesWhenReplacedOrHidden() = runBlocking<Unit> {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val app=ins.targetContext
+        val root=kotlin.io.path.createTempDirectory(app.cacheDir.toPath(),"wallpaper-fade").toFile()
+        val context=object:ContextWrapper(app) { override fun getFilesDir()=root }
+        val repo=Repository(context).also { it.load() }
+        val red=android.graphics.Color.RED
+        val blue=android.graphics.Color.BLUE
+        val black=android.graphics.Color.BLACK
+        suspend fun wallpaper(color:Int,list:Boolean):String {
+            val exports=File(app.cacheDir,"exports").apply { mkdirs() }
+            val file=File.createTempFile("wallpaper-", ".png", exports)
+            try {
+                val bitmap=android.graphics.Bitmap.createBitmap(32,32,android.graphics.Bitmap.Config.ARGB_8888)
+                try {
+                    bitmap.eraseColor(color)
+                    file.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) }
+                } finally { bitmap.recycle() }
+                val uri=androidx.core.content.FileProvider.getUriForFile(app,"${app.packageName}.files",file)
+                repo.wallpaper(list,uri)
+                return if(list) repo.state.value.listWallpaper else repo.state.value.chatWallpaper
+            } finally { file.delete() }
+        }
+        fun sample():Int {
+            val frame=ins.uiAutomation.takeScreenshot()
+            return try { frame.getPixel(frame.width/2,frame.height/2) } finally { frame.recycle() }
+        }
+        fun near(color:Int,target:Int):Boolean {
+            fun channel(shift:Int)=kotlin.math.abs(((color shr shift) and 255)-((target shr shift) and 255))
+            return channel(16)<8 && channel(8)<8 && channel(0)<8
+        }
+        try {
+            val redKey=wallpaper(red,true)
+            val blueKey=wallpaper(blue,false)
+            val selected=androidx.compose.runtime.mutableStateOf("")
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent {
+                    MaterialTheme(colorScheme=androidx.compose.material3.darkColorScheme(background=androidx.compose.ui.graphics.Color.Black)) {
+                        SceneWallpaper(repo,selected.value,brightness=1f)
+                    }
+                } }
+                fun change(key:String,from:Int,to:Int) {
+                    scenario.onActivity { selected.value=key }
+                    var intermediate=false
+                    repeat(30) {
+                        val color=sample()
+                        if(near(color,to)) {
+                            assertTrue("Expected a visible fade",intermediate)
+                            return
+                        }
+                        if(!near(color,from)) intermediate=true
+                        SystemClock.sleep(24)
+                    }
+                    error("Wallpaper transition did not reach its target")
+                }
+                Thread.sleep(500)
+                assertTrue(near(sample(),black))
+                change(redKey,black,red)
+                change(blueKey,red,blue)
+                change("",blue,black)
+            }
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun sevenTapsUnlockOnlyLocalAppearance() = runBlocking {
         val ins=InstrumentationRegistry.getInstrumentation()
         val root=File(ins.targetContext.cacheDir,"appearance-test-"+newId()).apply { mkdirs() }
@@ -35,7 +100,7 @@ class SecretAppearanceTest {
         try {
             repo.load()
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                scenario.onActivity { activity -> activity.setContent { MaterialTheme { SettingsFeedbackHost { AboutScreen(repo,{},{}) } } } }
+                scenario.onActivity { activity -> activity.setContent { MaterialTheme { SettingsFeedbackHost { AboutScreen(repo,{},{},{}) } } } }
                 ins.waitForIdleSync()
                 val rect=Rect()
                 for(attempt in 1..40) {

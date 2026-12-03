@@ -13,6 +13,26 @@ class MessageProjectionTest {
   assertEquals(base.id,message.base.id)
   assertEquals(replacement,message.base.attachment)
   assertEquals("Подпись",message.text)
+  assertTrue(message.attachmentEdited)
+  assertTrue(message.textEdited)
+ }
+ @Test fun albumCaptionAndPhotoEditsAreIndependent() {
+  val photo=Attachment(newId(),"first.jpg","image/jpeg",100,"0".repeat(64))
+  val original=Event(chatId="peer",origin="peer",albumId=newId(),text="Подпись",attachment=photo)
+  val photoEdit=original.copy(id=newId(),kind=Kind.EDIT,revision=1,albumId="",attachment=photo.copy(id=newId()))
+  val removeCaption=photoEdit.copy(id=newId(),revision=2,text="",attachment=null)
+  val restoreCaption=removeCaption.copy(id=newId(),revision=3,text=original.text)
+  fun projected(vararg events:Event)=messages(VaultState(events=events.toList()),"peer","self").single()
+  val changedPhoto=projected(photoEdit,original)
+  assertTrue(changedPhoto.attachmentEdited)
+  assertFalse(changedPhoto.textEdited)
+  val removed=projected(removeCaption,original)
+  assertTrue(removed.textEdited)
+  assertFalse(removed.attachmentEdited)
+  val restored=projected(restoreCaption,photoEdit,removeCaption,original)
+  assertEquals(original.text,restored.text)
+  assertTrue(restored.textEdited)
+  assertTrue(restored.attachmentEdited)
  }
  @Test fun localNameSurvivesProfileUpdatesAndHistoryRoundTrip() {
   val original=Peer("id","Старое имя","")

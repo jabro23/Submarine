@@ -3,17 +3,87 @@ package app.submarine
 import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.util.Base64
+import androidx.activity.compose.setContent
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.collectAsState
 import androidx.core.content.FileProvider
+import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.*
 import app.submarine.data.Repository
 import app.submarine.net.Identity
+import app.submarine.ui.GroupPage
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 
 class GroupExchangeTest {
+    @Test fun contactRequestBetweenTwoMembersGoesThroughAdmin() = runBlocking {
+        val app=InstrumentationRegistry.getInstrumentation().targetContext
+        val root=File(app.cacheDir,"group-contact-"+newId()).apply { mkdirs() }
+        suspend fun client(label:String):Repository {
+            val dir=File(root,label).apply { mkdirs() }
+            return Repository(object:ContextWrapper(app){override fun getFilesDir()=dir},Identity("group-contact-"+label)).also {
+                it.load()
+                it.profile(label,"")
+                it.configureDisk("app:/submarine-test","https://disk.yandex.ru/d/test-"+label)
+            }
+        }
+        try {
+            val admin=client("admin")
+            val alice=client("alice")
+            val bob=client("bob")
+            for(member in listOf(alice,bob)) {
+                admin.addPeer(admin.parseInvitation(member.invitation()),"")
+                member.addPeer(member.parseInvitation(admin.invitation()),"")
+            }
+            val group=run {
+                admin.createGroup("Group",setOf(alice.identity.id))
+                admin.state.value.groups.single().id
+            }
+            suspend fun deliver(from:Repository,to:Repository,op:String) {
+                val event=from.state.value.events.last { it.chatId==to.identity.id && it.origin==from.identity.id &&
+                    it.kind==Kind.GROUP && codec.decodeFromString<GroupWire>(it.text).op==op }
+                to.receive(from.identity.id,Packet(name=from.state.value.name,status="",event=event))
+            }
+            for(member in listOf(alice,bob)) {
+                if(member==bob) {
+                    admin.inviteGroupMembers(group,setOf(alice.identity.id,bob.identity.id))
+                    val queued=admin.state.value.outbox
+                    admin.inviteGroupMembers(group,setOf(bob.identity.id))
+                    assertEquals(queued,admin.state.value.outbox)
+                    assertEquals(setOf(bob.identity.id),admin.state.value.groups.single().pending)
+                }
+                deliver(admin,member,"invite")
+                member.groupAction(group,"join")
+                deliver(member,admin,"join")
+            }
+            deliver(admin,alice,"roster")
+            deliver(admin,bob,"roster")
+            repeat(2) { deliver(admin,alice,"memberEvent") }
+            assertEquals(listOf("Пользователь «bob» присоединился к группе."),
+                alice.state.value.groups.single().lines.filter { it.system }.map { it.text })
+            assertEquals("bob",alice.state.value.groups.single().memberNames[bob.identity.id])
+            alice.groupContact(group,bob.identity.id,false)
+            deliver(alice,admin,"contactAsk")
+            deliver(admin,bob,"contactAsk")
+            assertTrue(bob.state.value.peers.none { it.id==alice.identity.id })
+            bob.groupContact(group,alice.identity.id,true)
+            deliver(bob,admin,"contactAccept")
+            deliver(admin,alice,"contactAccept")
+            assertTrue(alice.state.value.peers.any { it.id==bob.identity.id })
+            assertTrue(bob.state.value.peers.any { it.id==alice.identity.id })
+            alice.groupAction(group,"leave")
+            deliver(alice,admin,"leave")
+            deliver(admin,bob,"roster")
+            deliver(admin,bob,"memberEvent")
+            assertEquals("Пользователь «alice» покинул группу.",bob.state.value.groups.single().lines.last().text)
+            admin.groupAction(group,"kick",bob.identity.id)
+            assertEquals("Пользователь «bob» был удалён из группы.",admin.state.value.groups.single().lines.last().text)
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun lateJoinWallpaperAttachmentsAndRemoval() = runBlocking {
         val app=InstrumentationRegistry.getInstrumentation().targetContext
         val root=File(app.cacheDir,"group-test-"+newId()).apply { mkdirs() }
@@ -68,16 +138,20 @@ class GroupExchangeTest {
             deliver(admin,member,packet(admin,"invite"))
             val bitmap=Bitmap.createBitmap(32,32,Bitmap.Config.ARGB_8888)
             image.outputStream().use {bitmap.compress(Bitmap.CompressFormat.PNG,100,it)}; bitmap.recycle()
-            val uri=FileProvider.getUriForFile(app,"app.submarine.files",image)
+            val uri=FileProvider.getUriForFile(app,"${app.packageName}.files",image)
             admin.groupWallpaper(id,uri)
+            admin.groupAvatar(id,uri)
             admin.groupAction(id,"status","🌊 На связи")
             member.groupAction(id,"join"); deliver(member,admin,packet(member,"join"))
             deliver(admin,member,packet(admin,"roster"))
             val wallpaper=packet(admin,"wallpaper")
             deliver(admin,member,wallpaper)
+            val avatar=packet(admin,"avatar")
+            deliver(admin,member,avatar)
             val group=member.state.value.groups.single()
             assertEquals("🌊 На связи",group.status)
             assertArrayEquals(admin.attachmentBytes(admin.identity.id,wallpaper.attachment!!),member.attachmentBytes(admin.identity.id,group.wallpaper!!))
+            assertArrayEquals(admin.attachmentBytes(admin.identity.id,avatar.attachment!!),member.attachmentBytes(admin.identity.id,group.avatar!!))
             member.sendGroup(id,"Фото",listOf(member.importFile(uri)))
             val optimistic=member.state.value.groups.single().lines.single()
             assertTrue(optimistic.id in member.state.value.groups.single().pendingLineIds)
@@ -113,7 +187,9 @@ class GroupExchangeTest {
                 admin.react(direct,"⚓")
                 deliver(admin,member,admin.state.value.events.last { it.kind==Kind.REACTION })
                 assertEquals(expected,messages(member.state.value,admin.identity.id,member.identity.id).last().reactions[admin.identity.id])
-                member.groupAction(id,"react","⚓",line.id); deliver(member,admin,packet(member,"react"))
+                member.groupAction(id,"react","⚓",line.id)
+                assertEquals(expected,member.state.value.groups.single().reactions[line.id]?.get(member.identity.id))
+                deliver(member,admin,packet(member,"react"))
                 deliver(admin,member,packet(admin,"mark"))
                 val reactions=member.state.value.groups.single().reactions[line.id].orEmpty()
                 assertEquals(expected,reactions[member.identity.id])
@@ -177,6 +253,64 @@ class GroupExchangeTest {
             deliver(admin,member,packet(admin,"removeLine"))
             deliver(admin,member,edit.copy(id=newId()))
             assertFalse(member.state.value.groups.single().lines.any { it.id==line.id })
+            val photos=List(3) { member.importFile(uri) }
+            member.sendGroup(id,"Три фотографии",photos)
+            val pendingAlbum=groupTimelineRows(member.state.value.groups.single().lines).last()
+            assertEquals(photos.map { it.id },pendingAlbum.map { it.attachment?.id })
+            val outbound=member.state.value.events.filter { it.origin==member.identity.id && it.kind==Kind.GROUP && it.attachment in photos }
+            assertEquals(3,outbound.size)
+            outbound.reversed().forEach { deliver(member,admin,it) }
+            val adminAlbum=groupTimelineRows(admin.state.value.groups.single().lines).last()
+            assertEquals(listOf(0,1,2),adminAlbum.map { it.album?.position })
+            assertEquals(pendingAlbum.map { it.id },adminAlbum.map { it.id })
+            val albumFiles=adminAlbum.map { it.attachment }
+            val relayed=admin.state.value.events.filter { it.origin==admin.identity.id && it.kind==Kind.GROUP && it.attachment in albumFiles }
+            assertEquals(3,relayed.size)
+            assertTrue(relayed.all { codec.decodeFromString<GroupWire>(it.text).line?.album==null })
+            relayed.reversed().forEach { deliver(admin,member,it) }
+            deliver(admin,member,relayed.first())
+            val memberGroup=member.state.value.groups.single()
+            val memberAlbum=groupTimelineRows(memberGroup.lines).last()
+            assertEquals(pendingAlbum.map { it.id },memberAlbum.map { it.id })
+            assertEquals("Три фотографии",memberAlbum.first().text)
+            assertTrue(memberGroup.pendingLineIds.isEmpty())
+            assertEquals(memberAlbum.map { it.id },albumPhotosForSaving(member.state.value,memberAlbum[1].asMessage(memberGroup),member.identity.id)
+                .map { it.base.id })
+            repeat(24) { admin.sendGroup(id,"Строка истории $it",emptyList()) }
+            val automation=InstrumentationRegistry.getInstrumentation().uiAutomation
+            fun awaitNode(match:(android.view.accessibility.AccessibilityNodeInfo)->Boolean):android.view.accessibility.AccessibilityNodeInfo {
+                val labels=mutableListOf<String>()
+                fun search(node:android.view.accessibility.AccessibilityNodeInfo?):android.view.accessibility.AccessibilityNodeInfo? {
+                    if(node==null) return null
+                    listOfNotNull(node.text,node.contentDescription).forEach { labels.add(it.toString()) }
+                    if(match(node)) return node
+                    for(index in 0 until node.childCount) search(node.getChild(index))?.let { return it }
+                    return null
+                }
+                repeat(60) {
+                    labels.clear()
+                    if(android.os.Build.VERSION.SDK_INT>=33) automation.clearCache()
+                    search(automation.rootInActiveWindow)?.let { return it }
+                    Thread.sleep(100)
+                }
+                error("Expected group control was not found. Visible labels: $labels")
+            }
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                    val state=admin.state.collectAsState().value
+                    GroupPage(admin,state,id,open={},save={},forward={},close={})
+                } } }
+                awaitNode { it.text?.toString()?.contains("Строка истории 23")==true }
+                assertTrue(awaitNode { it.isScrollable }.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD))
+                awaitNode { it.contentDescription?.toString()?.contains("К последним сообщениям")==true }
+                member.sendGroup(id,"Новое сообщение для перехода",emptyList())
+                deliver(member,admin,packet(member,"say"))
+                assertEquals("Новое сообщение для перехода",admin.state.value.groups.single().lines.last().text)
+                var jump:android.view.accessibility.AccessibilityNodeInfo?=awaitNode { it.contentDescription?.toString()?.contains("К новым сообщениям · 1")==true }
+                while(jump!=null && !jump.isClickable) jump=jump.parent
+                assertTrue(jump?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)==true)
+                awaitNode { it.text?.toString()?.contains("Новое сообщение для перехода")==true }
+            }
             member.groupAction(id,"leave")
             assertTrue(member.state.value.groups.single().closed)
             deliver(member,admin,packet(member,"leave"))

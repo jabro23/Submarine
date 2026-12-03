@@ -145,7 +145,7 @@ internal fun readableNick(rgb:Int,background:Color):Color {
                 var saturation by remember { mutableFloatStateOf(hsv[1]) }
                 var value by remember { mutableFloatStateOf(hsv[2]) }
                 val rgb=android.graphics.Color.HSVToColor(floatArrayOf(hue,saturation,value)) and 0xffffff
-                AlertDialog(onDismissRequest={custom=false},title={Text("Свой цвет ника")},text={Column {
+                FrostedAlertDialog(onDismissRequest={custom=false},title={Text("Свой цвет ника")},text={Column {
                     Text(state.name,color=readableNick(rgb,MaterialTheme.colorScheme.surfaceContainerHigh),style=MaterialTheme.typography.titleLarge)
                     Text("Оттенок"); Slider(hue,{hue=it},valueRange=0f..359f)
                     Text("Насыщенность"); Slider(saturation,{saturation=it})
@@ -153,7 +153,7 @@ internal fun readableNick(rgb:Int,background:Color):Color {
                 }},confirmButton={Button(onClick={setTint(rgb);custom=false}) {Text("Применить")}},dismissButton={TextButton(onClick={custom=false}) {Text("Отмена")}})
             }
             Button(onClick={announcing=true; setNick(current,tint.mode,tint.seconds)},enabled=tint!=published,modifier=Modifier.fillMaxWidth()) { Text("Объявить изменения") }
-            if(demonstration) AlertDialog(onDismissRequest={demonstration=false},title={Text("Так выглядит ваш ник")},
+            if(demonstration) FrostedAlertDialog(onDismissRequest={demonstration=false},title={Text("Так выглядит ваш ник")},
                 text={ PublishedNickname(state.name,state.avatar,ownId,published) },
                 confirmButton={FilledTonalButton(onClick={demonstration=false},modifier=Modifier.fillMaxWidth()) {Text("Готово")}})
         }
@@ -164,7 +164,7 @@ internal fun readableNick(rgb:Int,background:Color):Color {
         colors=ButtonDefaults.filledTonalButtonColors(containerColor=MaterialTheme.colorScheme.errorContainer,contentColor=MaterialTheme.colorScheme.onErrorContainer)) {
         Text("Отключить секретный режим")
     }
-    if(confirmReset) AlertDialog(onDismissRequest={confirmReset=false},title={Text("Вернуть обычное оформление?")},
+    if(confirmReset) FrostedAlertDialog(onDismissRequest={confirmReset=false},title={Text("Вернуть обычное оформление?")},
         text={Text("Надпись Submarine и ваш ник вернутся к стандартному виду. Контакты получат обновление цвета ника, а секретный раздел скроется.")},
         confirmButton={Button(onClick={confirmReset=false; disable()}) {Text("Отключить")}},
         dismissButton={TextButton(onClick={confirmReset=false}) {Text("Отмена")}})

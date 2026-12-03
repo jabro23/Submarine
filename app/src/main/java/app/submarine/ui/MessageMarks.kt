@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.ui.platform.LocalDensity
@@ -37,17 +38,18 @@ import app.submarine.core.*
 @Composable internal fun <T> rememberAppendedTail(chat:String,rows:List<T>,key:(T)->String):Pair<Set<String>,Long> {
     val tail=rows.lastOrNull()?.let(key)
     val previous=remember(chat) { arrayOf(tail) }
+    val initialized=remember(chat) { booleanArrayOf(false) }
     val batch=remember(chat,tail) {
         val index=rows.indexOfLast { key(it)==previous[0] }
-        val ids=if(index>=0) rows.subList(index+1,rows.size).map(key).toSet() else emptySet()
+        val ids=if(index>=0) rows.subList(index+1,rows.size).map(key).toSet() else if(previous[0]==null && initialized[0]) rows.map(key).toSet() else emptySet()
         ids to android.os.SystemClock.uptimeMillis()
     }
-    SideEffect { previous[0]=tail }
+    SideEffect { previous[0]=tail; initialized[0]=true }
     return batch
 }
 
-@Composable internal fun Modifier.expandJoinedRow(id:String,seam:Boolean,batch:Pair<Set<String>,Long>):Modifier {
-    val animate=remember(id) { seam && id in batch.first && android.os.SystemClock.uptimeMillis()-batch.second<600 }
+@Composable internal fun Modifier.expandNewRow(id:String,batch:Pair<Set<String>,Long>):Modifier {
+    val animate=remember(id) { id in batch.first && android.os.SystemClock.uptimeMillis()-batch.second<600 }
     if(!animate) return this
     val reveal=remember(id) { Animatable(0f) }
     LaunchedEffect(id) { reveal.animateTo(1f,tween(220)) }
@@ -57,17 +59,17 @@ import app.submarine.core.*
     }
 }
 
-@Composable fun DeliveryMark(label:String, mode:String) {
+@Composable fun DeliveryMark(label:String, mode:String,style:androidx.compose.ui.text.TextStyle=MaterialTheme.typography.labelSmall) {
     val read = label == "прочитано"
     val pending = label == "в очереди"
     val uploaded = label == "на Диске"
     val green = Color(0xff269b53)
     if(mode == "Расширенный" || label == "локально") {
-        Text(label,maxLines=1,softWrap=false,style=MaterialTheme.typography.labelSmall)
+        Text(label,maxLines=1,softWrap=false,style=style)
     } else if(mode == "Пузырьки") {
-        val opacity = if(pending || uploaded) rememberInfiniteTransition(label="delivery").animateFloat(
+        val opacity = if(pending) rememberInfiniteTransition(label="delivery").animateFloat(
             initialValue=0.35f,targetValue=1f,animationSpec=infiniteRepeatable(tween(1000),RepeatMode.Reverse),label="opacity") else remember { mutableFloatStateOf(1f) }
-        Box(Modifier.size(9.dp).semantics { contentDescription=label }.alpha(opacity.value).background(if(read) green else if(pending) Color.Gray else Color(0xffd69c22),CircleShape))
+        Box(Modifier.size(9.dp).semantics { contentDescription=label }.alpha(opacity.value).background(when { read -> Color(0xff329de3); pending -> Color.Gray; uploaded -> Color(0xffd69c22); else -> green },CircleShape))
     } else {
         val size = with(LocalDensity.current) { MaterialTheme.typography.labelSmall.lineHeight.toDp().coerceAtMost(16.dp) }
         val color=if(read) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
@@ -98,20 +100,22 @@ import app.submarine.core.*
     }
 }
 
+private val LocalMenuAction=staticCompositionLocalOf<((()->Unit)->Unit)?> { null }
+
 @Composable internal fun MessageMenuDialog(title:String,preview:String,close:()->Unit,content:@Composable ColumnScope.()->Unit) {
-    androidx.compose.ui.window.Dialog(onDismissRequest=close,properties=androidx.compose.ui.window.DialogProperties(dismissOnClickOutside=true)) {
-        Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(28.dp),color=MaterialTheme.colorScheme.surfaceContainer) {
+    MediaDialogWithAction(close) { _,dismiss ->
+        Surface(modifier=Modifier.cardBackdrop(28.dp),shape=androidx.compose.foundation.shape.RoundedCornerShape(28.dp),color=frostedTint(MaterialTheme.colorScheme.surfaceContainer)) {
             Column(Modifier.widthIn(max=320.dp).verticalScroll(rememberScrollState()).padding(12.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Text(title,Modifier.weight(1f).padding(start=4.dp),style=MaterialTheme.typography.titleMedium)
-                    IconButton(onClick=close) {Icon(Icons.Outlined.Close,"Закрыть",Modifier.size(20.dp))}
+                    IconButton(onClick={dismiss(null)}) {Icon(Icons.Outlined.Close,"Закрыть",Modifier.size(20.dp))}
                 }
                 if(preview.isNotBlank()) Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
                     Spacer(Modifier.size(3.dp,24.dp).background(MaterialTheme.colorScheme.primary,CircleShape))
                     Text(preview,Modifier.padding(start=8.dp),maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                content()
+                CompositionLocalProvider(LocalMenuAction provides { action -> dismiss(action) }) { content() }
 
             }
         }
@@ -119,7 +123,8 @@ import app.submarine.core.*
 }
 
 @Composable internal fun QuickCommand(label:String,icon:androidx.compose.ui.graphics.vector.ImageVector,danger:Boolean=false,action:()->Unit) {
-    Surface(onClick=action,shape=androidx.compose.foundation.shape.RoundedCornerShape(15.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh) {
+    val runAction=LocalMenuAction.current
+    Surface(onClick={if(runAction==null) action() else runAction(action)},modifier=Modifier.cardBackdrop(15.dp),shape=androidx.compose.foundation.shape.RoundedCornerShape(15.dp),color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
         Row(Modifier.fillMaxWidth().heightIn(min=46.dp).padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
             Icon(icon,null,Modifier.size(21.dp),tint=if(danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
             Text(label,style=MaterialTheme.typography.labelLarge,color=if(danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
@@ -127,12 +132,16 @@ import app.submarine.core.*
     }
 }
 
+internal val LocalLargeReactions=staticCompositionLocalOf { true }
+
 @Composable fun ReactionPicker(selected:String?=null,pick:(String)->Unit) {
-    Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.surfaceContainerHighest) {
+    val emojiStyle=if(LocalLargeReactions.current) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium
+    val runAction=LocalMenuAction.current
+    Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(20.dp),color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHighest)) {
         LazyRow(Modifier.fillMaxWidth(),contentPadding=PaddingValues(4.dp),horizontalArrangement=Arrangement.spacedBy(2.dp)) {
             items(reactionChoices,key={it}) { emoji ->
-                Surface(onClick={pick(emoji)},shape=CircleShape,color=if(emoji in selected.reactionSet()) MaterialTheme.colorScheme.primaryContainer else Color.Transparent) {
-                    Box(Modifier.sizeIn(minWidth=40.dp,minHeight=44.dp),contentAlignment=Alignment.Center) { Text(emoji,style=MaterialTheme.typography.titleLarge) }
+                Surface(onClick={if(runAction==null) pick(emoji) else runAction { pick(emoji) }},shape=CircleShape,color=if(emoji in selected.reactionSet()) MaterialTheme.colorScheme.primaryContainer else Color.Transparent) {
+                    Box(Modifier.sizeIn(minWidth=40.dp,minHeight=44.dp),contentAlignment=Alignment.Center) { Text(emoji,style=emojiStyle) }
                 }
             }
         }
@@ -140,7 +149,9 @@ import app.submarine.core.*
 }
 
 @OptIn(ExperimentalFoundationApi::class,ExperimentalLayoutApi::class)
-@Composable fun ReactionList(actors:Map<String,String>,name:(String)->String,photo:(String)->String={""},onTap:(String)->Unit) {
+@Composable fun ReactionList(actors:Map<String,String>,name:(String)->String,photo:(String)->String={""},visible:Boolean=true,onTap:(String)->Unit) {
+    val labelStyle=MaterialTheme.typography.labelMedium
+    val emojiStyle=if(LocalLargeReactions.current) labelStyle.copy(fontSize=labelStyle.fontSize*1.25f) else labelStyle
     var inspect by remember { mutableStateOf<String?>(null) }
     val byEmoji=remember(actors) {
         val grouped=linkedMapOf<String,MutableList<String>>()
@@ -148,9 +159,19 @@ import app.submarine.core.*
         grouped
     }
     val scroll=rememberScrollState()
+    val overflows=scroll.maxValue in 1 until Int.MAX_VALUE
+    LaunchedEffect(visible,overflows) {
+        if(visible && overflows) {
+            delay(180)
+            val start=scroll.value
+            scroll.animateScrollTo(scroll.maxValue,tween(320))
+            delay(230)
+            scroll.animateScrollTo(start,tween(300))
+        }
+    }
     val fadeEnd=animateFloatAsState(if(scroll.canScrollForward) 1f else 0f,tween(160),label="reactionFade")
     val fadeStart=animateFloatAsState(if(scroll.canScrollBackward) 1f else 0f,tween(160),label="reactionStartFade")
-    if(byEmoji.isNotEmpty()) Row(Modifier.animateContentSize(tween(180)).graphicsLayer { compositingStrategy=CompositingStrategy.Offscreen }.drawWithContent {
+    if(byEmoji.isNotEmpty()) Row(Modifier.graphicsLayer { compositingStrategy=CompositingStrategy.Offscreen }.drawWithContent {
         drawContent()
         val edge=minOf(14.dp.toPx(),size.width/3)
         if(edge>0 && fadeEnd.value>0) drawRect(Brush.horizontalGradient(listOf(Color.Black,Color.Black.copy(alpha=1f-fadeEnd.value)),size.width-edge,size.width),blendMode=BlendMode.DstIn)
@@ -160,13 +181,13 @@ import app.submarine.core.*
             val reveal=remember { Animatable(0f) }
             LaunchedEffect(Unit) { reveal.animateTo(1f,tween(160)) }
             Surface(shape=CircleShape,color=MaterialTheme.colorScheme.surfaceVariant,modifier=Modifier.animateContentSize().graphicsLayer { alpha=reveal.value }) {
-                Text(if(people.size==1) emoji else "$emoji ${people.size}",Modifier.combinedClickable(onClick={onTap(emoji)},onLongClick={inspect=emoji}).padding(horizontal=4.dp),maxLines=1,style=MaterialTheme.typography.labelSmall.copy(fontSize=MaterialTheme.typography.labelSmall.fontSize*0.92f))
+                Text(if(people.size==1) emoji else "$emoji ${people.size}",Modifier.combinedClickable(onClick={onTap(emoji)},onLongClick={inspect=emoji}).padding(horizontal=5.dp,vertical=1.dp),maxLines=1,style=emojiStyle)
             }
         } }
     }
     inspect?.let { emoji ->
         val people=byEmoji[emoji].orEmpty().sortedBy(name)
-        AlertDialog(onDismissRequest={inspect=null},shape=androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
+        FrostedAlertDialog(onDismissRequest={inspect=null},shape=androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
             title={ Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                 Surface(shape=CircleShape,color=MaterialTheme.colorScheme.primaryContainer) {
                     Box(Modifier.size(48.dp),contentAlignment=Alignment.Center){ Text(emoji,style=MaterialTheme.typography.headlineSmall) }
@@ -203,7 +224,7 @@ import app.submarine.core.*
         maxLines=1,softWrap=false,overflow=androidx.compose.ui.text.style.TextOverflow.Clip,onTextLayout={clipped=it.didOverflowWidth})
 }
 
-@Composable fun ContactSubtitle(text: String) = key(text) {
+@Composable fun ContactSubtitle(text: String,style:androidx.compose.ui.text.TextStyle=MaterialTheme.typography.labelSmall,color:Color=MaterialTheme.colorScheme.primary) = key(text) {
     val scroll = rememberScrollState()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val pixelsPerSecond = with(LocalDensity.current) { 36.dp.toPx() }
@@ -222,18 +243,7 @@ import app.submarine.core.*
             }
         }
     }
-    val edgeFade = if (overflow in 1 until Int.MAX_VALUE) Modifier
-        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-        .drawWithContent {
-            drawContent()
-            val edge = minOf(18.dp.toPx(), size.width / 3)
-            val left = minOf(edge, scroll.value.toFloat())
-            val right = minOf(edge, (scroll.maxValue - scroll.value).toFloat())
-            if (left > 0) drawRect(Brush.horizontalGradient(listOf(Color.Transparent, Color.Black), 0f, left), blendMode = BlendMode.DstIn)
-            if (right > 0) drawRect(Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), size.width - right, size.width), blendMode = BlendMode.DstIn)
-        } else Modifier
-    Text(text, edgeFade.horizontalScroll(scroll, enabled = false), maxLines = 1, softWrap = false,
-        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+    Text(text, Modifier.horizontalEdgeFade(scroll).horizontalScroll(scroll, enabled = false), maxLines = 1, softWrap = false,style=style,color=color)
 }
 @Composable internal fun messageBubbleShape(style:BubbleStyle,mine:Boolean,width:Int?,above:Int?,below:Int?,outgoingCallBelow:Boolean=false,
     joinAbove:Boolean=false,joinBelow:Boolean=false): androidx.compose.foundation.shape.RoundedCornerShape {
@@ -265,70 +275,137 @@ import app.submarine.core.*
     )
 }
 
+@Composable private fun CircleMetadata(content:@Composable RowScope.()->Unit) {
+    Surface(shape=CircleShape,color=MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Row(Modifier.padding(horizontal=7.dp,vertical=3.dp),verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(3.dp),content=content)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class,ExperimentalAnimatableApi::class)
 @Composable internal fun MessageBubbleContent(
     modifier:Modifier,
     spacing:androidx.compose.ui.unit.Dp,
-    timestamp:String,
+    timestamp:String?,
     delivery:String?,
     mode:String,
+    mine:Boolean=delivery!=null,
+    edited:Boolean=false,
     reflow:Boolean=false,
+    reactionsBelowMedia:Boolean=false,
     showFooterTime:Boolean=true,
     runWidth:Int=0,
     naturalWidth:((Int)->Unit)?=null,
+    minimumWidth:((Int)->Unit)?=null,
     saveGif:(()->Unit)?=null,
+    floatingMetadata:Boolean=false,
     reactions:(@Composable ()->Unit)?=null,
     body:@Composable ColumnScope.()->Unit
 ) {
-    val compact=mode=="Галочки" && delivery!=null && delivery!="локально"
-    val extended=delivery!=null && mode=="Расширенный" && delivery!="локально"
-    val textWidths=if(extended) {
-        val measurer=rememberTextMeasurer()
-        val style=MaterialTheme.typography.labelSmall
-        remember(measurer,style) { listOf("в очереди","на Диске","доставлено","прочитано").associateWith { measurer.measure(it,style,maxLines=1).size.width } }
-    } else emptyMap()
-    val longestStatus=textWidths.values.maxOrNull() ?: 0
-    val alignRight=LocalMessageTextRight.current
-    val textSpace=animateIntAsState(textWidths[delivery] ?: 0,tween(250,easing=FastOutSlowInEasing),label="deliveryTextSpace")
-    androidx.compose.ui.layout.Layout(modifier=modifier,content={
-        Column(verticalArrangement=Arrangement.spacedBy(spacing),content=body)
-        Text(timestamp,style=MaterialTheme.typography.labelSmall)
-        if(delivery!=null) DeliveryMark(delivery,mode)
-        if(saveGif!=null || reactions!=null) Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) { if(saveGif!=null) GifSaveButton(saveGif,compact=reactions!=null); reactions?.invoke() }
-    }) { children,constraints ->
-        val loose=constraints.copy(minWidth=0,minHeight=0)
-        val padding=8.dp.roundToPx()
-        val inner=loose.copy(maxWidth=(loose.maxWidth-2*padding).coerceAtLeast(0))
-        val target=if(reflow && runWidth>0) (runWidth-2*padding).coerceIn(0,inner.maxWidth) else inner.maxWidth
-        val content=children[0].measure(inner.copy(maxWidth=target))
-        val time=children[1].measure(inner)
-        val gap=if(delivery==null) 0 else (if(compact) 2.dp else 5.dp).roundToPx()
-        // The check and gap fit inside the two existing horizontal insets, even at large font scales.
-        val maxIcon=minOf(loose.maxWidth,16.dp.roundToPx())
-        val markBounds=when {
-            compact -> loose.copy(maxWidth=maxIcon)
-            extended -> inner.copy(maxWidth=minOf(textSpace.value,(inner.maxWidth-time.width-gap).coerceAtLeast(0)))
-            else -> inner
+    if(floatingMetadata) {
+        Column(modifier.padding(horizontal=4.dp).animateContentSize(tween(225)),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+            Column(verticalArrangement=Arrangement.spacedBy(spacing),content=body)
+            FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp),verticalArrangement=Arrangement.spacedBy(4.dp),
+                modifier=Modifier.align(if(mine) Alignment.End else Alignment.Start)) {
+                if(edited) CircleMetadata {
+                    Icon(Icons.Outlined.Edit,null,Modifier.size(12.dp))
+                    Text("Изменено",style=MaterialTheme.typography.labelSmall)
+                }
+                if(timestamp!=null || delivery!=null) CircleMetadata {
+                    if(delivery!=null && mode=="Расширенный") {
+                        DeliveryMark(delivery,mode)
+                        if(timestamp!=null) Text("·",style=MaterialTheme.typography.labelSmall)
+                    }
+                    if(timestamp!=null) Text(timestamp,style=MaterialTheme.typography.labelSmall)
+                    if(delivery!=null && mode!="Расширенный") DeliveryMark(delivery,mode)
+                }
+            }
+            if(reactions!=null) Box(Modifier.padding(top=6.dp,bottom=3.dp)) { reactions() }
         }
-        val mark=if(delivery!=null) children[2].measure(markBounds) else null
-        val afterTime=if(extended) markBounds.maxWidth+gap else (mark?.width ?: 0)+gap
-        // Only the timestamp follows the animated label. Bubble and reaction widths stay fixed.
-        val reservedAfterTime=if(extended) minOf(longestStatus,(inner.maxWidth-time.width-gap).coerceAtLeast(0))+gap else afterTime
-        val footerGap=if(saveGif!=null || reactions!=null) 4.dp.roundToPx() else 0
-        val action=if(saveGif!=null || reactions!=null) children.last().measure(inner.copy(maxWidth=(inner.maxWidth-time.width-reservedAfterTime-footerGap).coerceAtLeast(0))) else null
-        val measured=(2*padding+maxOf(content.width,time.width+reservedAfterTime+(action?.width ?: 0)+footerGap)).coerceIn(constraints.minWidth,constraints.maxWidth)
-        if(reflow) {
-            val intrinsic=children[0].maxIntrinsicWidth(inner.maxHeight).coerceAtMost(inner.maxWidth)
-            naturalWidth?.invoke(maxOf(measured,2*padding+intrinsic).coerceAtMost(constraints.maxWidth))
-        } else naturalWidth?.invoke(measured)
+        return
+    }
+    val extended=mode=="Расширенный" && delivery!=null
+    val style=MaterialTheme.typography.labelSmall
+    val statusWidth=if(extended && timestamp!=null) {
+        val measurer=rememberTextMeasurer()
+        with(LocalDensity.current) { remember(measurer,style) {
+            listOf("в очереди","на Диске","доставлено","прочитано","локально").maxOf { measurer.measure(it,style).size.width }
+        }.toDp() }
+    } else 0.dp
+    val scope=rememberCoroutineScope()
+    val bubbleSize=remember { DeferredTargetAnimation(androidx.compose.ui.unit.IntSize.VectorConverter) }
+    val footerY=remember { DeferredTargetAnimation(Int.VectorConverter) }
+    val editY=remember { DeferredTargetAnimation(Int.VectorConverter) }
+    val actionsY=remember { DeferredTargetAnimation(Int.VectorConverter) }
+    val hasActions=saveGif!=null || reactions!=null
+    val showTime=showFooterTime || edited || hasActions
+    val footerFraction by animateFloatAsState(if(showTime) 1f else 0f,tween(220),label="messageFooter")
+    val alignRight=LocalMessageTextRight.current
+    androidx.compose.ui.layout.Layout(modifier=modifier.clipToBounds(),content={
+        Column(verticalArrangement=Arrangement.spacedBy(spacing),content=body)
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
+            if(extended && timestamp==null) Text(delivery!!,style=style)
+            else if(extended) {
+                Box(Modifier.widthIn(min=statusWidth),contentAlignment=Alignment.CenterEnd) { DeliveryMark(delivery!!,mode,style) }
+                Text("·",style=style)
+            }
+            if(timestamp!=null) Text(timestamp,style=style,maxLines=1,softWrap=false)
+            if(!extended && delivery!=null) Box(Modifier.widthIn(min=16.dp),contentAlignment=Alignment.CenterEnd) { DeliveryMark(delivery,mode,style) }
+        }
+        if(edited) Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
+            Icon(Icons.Outlined.Edit,null,Modifier.size(12.dp))
+            Text("Изменено",style=style,maxLines=1)
+        }
+        if(saveGif!=null || reactions!=null) Row(verticalAlignment=Alignment.CenterVertically) {
+            if(saveGif!=null) GifSaveButton(saveGif,compact=reactions!=null)
+            reactions?.invoke()
+        }
+    }) { children,constraints ->
+        val padding=8.dp.roundToPx()
+        val inner=constraints.copy(minWidth=0,minHeight=0,maxWidth=(constraints.maxWidth-padding*2).coerceAtLeast(0))
+        val target=if(reflow && runWidth>0) (runWidth-padding*2).coerceIn(0,inner.maxWidth) else inner.maxWidth
+        val content=children[0].measure(inner.copy(maxWidth=target))
+        val clock=children[1].measure(inner)
+        val edit=if(edited) children[2].measure(inner) else null
+        val gap=4.dp.roundToPx()
+        val inline=!reactionsBelowMedia && !mine && !edited && content.width>=maxOf(144.dp.roundToPx(),clock.width+64.dp.roundToPx())
+        val editWidth=edit?.let { it.width+gap } ?: 0
+        val stackedEdit=editWidth+clock.width>inner.maxWidth
+        val footerWidth=if(stackedEdit) maxOf(editWidth-gap,clock.width) else editWidth+clock.width
+        minimumWidth?.invoke((padding*2+footerWidth).coerceIn(constraints.minWidth,constraints.maxWidth))
+        val bodyWidth=maxOf(content.width,footerWidth,(constraints.minWidth-2*padding).coerceAtLeast(0))
+        val actionLimit=when {
+            reactionsBelowMedia -> bodyWidth
+            inline -> (inner.maxWidth-clock.width-gap).coerceAtLeast(0)
+            else -> inner.maxWidth
+        }
+        val action=if(saveGif!=null || reactions!=null) children.last().measure(inner.copy(maxWidth=minOf(inner.maxWidth,actionLimit))) else null
+        val reactionRowWidth=action?.let { it.width+if(inline) gap+clock.width else 0 } ?: 0
+        val measured=(padding*2+maxOf(content.width,footerWidth,reactionRowWidth)).coerceIn(constraints.minWidth,constraints.maxWidth)
+        if(reflow) naturalWidth?.invoke(maxOf(measured,padding*2+children[0].maxIntrinsicWidth(inner.maxHeight).coerceAtMost(inner.maxWidth)).coerceAtMost(constraints.maxWidth))
+        else naturalWidth?.invoke(measured)
         val width=maxOf(measured,runWidth.coerceAtMost(constraints.maxWidth))
-        val timeX=width-padding-afterTime-time.width
-        val footerHeight=if(showFooterTime) maxOf(time.height,mark?.height ?: 0,action?.height ?: 0) else action?.height ?: 0
-        val top=content.height+if(footerHeight>0) spacing.roundToPx() else 0
-        layout(width,top+footerHeight) {
-            content.placeRelative(if(alignRight) width-padding-content.width else padding,0)
-            action?.placeRelative(padding,top+(footerHeight-action.height)/2)
-            if(showFooterTime) time.placeRelative(timeX,top+(footerHeight-time.height)/2)
-            if(showFooterTime) mark?.placeRelative(width-padding-mark.width,top+(footerHeight-mark.height)/2)
+        val top=content.height+if(showTime) spacing.roundToPx() else 0
+        val reactionGap=if(inline && reactions!=null) 9.dp.roundToPx() else 0
+        val footerTop=top+reactionGap
+        val clockTop=footerTop+if(stackedEdit) edit?.height ?: 0 else 0
+        val rowHeight=if(showTime) maxOf(clock.height,if(stackedEdit) 0 else edit?.height ?: 0,if(inline) action?.height ?: 0 else 0) else 0
+        val bottom=clockTop+rowHeight
+        val actionGap=if(!inline && reactions!=null && (!mine || reactionsBelowMedia)) 12.dp.roundToPx() else gap
+        val actionBottom=if(reactionsBelowMedia && reactions!=null) 4.dp.roundToPx() else 0
+        val height=bottom+if(!inline && action!=null) actionGap+action.height+actionBottom else 0
+        val frame=bubbleSize.updateTarget(androidx.compose.ui.unit.IntSize(width,height),scope,tween(220))
+        val frameWidth=frame.width.coerceIn(constraints.minWidth,constraints.maxWidth)
+        val frameHeight=frame.height.coerceIn(constraints.minHeight,constraints.maxHeight)
+        val clockY=footerY.updateTarget(clockTop+(rowHeight-clock.height).coerceAtLeast(0)/2,scope,tween(220))
+        val pencilY=editY.updateTarget(if(stackedEdit) footerTop else clockTop+(rowHeight-(edit?.height ?: clock.height)).coerceAtLeast(0)/2,scope,tween(220))
+        val actionY=actionsY.updateTarget(if(inline) footerTop+(rowHeight-(action?.height ?: rowHeight))/2 else bottom+actionGap,scope,tween(220))
+        layout(frameWidth,frameHeight) {
+            content.placeRelative(if(alignRight) frameWidth-padding-content.width else padding,0)
+            if(footerFraction>0f) clock.placeRelativeWithLayer(frameWidth-padding-clock.width,clockY) { alpha=footerFraction }
+            edit?.placeRelative(padding,pencilY)
+            action?.placeRelative(padding,actionY)
         }
     }
+
 }

@@ -83,7 +83,7 @@ internal fun ExchangeDetails(state: VaultState, pending: List<Event>, uploaded: 
         event.id in snapshot.errors -> "Ошибка отправки"
         else -> "Ожидает отправки"
     }
-    AlertDialog(onDismissRequest = onClose, title = { Text("Подробности обмена") }, text = {
+    FrostedAlertDialog(onDismissRequest = onClose, title = { Text("Подробности обмена") }, text = {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.65f)) {
             ExchangeTabs(service) { service = it }
             Crossfade(service, modifier = Modifier.weight(1f), animationSpec = tween(150), label = "Вкладка обмена") { serviceTab ->
@@ -137,7 +137,7 @@ internal fun ExchangeDetails(state: VaultState, pending: List<Event>, uploaded: 
     val event = selected?.let { id -> pending.find { it.id == id } }
     if (event != null) {
         val data = remember(event, groups) { describe(event, groups) }
-        AlertDialog(onDismissRequest = { selected = null }, title = { Text(data.type) }, text = {
+        FrostedAlertDialog(onDismissRequest = { selected = null }, title = { Text(data.type) }, text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(recipient(event.chatId), style = MaterialTheme.typography.titleSmall)
                 Text(data.content)

@@ -31,7 +31,7 @@ import app.submarine.data.Repository
     var info by remember(message.base.id) { mutableStateOf(false) }
     var controls by remember { mutableStateOf(true) }
     val image = file.mime.startsWith("image/")
-    Dialog(onDismissRequest = close,properties = DialogProperties(usePlatformDefaultWidth = false,decorFitsSystemWindows = false)) {
+    MediaDialog(close) { dismiss ->
         val view=androidx.compose.ui.platform.LocalView.current
         val window=(view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
         if(image && window!=null) {
@@ -80,14 +80,14 @@ import app.submarine.data.Repository
                     val inset=if(image) Modifier.background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=.52f),Color.Transparent)))
                         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top+WindowInsetsSides.Horizontal)) else Modifier
                     Row(Modifier.fillMaxWidth().then(inset).padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
-                        IconButton(onClick=close) { Icon(Icons.Outlined.Close,"Закрыть просмотр") }
+                        IconButton(onClick=dismiss) { Icon(Icons.Outlined.Close,"Закрыть просмотр") }
                         Column(Modifier.weight(1f)) {
                             Text(if(image) "Просмотр изображения $position" else file.name,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleMedium)
                             if(!image) Text("${file.size / 1024} КБ",style=MaterialTheme.typography.labelMedium)
                         }
                         if(image) Box {
                             IconButton(onClick={more=true}) { Icon(Icons.Outlined.MoreVert,"Ещё") }
-                            DropdownMenu(expanded=more,onDismissRequest={more=false},shape=RoundedCornerShape(20.dp)) {
+                            FrostedDropdownMenu(expanded=more,onDismissRequest={more=false}) {
                                 if(allowSave) DropdownMenuItem(text={ Text("Сохранить") },leadingIcon={ Icon(Icons.Outlined.Download,null) },onClick={more=false;save()})
                                 DropdownMenuItem(text={ Text("Открыть в другом приложении") },leadingIcon={ Icon(Icons.Outlined.OpenInNew,null) },onClick={more=false;external()})
                                 DropdownMenuItem(text={ Text("Информация") },leadingIcon={ Icon(Icons.Outlined.Info,null) },onClick={more=false;info=true})
@@ -106,7 +106,7 @@ import app.submarine.data.Repository
             }
         }
     }
-    if(info) AlertDialog(onDismissRequest = { info = false },title = { Text("Информация о файле") },text = {
+    if(info) FrostedAlertDialog(onDismissRequest = { info = false },title = { Text("Информация о файле") },text = {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { Text(file.name); Text(android.text.format.Formatter.formatFileSize(context,file.size.toLong())) }
     },confirmButton = { TextButton(onClick = { info = false }) { Text("Закрыть") } },shape = RoundedCornerShape(24.dp))
 }

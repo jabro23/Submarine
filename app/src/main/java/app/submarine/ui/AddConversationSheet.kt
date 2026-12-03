@@ -32,7 +32,7 @@ import androidx.compose.ui.unit.dp
 }
 
 @Composable internal fun MenuOption(icon:ImageVector,title:String,detail:String,click:()->Unit,enabled:Boolean=true) {
-    Surface(onClick=click,enabled=enabled,shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh) {
+    Surface(onClick=click,enabled=enabled,modifier=Modifier.cardBackdrop(20.dp),shape=RoundedCornerShape(20.dp),color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
         Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
             Surface(shape=RoundedCornerShape(14.dp),color=MaterialTheme.colorScheme.primaryContainer) { Icon(icon,null,Modifier.padding(11.dp),tint=MaterialTheme.colorScheme.onPrimaryContainer) }
             Column(Modifier.weight(1f)) {

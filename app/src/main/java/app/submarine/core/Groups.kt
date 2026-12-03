@@ -33,9 +33,81 @@ internal fun toggleReaction(current:String?,emoji:String):String {
 // Older clients display the last selected emoji. Updated clients read the full selection.
 internal fun Event.reactionSelection():String = if(quote.isEmpty()) text else quote.reactionSet().joinToString(" ")
 
-@Serializable data class GroupLine(val id:String,val author:String,val name:String,val text:String,val time:Long,@kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val attachment:Attachment?=null)
+@Serializable data class GroupLine(val id:String,val author:String,val name:String,val text:String,val time:Long,@kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val attachment:Attachment?=null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val system:Boolean=false,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val album:GroupAlbumPart?=null)
+@Serializable data class GroupAlbumPart(val id:String,val position:Int) {
+    internal fun wireToken() = "album:$id:$position"
+}
 @Serializable data class GroupLineChange(val version:Long,val text:String? = null)
-@Serializable data class SubGroup(val id:String,val admin:String,val title:String,val members:Set<String>,val pending:Set<String> = emptySet(),val invited:Boolean=false,val closed:Boolean=false,val version:Long=0,val lines:List<GroupLine> = emptyList(),val reactions:Map<String,Map<String,String>> = emptyMap(),val reactionVersions:Map<String,Long> = emptyMap(),val status:String="",val statusVersion:Long=0,val wallpaper:Attachment?=null,val wallpaperVersion:Long=0,val lineChanges:Map<String,GroupLineChange> = emptyMap(), val forwardedLines:Set<String> = emptySet(),val hiddenLines:Set<String> = emptySet(),val replies:Map<String,ReplyReference> = emptyMap(),val pendingLineIds:Set<String> = emptySet(),val pins:Map<String,PinMark> = emptyMap())
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+@Serializable data class SubGroup(
+val id:String,val admin:String,val title:String,val members:Set<String>,val pending:Set<String> = emptySet(),val invited:Boolean=false,val closed:Boolean=false,val version:Long=0,val lines:List<GroupLine> = emptyList(),val reactions:Map<String,Map<String,String>> = emptyMap(),val reactionVersions:Map<String,Long> = emptyMap(),val status:String="",val statusVersion:Long=0,val wallpaper:Attachment?=null,val wallpaperVersion:Long=0,val lineChanges:Map<String,GroupLineChange> = emptyMap(), val forwardedLines:Set<String> = emptySet(),val hiddenLines:Set<String> = emptySet(),val replies:Map<String,ReplyReference> = emptyMap(),val pendingLineIds:Set<String> = emptySet(),val memberNames:Map<String,String> = emptyMap(),val contactRequests:Map<String,String> = emptyMap(),val requestedContacts:Set<String> = emptySet(),val pins:Map<String,PinMark> = emptyMap(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val avatar:Attachment?=null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val avatarVersion:Long=0,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val pendingReactions:Map<String,List<String>> = emptyMap()
+)
 @Serializable data class GroupWire(val op:String,val group:String,val value:String="",val line:GroupLine?=null,val members:Set<String> = emptySet(),val version:Long=0,val author:String="")
 
-fun GroupLine.asMessage(group:SubGroup) = Message(Event(id=id,messageId=id,chatId=group.id,origin=if(id in group.pendingLineIds) author else group.admin,timestamp=time,text=text,attachment=attachment),text,false,false,true,false)
+internal fun Attachment?.isAlbumPhoto():Boolean = this?.let { it.mime.startsWith("image/") && !it.isGif }==true
+
+// For photo packets, older clients ignore members. Keep their strict GroupLine schema intact.
+internal fun GroupWire.albumPart(file:Attachment?):GroupAlbumPart? {
+    if(op !in setOf("say","line") || !file.isAlbumPhoto()) return null
+    val token=members.singleOrNull()?.takeIf { it.startsWith("album:") } ?: return null
+    val id=token.removePrefix("album:").substringBefore(':')
+    val position=token.substringAfterLast(':').toIntOrNull() ?: return null
+    return if(validId(id) && position in 0..9) GroupAlbumPart(id,position) else null
+}
+
+internal fun GroupWire.forTransport():GroupWire {
+    val row=line ?: return this
+    val album=row.album ?: return this
+    return copy(line=row.copy(album=null),members=if(op=="line") setOf(album.wireToken()) else members)
+}
+
+internal fun groupTimelineRows(lines:List<GroupLine>):List<List<GroupLine>> =
+    lines.groupBy { line -> (line.author to line.album?.id) to line.id.takeIf { line.album==null } }
+        .values.map { row -> if(row.size==1) row else row.sortedBy { it.album?.position } }
+
+internal fun groupTimelineKey(row:List<GroupLine>):String {
+    val first=row.first()
+    return first.album?.let { "${first.author}/album/${it.id}" } ?: first.id
+}
+
+internal fun GroupLine.memberEvent(operation:String):GroupLine? {
+    if(!validId(id) || name.length !in 1..32 || attachment!=null || time<=0) return null
+    val change=when(operation) {
+        "join" -> "присоединился к группе"
+        "leave" -> "покинул группу"
+        "kick" -> "был удалён из группы"
+        else -> return null
+    }
+    return copy(author="",text="Пользователь «$name» $change.",system=true)
+}
+
+fun GroupLine.asMessage(group:SubGroup) = Message(Event(id=id,messageId=id,chatId=group.id,origin=if(id in group.pendingLineIds) author else group.admin,timestamp=time,text=text,attachment=attachment,albumId=album?.id.orEmpty(),forwarded=id in group.forwardedLines),text,group.lineChanges[id]?.text!=null,false,true,false,group.reactions[id].orEmpty())
+
+internal fun groupLineId(event:Event)=java.util.UUID.nameUUIDFromBytes((event.origin+"/"+event.id).toByteArray(Charsets.UTF_8)).toString()
+
+/** Each admin fan-out packet has its own cloud upload and recipient acknowledgement. */
+internal fun groupLinePackets(events:List<Event>,group:String,self:String):Map<String,List<String>> = buildMap {
+    for(event in events) {
+        if(event.kind!=Kind.GROUP || event.origin!=self) continue
+        val wire=runCatching { codec.decodeFromString(GroupWire.serializer(),event.text) }.getOrNull() ?: continue
+        if(wire.group!=group) continue
+        val line=when(wire.op) {
+            "say" -> groupLineId(event)
+            "line" -> wire.line?.takeIf { it.author==self }?.id ?: continue
+            else -> continue
+        }
+        put(line,get(line).orEmpty()+event.id)
+    }
+}
+
+internal fun groupDelivery(ids:List<String>,uploaded:Set<String>,delivered:Set<String>):DeliveryStage? = when {
+    ids.isEmpty() -> null
+    ids.all { it in delivered } -> DeliveryStage.DELIVERED
+    ids.all { it in uploaded || it in delivered } -> DeliveryStage.UPLOADED
+    else -> DeliveryStage.QUEUED
+}

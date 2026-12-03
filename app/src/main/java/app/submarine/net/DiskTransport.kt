@@ -7,6 +7,8 @@ import app.submarine.data.EncryptedFiles
 import app.submarine.data.Repository
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.channels.Channel
@@ -15,6 +17,16 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import java.util.concurrent.CopyOnWriteArrayList
+
+private const val LIVE_PROFILE="00000000-0000-0000-0000-000000000000.bin"
+
+internal fun currentCloudProfileFiles(names:List<String>,modified:Map<String,String>):Set<String> {
+    val snapshot=names.firstOrNull { it!=LIVE_PROFILE && it.startsWith("00000000-") }
+    val snapshotTime=snapshot?.let { modified[it] }.orEmpty()
+    val liveTime=modified[LIVE_PROFILE].orEmpty()
+    val liveSuperseded=snapshotTime.isNotEmpty() && liveTime.isNotEmpty() && snapshotTime>=liveTime
+    return setOfNotNull(snapshot,LIVE_PROFILE.takeIf { it in names && !liveSuperseded })
+}
 
 @Serializable private data class CloudPayload(val packet: Packet? = null,val ack: String? = null)
 @Serializable private data class CloudProgress(val uploaded: Set<String> = emptySet(),val received: Set<String> = emptySet(),val pendingAcks: Map<String,String> = emptyMap())
@@ -36,9 +48,11 @@ class DiskTransport(context: Context,private val repo: Repository,private val di
     private val failures = mutableMapOf<String,Int>()
     private val profileUploaded = java.util.concurrent.ConcurrentHashMap<String,String>()
     private val tintUploaded = java.util.concurrent.ConcurrentHashMap<String,Long>()
+    private val sentOnline=java.util.concurrent.ConcurrentHashMap<String,Long>()
     private val profileJobs = java.util.concurrent.ConcurrentHashMap<String,Job>()
     private val profileLocks = java.util.concurrent.ConcurrentHashMap<String,Mutex>()
     private val profileRetryAt = java.util.concurrent.ConcurrentHashMap<String,Long>()
+    private val liveProfileModified=mutableMapOf<String,String>()
     private val profileReadAt = mutableMapOf<String,Long>()
     private val knownRoots = mutableSetOf<String>()
     private val attachmentRetry = java.util.concurrent.ConcurrentHashMap<String,Long>()
@@ -109,7 +123,7 @@ class DiskTransport(context: Context,private val repo: Repository,private val di
         profileJobs.values.toList().forEach { it.cancelAndJoin() }; profileJobs.clear()
         attachmentJobs.values.toList().forEach { it.cancelAndJoin() }; attachmentJobs.clear()
         api.remove(path)
-        knownRoots.clear(); profileReadAt.clear(); attachmentRetry.clear()
+        knownRoots.clear(); sentOnline.clear(); liveProfileModified.clear(); profileReadAt.clear(); attachmentRetry.clear()
         repo.configureDisk("","")
         profileUploaded.clear(); tintUploaded.clear(); signalQueue.clear(); retryAfter.clear(); failures.clear()
         updateProgress { CloudProgress() }
@@ -119,6 +133,8 @@ class DiskTransport(context: Context,private val repo: Repository,private val di
     suspend fun removeContact(id: String,history: Boolean) = mutex.withLock { receiveMutex.withLock {
         profileJobs.remove(id)?.cancelAndJoin()
         tintUploaded.remove(id)
+        sentOnline.remove(id)
+        liveProfileModified.remove(id)
         profileUploaded.remove(id)
         attachmentJobs.filterKeys { it.startsWith(id+":") }.values.forEach { it.cancelAndJoin() }
         signalQueue.removeIf { it.first == id }
@@ -137,11 +153,30 @@ class DiskTransport(context: Context,private val repo: Repository,private val di
         if(job?.isActive == true) return
         job = scope.launch {
             coroutineScope {
-                val receiver = launch { while(isActive) { receiveOnce(); delay(1500) } }
-                val observer = launch { repo.state.map { Triple(it.outbox,it.statusActivity[repo.identity.id],it.nickTints[repo.identity.id]) }.distinctUntilChanged().collect { wake.trySend(Unit) } }
+                val receiver = launch {
+                    combine(app.submarine.BackgroundConnection.visibleState,repo.state.map { it.backgroundPollSeconds }.distinctUntilChanged()) { visible, seconds ->
+                        if(visible || seconds<=2) 1500L else seconds.coerceAtMost(60)*1000L
+                    }.distinctUntilChanged().collectLatest { limit ->
+                        var interval=1500L
+                        while(isActive) {
+                            val before=progress?.received?.size
+                            receiveOnce()
+                            if(progress?.received?.size != before || repo.state.value.outbox.isNotEmpty()) interval=1500L
+                            delay(maxOf(interval, api.rateLimitRemainingMillis()))
+                            interval=minOf(limit,interval*2)
+                        }
+                    }
+                }
+                val observer = launch {
+                    repo.state.distinctUntilChanged { old,new ->
+                        old.outbox==new.outbox && old.name==new.name && old.status==new.status && old.avatar==new.avatar &&
+                            old.statusActivity[repo.identity.id]==new.statusActivity[repo.identity.id] &&
+                            old.nickTints[repo.identity.id]==new.nickTints[repo.identity.id]
+                    }.collect { wake.trySend(Unit) }
+                }
                 try { while(isActive) {
                     sendOnce()
-                    withTimeoutOrNull(2000) { wake.receive() }
+                    withTimeoutOrNull(maxOf(2000L, api.rateLimitRemainingMillis())) { wake.receive() }
                 } } finally { observer.cancel(); receiver.cancel() }
             }
         }
@@ -169,7 +204,7 @@ class DiskTransport(context: Context,private val repo: Repository,private val di
     }
     suspend fun syncOnce() { sendOnce(); receiveOnce() }
     private suspend fun sendOnce() = mutex.withLock { withContext(Dispatchers.IO) {
-        if(!repo.ready.value || repo.state.value.diskUrl.isEmpty()) return@withContext
+        if(!repo.ready.value || repo.state.value.diskUrl.isEmpty() || api.rateLimitRemainingMillis() > 0) return@withContext
         try {
             loadProgress()
             for(peer in repo.state.value.peers.filter { it.diskUrl.isNotEmpty() }) {
@@ -186,7 +221,7 @@ class DiskTransport(context: Context,private val repo: Repository,private val di
         } catch(e: CancellationException) { throw e } catch(e: Exception) { status.value = safeError(e) }
     } }
     private suspend fun receiveOnce() = receiveMutex.withLock { withContext(Dispatchers.IO) {
-        if(!repo.ready.value || repo.state.value.diskUrl.isEmpty()) return@withContext
+        if(!repo.ready.value || repo.state.value.diskUrl.isEmpty() || api.rateLimitRemainingMillis() > 0) return@withContext
         try { loadProgress() } catch(e: Exception) { status.value = safeError(e); return@withContext }
         for(peer in repo.state.value.peers.filter { it.diskUrl.isNotEmpty() }) {
             try { receivePeer(peer) }
@@ -206,6 +241,10 @@ class DiskTransport(context: Context,private val repo: Repository,private val di
     private suspend fun upload(peer: Peer,name: String,payload: CloudPayload) {
         val root = repo.state.value.diskPath+"/"+pair(repo.identity.id,peer.id)
         val compressed = java.io.ByteArrayOutputStream().also { output -> java.util.zip.DeflaterOutputStream(output).use { it.write(codec.encodeToString(payload).toByteArray()) } }.toByteArray()
+        if(name==LIVE_PROFILE) {
+            api.upload("$root/$name",repo.cloudCrypto.encrypt(peer,compressed))
+            return
+        }
         val cacheKey = "upload-"+digest("${repo.state.value.diskPath}:${peer.id}:$name".toByteArray())
         val envelope = if(files.exists(cacheKey)) files.read(cacheKey) else repo.cloudCrypto.encrypt(peer,compressed).also {
             if(it.size <= 16_384) files.write(cacheKey,it)
@@ -222,14 +261,19 @@ class DiskTransport(context: Context,private val repo: Repository,private val di
     }
     private suspend fun receivePeer(peer: Peer) {
         val remote = "/"+pair(peer.id,repo.identity.id)
-        val names = try { api.list(peer.diskUrl,remote) } catch(e: IllegalStateException) {
+        val profileVersions=mutableMapOf<String,String>()
+        val names = try { api.list(peer.diskUrl,remote) { name,time ->
+            if(name.startsWith("00000000-")) profileVersions[name]=time
+        } } catch(e: IllegalStateException) {
             if(e is DiskHttpException && e.status == 404) { status.value = "${peer.displayName}: ожидаем встречное приглашение"; return } else throw e
         }
 
-        val newestProfile = names.firstOrNull { it.startsWith("00000000-") }
+        val currentProfiles=currentCloudProfileFiles(names,profileVersions)
+        val modified=profileVersions[LIVE_PROFILE].orEmpty()
         val pendingNames = names.filter {
             val marker = peer.id+":"+it
-            (!it.startsWith("00000000-") || it == newestProfile) &&
+            (!it.startsWith("00000000-") || it in currentProfiles) &&
+            (it!=LIVE_PROFILE || modified.isEmpty() || liveProfileModified[peer.id]!=modified) &&
             (it.startsWith("00000000-0000-0000-0000-000000000000.") || marker !in progress!!.received) &&
                 (packetRetryAfter[marker] ?: 0L) <= android.os.SystemClock.elapsedRealtime()
         }.sortedBy { when { it.startsWith("call-0-") -> 0; it.startsWith("call-") -> 1; it.startsWith("00000000-") -> 3; else -> 2 } }.take(16)
@@ -238,12 +282,14 @@ class DiskTransport(context: Context,private val repo: Repository,private val di
             val marker = peer.id+":"+name
             val profile = name.startsWith("00000000-")
             if(!profile && marker in progress!!.received) continue
-            if(profile && (profileReadAt[peer.id] ?: 0L) > android.os.SystemClock.elapsedRealtime()) continue
+            if(name==LIVE_PROFILE && modified.isEmpty() && (profileReadAt[peer.id] ?: 0L) > android.os.SystemClock.elapsedRealtime()) continue
             val bytes = api.download(peer.diskUrl,"$remote/$name")
             val compressed = repo.cloudCrypto.decrypt(peer,bytes)
             val plain = java.io.ByteArrayOutputStream()
             java.util.zip.InflaterInputStream(java.io.ByteArrayInputStream(compressed)).use { input -> val buffer = ByteArray(16384); while(true) { val n = input.read(buffer); if(n < 0) break; require(plain.size()+n <= MAX_FRAME); plain.write(buffer,0,n) } }
-            val payload = codec.decodeFromString<CloudPayload>(plain.toString("UTF-8"))
+            val payload = transportCodec.decodeFromString<CloudPayload>(plain.toString("UTF-8"))
+            require(payload.ack != null || payload.packet != null)
+            require(payload.packet == null || payload.packet.version == 1)
             payload.ack?.let { id ->
                 require(validId(id))
                 repo.state.value.events.find { it.id == id && it.origin == repo.identity.id && it.chatId == peer.id }?.let { event ->
@@ -261,7 +307,8 @@ class DiskTransport(context: Context,private val repo: Repository,private val di
             }
             packetFailures.remove(marker)
             packetRetryAfter.remove(marker)
-            if(profile) profileReadAt[peer.id] = android.os.SystemClock.elapsedRealtime()+10_000
+            if(name==LIVE_PROFILE) liveProfileModified[peer.id]=modified
+            if(name==LIVE_PROFILE) profileReadAt[peer.id] = android.os.SystemClock.elapsedRealtime()+60_000
             if(!name.startsWith("00000000-0000-0000-0000-000000000000.")) updateProgress { it.copy(received = it.received+marker) }
             } catch(e: CancellationException) { throw e } catch(e: Exception) { app.submarine.Diagnostics.warning { "packet read failed type=${e.javaClass.simpleName} detail=${safeError(e)}" }; val key=peer.id+":"+name; val attempt=((packetFailures[key] ?: 0)+1).coerceAtMost(6); packetFailures[key]=attempt; packetRetryAfter[key] = android.os.SystemClock.elapsedRealtime()+(1000L shl attempt); status.value = "Один из пакетов ещё не подтверждён; остальные сообщения продолжают обрабатываться" }
         }
@@ -314,15 +361,18 @@ class DiskTransport(context: Context,private val repo: Repository,private val di
             worker.start()
         }
         val statusTime=own.statusActivity[repo.identity.id]?.toString()
+        val pulse=repo.onlineAt
+        val needsPulse=own.keepOnline && pulse>(sentOnline[peer.id] ?: 0L) && System.currentTimeMillis()-pulse in 0L..180_000L
         val profileKey = digest("${own.name}\n${own.status}\n${own.avatar}${statusTime?.let { "\n$it" }.orEmpty()}".toByteArray())
         val tint=own.nickTints[repo.identity.id]
         val needsTint=tint!=null && tintUploaded[peer.id]!=tint.revision
-        if((profileUploaded[peer.id] != profileKey || needsTint) && profileJobs[peer.id]?.isActive != true && (profileRetryAt[peer.id] ?: 0L) <= android.os.SystemClock.elapsedRealtime()) {
+        if((profileUploaded[peer.id] != profileKey || needsTint || needsPulse) && profileJobs[peer.id]?.isActive != true && (profileRetryAt[peer.id] ?: 0L) <= android.os.SystemClock.elapsedRealtime()) {
             profileJobs[peer.id] = scope.launch {
                 profileLocks.getOrPut(peer.id) { Mutex() }.withLock {
                     try {
                         if(profileUploaded[peer.id]!=profileKey) {
-                            upload(peer,"00000000-${profileKey.take(4)}-${profileKey.substring(4,8)}-${profileKey.substring(8,12)}-${profileKey.substring(12,24)}.bin",CloudPayload(packet = Packet(name = own.name,status = own.status,avatar = own.avatar,data=statusTime)))
+                            val name="00000000-${profileKey.take(4)}-${profileKey.substring(4,8)}-${profileKey.substring(8,12)}-${profileKey.substring(12,24)}.bin"
+                            upload(peer,name,CloudPayload(packet = Packet(name = own.name,status = own.status,avatar = own.avatar,data=statusTime)))
                             profileUploaded[peer.id]=profileKey
                         }
                         if(needsTint && tint!=null) {
@@ -330,6 +380,10 @@ class DiskTransport(context: Context,private val repo: Repository,private val di
                             val id=java.util.UUID.nameUUIDFromBytes("nick/${repo.identity.id}/$data".toByteArray())
                             upload(peer,"$id.bin",CloudPayload(packet=Packet(name=own.name,status=own.status,data=data)))
                             tintUploaded[peer.id]=tint.revision
+                        }
+                        if(needsPulse && repo.state.value.keepOnline) {
+                            upload(peer,LIVE_PROFILE,CloudPayload(packet=Packet(name=own.name,status=own.status,avatar=own.avatar,data=maxOf(pulse,statusTime?.toLongOrNull() ?: 0L).toString())))
+                            sentOnline[peer.id]=pulse
                         }
                         profileRetryAt.remove(peer.id)
                     } catch(e: CancellationException) { throw e }

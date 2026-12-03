@@ -62,11 +62,11 @@ import kotlinx.coroutines.launch
         }
     }
     resultTitle?.let { title ->
-        AlertDialog(onDismissRequest = { resultTitle = null },icon = { Icon(if(resultSuccess) Icons.Outlined.CheckCircle else Icons.Outlined.Cancel,null,modifier = Modifier.size(42.dp),tint = if(resultSuccess) Color(0xFF56C98B) else MaterialTheme.colorScheme.error) },title = { Text(title) },
+        FrostedAlertDialog(onDismissRequest = { resultTitle = null },icon = { Icon(if(resultSuccess) Icons.Outlined.CheckCircle else Icons.Outlined.Cancel,null,modifier = Modifier.size(42.dp),tint = if(resultSuccess) Color(0xFF56C98B) else MaterialTheme.colorScheme.error) },title = { Text(title) },
             text = { Text(resultText) },confirmButton = { TextButton(onClick = { resultTitle = null }) { Text("Понятно") } })
     }
     LaunchedEffect(deleteDialog) { if(deleteDialog) { deleteCountdown = 15; while(deleteCountdown > 0) { delay(1000); deleteCountdown-- } } }
-    if(deleteDialog) AlertDialog(onDismissRequest = { deleteDialog = false },icon = { Icon(Icons.Outlined.DeleteForever,null,tint = MaterialTheme.colorScheme.error) },title = { Text("Удалить папку Submarine?") },text = { Text("Будет удалена только папка обмена Submarine: зашифрованные сообщения и вложения в ней. Личные файлы и локальная история на телефоне останутся. Не полученные собеседником данные могут быть потеряны, старые приглашения перестанут работать.") },confirmButton = {
+    if(deleteDialog) FrostedAlertDialog(onDismissRequest = { deleteDialog = false },icon = { Icon(Icons.Outlined.DeleteForever,null,tint = MaterialTheme.colorScheme.error) },title = { Text("Удалить папку Submarine?") },text = { Text("Будет удалена только папка обмена Submarine: зашифрованные сообщения и вложения в ней. Личные файлы и локальная история на телефоне останутся. Не полученные собеседником данные могут быть потеряны, старые приглашения перестанут работать.") },confirmButton = {
         TextButton(enabled = deleteCountdown == 0 && !busy,onClick = { deleteDialog = false; action("Папка удалена") { status = disk.deletePrepared() } }) { Text(if(deleteCountdown > 0) "Удалить через $deleteCountdown с" else "Удалить папку") }
     },dismissButton = { TextButton(onClick = { deleteDialog = false }) { Text("Отмена") } })
     LaunchedEffect(account) { try { signedIn = account.isSignedIn() } catch(e: CancellationException) { throw e } catch(_: Exception) { status = "Не удалось открыть сохранённый вход. Данные не сброшены." } finally { checkingAccount = false }; if(status == "Проверяем сохранённый вход…") try { status = account.status() } catch(e: CancellationException) { throw e } catch(_: Exception) { status = "Не удалось открыть сохранённый вход. Данные не сброшены." } }

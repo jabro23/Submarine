@@ -85,7 +85,7 @@ internal object SystemEmojiCache {
     val currentPick by rememberUpdatedState(onPick)
     val grid = rememberScrollState()
     LaunchedEffect(category) { grid.scrollTo(0) }
-    Surface(modifier = modifier,color = MaterialTheme.colorScheme.surfaceContainer,shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 22.dp,topEnd = 22.dp)) {
+    Surface(modifier = modifier.cardBackdrop(22.dp),color = frostedTint(MaterialTheme.colorScheme.surfaceContainer),shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 22.dp,topEnd = 22.dp)) {
         Column(Modifier.fillMaxSize()) {
             LazyRow(contentPadding = PaddingValues(horizontal = 12.dp),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if(repo!=null) item { FilterChip(selected=gifs,onClick={gifs=!gifs},label={Text("GIF")}) }

@@ -11,7 +11,9 @@ import kotlinx.serialization.encodeToString
 
 @Serializable internal data class TransferProfile(
     val signer:SignerRecord,val cloud:ByteArray,val name:String,val status:String,val avatar:String,
-    val contacts:List<Peer>,val diskPath:String,val diskUrl:String
+    val contacts:List<Peer>,val diskPath:String,val diskUrl:String,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val xWing:ByteArray?=null
 )
 
 internal object ProfileArchive {

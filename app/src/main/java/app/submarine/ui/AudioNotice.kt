@@ -8,6 +8,8 @@ import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.media.MediaMetadata
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.layout.offset
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
@@ -16,6 +18,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.submarine.R
@@ -24,21 +28,45 @@ import app.submarine.core.OriginCaption
 
 internal val LocalAudioChat=compositionLocalOf<String?> { null }
 
-@Composable internal fun ChatAudioMiniPlayer(atIncomingEnd:Boolean) {
-    val alignment by androidx.compose.animation.core.animateFloatAsState(
-        targetValue=if(atIncomingEnd) -1f else 1f,
-        animationSpec=androidx.compose.animation.core.tween(300),
-        label="Положение мини-плеера"
+internal class PlayerObstacles {
+    var edit by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
+    var draft by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
+    var reply by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
+    var videoOpen by mutableStateOf(false)
+    var lastMessage by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
+    var viewport by mutableStateOf(androidx.compose.ui.geometry.Rect.Zero)
+    var audioBounds by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
+    var queueBounds by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
+    var scrollBounds by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
+    var editAtTop by mutableStateOf(false)
+}
+internal val LocalPlayerObstacles=compositionLocalOf<PlayerObstacles?> { null }
+
+@Composable internal fun ChatAudioMiniPlayer(atIncomingEnd:Boolean,lastBubble:androidx.compose.ui.geometry.Rect?=null) {
+    var area by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    var playerSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    val obstacles=LocalPlayerObstacles.current
+    val density=androidx.compose.ui.platform.LocalDensity.current
+    SideEffect { obstacles?.lastMessage=lastBubble }
+    val gap=with(density) { 6.dp.toPx() }
+    val topLimit=obstacles?.edit?.takeIf { obstacles.editAtTop }?.bottom?.plus(gap) ?: area.top
+    val lowerObstacles=listOfNotNull(obstacles?.edit?.takeUnless { obstacles.editAtTop },obstacles?.draft,obstacles?.reply)
+    val bottomLimit=lowerObstacles.minOfOrNull { it.top-gap } ?: area.bottom
+    val resting=androidx.compose.ui.geometry.Rect(area.left,minOf(area.bottom,bottomLimit)-playerSize.height,area.left+playerSize.width,minOf(area.bottom,bottomLimit))
+    val targetTop=if(atIncomingEnd || lastBubble?.overlaps(resting)==true) topLimit else resting.top
+    val playerTop by androidx.compose.animation.core.animateFloatAsState(
+        targetValue=targetTop.coerceIn(area.top,maxOf(area.top,area.bottom-playerSize.height)),
+        animationSpec=androidx.compose.animation.core.tween(260),label="Положение мини-плеера"
     )
     androidx.compose.foundation.layout.Box(
-        Modifier.fillMaxSize().padding(start=12.dp,top=8.dp,bottom=8.dp),
-        contentAlignment=androidx.compose.ui.BiasAlignment(-1f,alignment)
-    ) { AudioMiniPlayer() }
+        Modifier.fillMaxSize().padding(start=12.dp,top=8.dp,bottom=8.dp).onGloballyPositioned { area=it.boundsInWindow(); obstacles?.viewport=area },
+        contentAlignment=androidx.compose.ui.Alignment.TopStart
+    ) { AudioMiniPlayer(Modifier.offset { androidx.compose.ui.unit.IntOffset(0,(playerTop-area.top).roundToInt()) }.onGloballyPositioned { playerSize=it.size; obstacles?.audioBounds=if(it.size.width>0 && it.size.height>0) it.boundsInWindow() else null }) }
 }
 
 @Composable internal fun AudioMiniPlayer(modifier:Modifier=Modifier) {
     AnimatedVisibility(SharedAudio.fileId!=null,modifier) {
-        Surface(shape=CircleShape,tonalElevation=4.dp,shadowElevation=2.dp) { Row {
+        Surface(modifier=Modifier.cardBackdrop(24.dp),shape=CircleShape,color=frostedTint(MaterialTheme.colorScheme.floatingSurface),contentColor=MaterialTheme.colorScheme.onSurface,shadowElevation=6.dp) { Row {
             IconButton(onClick={SharedAudio.skip(-1)},enabled=SharedAudio.hasPrevious){Icon(Icons.Outlined.SkipPrevious,"Предыдущее аудио")}
             IconButton(onClick=SharedAudio::toggle,enabled=SharedAudio.ready){Icon(if(SharedAudio.playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,if(SharedAudio.playing) "Пауза" else "Воспроизвести")}
             IconButton(onClick={SharedAudio.skip(1)},enabled=SharedAudio.hasNext){Icon(Icons.Outlined.SkipNext,"Следующее аудио")}

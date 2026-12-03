@@ -1,0 +1,133 @@
+package app.submarine.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import app.submarine.Avatar
+import app.submarine.core.ContactIntroduction
+import app.submarine.core.Peer
+import app.submarine.core.contactCard
+import app.submarine.data.Repository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+@Composable internal fun ChooseContactToShare(contacts: List<Peer>, close: () -> Unit, share: suspend (String) -> Unit) {
+    val scope=rememberCoroutineScope()
+    var pending by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    MediaDialog(close) { dismiss ->
+        Surface(Modifier.padding(20.dp).widthIn(max=450.dp).fillMaxWidth().cardBackdrop(28.dp),shape=RoundedCornerShape(28.dp),
+            color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+            Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                Text("Поделиться контактом",style=MaterialTheme.typography.titleLarge)
+                Text("Ключи передаются через вас. Для добавления нужно согласие обеих сторон.",style=MaterialTheme.typography.bodyMedium)
+                val list=rememberLazyListState()
+                if(contacts.isEmpty()) Text("Нет контактов, подключённых через Яндекс Диск")
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max=340.dp).scrollDecoration(list,transparentEdges=true),state=list,
+                    verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    items(contacts,key={it.id}) { peer ->
+                        Surface(
+                            Modifier.fillMaxWidth().clickable(enabled=!pending) {
+                                pending=true; error=null
+                                scope.launch {
+                                    try { share(peer.id); dismiss() }
+                                    catch(e:CancellationException) { throw e }
+                                    catch(e:Exception) { error=e.message ?: "Не удалось поделиться контактом" }
+                                    finally { pending=false }
+                                }
+                            },shape=RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.surfaceContainer
+                        ) {
+                            Row(Modifier.padding(9.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                                Avatar(peer.displayName,photo=peer.avatar,size=36.dp)
+                                Text(peer.displayName)
+                            }
+                        }
+                    }
+                }
+                error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
+                FilledTonalButton(onClick=dismiss,modifier=Modifier.align(Alignment.End)) { Text("Закрыть") }
+            }
+        }
+    }
+}
+
+@Composable internal fun SharedContactCard(repo: Repository, text: String, actor: String, thread: String, selecting: Boolean, select: () -> Unit) {
+    val card=contactCard(text) ?: return
+    val state=repo.state.collectAsState().value
+    val scope=rememberCoroutineScope()
+    var submitting by remember(card.token) { mutableStateOf(false) }
+    var error by remember(card.token) { mutableStateOf<String?>(null) }
+    val added=state.peers.any { it.id==card.contact }
+    val ownCard=actor==repo.identity.id
+    val ownContact=card.contact==repo.identity.id
+    val requestId=remember(repo,state.events,card) { repo.sharedContactRequest(state.events,card)?.id }
+    Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(16.dp), color=MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Column(Modifier.then(if(selecting) Modifier.clickable(onClick=select) else Modifier).padding(10.dp),
+            verticalArrangement=Arrangement.spacedBy(5.dp)) {
+            Text(card.name,style=MaterialTheme.typography.titleSmall)
+            val status=when {
+                ownCard -> "Получатель может запросить обмен ключами через вас."
+                ownContact -> "Это ваша карточка контакта."
+                added -> "Контакт уже добавлен."
+                requestId!=null && requestId in state.outbox -> "Запрос в очереди на отправку."
+                requestId!=null -> "Ожидает согласия на обмен ключами."
+                else -> "Ключи передаст тот, кто поделился контактом."
+            }
+            Text(status,style=MaterialTheme.typography.labelSmall)
+            if(!selecting && !ownCard && !ownContact && !added && requestId==null) {
+                FilledTonalButton(enabled=!submitting,onClick={
+                    submitting=true
+                    error=null
+                    scope.launch {
+                        try { repo.requestSharedContact(thread,actor,card) }
+                        catch(e:CancellationException) { throw e }
+                        catch(e:Exception) { error=e.message ?: "Не удалось отправить запрос" }
+                        finally { submitting=false }
+                    }
+                }) { Icon(Icons.Outlined.PersonAdd,null); Spacer(Modifier.width(6.dp)); Text("Обменяться ключами") }
+            }
+            error?.let { Text(it,style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.error) }
+        }
+    }
+}
+
+@Composable internal fun ContactIntroductionNotice(repo: Repository, request: ContactIntroduction) {
+    val scope=rememberCoroutineScope()
+    var visible by remember(request.id) { mutableStateOf(true) }
+    var busy by remember(request.id) { mutableStateOf(false) }
+    var error by remember(request.id) { mutableStateOf<String?>(null) }
+    val name=remember(request.id) { runCatching {repo.parseInvitation(request.invitation).name}.getOrDefault("Пользователь") }
+    if(visible) MediaDialog({visible=false}) { dismiss ->
+        Surface(Modifier.padding(20.dp).widthIn(max=440.dp).fillMaxWidth().cardBackdrop(28.dp),shape=RoundedCornerShape(28.dp),
+            color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+            fun answer(accept: Boolean) {
+                busy=true
+                scope.launch {
+                    try { repo.answerSharedContact(request.id,accept); dismiss() }
+                    catch(e:CancellationException) { throw e }
+                    catch(e:Exception) { error=e.message ?: "Не удалось ответить" }
+                    finally { busy=false }
+                }
+            }
+            Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                Text("Запрос на обмен ключами",style=MaterialTheme.typography.titleLarge)
+                Text("$name хочет добавить вас через общего знакомого. После согласия вы появитесь в списках контактов друг у друга.")
+                error?.let {Text(it,color=MaterialTheme.colorScheme.error)}
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp,Alignment.End)) {
+                    FilledTonalButton(enabled=!busy,onClick={answer(false)}) { Text("Отклонить") }
+                    Button(enabled=!busy,onClick={answer(true)}) { Text("Обменяться ключами") }
+                }
+            }
+        }
+    }
+}

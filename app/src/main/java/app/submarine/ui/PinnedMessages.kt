@@ -19,10 +19,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.zIndex
 import app.submarine.core.*
 import kotlinx.coroutines.delay
 
@@ -30,6 +31,12 @@ internal data class PinnedRow(val id:String,val index:Int,val excerpt:String,val
 internal fun pinExcerpt(text:String,file:Attachment?)=text.ifBlank { file?.name.orEmpty().ifBlank { "Вложение" } }
 
 internal class PinBrowser {
+    var favorites by mutableStateOf(false)
+        private set
+    fun choose(useFavorites:Boolean) {
+        close()
+        favorites=useFavorites
+    }
     var selected by mutableStateOf<String?>(null)
     var listing by mutableStateOf(false)
     var fromList by mutableStateOf(false)
@@ -75,41 +82,45 @@ internal class PinBrowser {
         exit=androidx.compose.animation.shrinkHorizontally(tween(210),shrinkTowards=Alignment.End)+androidx.compose.animation.fadeOut(tween(190))) { content() }
 }
 
-@Composable internal fun LatestPinButton(rows:List<PinnedRow>,browser:PinBrowser,openChat:()->Unit={}) {
+@Composable internal fun LatestPinButton(rows:List<PinnedRow>,browser:PinBrowser,favorites:Boolean=false,openChat:()->Unit={}) {
     IconButton(onClick={
         rows.maxWithOrNull(compareBy<PinnedRow> { it.order }.thenBy { it.id })?.let { latest ->
             openChat()
+            browser.choose(favorites)
             browser.go(latest,false)
         }
-    }) { Icon(Icons.Outlined.PushPin,"К последнему закреплению") }
+    }) { Icon(if(favorites) Icons.Outlined.Star else Icons.Outlined.PushPin,if(favorites) "К последнему избранному сообщению" else "К последнему закреплению") }
 }
-@Composable internal fun PinNavigation(browser:PinBrowser,rows:List<PinnedRow>,openChat:()->Unit={}) {
+@Composable internal fun PinNavigation(browser:PinBrowser,rows:List<PinnedRow>,scrolledBackdrop:ScrolledBackdrop?=null,openChat:()->Unit={}) {
+    val title=if(browser.favorites) "Избранное" else "Закрепления"
     val index=rows.indexOfFirst { it.id==browser.selected }
-    AnimatedVisibility(index>=0) {
-        Surface(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=3.dp),shape=RoundedCornerShape(18.dp),color=MaterialTheme.colorScheme.secondaryContainer) {
+    AnimatedVisibility(index>=0,modifier=Modifier.zIndex(1f)) {
+        val shape=RoundedCornerShape(18.dp)
+        Surface(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=3.dp).clip(shape).cardBackdrop(shape)
+            .drawScrolledBackdrop(scrolledBackdrop),shape=shape,color=frostedTint(MaterialTheme.colorScheme.secondaryContainer)) {
             Row(verticalAlignment=Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).clickable { browser.listing=true }.padding(start=14.dp,top=6.dp,bottom=6.dp)) {
-                    Text("Закрепления · ${index+1} из ${rows.size}",style=MaterialTheme.typography.labelMedium)
+                    Text("$title · ${index+1} из ${rows.size}",style=MaterialTheme.typography.labelMedium)
                     Crossfade(rows.getOrNull(index)?.excerpt.orEmpty(),label="Pinned excerpt") { Text(it,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall) }
                 }
-                IconButton(enabled=index>0,onClick={rows.getOrNull(index-1)?.let { browser.go(it) }}) { Icon(Icons.Outlined.KeyboardArrowUp,"Предыдущее закрепление") }
-                IconButton(enabled=index in 0 until rows.lastIndex,onClick={rows.getOrNull(index+1)?.let { browser.go(it) }}) { Icon(Icons.Outlined.KeyboardArrowDown,"Следующее закрепление") }
+                IconButton(enabled=index>0,onClick={rows.getOrNull(index-1)?.let { browser.go(it) }}) { Icon(Icons.Outlined.KeyboardArrowUp,if(browser.favorites) "Предыдущее избранное сообщение" else "Предыдущее закрепление") }
+                IconButton(enabled=index in 0 until rows.lastIndex,onClick={rows.getOrNull(index+1)?.let { browser.go(it) }}) { Icon(Icons.Outlined.KeyboardArrowDown,if(browser.favorites) "Следующее избранное сообщение" else "Следующее закрепление") }
                 IconButton(onClick=browser::close) { Icon(Icons.Outlined.Close,"Закрыть навигацию") }
             }
         }
     }
-    if(browser.listing) Dialog(onDismissRequest={browser.close()}) {
-        Surface(shape=RoundedCornerShape(24.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh) {
+    if(browser.listing) MediaDialogWithAction(browser::close) { _,dismiss ->
+        Surface(Modifier.padding(horizontal=24.dp).widthIn(max=480.dp).cardBackdrop(24.dp),shape=RoundedCornerShape(24.dp),color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
             Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment=Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.PushPin,null,tint=MaterialTheme.colorScheme.primary)
-                    Text("Закрепления",Modifier.weight(1f).padding(start=10.dp),style=MaterialTheme.typography.titleLarge)
-                    IconButton(onClick=browser::close) { Icon(Icons.Outlined.Close,"Закрыть список") }
+                    Icon(if(browser.favorites) Icons.Outlined.Star else Icons.Outlined.PushPin,null,tint=MaterialTheme.colorScheme.primary)
+                    Text(title,Modifier.weight(1f).padding(start=10.dp),style=MaterialTheme.typography.titleLarge)
+                    IconButton(onClick={dismiss(null)}) { Icon(Icons.Outlined.Close,"Закрыть список") }
                 }
-                if(rows.isEmpty()) Text("Закрепите сообщение через меню реакций.",style=MaterialTheme.typography.bodyMedium)
+                if(rows.isEmpty()) Text(if(browser.favorites) "В избранном пока нет сообщений." else "Закрепите сообщение через меню реакций.",style=MaterialTheme.typography.bodyMedium)
                 LazyColumn(Modifier.heightIn(max=420.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     items(rows.asReversed(),key={it.id}) { row ->
-                        Surface(onClick={openChat();browser.go(row,true)},shape=RoundedCornerShape(15.dp),color=MaterialTheme.colorScheme.surface) {
+                        Surface(onClick={dismiss {openChat();browser.go(row,true)}},shape=RoundedCornerShape(15.dp),color=MaterialTheme.colorScheme.surface) {
                             Column(Modifier.fillMaxWidth().padding(12.dp)) {
                                 Text(remember(row.time) { java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT).format(java.util.Date(row.time)) },style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.primary)
                                 Text(row.excerpt,maxLines=2,overflow=TextOverflow.Ellipsis)

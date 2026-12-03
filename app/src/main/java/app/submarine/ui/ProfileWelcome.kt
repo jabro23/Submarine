@@ -5,6 +5,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,7 +34,7 @@ import app.submarine.data.Repository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-@Composable fun ProfileWelcome(repo:Repository) {
+@Composable fun ProfileWelcome(repo:Repository, offerSetup:(Boolean)->Unit) {
     val scope=rememberCoroutineScope()
     var creating by rememberSaveable {mutableStateOf(false)}
     var name by rememberSaveable {mutableStateOf("")}
@@ -42,7 +49,12 @@ import kotlinx.coroutines.launch
     }
     BackHandler(creating && !busy) {creating=false}
     Surface(Modifier.fillMaxSize()) {
-        if(!creating) {
+        AnimatedContent(creating,Modifier.fillMaxSize(),transitionSpec={
+            val direction=if(targetState) 1 else -1
+            (fadeIn(tween(230))+slideInHorizontally(tween(300)) { direction*it/10 }) togetherWith
+                (fadeOut(tween(190))+slideOutHorizontally(tween(260)) { -direction*it/12 })
+        },label="Создание профиля") { showProfile ->
+        if(!showProfile) {
             BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding(),contentAlignment=Alignment.Center) {
                 val available=maxHeight
                 Column(Modifier.widthIn(max=480.dp).fillMaxWidth().verticalScroll(rememberScrollState())
@@ -73,11 +85,32 @@ import kotlinx.coroutines.launch
                 }
                 OutlinedTextField(name,{name=it.take(32)},Modifier.fillMaxWidth(),singleLine=true,label={Text("Имя")})
                 OutlinedTextField(status,{status=it.take(80)},Modifier.fillMaxWidth(),singleLine=true,label={Text("Статус · необязательно")})
-                Button(modifier=Modifier.fillMaxWidth(),enabled=name.isNotBlank() && !busy,onClick={busy=true;scope.launch {
-                    try {repo.finishProfile(name,status,photo)} catch(e:CancellationException){throw e} catch(e:Exception){error=e.localizedMessage.orEmpty()} finally {busy=false}
+                Button(modifier=Modifier.fillMaxWidth(),enabled=name.isNotBlank(),onClick={if(busy) return@Button; busy=true;scope.launch {
+                    try {offerSetup(true);repo.finishProfile(name,status,photo)} catch(e:CancellationException){throw e} catch(e:Exception){busy=false;offerSetup(false);error=e.localizedMessage.orEmpty()}
                 }}) {Text("Начать общение")}
                 TextButton(enabled=!busy,onClick={creating=false}) {Text("Назад")}
             if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
+        }
+        }
+    }
+}
+
+@Composable internal fun ProfileSetupOffer(open:()->Unit,skip:()->Unit) {
+    BackHandler(onBack=skip)
+    Box(Modifier.fillMaxSize().systemBarsPadding().padding(24.dp),contentAlignment=Alignment.Center) {
+        Surface(Modifier.widthIn(max=460.dp).fillMaxWidth(),shape=RoundedCornerShape(28.dp),
+            color=MaterialTheme.colorScheme.surfaceContainer) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(24.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+                PixelSubmarine(Modifier.size(104.dp,68.dp))
+                Text("Профиль готов",style=MaterialTheme.typography.headlineMedium)
+                Text("В быстрых настройках можно включить уведомления и проверить разрешения для звонков и работы в фоне.",
+                    color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Button(onClick=open,modifier=Modifier.fillMaxWidth().heightIn(min=56.dp),shape=RoundedCornerShape(18.dp)) {
+                    Text("Открыть быстрые настройки",Modifier.weight(1f))
+                    Icon(Icons.AutoMirrored.Outlined.ArrowForward,null)
+                }
+                TextButton(onClick=skip,modifier=Modifier.align(Alignment.CenterHorizontally)) { Text("Настроить позже") }
+            }
         }
     }
 }
@@ -102,7 +135,7 @@ import kotlinx.coroutines.launch
         var password by remember(file) {mutableStateOf("")}
         var confirm by remember(file) {mutableStateOf("")}
         val options=KeyboardOptions(keyboardType=KeyboardType.Password)
-        AlertDialog(onDismissRequest={if(!busy) uri=null},title={Text(if(importing) "Восстановить профиль" else "Защитить файл профиля")},text={
+        FrostedAlertDialog(onDismissRequest={if(!busy) uri=null},title={Text(if(importing) "Восстановить профиль" else "Защитить файл профиля")},text={
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 Text(if(importing) "Введите пароль от файла. После переноса войдите в тот же аккаунт Яндекса на новом телефоне." else "В файле будут ключи, контакты, имя, фото и статус. Группы, переписка и вход в Яндекс остаются на телефоне. Для переноса обновите Submarine у собеседников. Храните пароль отдельно: он даёт доступ к профилю.")
                 OutlinedTextField(password,{password=it},enabled=!busy,singleLine=true,label={Text(if(importing) "Пароль от файла" else "Пароль · от 10 символов")},keyboardOptions=options,visualTransformation=PasswordVisualTransformation())

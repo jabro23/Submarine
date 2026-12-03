@@ -16,6 +16,62 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class RepositoryFeatureTest {
+    @Test fun movingAndDeletingFoldersPreservesTheContact() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = File(app.cacheDir,"folders-test-${UUID.randomUUID()}").apply { mkdirs() }
+        val context = object : ContextWrapper(app) { override fun getFilesDir() = directory }
+        try {
+            val repo = Repository(context)
+            repo.load()
+            val peer = "e".repeat(64)
+            repo.addPeer(Invitation(fingerprint=peer,name="Folder fixture",hosts=listOf("127.0.0.1")),"127.0.0.1")
+            val first=ContactFolder(newId(),"Работа","💼",setOf(peer))
+            val second=ContactFolder(newId(),"Друзья","🐙",setOf(peer))
+            repo.saveContactFolder(first)
+            repo.saveContactFolder(second)
+            val newPeer="f".repeat(64)
+            repo.addPeer(Invitation(fingerprint=newPeer,name="New in folder",hosts=listOf("127.0.0.1")),"127.0.0.1",second.id)
+            repo.orderContactFolder(second.id,listOf(newPeer,peer))
+            val restored=Repository(context)
+            restored.load()
+            assertTrue(restored.state.value.contactFolders.first().members.isEmpty())
+            assertEquals(second.copy(members=setOf(peer,newPeer),order=listOf(newPeer,peer)),restored.state.value.contactFolders.last())
+            assertTrue(restored.state.value.chatOrder.isEmpty())
+            restored.deleteContactFolder(second.id)
+            assertTrue(restored.state.value.contactFolders.none { peer in it.members })
+            assertEquals(setOf(peer,newPeer),restored.state.value.peers.map { it.id }.toSet())
+        } finally { directory.deleteRecursively() }
+        Unit
+    }
+
+    @Test fun delayedArrivalRemainsUnreadUntilItsRowIsSeen() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = File(app.cacheDir,"delayed-test-${UUID.randomUUID()}").apply { mkdirs() }
+        val context = object : ContextWrapper(app) { override fun getFilesDir() = directory }
+        try {
+            val repo = Repository(context)
+            repo.load()
+            val peer = "d".repeat(64)
+            repo.addPeer(Invitation(fingerprint=peer,name="Delayed",hosts=listOf("127.0.0.1")),"127.0.0.1")
+            val previous = Event(chatId=peer,origin=peer,text="Видимое сообщение")
+            repo.receive(peer,Packet(name="Delayed",status="",event=previous))
+            repo.send(peer,"Исходящее в очереди")
+            val mine=messages(repo.state.value,peer,repo.identity.id).last().base
+            val delayed=Event(chatId=peer,origin=peer,text="Запоздавшее",timestamp=previous.timestamp-300_000)
+            repo.receive(peer,Packet(name="Delayed",status="",event=delayed))
+            repo.read(peer,setOf(previous.id))
+            assertEquals(listOf(delayed.id),unreadMessages(repo.state.value,peer,repo.identity.id).map { it.base.id })
+            assertTrue(mine.id in repo.state.value.outbox)
+            repo.acknowledge(mine)
+            val restored=Repository(context)
+            restored.load()
+            assertEquals(listOf(previous.id,mine.id,delayed.id),messages(restored.state.value,peer,restored.identity.id).map { it.base.id })
+        } finally {
+            directory.deleteRecursively()
+        }
+        Unit
+    }
+
     @Test fun albumPersistsAsOneGroupAndReadWorksWithoutReceipts() = runBlocking {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(app.cacheDir,"feature-test-${UUID.randomUUID()}").apply { mkdirs() }
@@ -25,7 +81,11 @@ class RepositoryFeatureTest {
             val bitmap = Bitmap.createBitmap(16,16,Bitmap.Config.ARGB_8888)
             image.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }; bitmap.recycle()
             val repo = Repository(context); repo.load(); assertTrue(repo.ready.value)
-            val uri = FileProvider.getUriForFile(app,"app.submarine.files",image)
+            assertTrue(repo.state.value.mergeMinuteMessages)
+            assertEquals("Галочки",repo.state.value.deliveryMode)
+            assertEquals(BubbleStyle.GROUPED,repo.state.value.bubbleStyle)
+            val originalName="Снимок — вечер 01.png"
+            val uri = FileProvider.getUriForFile(app,app.packageName+".files",image,originalName)
             val files = listOf(repo.importFile(uri),repo.importFile(uri))
             repo.sendAlbum(repo.identity.id,"Два фото","",files)
             repo.setAvatar(uri)
@@ -38,7 +98,7 @@ class RepositoryFeatureTest {
             assertArrayEquals(image.readBytes(),restored.attachmentBytes(repo.identity.id,files.first()))
             val peer = "b".repeat(64)
             restored.addPeer(Invitation(fingerprint = peer,name = "Test",hosts = listOf("127.0.0.1")),"127.0.0.1")
-            restored.settings(true,false,true)
+            restored.setReadReceipts(false)
             restored.receive(peer,Packet(name = "Test",status = "",event = Event(chatId = "ignored",origin = "ignored",text = "hello")))
             assertEquals(1,unreadMessages(restored.state.value,peer,repo.identity.id).size)
             restored.read(peer)
@@ -74,6 +134,19 @@ class RepositoryFeatureTest {
             val saved = messages(hiddenReload.state.value,repo.identity.id,repo.identity.id).last()
             assertTrue(saved.base.forwarded)
             assertNotEquals(sourceMessage.base.attachment!!.id,saved.base.attachment!!.id)
+            assertEquals(originalName,saved.base.attachment!!.name)
+            var exported:android.net.Uri?=null
+            val viewer=object:ContextWrapper(context) {
+                override fun startActivity(intent:android.content.Intent) {
+                    exported=intent.getParcelableExtra<android.content.Intent>(android.content.Intent.EXTRA_INTENT)?.data
+                }
+            }
+            openAttachmentExternally(viewer,hiddenReload,repo.identity.id,saved.base.attachment!!)
+            val exportedUri=requireNotNull(exported)
+            app.contentResolver.query(exportedUri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)!!.use {
+                assertTrue(it.moveToFirst()); assertEquals(originalName,it.getString(0))
+            }
+            assertArrayEquals(image.readBytes(),app.contentResolver.openInputStream(exportedUri)!!.use { it.readBytes() })
             assertArrayEquals(image.readBytes(),hiddenReload.attachmentBytes(repo.identity.id,saved.base.attachment!!))
             val reference = ReplyReference(saved.base.messageId,saved.base.origin,saved.text.take(500),saved.base.attachment!!.name)
             hiddenReload.send(repo.identity.id,"Ответ на фото",replyTo = reference)

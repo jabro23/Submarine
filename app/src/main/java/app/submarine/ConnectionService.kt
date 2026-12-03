@@ -2,6 +2,7 @@ package app.submarine
 
 import android.app.*
 import app.submarine.net.CallPhase
+import app.submarine.net.ServiceReachability
 import android.content.*
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
@@ -46,6 +47,12 @@ class ConnectionService: Service() {
     private val scope = CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private var connection: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private lateinit var notice: NotificationCompat.Builder
+    private var lastNetworkStatus: String? = null
+    private var restrictedNetwork: Network? = null
+    private var diskAvailable = false
+    private var nextDiskCheck = 0L
+    private var diskCheck: Job? = null
     private lateinit var connectivity: ConnectivityManager
     private val networkCallback = object: ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) { scope.launch { updateWakeLock() } }
@@ -66,11 +73,14 @@ class ConnectionService: Service() {
         manager.createNotificationChannel(NotificationChannel("background-connection","Фоновая связь",NotificationManager.IMPORTANCE_LOW).apply { setSound(null,null); enableVibration(false) })
         val open = PendingIntent.getActivity(this,3102,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val stop = PendingIntent.getService(this,3103,Intent(this,ConnectionService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val notification = NotificationCompat.Builder(this,"background-connection").setSmallIcon(R.drawable.ic_notification_submarine).setGroup("submarine-background").setCategory(NotificationCompat.CATEGORY_SERVICE).setContentTitle("На связи").setContentText("Сообщения и звонки").setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setSilent(true).addAction(0,"Выключить",stop).build()
+        notice = NotificationCompat.Builder(this,"background-connection").setSmallIcon(R.drawable.ic_notification_submarine).setGroup("submarine-background").setCategory(NotificationCompat.CATEGORY_SERVICE).setContentTitle("Submarine · в фоне").setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setSilent(true).addAction(0,"Выключить",stop)
+        lastNetworkStatus = networkStatus()
+        val notification = notice.setContentText(lastNetworkStatus).build()
         try {
             if(Build.VERSION.SDK_INT >= 34) startForeground(3102,notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) else startForeground(3102,notification)
         } catch(_: Exception) { BackgroundConnection.active.value = false; BackgroundConnection.status.value = "Не удалось запустить фоновую связь. Проверьте ограничения Android."; stopSelf(); return START_NOT_STICKY }
-        BackgroundConnection.active.value = true; BackgroundConnection.status.value = "Фоновая связь работает"
+        BackgroundConnection.active.value = true; BackgroundConnection.status.value = "Фоновая работа · ${lastNetworkStatus.orEmpty()}"
+        updateWakeLock()
         if(connection?.isActive != true) connection = scope.launch {
             val app = application as SubmarineApp
             app.repository.ready.first { it }
@@ -80,10 +90,51 @@ class ConnectionService: Service() {
         }
         return START_STICKY
     }
-    private fun updateWakeLock() {
+    private fun networkStatus(): String {
+        val network = connectivity.activeNetwork
+        val capabilities = connectivity.getNetworkCapabilities(network)
+        return when {
+            capabilities == null -> "Нет подключения к сети"
+            network == restrictedNetwork && diskAvailable -> "Яндекс Диск доступен"
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) -> "Сеть требует входа"
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) -> "Интернет доступен"
+            else -> "Сеть подключена, доступ в интернет не подтверждён"
+        }
+    }
+
+    private fun updateNetworkNotice() {
         if(!BackgroundConnection.active.value) return
+        val network = networkStatus()
+        if(network != lastNetworkStatus) {
+            lastNetworkStatus = network
+            BackgroundConnection.status.value = "Фоновая работа · $network"
+            getSystemService(NotificationManager::class.java).notify(3102,notice.setContentText(network).build())
+        }
+    }
+
+    private fun updateWakeLock() {
+        if(!BackgroundConnection.active.value || !::notice.isInitialized) return
+        val network = connectivity.activeNetwork
+        val capabilities = connectivity.getNetworkCapabilities(network)
+        val limited = network.takeIf { capabilities != null && !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) }
+        if(limited != restrictedNetwork) {
+            diskCheck?.cancel()
+            diskCheck = null
+            restrictedNetwork = limited
+            diskAvailable = false
+            nextDiskCheck = 0L
+        }
+        val now = SystemClock.elapsedRealtime()
+        if(limited != null && now >= nextDiskCheck && diskCheck?.isActive != true) {
+            nextDiskCheck = now + 120_000L
+            diskCheck = scope.launch {
+                diskAvailable = ServiceReachability(this@ConnectionService).diskAvailable(limited)
+                updateNetworkNotice()
+            }
+        }
+        updateNetworkNotice()
         val state = (application as SubmarineApp).repository.state.value
-        val connected = connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        val connected = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
         // No busy wake lock while offline, unconfigured, or without contacts.
         val needed = connected && state.diskUrl.isNotEmpty() && state.peers.isNotEmpty()
         if(needed) wakeLock?.acquire(300_000L) else wakeLock?.let { if(it.isHeld) it.release() }

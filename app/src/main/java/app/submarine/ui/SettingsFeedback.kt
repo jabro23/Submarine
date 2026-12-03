@@ -37,8 +37,8 @@ private class Notice(val text:String,val success:Boolean)
             enter=fadeIn(tween(180))+slideInVertically(tween(220)) { -it/4 },
             exit=fadeOut(tween(180))+slideOutVertically(tween(180)) { -it/4 }) {
             notice?.let { item ->
-                Surface(onClick={visible=false},shape=RoundedCornerShape(18.dp),shadowElevation=6.dp,
-                    color=if(item.success) Color(0xff174b37) else MaterialTheme.colorScheme.errorContainer,
+                Surface(onClick={visible=false},modifier=Modifier.cardBackdrop(18.dp),shape=RoundedCornerShape(18.dp),shadowElevation=6.dp,
+                    color=frostedTint(if(item.success) Color(0xff174b37) else MaterialTheme.colorScheme.errorContainer),
                     contentColor=if(item.success) Color.White else MaterialTheme.colorScheme.onErrorContainer) {
                     Row(Modifier.semantics {liveRegion=LiveRegionMode.Polite}.padding(horizontal=16.dp,vertical=12.dp),
                         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {

@@ -29,6 +29,22 @@ import java.net.URL
 
 @Composable internal fun ColumnScope.MessageTextWithLinkPreview(text:String) {
     val link=remember(text) { if(text.startsWith("Файл без шифрования · ")) null else firstWebLink(text) }
+    if(text.startsWith("Файл без шифрования · ") && validPublicFileUrl(text.substringAfterLast('\n'))) {
+        val url=text.substringAfterLast('\n')
+        val opener=LocalUriHandler.current
+        Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
+            Text("Яндекс Диск",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)
+            Text(text.substringAfter(" · ").substringBeforeLast('\n'),style=MaterialTheme.typography.titleSmall)
+            Surface(shape=RoundedCornerShape(12.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh) {
+                Column(Modifier.padding(horizontal=12.dp,vertical=8.dp)) {
+                    Text("Доступ по ссылке",style=MaterialTheme.typography.labelLarge)
+                    Text("Файл без шифрования",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Button(onClick={opener.openUri(url)},shape=RoundedCornerShape(14.dp)) { Text("Открыть файл") }
+        }
+        return
+    }
     val style=MaterialTheme.typography.bodyMedium
     if(link==null) { EmojiText(text,style=style); return }
     val before=text.substringBefore(link).trimEnd()

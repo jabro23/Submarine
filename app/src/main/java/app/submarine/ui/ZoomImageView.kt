@@ -18,6 +18,14 @@ class ZoomImageView(context: Context,private val fillBounds: Boolean = false) : 
     private var startX=0f; private var startY=0f; private var single=false
     private var zoom = 1f
     init { scaleType = ScaleType.MATRIX }
+    fun replaceImage(next: android.graphics.drawable.Drawable) {
+        val previous=drawable
+        setImageDrawable(next)
+        if(previous==null || width==0 || height==0) { resetZoom(); return }
+        transform.preScale(previous.intrinsicWidth.toFloat()/next.intrinsicWidth.coerceAtLeast(1),
+            previous.intrinsicHeight.toFloat()/next.intrinsicHeight.coerceAtLeast(1))
+        imageMatrix=transform
+    }
     fun resetZoom() {
         val image = drawable ?: return
         if(width == 0 || height == 0) return

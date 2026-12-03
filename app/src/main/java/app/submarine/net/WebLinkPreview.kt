@@ -88,13 +88,13 @@ internal fun pageInfo(html:String):Pair<String,String> {
         (tags["og:image:secure_url"] ?: tags["og:image"] ?: tags["twitter:image"].orEmpty())
 }
 
-internal fun smallLinkBitmap(bytes:ByteArray):Bitmap? {
+internal fun smallLinkBitmap(bytes:ByteArray,maxDimension:Int=320):Bitmap? {
     if(bytes.size>512*1024) return null
     val opts=BitmapFactory.Options().apply { inJustDecodeBounds=true }
     BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts)
     if(opts.outWidth !in 1..32_768 || opts.outHeight !in 1..32_768) return null
     opts.inJustDecodeBounds=false
-    while(maxOf(opts.outWidth,opts.outHeight)/opts.inSampleSize.coerceAtLeast(1)>320) opts.inSampleSize=opts.inSampleSize.coerceAtLeast(1)*2
+    while(maxOf(opts.outWidth,opts.outHeight)/opts.inSampleSize.coerceAtLeast(1)>maxDimension) opts.inSampleSize=opts.inSampleSize.coerceAtLeast(1)*2
     return BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts)
 }
 
@@ -110,7 +110,7 @@ internal suspend fun makeLinkPreview(link:String):ByteArray?=withContext(Dispatc
         fun clean(s:String)=android.text.Html.fromHtml(s,android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim()
         val payload=JSONObject().put("url",link).put("title",clean(title).take(180).ifBlank {url.host})
         if(image.isNotBlank()) {
-            val bitmap=runCatching { fetch(URL(page.location,clean(image)),512*1024,deadline)?.bytes?.let(::smallLinkBitmap) }.getOrNull()
+            val bitmap=runCatching { fetch(URL(page.location,clean(image)),512*1024,deadline)?.bytes?.let { smallLinkBitmap(it) } }.getOrNull()
             bitmap?.let { try {
                 val out=ByteArrayOutputStream()
                 if(it.compress(Bitmap.CompressFormat.JPEG,70,out) && out.size()<=64*1024) payload.put("thumbnail",Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP))

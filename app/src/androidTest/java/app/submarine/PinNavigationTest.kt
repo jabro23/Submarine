@@ -7,6 +7,9 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.ui.Modifier
 import androidx.compose.material3.MaterialTheme
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -24,9 +27,14 @@ class PinNavigationTest {
         try {
             val repo=Repository(object:ContextWrapper(ins.targetContext){ override fun getFilesDir()=root })
             repo.load()
-            val chat=repo.identity.id
+            val chat="a".repeat(64)
+            repo.addPeer(Invitation(fingerprint=chat,name="Контакт",hosts=listOf("127.0.0.1")),"127.0.0.1")
+            val avatar=ins.context.assets.open("loop.gif").use { android.util.Base64.encodeToString(it.readBytes(),android.util.Base64.NO_WRAP) }
+            repo.peerProfile(chat,"Контакт","",avatar)
+            val peer=repo.state.value.peers.single()
+            repo.setCallsEnabled(false)
             repeat(36){ repo.send(chat,"Строка $it") }
-            val rows=messages(repo.state.value,chat,chat)
+            val rows=messages(repo.state.value,chat,repo.identity.id)
             repo.pinMessage(chat,rows[23].base.id,true)
             repo.pinMessage(chat,rows[4].base.id,true)
             fun find(node:AccessibilityNodeInfo?,label:String):AccessibilityNodeInfo? {
@@ -51,9 +59,19 @@ class PinNavigationTest {
                 SystemClock.sleep(300)
             }
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                scenario.onActivity { it.setContent { MaterialTheme {
-                    ChatScreen(repo,chat,null,rows,null,"",{},"",false,emptyList(),false,back={},cancel={},attach={},send={},call={},exportHistory={},clearHistory={},replySelection={},forwardSelection={},selected=emptySet(),toggle={},clearSelection={},deleteSelection={},editSelection={},menu={},open={},save={},info={})
-                } } }
+                scenario.onActivity { it.setContent { MaterialTheme { Box(Modifier.systemBarsPadding()) {
+                    val opened=androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+                    if(!opened.value) ChatRow(peer.displayName,"Тестовая переписка",false,false,photo=peer.avatar,actor=peer.id) { opened.value=true }
+                    else ChatScreen(repo,chat,peer,rows,null,"",{},"",false,emptyList(),false,back={},cancel={},attach={},send={},call={},exportHistory={},clearHistory={},replySelection={},forwardSelection={},selected=emptySet(),toggle={},clearSelection={},deleteSelection={},editSelection={},menu={},open={},save={},info={})
+                } } } }
+                val preview=locate("Тестовая переписка")
+                val x=preview.left-32*ins.targetContext.resources.displayMetrics.density
+                val at=SystemClock.uptimeMillis()
+                for(step in listOf(MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP)) {
+                    val event=MotionEvent.obtain(at,SystemClock.uptimeMillis(),step,x,preview.exactCenterY(),0)
+                    ins.uiAutomation.injectInputEvent(event,true); event.recycle()
+                }
+                tap("Аватар контакта"); tap("Закрыть аватар")
                 tap("К последнему закреплению")
                 locate("Закрепления · 1 из 2")
                 tap("Следующее закрепление")
@@ -70,6 +88,41 @@ class PinNavigationTest {
                 locate("Закрыть список")
                 tap("Строка 23"); tap("Закрыть навигацию")
                 locate("Строка 23")
+                val before=repo.state.value
+                val id=rows[7].base.id
+                repo.favoriteMessage(chat,id,true)
+                assertEquals(before.outbox,repo.state.value.outbox)
+                assertEquals(before.events,repo.state.value.events)
+                assertEquals(before.chatPins,repo.state.value.chatPins)
+                repo.load()
+                assertEquals(listOf(id),repo.state.value.chatFavorites[chat])
+                tap("Меню диалога"); tap("Избранное"); tap("Строка 7")
+                locate("Избранное · 1 из 1")
+                tap("Закрыть навигацию")
+                repo.setFavoriteShortcut(true)
+                repo.setPinShortcut(true)
+                repo.setCallsEnabled(true)
+                SystemClock.sleep(500)
+                val menuBounds=locate("Меню диалога")
+                val callBounds=locate("Позвонить")
+                val videoBounds=locate("Видеовызов")
+                repeat(2) {
+                    val command="input swipe ${videoBounds.centerX()} ${callBounds.centerY()} ${callBounds.left+2} ${callBounds.centerY()} 220"
+                    android.os.ParcelFileDescriptor.AutoCloseInputStream(ins.uiAutomation.executeShellCommand(command)).use { it.readBytes() }
+                    SystemClock.sleep(400)
+                }
+                val afterSwipe=locate("Меню диалога")
+                assertEquals(menuBounds.left,afterSwipe.left)
+                assertEquals(menuBounds.right,afterSwipe.right)
+                tap("К последнему избранному сообщению")
+                locate("Избранное · 1 из 1")
+                tap("Закрыть навигацию")
+                repo.favoriteMessage(chat,id,false)
+                repo.pinMessage(chat,rows[23].base.id,false)
+                repo.pinMessage(chat,rows[4].base.id,false)
+                tap("Меню диалога")
+                assertNull(find(ins.uiAutomation.rootInActiveWindow,"Избранное"))
+                assertNull(find(ins.uiAutomation.rootInActiveWindow,"Закрепления"))
             }
         } finally { root.deleteRecursively() }
     }

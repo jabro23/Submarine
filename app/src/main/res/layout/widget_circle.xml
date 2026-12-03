@@ -1,0 +1,7 @@
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/widget_scene" android:layout_width="match_parent" android:layout_height="match_parent" android:padding="2dp">
+<ImageView android:id="@id/boat" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter"/>
+<FrameLayout android:id="@id/motion_host" android:layout_width="match_parent" android:layout_height="match_parent"/>
+<ProgressBar android:id="@+id/widget_refreshing" android:layout_width="match_parent"
+    android:layout_height="match_parent" android:layout_gravity="center" android:indeterminate="true"
+    android:indeterminateTint="#FF64C9E9" android:visibility="gone" />
+</FrameLayout>

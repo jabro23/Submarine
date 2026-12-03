@@ -9,12 +9,25 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 class SettingsPersistenceTest {
+ @Test fun reactionSizeSurvivesReload() = runBlocking {
+  val app=InstrumentationRegistry.getInstrumentation().targetContext
+  val directory=kotlin.io.path.createTempDirectory(app.cacheDir.toPath(),"reaction-size").toFile()
+  val context=object:ContextWrapper(app) { override fun getFilesDir()=directory }
+  try {
+   val repo=Repository(context).also { it.load() }
+   assertTrue(repo.state.value.largeReactions)
+   repo.largeReactions(false)
+   val restored=Repository(context).also { it.load() }
+   assertFalse(restored.state.value.largeReactions)
+  } finally { directory.deleteRecursively() }
+ }
+
  @Test fun customFontSurvivesReloadAndCanBeReselected() = runBlocking {
   val app = InstrumentationRegistry.getInstrumentation().targetContext
   val directory = File(app.cacheDir, "font-test-${newId()}").apply { mkdirs() }
   val ctx = object : ContextWrapper(app) { override fun getFilesDir() = directory }
   val source = File(File(app.cacheDir, "exports").apply { mkdirs() }, "Serif-${newId()}.ttf")
-  val uri = androidx.core.content.FileProvider.getUriForFile(app, "app.submarine.files", source)
+  val uri = androidx.core.content.FileProvider.getUriForFile(app, "${app.packageName}.files", source)
   try {
    File("/system/fonts/NotoSerif-Regular.ttf").copyTo(source)
    val repo = Repository(ctx)
@@ -56,7 +69,7 @@ class SettingsPersistenceTest {
     val bitmap = android.graphics.Bitmap.createBitmap(32,32,android.graphics.Bitmap.Config.ARGB_8888)
     bitmap.eraseColor(android.graphics.Color.CYAN)
     image.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) }; bitmap.recycle()
-    repo.wallpaper(true,androidx.core.content.FileProvider.getUriForFile(app,"app.submarine.files",image))
+    repo.wallpaper(true,androidx.core.content.FileProvider.getUriForFile(app,"${app.packageName}.files",image))
     val saved = Repository(ctx); saved.load(); assertTrue(saved.state.value.listWallpaper.isNotEmpty())
     assertTrue(saved.wallpaperBytes(saved.state.value.listWallpaper).isNotEmpty())
     saved.wallpaper(true,null); assertEquals("",saved.state.value.listWallpaper)

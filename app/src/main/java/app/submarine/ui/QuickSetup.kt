@@ -65,7 +65,7 @@ import kotlinx.coroutines.launch
         Text("Быстрая настройка",style=MaterialTheme.typography.headlineLarge)
         SettingsActionButton("Проверить все разрешения") { showPermissions = true }
         if (showPermissions) {
-            AlertDialog(
+            FrostedAlertDialog(
                 onDismissRequest = { showPermissions = false },
                 title = { Text("Разрешения Submarine") },
                 text = {
@@ -175,7 +175,7 @@ private fun permissionReport(context: Context): List<PermissionResult> {
             Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, details.data)))
         add(PermissionResult("Показ поверх других приложений", Settings.canDrawOverlays(context),
             Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, details.data)))
-        if (sdk >= 34) add(PermissionResult("Полноэкранные вызовы", notifications.canUseFullScreenIntent(),
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) add(PermissionResult("Полноэкранные вызовы", notifications.canUseFullScreenIntent(),
             Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, details.data)))
         if (sdk >= 36) {
             // This public API was added after the project's compile SDK.

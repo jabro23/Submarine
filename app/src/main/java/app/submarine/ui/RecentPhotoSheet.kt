@@ -113,16 +113,16 @@ import kotlinx.coroutines.withContext
         val caption=MaterialTheme.typography.bodySmall
         val textWidth=remember(measurer,title,caption) {
             maxOf(measurer.measure("Документ",title).size.width,measurer.measure("Большой файл",title).size.width,
-                measurer.measure("Через Яндекс Диск",caption).size.width,measurer.measure("До 10 МБ",caption).size.width)
+                measurer.measure("Через Яндекс Диск",caption).size.width,measurer.measure("До 15 МБ",caption).size.width)
         }
         val tileWidth=with(LocalDensity.current) {textWidth.toDp()}+52.dp
         if(large!=null && maxWidth>=tileWidth*2+8.dp) {
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                FileChoice(Icons.Outlined.Description,"Документ","До 10 МБ",!busy,documents,Modifier.weight(1f))
+                FileChoice(Icons.Outlined.Description,"Документ","До 15 МБ",!busy,documents,Modifier.weight(1f))
                 FileChoice(Icons.Outlined.CloudUpload,"Большой файл","Через Яндекс Диск",!busy,large,Modifier.weight(1f))
             }
         } else Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
-            FileChoice(Icons.Outlined.Description,"Документ","До 10 МБ",!busy,documents,Modifier.fillMaxWidth())
+            FileChoice(Icons.Outlined.Description,"Документ","До 15 МБ",!busy,documents,Modifier.fillMaxWidth())
             if(large!=null) FileChoice(Icons.Outlined.CloudUpload,"Большой файл","Через Яндекс Диск",!busy,large,Modifier.fillMaxWidth())
         }
     }

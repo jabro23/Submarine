@@ -1,0 +1,2 @@
+<ViewFlipper xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/waves" android:layout_width="match_parent" android:layout_height="match_parent" android:autoStart="true" android:flipInterval="600" android:inAnimation="@android:anim/fade_in" android:outAnimation="@android:anim/fade_out">
+</ViewFlipper>

@@ -1,0 +1,204 @@
+package app.submarine.ui
+
+import android.graphics.SurfaceTexture
+import android.view.TextureView
+import android.view.Surface
+import android.media.MediaPlayer
+import java.io.File
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.outlined.Send
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.FlashOff
+import androidx.compose.material.icons.outlined.FlashOn
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.SwitchCamera
+import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.unit.IntOffset
+import app.submarine.core.VideoPortholeStyle
+import kotlin.math.roundToInt
+
+private class HeldCircleLayer {
+    var content by mutableStateOf<(@Composable ()->Unit)?>(null)
+}
+
+private val LocalHeldCircleLayer=staticCompositionLocalOf<HeldCircleLayer?> { null }
+internal class PlaybackCircleLayer {
+    var content by mutableStateOf<(@Composable ()->Unit)?>(null)
+}
+internal val LocalPlaybackCircleLayer=staticCompositionLocalOf<PlaybackCircleLayer?> { null }
+
+@Composable internal fun HeldCircleHost(content:@Composable ()->Unit) {
+    val layer=remember { HeldCircleLayer() }
+    val playback=remember { PlaybackCircleLayer() }
+    CompositionLocalProvider(LocalHeldCircleLayer provides layer,LocalPlaybackCircleLayer provides playback) {
+        Box(Modifier.fillMaxSize()) {
+            content()
+            playback.content?.invoke()
+            layer.content?.invoke()
+        }
+    }
+}
+
+@Composable internal fun VideoCircleRecording(
+    porthole:VideoPortholeStyle, controls:VideoCircleControls, cameras:List<VideoCircleCamera>,
+    hold:Boolean, remaining:Int, recording:Boolean, shown:Boolean, flying:Boolean, review:File?, onTexture:(SurfaceTexture)->Unit, onTextureLost:()->Unit,
+    toggleCamera:()->Unit, toggleLight:()->Unit, cancel:()->Unit, finish:()->Unit, holdControl:Offset?
+) {
+    val activity=androidx.activity.compose.LocalActivity.current
+    val layer=LocalHeldCircleLayer.current
+    val content:@Composable ()->Unit = {
+        val window=(LocalView.current.parent as? DialogWindowProvider)?.window ?: activity?.window
+        val original=remember(window) { window?.attributes?.screenBrightness ?: -1f }
+        val frontLight=shown && review==null && controls.front && controls.light
+        val reveal=remember { androidx.compose.animation.core.Animatable(0f) }
+        LaunchedEffect(shown) { reveal.animateTo(if(shown) 1f else 0f,tween(230)) }
+        var firstFrame by remember { mutableStateOf(false) }
+        val pictureAlpha by animateFloatAsState(if(firstFrame) 1f else 0f,tween(220),label="Camera image")
+        val backdrop by animateColorAsState(if(frontLight) Color.White else Color.Black.copy(alpha=.75f),
+            tween(230),label="Video recording backdrop")
+        val brightness by animateFloatAsState(if(frontLight) 1f else 0f,tween(230),label="Screen light")
+        DisposableEffect(window) {
+            if(!hold) window?.setDimAmount(0f)
+            onDispose { window?.let { it.attributes=it.attributes.apply { screenBrightness=original } } }
+        }
+        SideEffect {
+            window?.let {
+                val value=if(brightness==0f) original else maxOf(original,.45f)+
+                    (1f-maxOf(original,.45f))*brightness
+                if(it.attributes.screenBrightness!=value) it.attributes=it.attributes.apply { screenBrightness=value }
+            }
+        }
+        Box(Modifier.fillMaxSize().background(backdrop.copy(alpha=backdrop.alpha*reveal.value))) {
+        BoxWithConstraints(Modifier.matchParentSize().systemBarsPadding().padding(16.dp)) {
+            val side=minOf(maxWidth-8.dp,maxHeight-112.dp,420.dp).coerceAtLeast(72.dp)
+            FilledTonalIconButton(onClick=cancel,modifier=Modifier.align(Alignment.TopEnd).graphicsLayer { alpha=reveal.value }) {
+                Icon(Icons.Outlined.Close,"Отменить видеозапись")
+            }
+            if(recording) Surface(Modifier.align(Alignment.TopCenter),shape=CircleShape,
+                color=MaterialTheme.colorScheme.errorContainer) {
+                Text("%d:%02d".format(remaining/60,remaining%60),Modifier.padding(horizontal=16.dp,vertical=8.dp),
+                    color=MaterialTheme.colorScheme.onErrorContainer,style=MaterialTheme.typography.titleMedium)
+            }
+            val travel=with(androidx.compose.ui.platform.LocalDensity.current) { maxHeight.toPx()*.30f }
+            val sideways=with(androidx.compose.ui.platform.LocalDensity.current) { maxWidth.toPx()*.25f }
+            Box(Modifier.align(Alignment.Center).size(side).graphicsLayer {
+                alpha=reveal.value
+                scaleX=if(flying) .38f+.62f*reveal.value else .84f+.16f*reveal.value
+                scaleY=scaleX
+                translationY=if(flying) travel*(1f-reveal.value) else 0f
+                translationX=if(flying) sideways*(1f-reveal.value) else 0f
+            }.clip(CircleShape).background(Color.Black),
+                contentAlignment=Alignment.Center) {
+                val textureReady by rememberUpdatedState(onTexture)
+                val textureLost by rememberUpdatedState(onTextureLost)
+                if(review!=null) CircleRecordingPreview(review) else AndroidView(factory={ context -> TextureView(context).apply {
+                    surfaceTextureListener=object:TextureView.SurfaceTextureListener {
+                        override fun onSurfaceTextureAvailable(texture:SurfaceTexture,w:Int,h:Int) { textureReady(texture) }
+                        override fun onSurfaceTextureSizeChanged(texture:SurfaceTexture,w:Int,h:Int) = Unit
+                        override fun onSurfaceTextureUpdated(texture:SurfaceTexture) { if(!firstFrame) firstFrame=true }
+                        override fun onSurfaceTextureDestroyed(texture:SurfaceTexture):Boolean { textureLost(); return true }
+                    }
+                } },modifier=Modifier.fillMaxSize().graphicsLayer { alpha=pictureAlpha })
+                if(!recording && review==null) CircularProgressIndicator(Modifier.size(28.dp))
+                VideoPorthole(porthole,Modifier.fillMaxSize())
+            }
+            if(review==null) Row(Modifier.align(Alignment.BottomStart).graphicsLayer { alpha=reveal.value },horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                FilledTonalIconButton(onClick=toggleCamera,enabled=cameras.size>1 && recording) {
+                    Icon(Icons.Outlined.SwitchCamera,"Сменить камеру")
+                }
+                FilledIconToggleButton(checked=controls.light,onCheckedChange={toggleLight()},
+                    enabled=recording && (controls.front || cameras.any { !it.front && it.flash })) {
+                    Icon(if(controls.light) Icons.Outlined.FlashOn else Icons.Outlined.FlashOff,
+                        if(controls.front) "Подсветка экрана" else "Вспышка")
+                }
+            }
+            if(!hold) FilledIconButton(onClick=finish,enabled=shown && (recording || review!=null),modifier=Modifier.align(Alignment.BottomEnd).size(54.dp).graphicsLayer { alpha=reveal.value },
+                colors=IconButtonDefaults.filledIconButtonColors(containerColor=MaterialTheme.colorScheme.error,
+                    contentColor=MaterialTheme.colorScheme.onError)) {
+                Icon(if(review!=null) Icons.Outlined.Send else Icons.Outlined.Stop,
+                    if(review!=null) "Отправить видеокружок" else "Завершить видеозапись")
+            }
+        }
+            if(hold && holdControl!=null) {
+                Surface(modifier=Modifier.absoluteOffset {
+                    val radius=21.dp.toPx()
+                    IntOffset((holdControl.x-radius).roundToInt(),(holdControl.y-radius).roundToInt())
+                }.size(42.dp).graphicsLayer { alpha=reveal.value }
+                    .semantics { contentDescription="Отпустите для отправки видеокружка" },
+                    shape=CircleShape,color=MaterialTheme.colorScheme.error,contentColor=MaterialTheme.colorScheme.onError) {
+                    Box(contentAlignment=Alignment.Center) { Icon(Icons.Outlined.Videocam,null,Modifier.size(21.dp)) }
+                }
+            }
+        }
+    }
+    if(hold) {
+        val target=checkNotNull(layer)
+        val currentContent by rememberUpdatedState(content)
+        DisposableEffect(target) {
+            val render:@Composable ()->Unit = { currentContent() }
+            target.content=render
+            onDispose { if(target.content === render) target.content=null }
+        }
+    } else Dialog(onDismissRequest=cancel,properties=DialogProperties(
+        usePlatformDefaultWidth=false,dismissOnClickOutside=false,decorFitsSystemWindows=false
+    )) { content() }
+
+}
+
+
+@Composable private fun CircleRecordingPreview(file:File) {
+    val player=remember(file) { MediaPlayer() }
+    var ready by remember { mutableStateOf(false) }
+    var playing by remember { mutableStateOf(false) }
+    DisposableEffect(player) {
+        try {
+            player.setDataSource(file.path)
+            player.setOnPreparedListener { ready=true; it.seekTo(1) }
+            player.setOnCompletionListener { playing=false; it.seekTo(1) }
+            player.prepareAsync()
+        } catch(e:Exception) { android.util.Log.w("SubmarineCapture","Cannot preview video",e) }
+        onDispose { player.release() }
+    }
+    Box(Modifier.fillMaxSize().clickable(enabled=ready) {
+        if(playing) player.pause() else player.start()
+        playing=!playing
+    },contentAlignment=Alignment.Center) {
+        AndroidView(factory={context-> TextureView(context).apply {
+            surfaceTextureListener=object:TextureView.SurfaceTextureListener {
+                var surface:Surface?=null
+                override fun onSurfaceTextureAvailable(texture:SurfaceTexture,w:Int,h:Int) { surface=Surface(texture); player.setSurface(surface) }
+                override fun onSurfaceTextureSizeChanged(texture:SurfaceTexture,w:Int,h:Int)=Unit
+                override fun onSurfaceTextureUpdated(texture:SurfaceTexture)=Unit
+                override fun onSurfaceTextureDestroyed(texture:SurfaceTexture):Boolean { surface?.release(); return true }
+            }
+        }},modifier=Modifier.fillMaxSize())
+        if(!playing) FilledTonalIconButton(onClick={ if(ready) { player.start(); playing=true } },enabled=ready) {
+            Icon(Icons.Outlined.PlayArrow,"Посмотреть запись")
+        }
+    }
+}

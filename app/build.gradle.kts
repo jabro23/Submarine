@@ -6,6 +6,18 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 val appVersion = Properties().apply { rootProject.file("version.properties").inputStream().use { load(it) } }
+val buildVersionCode = providers.gradleProperty("submarineVersionCode").orElse(appVersion.getProperty("versionCode")).get().toInt()
+val releaseSigning = listOf(
+    "SUBMARINE_RELEASE_KEYSTORE",
+    "SUBMARINE_RELEASE_STORE_PASSWORD",
+    "SUBMARINE_RELEASE_KEY_ALIAS",
+    "SUBMARINE_RELEASE_KEY_PASSWORD"
+).associateWith { providers.environmentVariable(it).orNull }
+val hasReleaseSigning = releaseSigning.values.any { it != null }
+if (hasReleaseSigning) {
+    check(releaseSigning.values.all { !it.isNullOrBlank() }) { "Configure all four SUBMARINE_RELEASE_* signing variables." }
+    check(rootProject.file(releaseSigning.getValue("SUBMARINE_RELEASE_KEYSTORE")!!).isFile) { "Release keystore file was not found." }
+}
 android {
     namespace = "app.submarine"
     compileSdk = 35
@@ -14,26 +26,40 @@ android {
         applicationId = "app.submarine"
         minSdk = 29
         targetSdk = 35
-        versionCode = appVersion.getProperty("versionCode").toInt()
-        versionName = "0.1.${appVersion.getProperty("versionCode")}"
+        versionCode = buildVersionCode
+        versionName = "0.1.$buildVersionCode"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }
+    if (hasReleaseSigning) {
+        signingConfigs.create("externalRelease") {
+            storeFile = rootProject.file(releaseSigning.getValue("SUBMARINE_RELEASE_KEYSTORE")!!)
+            storePassword = releaseSigning.getValue("SUBMARINE_RELEASE_STORE_PASSWORD")
+            keyAlias = releaseSigning.getValue("SUBMARINE_RELEASE_KEY_ALIAS")
+            keyPassword = releaseSigning.getValue("SUBMARINE_RELEASE_KEY_PASSWORD")
+        }
+    }
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            // Keep the existing sideloaded alpha identity so updates preserve user data.
-            signingConfig = signingConfigs.getByName("debug")
+            if (hasReleaseSigning) signingConfig = signingConfigs.getByName("externalRelease")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"),"proguard-rules.pro")
         }
     }
     lint { abortOnError = true }
 }
+tasks.configureEach {
+    if (name == "packageRelease" || name == "packageReleaseBundle" || name == "signReleaseBundle") {
+        doFirst {
+            check(hasReleaseSigning) { "Configure SUBMARINE_RELEASE_* before packaging a release." }
+        }
+    }
+}
 dependencies {
-    implementation("org.bouncycastle:bcprov-jdk18on:1.79")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("com.google.crypto.tink:tink-android:1.24.0")
     implementation("io.github.webrtc-sdk:android:150.7871.01")

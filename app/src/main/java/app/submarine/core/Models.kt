@@ -6,20 +6,55 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.util.UUID
 
-const val MAX_ATTACHMENT = 10 * 1024 * 1024
-const val MAX_FRAME = 16 * 1024 * 1024
+const val MAX_ATTACHMENT = 15 * 1024 * 1024
+const val MAX_FRAME = 21 * 1024 * 1024
+const val MAX_ENVELOPE = MAX_FRAME + 1024 * 1024
 const val DEFAULT_PORT = 47473
 val codec = Json { ignoreUnknownKeys = false; encodeDefaults = true }
+// Decode optional additions on authenticated transport envelopes. Keep local
+// formats and canonical encoding of signed data strict.
+internal val transportCodec = Json(codec) { ignoreUnknownKeys = true }
 fun newId(): String = UUID.randomUUID().toString()
 fun validId(value: String): Boolean = runCatching { UUID.fromString(value).toString() == value }.getOrDefault(false)
 
 @Serializable data class Peer(val id: String, val name: String, val host: String, val port: Int = DEFAULT_PORT, val status: String = "", val avatar: String = "", val diskUrl: String = "", val signingKey: String = "", val encryptionKey: String = "", val localName: String = "") { val displayName: String get() = localName.ifBlank { name } }
 @Serializable data class Attachment(val id: String, val name: String, val mime: String, val size: Int, val sha256: String)
+internal const val VIDEO_CIRCLE_MIME = "video/x-submarine-circle"
+internal val Attachment.isVideoCircle get() = mime == VIDEO_CIRCLE_MIME
 val Attachment.isGif get()=mime.equals("image/gif",ignoreCase=true) || name.endsWith(".gif",ignoreCase=true)
 fun Attachment.canSaveFromQuickMenu() = isGif || mime.startsWith("image/") || mime.startsWith("video/") || mime.startsWith("audio/")
 @Serializable data class ReplyReference(val messageId: String,val author: String,val excerpt: String = "",val attachmentName: String = "")
 @Serializable enum class Kind { MESSAGE, EDIT, DELETE, READ, REACTION, GROUP }
+enum class ChatShortcut(val title:String) {
+    CALL("Аудиозвонок"), VIDEO("Видеозвонок"), PIN("Закрепления"), FAVORITES("Избранное"), ATTACH("Вложения")
+}
+fun orderedShortcuts(saved:List<String>):List<ChatShortcut> =
+    (saved.mapNotNull { name -> ChatShortcut.entries.find { it.name==name } }+ChatShortcut.entries).distinct()
+
 @Serializable enum class OriginCaption { APP_NAME, REMAINING, NONE }
+@Serializable enum class CircleBubbles(val title: String) {
+    AUDIO("По громкости звука"), SUBTLE("Ненавязчиво"), OFF("Выключены")
+}
+@Serializable enum class HolidayMode(val title: String) {
+    AUTO("Авто"), CUSTOM("Вручную"), OFF("Выключено")
+}
+@Serializable enum class GarlandStyle(val title: String) {
+    WARM("Тёплые огни"), COLOR("Цветные лампочки"), ICE("Ледяные звёзды")
+}
+@Serializable enum class GarlandMotion(val title: String) {
+    STEADY("Постоянный свет"), GLOW("Мягкое мерцание"), WAVE("Бегущая волна")
+}
+@Serializable data class HolidayAppearance(
+    val mode: HolidayMode = HolidayMode.AUTO,
+    val style: GarlandStyle = GarlandStyle.WARM,
+    val motion: GarlandMotion = GarlandMotion.GLOW,
+    val hat: Boolean = true
+)
+@Serializable enum class VideoPortholeStyle(val title:String,val bolts:Int,val rimFraction:Float,val boltFraction:Float) {
+    THIN("Тонкое",8,.11f,.032f),
+    DOUBLE("Двойное",12,.16f,.027f),
+    MATTE("Матовое",6,.20f,.052f)
+}
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable data class Event(
     val id: String = newId(), val chatId: String, val origin: String,
@@ -48,17 +83,52 @@ internal fun parseNickTint(data:String?):NickTint? {
     return NickTint(rgb,revision,mode,seconds)
 }
 @Serializable data class PinMark(val active:Boolean,val order:Long,val actor:String)
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+@Serializable data class ContactFolder(val id:String,val name:String,val emoji:String,val members:Set<String> = emptySet(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val order:List<String> = emptyList())
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable data class VaultState(
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val showContactFolders:Boolean=false,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val contactFolders:List<ContactFolder> = emptyList(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val wallpaperBrightness:Map<String,Float> = emptyMap(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val wallpaperPanelOpacity:Map<String,Float> = emptyMap(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val lastVideoMode:Boolean=false,
     val chatPins:Map<String,Map<String,PinMark>> = emptyMap(),
     val callsEnabled:Boolean=true,
-    val videoShortcut:Boolean=true,val answerWithCamera:Boolean=false,val voiceMessages:Boolean=true,val voiceStartVibration:Boolean=true,val showSavedChat:Boolean=true, val chatOrder:List<String> = emptyList(), val saveGifInCache:Boolean=false, val callRecordingEnabled:Boolean=false, val incomingVideoSpeaker:Boolean=false, val experimentalVideo:Boolean=true, val profileComplete:Boolean=true, val alignMessageTextRight:Boolean=false, val showActivity:Boolean=true, val groups: List<SubGroup> = emptyList(), val deliveryMode:String="Расширенный", val name: String = "Искатель", val status: String = "На своей волне 🌊", val dark: Boolean = true, val themeMode: String = "legacy",
+    val videoShortcut:Boolean=true,val answerWithCamera:Boolean=false,val voiceMessages:Boolean=true,val voiceStartVibration:Boolean=true,val showSavedChat:Boolean=true, val chatOrder:List<String> = emptyList(), val saveGifInCache:Boolean=false, val callRecordingEnabled:Boolean=false, val incomingVideoSpeaker:Boolean=false, val experimentalVideo:Boolean=true, val profileComplete:Boolean=true, val alignMessageTextRight:Boolean=false, val showActivity:Boolean=true, val groups: List<SubGroup> = emptyList(), val showPendingCount:Boolean=false, val keepOnline:Boolean=true, val backgroundPollSeconds:Int=2, val deliveryMode:String="Галочки", val name: String = "Искатель", val status: String = "На своей волне 🌊", val dark: Boolean = true, val themeMode: String = "legacy",
     val fontScale: Float = 1f, val fontStyle: String = "system", val boldText: Boolean = false,
     val checkUpdatesOnLaunch: Boolean = true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val videoCircles: Boolean = true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val holdVideoCircle: Boolean = false,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val videoPorthole: VideoPortholeStyle = VideoPortholeStyle.DOUBLE,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val circleBubbles: CircleBubbles = CircleBubbles.AUDIO,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val holiday: HolidayAppearance = HolidayAppearance(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val wallpaperPanelBlur: Map<String, Float> = emptyMap(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val interfaceBlurEnabled: Boolean = true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val interfaceBlur: Float = 8f,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val contactIntroductions: Map<String, ContactIntroduction> = emptyMap(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val attachmentInsideComposer: Boolean = true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val blurMessageBubbles: Boolean = false,
     val customFontStyle: String = "", val customFontName: String = "",
     val peers: List<Peer> = emptyList(), val events: List<Event> = emptyList(),
     val outbox: List<String> = emptyList(), val delivered: Set<String> = emptySet(),
-    val sendReadReceipts: Boolean = true, val sendTyping: Boolean = true,
+    val sendReadReceipts: Boolean = true,
+    // Kept so existing encrypted history remains readable by the strict codec.
+    val sendTyping: Boolean = true,
     val seen: Set<String> = emptySet(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val localTimelineTimes: Map<String,Long> = emptyMap(),
     val hiddenMessages: Set<String> = emptySet(),
     val avatar: String = "",
     val listWallpaper: String = "", val chatWallpaper: String = "", val visualEffect: String = "off", val themePalette: String = "ocean",
@@ -70,9 +140,15 @@ internal fun parseNickTint(data:String?):NickTint? {
     val originCaption: OriginCaption = OriginCaption.APP_NAME,
     val extraQuickActions:Boolean = false,
     val pinShortcut:Boolean = true,
+    val favoriteShortcut:Boolean = false,
+    val attachmentShortcut:Boolean = false,
+    val shortcutOrder:List<String> = emptyList(),
+    val chatFavorites:Map<String,List<String>> = emptyMap(),
     val statusActivity:Map<String,Long> = emptyMap(),
+    val chatCardOpacity:Float=.70f,
     val bubbleStyle:BubbleStyle = BubbleStyle.GROUPED,
-    val mergeMinuteMessages:Boolean=false,
+    val mergeMinuteMessages:Boolean=true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val largeReactions:Boolean=true,
     val showEachMessageTime:Boolean=true,
     val secretAppearance:Boolean=false,
     val wordmarkMode:WordmarkMode=WordmarkMode.PLAIN,
@@ -83,12 +159,22 @@ internal fun parseNickTint(data:String?):NickTint? {
     val sharedFileDays:Int = 0,
     val sharedFileFolder:String = ""
 )
+internal const val CONVERSATION_PANEL_OPACITY="conversation-panels"
+internal val VaultState.conversationPanelOpacity:Float
+    get() = (wallpaperPanelOpacity[CONVERSATION_PANEL_OPACITY] ?: wallpaperPanelOpacity["chat-top"]
+        ?: wallpaperPanelOpacity["group-top"] ?: wallpaperPanelOpacity["chat-bottom"]
+        ?: wallpaperPanelOpacity["group-bottom"] ?: .64f).coerceIn(0f,1f)
+
 @Serializable data class Invitation(val version: Int = 1, val fingerprint: String, val name: String, val hosts: List<String>, val port: Int = DEFAULT_PORT, val diskUrl: String = "", val signingKey: String = "", val encryptionKey: String = "", val signature: String = "")
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable data class Packet(val version: Int = 1, val name: String, val status: String, val typing: Boolean = false, val event: Event? = null, val data: String? = null, @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val avatar: String? = null, @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val call: CallSignal? = null)
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable data class Reply(val version: Int = 1, val ack: String? = null, val name: String, val status: String, val typing: Boolean = false, @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val avatar: String = "", @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val callAck: String? = null)
-data class Message(val base: Event, val text: String, val edited: Boolean, val deleted: Boolean, val delivered: Boolean, val read: Boolean,val reactions: Map<String,String> = emptyMap())
+data class Message(val base: Event, val text: String, val edited: Boolean, val deleted: Boolean, val delivered: Boolean, val read: Boolean,
+    val reactions: Map<String,String> = emptyMap(),private val localTimelineTime:Long? = null,
+    val textEdited:Boolean=edited,val attachmentEdited:Boolean=false) {
+    val timelineTime:Long get() = localTimelineTime ?: base.timestamp
+}
 
 /** Only the original author may mutate a message. Tombstones always win over late edits. */
 fun messages(state:VaultState,chatId:String,self:String):List<Message> =
@@ -98,18 +184,27 @@ internal fun messages(state:VaultState,chatId:String,self:String,events:List<Eve
     val baseMessages=LinkedHashMap<Pair<String,String>,Event>()
     val edits=HashMap<Pair<String,String>,Event>()
     val attachments=HashMap<Pair<String,String>,Event>()
+    val textChanges=HashSet<Pair<String,String>>()
     val deleted=HashSet<Pair<String,String>>()
     val readIds=HashSet<String>()
     val marks=HashMap<Pair<String,String>,MutableMap<String,Event>>()
     fun newer(event:Event,previous:Event?)=previous==null || event.revision>previous.revision ||
         (event.revision==previous.revision && event.id>previous.id)
     for(event in events) {
+        if(event.kind==Kind.MESSAGE && event.id !in state.hiddenMessages) {
+            baseMessages.putIfAbsent(event.origin to event.messageId,event)
+        }
+    }
+    for(event in events) {
         when(event.kind) {
-            Kind.MESSAGE -> if(event.id !in state.hiddenMessages) baseMessages.putIfAbsent(event.origin to event.messageId,event)
+            Kind.MESSAGE -> Unit
             Kind.EDIT -> {
+                if(event.revision<=0) continue
                 val key=event.origin to event.messageId
-                if(event.revision>0 && newer(event,edits[key])) edits[key]=event
+                if(newer(event,edits[key])) edits[key]=event
                 if(event.attachment!=null && newer(event,attachments[key])) attachments[key]=event
+                val base=baseMessages[key]
+                if(base!=null && event.text!=base.text) textChanges+=key
             }
             Kind.DELETE -> deleted.add(event.origin to event.messageId)
             Kind.READ -> if(event.origin==chatId && event.targetAuthor==self) readIds.add(event.messageId)
@@ -125,8 +220,9 @@ internal fun messages(state:VaultState,chatId:String,self:String,events:List<Eve
         val replacement=attachments[key]?.attachment
         Message(if(replacement==null) base else base.copy(attachment=replacement),edit?.text ?: base.text,edit!=null,key in deleted,
             base.id in state.delivered || chatId==self,base.origin==self && base.messageId in readIds,
-            marks[key]?.mapValues { it.value.reactionSelection() }?.filterValues { it.isNotEmpty() }.orEmpty())
-    }.sortedWith(compareBy<Message> { it.base.timestamp }.thenBy { it.base.id })
+            marks[key]?.mapValues { it.value.reactionSelection() }?.filterValues { it.isNotEmpty() }.orEmpty(),state.localTimelineTimes[base.id],
+            textEdited=key in textChanges,attachmentEdited=replacement!=null && replacement!=base.attachment)
+    }.sortedWith(compareBy<Message> { it.timelineTime }.thenBy { it.base.id })
 }
 fun validateEvent(event: Event) {
     event.replyTo?.let { require(validId(it.messageId) && it.author.length <= 128 && it.excerpt.length <= 500 && it.attachmentName.length <= 180 && event.kind == Kind.MESSAGE) }
@@ -162,14 +258,22 @@ fun readFrame(input: DataInputStream): String {
     return bytes.toString(Charsets.UTF_8)
 }
 
-fun deliveryLabel(message: Message,self: String,uploaded: Set<String>): String = when {
-    message.base.chatId == self -> "локально"
-    message.read -> "прочитано"
-    message.delivered -> "доставлено"
-    message.base.id in uploaded -> "на Диске"
-    else -> "в очереди"
+internal enum class DeliveryStage(val label:String) {
+    QUEUED("в очереди"), UPLOADED("на Диске"), DELIVERED("доставлено"), READ("прочитано"), LOCAL("локально")
 }
 
+internal fun deliveryStage(message:Message,self:String,uploaded:Set<String>):DeliveryStage = when {
+    message.base.chatId==self -> DeliveryStage.LOCAL
+    message.read -> DeliveryStage.READ
+    message.delivered -> DeliveryStage.DELIVERED
+    message.base.id in uploaded -> DeliveryStage.UPLOADED
+    else -> DeliveryStage.QUEUED
+}
+
+fun deliveryLabel(message:Message,self:String,uploaded:Set<String>)=deliveryStage(message,self,uploaded).label
+
+internal fun slowestDelivery(messages:Sequence<Message>,self:String,uploaded:Set<String>)=
+    messages.map { deliveryStage(it,self,uploaded) }.minOrNull()?.label
 
 internal fun orderedChatKeys(available:List<String>,preferred:List<String>):List<String> {
     val remaining=available.toMutableSet()

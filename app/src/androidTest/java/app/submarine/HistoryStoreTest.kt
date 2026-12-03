@@ -1,0 +1,106 @@
+package app.submarine
+
+import android.content.Context
+import android.content.ContextWrapper
+import android.database.sqlite.SQLiteDatabase
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import app.submarine.core.Event
+import app.submarine.core.GroupLine
+import app.submarine.core.PinMark
+import app.submarine.core.SubGroup
+import app.submarine.core.VaultState
+import app.submarine.core.codec
+import app.submarine.data.EncryptedFiles
+import app.submarine.data.HistoryStore
+import kotlinx.serialization.encodeToString
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+
+@RunWith(AndroidJUnit4::class)
+class HistoryStoreTest {
+    @Test fun migratesLegacyWithEventOrderAndDeliveryStateIntact() = inVault { context, files ->
+        val first = Event(chatId = "one", origin = "self", text = "first")
+        val second = Event(chatId = "two", origin = "peer", text = "second")
+        val third = Event(chatId = "one", origin = "self", text = "third")
+        val group = SubGroup("group", "self", "Divers", setOf("self", "peer"),
+            lines = listOf(GroupLine("line", "peer", "Peer", "hello", 42)),
+            reactions = mapOf("line" to mapOf("self" to "👍")),
+            pendingLineIds = setOf("line"))
+        val state = VaultState(events = listOf(first, second, third), groups = listOf(group),
+            outbox = listOf(third.id), delivered = setOf(first.id), localTimelineTimes = mapOf(second.id to 43),
+            chatPins = mapOf("one" to mapOf(first.id to PinMark(true, 1, "self"))))
+        files.write("history", codec.encodeToString(state).toByteArray())
+        val store = HistoryStore(context, files)
+        assertEquals(state, store.load())
+        assertFalse(files.exists("history"))
+
+        val next = state.copy(events = listOf(first, third), groups = listOf(group.copy(lines = emptyList())), name = "Changed")
+        store.save(next)
+        assertEquals(next, HistoryStore(context, files).load())
+    }
+
+    @Test fun savesMoreThanEightMiBAndDoesNotRewriteHistoryForSettingChanges() = inVault { context, files ->
+        val body = "z".repeat(16_000)
+        val events = List(540) { Event(chatId = "chat", origin = "self", text = "$it:$body") }
+        val state = VaultState(events = events)
+        assertTrue(codec.encodeToString(state).toByteArray().size > 8 * 1024 * 1024)
+        val store = HistoryStore(context, files)
+        store.save(state)
+        val path = File(context.filesDir, "history.sqlite").path
+        fun firstCiphertext() = SQLiteDatabase.openDatabase(path, null, SQLiteDatabase.OPEN_READONLY).use { database ->
+            database.rawQuery("SELECT body FROM history_records WHERE name = 'events-0' AND part = 0", null).use {
+                assertTrue(it.moveToFirst())
+                it.getBlob(0)
+            }
+        }
+        val before = firstCiphertext()
+        val next = state.copy(sendReadReceipts = false)
+        store.save(next)
+        assertArrayEquals(before, firstCiphertext())
+        assertEquals(next, HistoryStore(context, files).load())
+    }
+
+    @Test fun failedSaveRollsBackMetadataAndMessagesTogether() = inVault { context, files ->
+        val state = VaultState(events = listOf(Event(chatId = "chat", origin = "self", text = "before")))
+        val store = HistoryStore(context, files)
+        store.save(state)
+        SQLiteDatabase.openDatabase(File(context.filesDir, "history.sqlite").path, null, SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL("CREATE TRIGGER reject_event BEFORE INSERT ON history_records WHEN NEW.name = 'events-0' BEGIN SELECT RAISE(ABORT, 'test failure'); END")
+        }
+        val added = Event(chatId = "chat", origin = "self", text = "after")
+        assertTrue(runCatching { store.save(state.copy(events = state.events + added, outbox = listOf(added.id))) }.isFailure)
+        assertEquals(state, HistoryStore(context, files).load())
+    }
+
+    @Test fun damagedLegacyIsNotReplacedByAnEmptyHistory() = inVault { context, files ->
+        files.write("history", "invalid JSON".toByteArray())
+        assertTrue(runCatching { HistoryStore(context, files).load() }.isFailure)
+        assertTrue(files.exists("history"))
+        assertFalse(File(context.filesDir, "history.sqlite").exists())
+    }
+
+    @Test fun preservesCorruptDatabaseWithoutFallingBackToLegacy() = inVault { context, files ->
+        val damaged = "not a database".toByteArray()
+        val database = File(context.filesDir, "history.sqlite").apply { writeBytes(damaged) }
+        files.write("history", codec.encodeToString(VaultState(name = "Old")).toByteArray())
+        assertTrue(runCatching { HistoryStore(context, files).load() }.isFailure)
+        assertArrayEquals(damaged, database.readBytes())
+        assertTrue(files.exists("history"))
+    }
+
+    private fun inVault(test: (Context, EncryptedFiles) -> Unit) {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = java.nio.file.Files.createTempDirectory(app.cacheDir.toPath(), "history-store-").toFile()
+        val context = object : ContextWrapper(app) {
+            override fun getFilesDir(): File = root
+        }
+        try {
+            test(context, EncryptedFiles(context))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+}

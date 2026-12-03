@@ -23,6 +23,14 @@ internal class AudioBytes(private val bytes:ByteArray):MediaDataSource() {
     }
 }
 
+internal class VideoAudioEnvelope(private val durationUs:Long,private val levels:FloatArray) {
+    fun levelAt(positionMs:Int):Float {
+        val positionUs=positionMs.toLong()*1000
+        if(positionUs !in 0 until durationUs) return 0f
+        return levels[(positionUs*levels.size/durationUs).toInt().coerceIn(levels.indices)]
+    }
+}
+
 internal class VoiceWaveform(val durationMs:Int) {
     val levels=FloatArray(COLUMNS)
     fun pack():ByteArray=ByteBuffer.allocate(PACKED).apply {
@@ -67,12 +75,24 @@ internal class VoiceWaveform(val durationMs:Int) {
         suspend fun load(key:String,cache:AttachmentCache?=null,bytes:suspend ()->ByteArray):VoiceWaveform {
             cache?.readWaveform(key)?.let(::unpack)?.let {return it}
             val source=bytes()
-            val wave=embedded(source) ?: withContext(decoder) {decode(source)}
+            val wave=embedded(source) ?: withContext(decoder) {
+                decode(source) { COLUMNS }.let { (duration,levels) ->
+                    val peak=levels.max().coerceAtLeast(.025f)
+                    VoiceWaveform((duration/1000).toInt()).apply {
+                        for(i in levels.indices) this.levels[i]=sqrt(levels[i]/peak)
+                    }
+                }
+            }
             cache?.storeWaveform(key,wave.pack())
             return wave
         }
 
-        private suspend fun decode(bytes:ByteArray):VoiceWaveform {
+        suspend fun videoLevels(bytes:ByteArray):VideoAudioEnvelope = withContext(decoder) {
+            val (duration,levels)=decode(bytes) { ((it+23_999L)/24_000L).coerceIn(1L,12_000L).toInt() }
+            VideoAudioEnvelope(duration,levels)
+        }
+
+        private suspend fun decode(bytes:ByteArray,columns:(Long)->Int):Pair<Long,FloatArray> {
             val extractor=MediaExtractor()
             try {
                 extractor.setDataSource(AudioBytes(bytes))
@@ -83,7 +103,7 @@ internal class VoiceWaveform(val durationMs:Int) {
                 val format=extractor.getTrackFormat(track)
                 val duration=format.getLong(MediaFormat.KEY_DURATION)
                 require(duration in 1..Int.MAX_VALUE.toLong()*1000)
-                val waveform=VoiceWaveform((duration/1000).toInt())
+                val windowCount=columns(duration)
                 val codec=MediaCodec.createDecoderByType(checkNotNull(format.getString(MediaFormat.KEY_MIME)))
                 try {
                     codec.configure(format,null,null,0)
@@ -91,8 +111,8 @@ internal class VoiceWaveform(val durationMs:Int) {
                     var rate=format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                     var channels=format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                     var ended=false
-                    val energy=DoubleArray(COLUMNS)
-                    val counts=IntArray(COLUMNS)
+                    val energy=DoubleArray(windowCount)
+                    val counts=IntArray(windowCount)
                     val info=MediaCodec.BufferInfo()
                     val deadline=SystemClock.elapsedRealtime()+(duration/4000).coerceIn(15_000L,120_000L)
                     while(SystemClock.elapsedRealtime()<deadline) {
@@ -120,18 +140,18 @@ internal class VoiceWaveform(val durationMs:Int) {
                             val frames=info.size/(channels*2)
                             for(frame in 0 until frames step 8) {
                                 val time=info.presentationTimeUs+frame*1_000_000L/rate
-                                val column=(time*COLUMNS/duration).toInt().coerceIn(0,COLUMNS-1)
-                                val sample=pcm.getShort(info.offset+frame*channels*2)/32768.0
-                                energy[column]+=sample*sample
-                                counts[column]++
+                                val column=(time*windowCount/duration).toInt().coerceIn(0,windowCount-1)
+                                val offset=info.offset+frame*channels*2
+                                for(channel in 0 until channels) {
+                                    val sample=pcm.getShort(offset+channel*2)/32768.0
+                                    energy[column]+=sample*sample
+                                }
+                                counts[column]+=channels
                             }
                         }
                         codec.releaseOutputBuffer(output,false)
                         if(info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM!=0) {
-                            for(i in energy.indices) waveform.levels[i]=sqrt(energy[i]/counts[i].coerceAtLeast(1)).toFloat()
-                            val peak=waveform.levels.max().coerceAtLeast(0.025f)
-                            for(i in energy.indices) waveform.levels[i]=sqrt(waveform.levels[i]/peak)
-                            return waveform
+                            return duration to FloatArray(windowCount) { sqrt(energy[it]/counts[it].coerceAtLeast(1)).toFloat() }
                         }
                     }
                     error("Audio decoder timed out")

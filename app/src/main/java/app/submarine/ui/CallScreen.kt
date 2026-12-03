@@ -178,9 +178,9 @@ import kotlinx.coroutines.launch
                     Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(22.dp)) {
                     val seconds = ((now-call.connectedAt)/1000).coerceAtLeast(0)
                     Text("%02d:%02d".format(seconds/60,seconds%60),style = MaterialTheme.typography.headlineLarge)
-                    Row(pingModifier.width(240.dp),verticalAlignment = Alignment.CenterVertically) {
-                        Text("Задержка",Modifier.weight(1f))
-                        Text(call.rttMs?.let { "$it мс" } ?: "—",Modifier.widthIn(min=90.dp),maxLines=1,softWrap=false,fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                    Row(pingModifier.widthIn(min=240.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment = Alignment.CenterVertically) {
+                        Text("Задержка",maxLines=1,softWrap=false)
+                        Text(call.rttMs?.let { "$it мс" } ?: "—",Modifier.wrapContentWidth(),maxLines=1,softWrap=false,fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
                         Box(Modifier.size(9.dp).background(when { call.rttMs == null -> Color.Gray; call.rttMs < 200 -> Color(0xFF56C98B); call.rttMs < 700 -> Color(0xFFFFBF57); else -> Color(0xFFEF6B73) },CircleShape))
                     }
                     if(call.inviting) Text("Ожидаем участника…")
@@ -217,7 +217,7 @@ import kotlinx.coroutines.launch
                         var edit by remember(call.id) { mutableStateOf(false) }
                         var link by remember(call.id,status.link) { mutableStateOf(status.link) }
                         FilledTonalButton(onClick={ if(app.submarine.core.validVkCallLink(link) && status.message!=VK_LINK_EXPIRED) controller.openAuthorization(call.id,link) else edit=true }) { Text("Открыть приглашение VK") }
-                        if(edit) AlertDialog(onDismissRequest={edit=false},title={Text("Ссылка на звонок VK")},
+                        if(edit) FrostedAlertDialog(onDismissRequest={edit=false},title={Text("Ссылка на звонок VK")},
                             text={OutlinedTextField(link,{link=it.trim()},singleLine=true)},
                             confirmButton={TextButton(enabled=app.submarine.core.validVkCallLink(link),onClick={edit=false; controller.openAuthorization(call.id,link)}) {Text("Открыть")}})
                     } else call.verificationPage?.let { page ->
@@ -239,7 +239,7 @@ import kotlinx.coroutines.launch
             }
         }
         if(videoHelp && showVideoButton && !call.videoAvailable) {
-            AlertDialog(onDismissRequest={videoHelp=false},icon={Icon(Icons.Outlined.Videocam,null)},
+            FrostedAlertDialog(onDismissRequest={videoHelp=false},icon={Icon(Icons.Outlined.Videocam,null)},
                 title={Text("Видео ещё недоступно")},
                 text={Text(if(call.canInvite) "Для этого звонка видеоканал не согласован. Проверьте на обоих телефонах «Настройки → Звонки → Видеосвязь» и начните новый звонок."
                     else "Собеседник ещё не подтвердил поддержку видео. Если кнопка не запускает камеру через несколько секунд, проверьте версию приложения и настройку видеосвязи на обоих телефонах.")},

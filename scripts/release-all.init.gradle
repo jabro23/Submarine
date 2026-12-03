@@ -1,0 +1,14 @@
+beforeProject { p ->
+    if (p.path == ':app') {
+        p.pluginManager.withPlugin('com.android.application') {
+            p.androidComponents.finalizeDsl { android ->
+                android.splits.abi {
+                    enable true
+                    reset()
+                    include 'arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86'
+                    universalApk true
+                }
+            }
+        }
+    }
+}

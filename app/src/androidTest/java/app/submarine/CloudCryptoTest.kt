@@ -10,6 +10,35 @@ import java.io.File
 import java.security.KeyStore
 
 class CloudCryptoTest {
+    @Test fun xWingUsesDistinctEnvelopeAndVerifiesSender() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = java.nio.file.Files.createTempDirectory(app.cacheDir.toPath(),"xwing-test-").toFile()
+        val senderName="submarine-xwing-sender-${newId()}"
+        val receiverName="submarine-xwing-receiver-${newId()}"
+        try {
+            val sender=CloudCrypto(object:ContextWrapper(app){override fun getFilesDir()=File(root,"sender").apply {mkdirs()}},Identity(senderName))
+            val receiver=CloudCrypto(object:ContextWrapper(app){override fun getFilesDir()=File(root,"receiver").apply {mkdirs()}},Identity(receiverName))
+            val modern=try { receiver.invitation("Receiver","https://disk.yandex.ru/d/xwing-test",postQuantum=true) }
+            catch(e: IllegalStateException) {
+                org.junit.Assume.assumeNoException("X-Wing unavailable on this Android provider",e)
+                return
+            }
+            assertEquals(3,modern.version)
+            assertTrue(verifyCloudInvitation(modern))
+            val classic=sender.invitation("Sender","https://disk.yandex.ru/d/xwing-test")
+            fun asPeer(invite:Invitation)=Peer(invite.fingerprint,invite.name,"",diskUrl=invite.diskUrl,signingKey=invite.signingKey,encryptionKey=invite.encryptionKey)
+            val payload="hybrid confidentiality".toByteArray()
+            val envelope=sender.encrypt(asPeer(modern),payload)
+            assertEquals(PostQuantumCloud.ENVELOPE_MARKER,java.nio.ByteBuffer.wrap(envelope).int)
+            assertArrayEquals(payload,receiver.decrypt(asPeer(classic),envelope))
+            envelope[3]=0
+            assertThrows(Exception::class.java) { receiver.decrypt(asPeer(classic),envelope) }
+        } finally {
+            root.deleteRecursively()
+            KeyStore.getInstance("AndroidKeyStore").apply {load(null);deleteEntry(senderName);deleteEntry(receiverName)}
+        }
+    }
+
     @Test fun signedInvitationsAndEncryptedPacketsRejectTamperingAndWrongRecipient() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val roots = (1..3).map { File(app.cacheDir,"crypto-test-${newId()}").apply { mkdirs() } }

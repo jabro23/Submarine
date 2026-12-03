@@ -3,16 +3,26 @@ package app.submarine.ui
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.util.Log
+import android.widget.Toast
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -23,6 +33,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import app.submarine.BuildConfig
 import kotlinx.coroutines.*
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -30,53 +41,112 @@ import java.security.MessageDigest
 
 internal const val UPDATE_REPOSITORY = "https://github.com/jabro23/Submarine"
 private const val RELEASE_API = "https://api.github.com/repos/jabro23/Submarine/releases/latest"
+private const val MAX_RELEASE_JSON = 1024 * 1024
+private val DOWNLOAD_HOSTS = setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
 
 internal fun updatePermissionIntent(context: Context) = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
     Uri.fromParts("package", context.packageName, null))
 
 internal fun compatibleAsset(version: String, names: Set<String>, abis: List<String>): String? {
     val prefix = "submarine-$version"
-    return (abis.map { "$prefix-$it.apk" } + "$prefix.apk").firstOrNull { it in names }
+    return (abis.map { "$prefix-$it.apk" } + listOf("$prefix.apk", "$prefix-universal.apk")).firstOrNull { it in names }
 }
 
-private data class Release(val version: String, val code: Int, val url: String, val size: Long, val digest: String)
+internal fun releaseTagVersion(tag:String):String? {
+    val version=tag.removePrefix("v.").removePrefix("v")
+    val number=Regex("""0\.1\.(\d+)""").matchEntire(version)?.groupValues?.get(1)?.toIntOrNull()
+    return version.takeIf { number!=null }
+}
+
+private data class Release(val version: String, val code: Int, val url: String, val size: Long, val digest: String, val notes: String)
 
 private fun connection(url: String) = (URL(url).openConnection() as HttpURLConnection).apply {
     connectTimeout = 10000
     readTimeout = 30000
+    instanceFollowRedirects = false
     setRequestProperty("User-Agent", "Submarine/" + BuildConfig.VERSION_NAME)
 }
 
-private suspend fun latest(): Release? = withContext(Dispatchers.IO) {
+private fun assetConnection(url: String): HttpURLConnection {
+    var current=URL(url)
+    repeat(5) {
+        require(current.protocol=="https" && current.host.lowercase(java.util.Locale.ROOT) in DOWNLOAD_HOSTS &&
+            current.userInfo==null && current.port in listOf(-1,443)) { "Недопустимый адрес загрузки APK" }
+        val http=connection(current.toExternalForm())
+        try {
+            when(val status=http.responseCode) {
+                200 -> return http
+                301,302,303,307,308 -> {
+                    val location=checkNotNull(http.getHeaderField("Location")) { "GitHub не указал адрес загрузки" }
+                    current=URL(current,location)
+                }
+                else -> error("GitHub вернул HTTP $status при загрузке APK")
+            }
+        } catch(e:Exception) {
+            http.disconnect()
+            throw e
+        }
+        http.disconnect()
+    }
+    error("Слишком много перенаправлений при загрузке APK")
+}
+
+private const val UPDATE_LOG = "SubmarineUpdate"
+
+private suspend fun latest(reason: String): Release? = withContext(Dispatchers.IO) {
     val http = connection(RELEASE_API)
+    http.useCaches = false
+    http.setRequestProperty("Cache-Control", "no-cache")
+    Log.i(UPDATE_LOG, "check=$reason url=$RELEASE_API installed=${BuildConfig.VERSION_NAME} code=${BuildConfig.VERSION_CODE} localCache=false")
     val json = try {
-        if (http.responseCode == 404) return@withContext null
-        JSONObject(http.inputStream.bufferedReader().use { it.readText() })
+        val status = http.responseCode
+        Log.i(UPDATE_LOG, "HTTP $status age=${http.getHeaderField("Age")} rateRemaining=${http.getHeaderField("X-RateLimit-Remaining")}")
+        check(status == 200) { "GitHub вернул HTTP $status" }
+        val bytes=http.inputStream.use { input ->
+            val output=ByteArrayOutputStream()
+            val buffer=ByteArray(8192)
+            while(true) {
+                val count=input.read(buffer)
+                if(count<0) break
+                check(output.size()+count<=MAX_RELEASE_JSON) { "Описание релиза слишком велико" }
+                output.write(buffer,0,count)
+            }
+            output.toByteArray()
+        }
+        JSONObject(bytes.toString(Charsets.UTF_8))
     } finally { http.disconnect() }
-    if (json.optBoolean("draft") || json.optBoolean("prerelease")) return@withContext null
     val tag = json.getString("tag_name")
-    val version = tag.removePrefix("v")
-    val code = Regex("""0\.1\.(\d+)""").matchEntire(version)?.groupValues?.get(1)?.toIntOrNull() ?: return@withContext null
-    if (code <= BuildConfig.VERSION_CODE) return@withContext null
+    Log.i(UPDATE_LOG, "received=$tag draft=${json.optBoolean("draft")} prerelease=${json.optBoolean("prerelease")}")
+    check(!json.optBoolean("draft") && !json.optBoolean("prerelease")) { "Релиз не является стабильным" }
+    val version=releaseTagVersion(tag) ?: error("Неизвестный формат версии $tag")
+    val code=version.substringAfterLast('.').toInt()
+    if (code <= BuildConfig.VERSION_CODE) {
+        Log.i(UPDATE_LOG, "up to date: installed=${BuildConfig.VERSION_CODE} received=$code")
+        return@withContext null
+    }
     val assets = json.getJSONArray("assets")
     val available = (0 until assets.length()).map { assets.getJSONObject(it) }.associateBy { it.getString("name") }
-    val name = compatibleAsset(version, available.keys, Build.SUPPORTED_ABIS.toList()) ?: return@withContext null
+    val name = compatibleAsset(version, available.keys, Build.SUPPORTED_ABIS.toList())
+        ?: error("Нет APK для ${Build.SUPPORTED_ABIS.joinToString()}")
     val asset = available.getValue(name)
     val url = "$UPDATE_REPOSITORY/releases/download/$tag/$name"
-    if (asset.getString("browser_download_url") != url) return@withContext null
-    Release(version, code, url, asset.getLong("size"), asset.optString("digest"))
+    check(asset.getString("browser_download_url") == url) { "Адрес APK не соответствует релизу" }
+    Log.i(UPDATE_LOG, "selected=$name url=$url")
+    Release(version, code, url, asset.getLong("size"), asset.optString("digest"), json.optString("body", "").takeUnless { json.isNull("body") }.orEmpty())
 }
 
 private suspend fun download(context: Context, release: Release, progress: suspend (Float) -> Unit): File = withContext(Dispatchers.IO) {
     val dir = File(context.cacheDir, "updates").apply { mkdirs() }
     val file = File.createTempFile("update-", ".apk", dir)
-    val http = connection(release.url)
+    var http:HttpURLConnection?=null
     try {
         require(release.size in 1..256L * 1024 * 1024)
+        val response=assetConnection(release.url).also { http=it }
         val hash = MessageDigest.getInstance("SHA-256")
         var count = 0L
         var percent = -1
-        http.inputStream.use { input -> file.outputStream().use { output ->
+        Log.i(UPDATE_LOG, "download url=${release.url} HTTP ${response.responseCode}")
+        response.inputStream.use { input -> file.outputStream().use { output ->
             val buffer = ByteArray(65536)
             while (true) {
                 currentCoroutineContext().ensureActive()
@@ -103,43 +173,56 @@ private suspend fun download(context: Context, release: Release, progress: suspe
         require(signers.isNotEmpty() && signers == archive.signingInfo?.apkContentsSigners?.toSet()) { "Подпись APK не совпадает" }
         file
     } catch (e: Exception) { file.delete(); throw e }
-    finally { http.disconnect() }
+    finally { http?.disconnect() }
 }
 
 @Composable
-internal fun UpdatePrompt() {
+internal fun UpdatePrompt(automatic: Boolean, manualRequest: Int) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var launch by remember { mutableIntStateOf(0) }
+    var launch by remember(automatic) { mutableIntStateOf(0) }
     var release by remember { mutableStateOf<Release?>(null) }
     var busy by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
     var error by remember { mutableStateOf("") }
-    var apk by remember { mutableStateOf<File?>(null) }
-    DisposableEffect(Unit) {
+    var handled by remember { mutableIntStateOf(0) }
+    DisposableEffect(automatic) {
         val lifecycle = ProcessLifecycleOwner.get().lifecycle
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_START) launch++ }
+        val observer = LifecycleEventObserver { _, event -> if (automatic && event == Lifecycle.Event.ON_START) launch++ }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(launch) {
-        if (launch > 0 && release == null) {
-            try { release = latest() } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+    val foregroundRequest = launch
+    LaunchedEffect(foregroundRequest, manualRequest, automatic) {
+        val manual = manualRequest > handled
+        if (!manual && (!automatic || foregroundRequest == 0 || release != null)) return@LaunchedEffect
+        try {
+            release = latest(if (manual) "manual" else "foreground")
+            if (manual && release == null) Toast.makeText(context, "Установлена актуальная версия", Toast.LENGTH_SHORT).show()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(UPDATE_LOG, "Release check failed", e)
+            if (manual) Toast.makeText(context, "Ошибка проверки: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
         }
+        if (manual) handled = manualRequest
     }
     val update = release ?: return
+    var apk by remember(update) { mutableStateOf<File?>(null) }
     fun install() {
         if (busy) return
         busy = true
         error = ""
         scope.launch {
             try {
-                val file = apk?.takeIf { it.isFile } ?: download(context, update) { withContext(Dispatchers.Main) { progress = it } }.also { apk = it }
+                val cached = apk?.takeIf { it.isFile }
+                Log.i(UPDATE_LOG, "install version=${update.version} cachedDownload=${cached != null}")
+                val file = cached ?: download(context, update) { withContext(Dispatchers.Main) { progress = it } }.also { apk = it }
                 val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
                 context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { error = e.localizedMessage ?: "Не удалось установить обновление" }
+            catch (e: Exception) { Log.w(UPDATE_LOG, "Install or download failed", e); error = e.localizedMessage ?: "Не удалось установить обновление" }
             finally { busy = false }
         }
     }
@@ -148,7 +231,7 @@ internal fun UpdatePrompt() {
         else error = "Для установки разрешите обновления из Submarine."
     }
     fun skip() { if (!busy) { release = null; apk = null; progress = 0f; error = "" } }
-    AlertDialog(onDismissRequest = ::skip, title = { Text("Доступна версия " + update.version) },
+    FrostedAlertDialog(onDismissRequest = ::skip, title = { Text("Доступна версия " + update.version) },
         text = { Crossfade(busy, label = "Загрузка обновления") { loading ->
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (loading) {
@@ -160,7 +243,36 @@ internal fun UpdatePrompt() {
                         gapSize = 0.dp,
                         drawStopIndicator = {}
                     )
-                } else Text(error.ifEmpty { "Обновление Submarine из GitHub Releases" })
+                } else {
+                    if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+                    if (update.notes.isBlank()) Text("Обновление Submarine из GitHub Releases")
+                    else {
+                        Text("Что нового", style = MaterialTheme.typography.titleSmall)
+                        val notesScroll=rememberScrollState()
+                        val notesScope=rememberCoroutineScope()
+                        Box(Modifier.fillMaxWidth()) {
+                            Text(update.notes, Modifier.fillMaxWidth().padding(end=38.dp).heightIn(max=160.dp)
+                                .verticalEdgeFade(notesScroll).verticalScroll(notesScroll),style=MaterialTheme.typography.bodyMedium)
+                            androidx.compose.animation.AnimatedVisibility(notesScroll.canScrollForward,Modifier.align(Alignment.BottomEnd),
+                                enter=fadeIn(tween(160)),exit=fadeOut(tween(160))) {
+                                FilledTonalIconButton(
+                                    modifier=Modifier.size(34.dp),
+                                    onClick={
+                                        notesScope.launch {
+                                            val next=notesScroll.value+(notesScroll.viewportSize*.8f).toInt()
+                                            notesScroll.animateScrollTo(minOf(next,notesScroll.maxValue),tween(300))
+                                        }
+                                    }
+                                ) { Icon(Icons.Rounded.KeyboardArrowDown,"Листать описание ниже") }
+                            }
+                        }
+                        FilledTonalButton(onClick = {
+                            context.getSystemService(android.content.ClipboardManager::class.java)
+                                .setPrimaryClip(android.content.ClipData.newPlainText("Submarine ${update.version}", update.notes))
+                            if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, "Описание скопировано", Toast.LENGTH_SHORT).show()
+                        }) { Text("Скопировать изменения") }
+                    }
+                }
             }
         } }, confirmButton = { if (!busy) SettingsActionButton("Обновить") {
             if (context.packageManager.canRequestPackageInstalls()) install()

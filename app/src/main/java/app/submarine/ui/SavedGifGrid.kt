@@ -44,7 +44,7 @@ import kotlinx.coroutines.*
                         } catch(e:CancellationException) { throw e } catch(_:Exception) { null }
                     }
                 }
-                Box(Modifier.fillMaxWidth().height(76.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
+                Box(Modifier.fillMaxWidth().heightIn(max=220.dp).aspectRatio(bitmap?.let { it.width.toFloat()/it.height.coerceAtLeast(1) } ?: 1f).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
                     .combinedClickable(onLongClickLabel="Удалить GIF",onLongClick={remove=hash},onClickLabel="Прикрепить GIF",onClick={
                         if(!loading && currentPick!=null) scope.launch {
                             loading=true
@@ -52,12 +52,12 @@ import kotlinx.coroutines.*
                             catch(e:CancellationException) {throw e} catch(_:Exception) {error()} finally { loading=false }
                         }
                     }),contentAlignment=Alignment.Center) {
-                    bitmap?.let { Image(it.asImageBitmap(),"Сохранённая GIF",Modifier.fillMaxSize(),contentScale=ContentScale.Crop) } ?: Text("GIF")
+                    bitmap?.let { Image(it.asImageBitmap(),"Сохранённая GIF",Modifier.fillMaxSize(),contentScale=ContentScale.Fit) } ?: Text("GIF")
                 }
             }
         }
     }
-    remove?.let { hash -> AlertDialog(onDismissRequest={remove=null},title={Text("Удалить GIF из сохранённых?")},
+    remove?.let { hash -> FrostedAlertDialog(onDismissRequest={remove=null},title={Text("Удалить GIF из сохранённых?")},
         text={Text("В переписке анимация останется.")},confirmButton={TextButton(onClick={
             remove=null; scope.launch {
                 try { repo.attachmentCache.removeGif(hash); revision++ }

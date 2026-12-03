@@ -43,16 +43,17 @@ fun submarineColors(dark: Boolean,palette: String): ColorScheme {
         surfaceContainerHigh = lerp(background,accent,.10f),surfaceContainerHighest = lerp(background,accent,.14f),surfaceVariant = lerp(background,accent,.11f),
         outline = lerp(background,accent,if(dark) .32f else .45f),outlineVariant = lerp(background,accent,.20f))
 }
-private val circleAvatar = androidx.compose.foundation.shape.CircleShape
+internal val ColorScheme.floatingSurface:Color get()=lerp(surface,primary,.21f)
+private val roundedAvatar = androidx.compose.foundation.shape.CircleShape
 
-internal val LocalAvatarShape = androidx.compose.runtime.staticCompositionLocalOf { circleAvatar }
+internal val LocalAvatarShape = androidx.compose.runtime.staticCompositionLocalOf { roundedAvatar }
 
 @Composable fun SubmarineTheme(dark: Boolean = isSystemInDarkTheme(),palette: String = "ocean",fontScale: Float = 1f,fontStyle: String = "system",boldText: Boolean = false,content: @Composable () -> Unit) {
     val context = LocalContext.current
     val imported = androidx.compose.runtime.remember(context,fontStyle) {
         customFontFile(context,fontStyle)?.takeIf { it.isFile }?.let { runCatching { FontFamily(Font(it)) }.getOrNull() }
     }
-    MaterialTheme(colorScheme = submarineColors(dark,palette),typography = androidx.compose.runtime.remember(fontScale,fontStyle,boldText,imported) { submarineTypography(fontScale,fontStyle,boldText,imported) },shapes = Shapes(extraSmall = RoundedCornerShape(10.dp),small = RoundedCornerShape(14.dp),medium = RoundedCornerShape(18.dp),large = RoundedCornerShape(24.dp),extraLarge = RoundedCornerShape(28.dp)),content = { CompositionLocalProvider(LocalAvatarShape provides circleAvatar, LocalContentColor provides MaterialTheme.colorScheme.onSurface,content = content) })
+    MaterialTheme(colorScheme = submarineColors(dark,palette),typography = androidx.compose.runtime.remember(fontScale,fontStyle,boldText,imported) { submarineTypography(fontScale,fontStyle,boldText,imported) },shapes = Shapes(extraSmall = RoundedCornerShape(10.dp),small = RoundedCornerShape(14.dp),medium = RoundedCornerShape(18.dp),large = RoundedCornerShape(24.dp),extraLarge = RoundedCornerShape(28.dp)),content = { CompositionLocalProvider(LocalAvatarShape provides roundedAvatar, LocalContentColor provides MaterialTheme.colorScheme.onSurface,content = content) })
 }
 @Composable fun PixelSubmarine(modifier: Modifier = Modifier) {
     Canvas(modifier) {

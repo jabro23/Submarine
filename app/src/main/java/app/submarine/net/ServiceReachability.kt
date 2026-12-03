@@ -3,12 +3,14 @@ package app.submarine.net
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.flow
 import org.json.JSONObject
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
+import java.util.concurrent.ConcurrentHashMap
 
 data class ProbeResult(val available: Boolean, val elapsedMs: Long? = null, val timeout: Boolean = false)
 data class NetworkStatus(val access: ServiceAccess = ServiceAccess.CHECKING, val google: ProbeResult? = null, val disk: ProbeResult? = null)
@@ -26,12 +28,24 @@ class ServiceReachability(context: Context) {
     val states = flow {
         coroutineScope {
             val changes = Channel<Unit>(Channel.CONFLATED)
+            val knownCapabilities = ConcurrentHashMap<Network, Int>()
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) { changes.trySend(Unit) }
-                override fun onLost(network: Network) { changes.trySend(Unit) }
+                override fun onLost(network: Network) { knownCapabilities.remove(network); changes.trySend(Unit) }
+                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                    val bits = listOf(
+                        NetworkCapabilities.NET_CAPABILITY_INTERNET,
+                        NetworkCapabilities.NET_CAPABILITY_VALIDATED,
+                        NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL
+                    ).fold(0) { flags, capability ->
+                        (flags shl 1) or if (capabilities.hasCapability(capability)) 1 else 0
+                    }
+                    if (knownCapabilities.put(network, bits) != bits) changes.trySend(Unit)
+                }
             }
             connectivity.registerDefaultNetworkCallback(callback)
             var status = NetworkStatus()
+            var unsuccessful = 0
             try {
                 while(isActive) {
                     val results = Channel<Pair<Boolean,ProbeResult>>(2)
@@ -52,7 +66,9 @@ class ServiceReachability(context: Context) {
                         emit(status)
                     }
                     results.close()
-                    withTimeoutOrNull(60_000) { changes.receive() }
+                    unsuccessful = if (status.access == ServiceAccess.GOOGLE) 0 else (unsuccessful + 1).coerceAtMost(4)
+                    val interval = reachabilityInterval(unsuccessful)
+                    if (withTimeoutOrNull(interval) { changes.receive() } != null) unsuccessful = 0
                     delay(500) // Coalesce network handover notifications.
                 }
             } finally {
@@ -62,10 +78,24 @@ class ServiceReachability(context: Context) {
         }
     }
 
-    private fun probe(google: Boolean): ProbeResult {
+    suspend fun checkOnce():ServiceAccess=coroutineScope {
+        val google=async(Dispatchers.IO) { probe(true).available }
+        val disk=async(Dispatchers.IO) { probe(false).available }
+        serviceAccess(google.await(),disk.await())
+    }
+
+    internal suspend fun diskAvailable(network: Network): Boolean =
+        withContext(Dispatchers.IO) { probe(google = false, network = network).available }
+
+    private fun probe(google: Boolean, network: Network? = null): ProbeResult {
         val started = android.os.SystemClock.elapsedRealtime()
         val url = if(google) "https://www.google.com/generate_204" else "https://cloud-api.yandex.net/v1/disk/"
-        val connection = URL(url).openConnection() as HttpsURLConnection
+        val endpoint = URL(url)
+        val connection = try {
+            (network?.openConnection(endpoint) ?: endpoint.openConnection()) as HttpsURLConnection
+        } catch (_: Exception) {
+            return ProbeResult(false)
+        }
         return try {
             connection.connectTimeout = 5_000
             connection.readTimeout = 5_000
@@ -94,3 +124,6 @@ class ServiceReachability(context: Context) {
         catch(_: Exception) { ProbeResult(false) } finally { connection.disconnect() }
     }
 }
+
+internal fun reachabilityInterval(unsuccessful: Int): Long =
+    if (unsuccessful <= 0) 60_000L else minOf(30_000L, 5_000L shl (unsuccessful - 1).coerceAtMost(3))

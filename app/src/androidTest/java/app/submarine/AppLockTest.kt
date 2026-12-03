@@ -73,7 +73,7 @@ class AppLockTest {
   val context = object: ContextWrapper(app) { override fun getFilesDir() = root }
   try {
    val repo = Repository(context); repo.load(); repo.themeMode("system")
-   repo.settings(false,false,false)
+   repo.setReadReceipts(false)
    val restored = Repository(context); restored.load(); assertEquals("system",restored.state.value.themeMode)
    assertTrue(runCatching { restored.themeMode("invalid") }.isFailure)
   } finally { check(root.canonicalFile.parentFile == app.cacheDir.canonicalFile); root.deleteRecursively() }

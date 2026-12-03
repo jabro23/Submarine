@@ -1,0 +1,424 @@
+package app.submarine.ui
+
+import android.graphics.SurfaceTexture
+import android.media.MediaPlayer
+import android.view.Surface
+import android.view.TextureView
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.submarine.core.Message
+import app.submarine.core.isVideoCircle
+import app.submarine.data.AudioBytes
+import app.submarine.data.Repository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+
+@Composable private fun VideoTools(forward:(()->Unit)?,save:()->Unit,external:()->Unit,rotate:()->Unit,resize:()->Unit,close:()->Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val mint=Color(0xFFA3EEE4)
+    val panel=RoundedCornerShape(22.dp)
+    Column(Modifier.padding(start=8.dp,end=8.dp,top=8.dp,bottom=62.dp),horizontalAlignment=Alignment.End) {
+        Surface(modifier=Modifier.cardBackdrop(22.dp),shape=panel,color=frostedTint(Color(0xEE19282D),.76f),border=BorderStroke(1.dp,Color.White.copy(alpha=.16f))) {
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                IconButton(onClick={expanded=!expanded}) {
+                    Icon(if(expanded) Icons.Rounded.ExpandLess else Icons.Rounded.Tune,
+                        if(expanded) "Свернуть инструменты" else "Инструменты видео",tint=mint)
+                }
+                IconButton(onClick=resize) { Icon(Icons.Rounded.CloseFullscreen,"Изменить размер плеера",tint=Color.White) }
+                IconButton(onClick=close) { Icon(Icons.Rounded.Close,"Закрыть видео",tint=Color.White) }
+            }
+        }
+        AnimatedVisibility(expanded,enter=expandVertically(expandFrom=Alignment.Top)+fadeIn(),exit=shrinkVertically(shrinkTowards=Alignment.Top)+fadeOut()) {
+            Surface(modifier=Modifier.padding(top=6.dp).cardBackdrop(22.dp),shape=panel,color=frostedTint(Color(0xF41A282E),.76f),border=BorderStroke(1.dp,Color.White.copy(alpha=.14f))) {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(4.dp)) {
+                    if(forward!=null) VideoToolAction("Переслать видео",Icons.Rounded.Send,forward)
+                    VideoToolAction("Сохранить видео",Icons.Rounded.FileDownload,save)
+                    VideoToolAction("Повернуть видео",Icons.Rounded.Rotate90DegreesCw,rotate)
+                    VideoToolAction("В другом плеере",Icons.Rounded.OpenInNew,external)
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun VideoToolAction(title:String,icon:ImageVector,action:()->Unit) {
+    Row(Modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick=action).heightIn(min=48.dp).padding(horizontal=10.dp),
+        horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically) {
+        Box(Modifier.size(32.dp).background(Brush.linearGradient(listOf(Color(0xFF34585C),Color(0xFF284047))),RoundedCornerShape(11.dp)),contentAlignment=Alignment.Center) {
+            Icon(icon,title,Modifier.size(18.dp),tint=Color(0xFFAEF2E7))
+        }
+        Text(title,style=MaterialTheme.typography.labelLarge,color=Color.White,modifier=Modifier.padding(end=8.dp))
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable internal fun VideoSeekBar(position:Int,duration:Int,modifier:Modifier=Modifier,onSeek:(Int)->Unit) {
+    val end=duration.coerceAtLeast(1)
+    Slider(value=position.coerceIn(0,end).toFloat(),valueRange=0f..end.toFloat(),
+        onValueChange={onSeek(it.toInt())},modifier=modifier.height(48.dp),
+        thumb={ Spacer(Modifier.size(10.dp)) },
+        track={ state ->
+            Canvas(Modifier.fillMaxWidth().height(12.dp)) {
+                val y=center.y
+                val rtl=layoutDirection==LayoutDirection.Rtl
+                val startX=if(rtl) size.width else 0f
+                val endX=size.width-startX
+                val x=startX+(endX-startX)*(state.value/end).coerceIn(0f,1f)
+                val thickness=3.dp.toPx()
+                drawLine(Color.White.copy(alpha=.28f),Offset(startX,y),Offset(endX,y),thickness,StrokeCap.Round)
+                drawLine(Color(0xFF91E5DB),Offset(startX,y),Offset(x,y),thickness,StrokeCap.Round)
+                drawCircle(Color.White,5.dp.toPx(),Offset(x,y))
+            }
+        })
+}
+
+@Composable internal fun VideoAttachmentPlayer(repo:Repository,message:Message,close:()->Unit,save:()->Unit,external:()->Unit,forward:(()->Unit)?=null,sourceVisible:Boolean=true,active:Boolean=true) {
+    val file=message.base.attachment ?: return
+    val circle=file.isVideoCircle
+    val settings=if(circle) repo.state.collectAsState().value else null
+    val porthole=settings?.videoPorthole
+    val bubbles=settings?.circleBubbles
+    var audioEnvelope by remember(file.sha256) { mutableStateOf<app.submarine.data.VideoAudioEnvelope?>(null) }
+    var bubbleStrength by remember(file.sha256) { mutableFloatStateOf(0f) }
+    val activeNow by rememberUpdatedState(active)
+    val player=remember { MediaPlayer() }
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    var ready by remember { mutableStateOf(false) }
+    var circleBounds by remember(player) { mutableStateOf<Rect?>(null) }
+    var frameShown by remember(player) { mutableStateOf(false) }
+    val firstFrameCover by animateFloatAsState(if(frameShown) 0f else 1f,tween(125),label="First video frame")
+    var playing by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    var mini by remember { mutableStateOf(!circle) }
+    var closingPlayer by remember { mutableStateOf(false) }
+    val circleTransition=remember { Animatable(0f) }
+    var opening by remember { mutableStateOf(true) }
+    val requestClose by rememberUpdatedState(close)
+    var rotated by remember { mutableStateOf(false) }
+    var controls by remember { mutableStateOf(true) }
+    var aspect by remember { mutableFloatStateOf(16f/9) }
+    var position by remember { mutableIntStateOf(0) }
+    var duration by remember { mutableIntStateOf(0) }
+    DisposableEffect(player,lifecycle) {
+        player.setOnPreparedListener {
+            ready=true
+            duration=it.duration.coerceAtLeast(0)
+            if(circle && activeNow && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                SharedAudio.close()
+                it.start()
+                playing=true
+            }
+        }
+        player.setOnVideoSizeChangedListener { _,w,h -> if(w>0 && h>0) aspect=w.toFloat()/h }
+        player.setOnCompletionListener { playing=false; position=duration; controls=true }
+        player.setOnErrorListener { _,_,_ -> failed=true; ready=false; playing=false; true }
+        val observer=LifecycleEventObserver { _,event ->
+            if(event==Lifecycle.Event.ON_PAUSE && ready && playing) { player.pause(); playing=false }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer); player.release() }
+    }
+    LaunchedEffect(player) {
+        try {
+            player.setDataSource(AudioBytes(repo.attachmentBytes(message.base.origin,file)))
+            player.prepareAsync()
+        } catch(e:CancellationException) { throw e } catch(_:Exception) { failed=true }
+    }
+    LaunchedEffect(file.sha256,bubbles,active) {
+        if (bubbles == app.submarine.core.CircleBubbles.AUDIO && active && audioEnvelope == null) {
+            try { audioEnvelope=app.submarine.data.VoiceWaveform.videoLevels(repo.attachmentBytes(message.base.origin,file)) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* Videos without an audio track stay quiet. */ }
+        }
+    }
+    LaunchedEffect(active) { if(!active && ready && playing) { player.pause(); playing=false } }
+    val reactiveBubbles=bubbles==app.submarine.core.CircleBubbles.AUDIO
+    LaunchedEffect(playing) {
+        while(playing) { position=player.currentPosition; delay(200L) }
+    }
+    LaunchedEffect(playing,active,closingPlayer,reactiveBubbles,audioEnvelope) {
+        bubbleStrength=0f
+        val envelope=audioEnvelope ?: return@LaunchedEffect
+        if(!playing || !active || closingPlayer || !reactiveBubbles) return@LaunchedEffect
+        while(true) {
+            bubbleStrength=circleBubbleStrength(envelope.levelAt(player.currentPosition))
+            delay(16L)
+        }
+    }
+    LaunchedEffect(circle,closingPlayer,active) {
+        if(circle) {
+            val leaving=closingPlayer || !active
+            if(leaving) player.setVolume(0f,0f)
+            else if(opening) {
+                // Commit the collapsed, black frame before interpolating to the floating player.
+                withFrameNanos { }
+                withFrameNanos { }
+                opening=false
+            }
+            circleTransition.animateTo(if(leaving) 0f else 1f,tween(if(leaving) 205 else 290))
+            if(closingPlayer) requestClose()
+        }
+    }
+    fun togglePlayback() {
+        if(!ready) return
+        if(playing) {
+            position=player.currentPosition
+            player.pause()
+        } else {
+            if(position>=duration && duration>0) { position=0; player.seekTo(0) }
+            SharedAudio.close()
+            player.start()
+        }
+        playing=!playing
+    }
+    fun seek(value:Int) {
+        position=value.coerceIn(0,duration)
+        if(circle) player.seekTo(position.toLong(),MediaPlayer.SEEK_CLOSEST) else player.seekTo(position)
+    }
+    fun resize() { mini=!mini; controls=true }
+    val obstacles=LocalPlayerObstacles.current
+    DisposableEffect(obstacles) { obstacles?.videoOpen=true; onDispose { obstacles?.videoOpen=false } }
+    val density=androidx.compose.ui.platform.LocalDensity.current
+    val audio=obstacles?.audioBounds?.takeIf { SharedAudio.fileId!=null }
+    val audioAtTop=audio!=null && audio.center.y<(obstacles?.viewport?.center?.y ?: 0f)
+    val lowerBanner=listOfNotNull(obstacles?.draft,obstacles?.reply,obstacles?.edit?.takeUnless { obstacles.editAtTop },obstacles?.scrollBounds,audio?.takeUnless {audioAtTop}).minByOrNull { it.top }
+    var overlayBottom by remember { mutableFloatStateOf(0f) }
+    val topLimit=maxOf(obstacles?.viewport?.top ?: 0f,listOfNotNull(obstacles?.edit?.takeIf { obstacles.editAtTop },obstacles?.queueBounds,audio?.takeIf {audioAtTop}).maxOfOrNull { it.bottom } ?: 0f)
+    val bottomInset=with(density) { lowerBanner?.let { ((overlayBottom-it.top).coerceAtLeast(0f)).toDp()+8.dp } ?: 0.dp }
+    var overlayRight by remember { mutableFloatStateOf(0f) }
+    val restingBottom=maxOf(8.dp,bottomInset)
+    val targetBottom=with(density) {
+        val x=overlayRight-8.dp.toPx()
+        val y=overlayBottom-restingBottom.toPx()
+        val resting=androidx.compose.ui.geometry.Rect(x-244.dp.toPx(),y-164.dp.toPx(),x,y)
+        val bubble=obstacles?.lastMessage
+        if(bubble!=null && resting.overlaps(bubble)) {
+            // Keep the controls reachable even when one message fills the viewport.
+            val safeTop=maxOf(topLimit,obstacles?.viewport?.top ?: 0f)
+            maxOf(restingBottom,(overlayBottom-maxOf(bubble.top-6.dp.toPx(),safeTop+164.dp.toPx())).toDp())
+        } else restingBottom
+    }
+    val animatedBottom by animateDpAsState(targetBottom,tween(220),label="videoPosition")
+    val compactBottom=animatedBottom
+    val opacity by animateFloatAsState(if((mini || circle) && !sourceVisible) .48f else 1f,tween(260),label="videoOpacity")
+    val compactHeight=if(overlayBottom>0f) with(density) { ((overlayBottom-topLimit).toDp()-compactBottom-6.dp).coerceIn(0.dp,164.dp) } else 164.dp
+    val body:@Composable (() -> Unit,() -> Unit)->Unit = { resizePlayer,closePlayer ->
+        val reveal=remember { Animatable(.92f) }
+        LaunchedEffect(Unit) { reveal.animateTo(1f,tween(200)) }
+        BoxWithConstraints((if(mini) Modifier.padding(end=8.dp,bottom=compactBottom).width(244.dp).height(compactHeight) else Modifier.fillMaxSize())
+            .graphicsLayer { scaleX=reveal.value; scaleY=reveal.value; alpha=opacity }
+            .then(if(mini) Modifier.shadow(8.dp,RoundedCornerShape(18.dp)).border(1.dp,MaterialTheme.colorScheme.primary.copy(alpha=.42f),RoundedCornerShape(18.dp)) else Modifier)
+            .clip(RoundedCornerShape(if(mini) 18.dp else 0.dp)).background(if(circle) Color.Transparent else Color.Black)
+            .then(if(circle) Modifier else Modifier.clickable { controls=!controls }),
+            contentAlignment=Alignment.Center) {
+            val turn=rotated && !mini
+            val width=if(turn) maxHeight else maxWidth
+            val height=if(turn) maxWidth else maxHeight
+            val circleSide=minOf(width,height) * if(mini) .94f else .86f
+            val videoWidth=if(circle) maxOf(circleSide,circleSide*aspect) else minOf(width,height*aspect)
+
+            val angle by animateFloatAsState(if(turn) 90f else 0f,label="videoRotation")
+            Box(Modifier.requiredSize(width,height).graphicsLayer { rotationZ=angle },contentAlignment=Alignment.Center) {
+            Box(if(circle) Modifier.size(circleSide).onGloballyPositioned {
+                val origin=it.localToScreen(Offset.Zero)
+                val end=it.localToScreen(Offset(it.size.width.toFloat(),it.size.height.toFloat()))
+                if(origin.isSpecified && end.isSpecified) circleBounds=Rect(origin,end)
+            }.clip(androidx.compose.foundation.shape.CircleShape).background(Color.Black)
+                .semantics { contentDescription=if(playing) "Пауза" else "Воспроизвести видеокружок" }
+                .clickable(enabled=ready,onClick=::togglePlayback)
+                else Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
+            AndroidView(factory={ context ->
+                TextureView(context).apply {
+                    surfaceTextureListener=object:TextureView.SurfaceTextureListener {
+                        private var surface:Surface?=null
+                        override fun onSurfaceTextureAvailable(texture:SurfaceTexture,w:Int,h:Int) {
+                            frameShown=false
+                            surface=Surface(texture)
+                            player.setSurface(surface)
+                        }
+                        override fun onSurfaceTextureSizeChanged(texture:SurfaceTexture,w:Int,h:Int) {}
+                        override fun onSurfaceTextureUpdated(texture:SurfaceTexture) { if(!frameShown) frameShown=true }
+                        override fun onSurfaceTextureDestroyed(texture:SurfaceTexture):Boolean {
+                            surface?.release()
+                            surface=null
+                            return true
+                        }
+                    }
+                }
+            },modifier=Modifier.requiredSize(videoWidth,videoWidth/aspect))
+            if(circle && firstFrameCover>0f) {
+                Box(Modifier.matchParentSize().background(Color.Black.copy(alpha=firstFrameCover)))
+            }
+            if(porthole!=null) {
+                VideoPorthole(porthole,Modifier.fillMaxSize())
+                if(ready) CirclePlaybackProgress(position,duration,playing,porthole.rimFraction,Modifier.fillMaxSize(),::seek)
+            }
+            }
+            if(!ready && !failed) CircularProgressIndicator()
+            if(failed) TextButton(onClick=external) { Text("Открыть в другом плеере") }
+            if(circle && porthole!=null) {
+                val buttonSize=if(minOf(width,height)<210.dp) 34.dp else 42.dp
+                val distance=(circleSide/2+buttonSize/2+8.dp)*.7071f
+                androidx.compose.animation.AnimatedVisibility(visible=!opening && !closingPlayer,
+                    modifier=Modifier.align(Alignment.Center).offset(x=distance,y=-distance),
+                    enter=fadeIn(tween(160))+scaleIn(initialScale=.8f),exit=fadeOut(tween(150))+scaleOut(targetScale=.8f)) {
+                    FilledTonalIconButton(onClick=closePlayer,
+                        modifier=Modifier.size(buttonSize).cardBackdrop(androidx.compose.foundation.shape.CircleShape)
+                            .border(1.dp,Color.White.copy(alpha=.24f),androidx.compose.foundation.shape.CircleShape),
+                        colors=IconButtonDefaults.filledTonalIconButtonColors(containerColor=frostedTint(Color(0xF01F2932)),contentColor=Color.White)) {
+                        Icon(Icons.Rounded.Close,"Закрыть видеокружок",Modifier.size(20.dp))
+                    }
+                }
+            }
+            androidx.compose.animation.AnimatedVisibility(controls && !circle,modifier=Modifier.align(Alignment.TopEnd),enter=fadeIn(),exit=fadeOut()) {
+                if(mini) Row(Modifier.padding(6.dp).cardBackdrop(28.dp).background(frostedTint(Color(0xDB242730),.72f),RoundedCornerShape(28.dp))) {
+                    IconButton(onClick=resizePlayer) { Icon(Icons.Rounded.Fullscreen,"Изменить размер плеера",tint=Color.White) }
+                    IconButton(onClick=closePlayer) { Icon(Icons.Rounded.Close,"Закрыть видео",tint=Color.White) }
+                } else VideoTools(forward,save,external,{ rotated=!rotated },resizePlayer,closePlayer)
+            }
+            androidx.compose.animation.AnimatedVisibility(controls && ready && !circle,
+                modifier=Modifier.align(Alignment.BottomCenter),enter=fadeIn(),exit=fadeOut()) {
+                Row(Modifier.padding(horizontal=10.dp,vertical=6.dp).fillMaxWidth().cardBackdrop(28.dp).background(frostedTint(Color(0xDB242730),.72f),RoundedCornerShape(28.dp)).padding(start=2.dp,end=14.dp),verticalAlignment=Alignment.CenterVertically) {
+                    IconButton(onClick=::togglePlayback) {
+                        Icon(if(playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            if(playing) "Пауза" else "Воспроизвести",tint=Color.White)
+                    }
+                    VideoSeekBar(position,duration,Modifier.weight(1f),::seek)
+                }
+            }
+            }
+        }
+    }
+    if(circle) {
+        androidx.activity.compose.BackHandler(enabled=active && !closingPlayer) { closingPlayer=true }
+        val overlay=LocalPlaybackCircleLayer.current
+        val particles:@Composable ()->Unit = {
+            Box(Modifier.fillMaxSize().videoCircleBubbles(
+                !opening && !closingPlayer && bubbles!=app.submarine.core.CircleBubbles.OFF,
+                continuous=true,audioReactive=reactiveBubbles,toTop=true,circleBounds={circleBounds}
+            ) {
+                if(bubbles==app.submarine.core.CircleBubbles.SUBTLE) .55f else if(playing) bubbleStrength else 0f
+            })
+        }
+        val currentParticles by rememberUpdatedState(particles)
+        DisposableEffect(overlay) {
+            val content:@Composable ()->Unit={currentParticles()}
+            if(overlay!=null) overlay.content=content
+            onDispose { if(overlay!=null && overlay.content===content) overlay.content=null }
+        }
+        BoxWithConstraints(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
+            val side=minOf(maxWidth-20.dp,maxHeight-24.dp,480.dp).coerceAtLeast(56.dp)
+            Box(Modifier.size(side).graphicsLayer {
+                alpha=circleTransition.value
+                scaleX=.56f+.44f*circleTransition.value
+                scaleY=scaleX
+                translationY=(1f-circleTransition.value)*size.height*.08f
+            }) { body({closingPlayer=true},{ closingPlayer=true }) }
+            if(overlay==null) particles()
+        }
+        return
+    }
+    if(mini) Box(Modifier.fillMaxSize().clip(androidx.compose.ui.graphics.RectangleShape).onGloballyPositioned {
+        val bounds=it.boundsInWindow(); overlayBottom=bounds.bottom; overlayRight=bounds.right
+    },contentAlignment=Alignment.BottomEnd) { body(::resize,close) }
+    else MediaDialog({ if(closingPlayer) close() else resize() }) { dismiss ->
+        val view=androidx.compose.ui.platform.LocalView.current
+        val window=(view.parent as? DialogWindowProvider)?.window
+        SideEffect { window?.statusBarColor=android.graphics.Color.TRANSPARENT }
+        Box(Modifier.fillMaxSize().background(Color.Black).systemBarsPadding()) {
+            body(dismiss,{ closingPlayer=true; dismiss() })
+        }
+    }
+}
+
+@Composable private fun CirclePlaybackProgress(
+    position:Int,duration:Int,playing:Boolean,rim:Float,modifier:Modifier,onSeek:(Int)->Unit
+) {
+    val fraction by animateFloatAsState((position.toFloat()/duration.coerceAtLeast(1)).coerceIn(0f,1f),
+        if(playing) tween(180,easing=LinearEasing) else snap(),label="Circle playback progress")
+    val width by animateDpAsState(if(playing) 2.dp else 4.dp,tween(220),label="Circle progress width")
+    val inset by animateDpAsState(if(playing) 2.dp else 5.dp,tween(220),label="Circle progress inset")
+    val alpha by animateFloatAsState(if(playing) .55f else 1f,tween(220),label="Circle progress opacity")
+    val thumb by animateFloatAsState(if(playing) 0f else 1f,tween(160),label="Circle slider thumb")
+    val seek by rememberUpdatedState(onSeek)
+    val seekable=if(playing || duration==0) Modifier else Modifier.semantics {
+        contentDescription="Перемотка видеокружка"
+        progressBarRangeInfo=ProgressBarRangeInfo(position.toFloat(),0f..duration.toFloat())
+        setProgress { value -> seek(value.toInt()); true }
+    }.pointerInput(rim,duration) {
+        var dragging=false
+        val tolerance=18.dp.toPx()
+        val center=Offset(size.width/2f,size.height/2f)
+        val track=minOf(center.x,center.y)*(1f-rim)-7.dp.toPx()
+        detectDragGestures(onDragStart={ dragging=kotlin.math.abs((it-center).getDistance()-track)<=tolerance },
+            onDragEnd={dragging=false},onDragCancel={dragging=false}) { change,_ ->
+            if(dragging) {
+                val delta=change.position-center
+                val angle=kotlin.math.atan2(delta.y,delta.x)+kotlin.math.PI/2
+                val whole=2*kotlin.math.PI
+                val value=((angle+whole)%whole)/whole
+                seek((duration*value).toInt())
+                change.consume()
+            }
+        }
+    }
+    Canvas(modifier.then(seekable)) {
+        val stroke=width.toPx()
+        val radius=(size.minDimension/2f*(1f-rim)-inset.toPx()-stroke/2f).coerceAtLeast(0f)
+        val bounds=Size(radius*2f,radius*2f)
+        val topLeft=center-Offset(radius,radius)
+        val line=Stroke(stroke,cap=StrokeCap.Round)
+        drawArc(Color.Black.copy(alpha=.28f*alpha),-90f,360f,false,topLeft,bounds,style=line)
+        if(fraction>0f) drawArc(Color(0xffa7f4e9).copy(alpha=alpha),-90f,fraction*360f,
+            false,topLeft,bounds,style=line)
+        if(thumb>0f) {
+            val angle=(fraction*2-.5)*kotlin.math.PI
+            val point=center+Offset((kotlin.math.cos(angle)*radius).toFloat(),(kotlin.math.sin(angle)*radius).toFloat())
+            drawCircle(Color(0xff122a32).copy(alpha=thumb),6.5.dp.toPx(),point)
+            drawCircle(Color(0xffd7fff8).copy(alpha=thumb),5.dp.toPx(),point)
+        }
+    }
+}

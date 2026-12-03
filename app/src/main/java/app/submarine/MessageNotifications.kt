@@ -15,7 +15,6 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 
 object MessageNotifications {
-    @Volatile var visibleChat: String? = null
     private const val CHANNEL = "messages"
     private val posted = mutableMapOf<String,List<String>>()
     @Synchronized fun update(context: Context, repo: Repository,refresh: Boolean = false) {
@@ -26,7 +25,7 @@ object MessageNotifications {
         val state = repo.state.value
         for(peer in state.peers) {
             val unread = unreadMessages(state,peer.id,repo.identity.id)
-            if(unread.isEmpty() || visibleChat == peer.id) { manager.cancel(peer.id,1); posted.remove(peer.id); continue }
+            if(unread.isEmpty()) { manager.cancel(peer.id,1); posted.remove(peer.id); continue }
             val ids = unread.map { it.base.id }
             if(!refresh && posted[peer.id] == ids) continue
             val open = Intent(context,MainActivity::class.java).setData(Uri.parse("submarine://chat/${peer.id}"))
@@ -47,7 +46,7 @@ object MessageNotifications {
                 else if(message.text.isNotBlank()) append(message.text.take(1000))
                 message.base.attachment?.let { file ->
                     if(isNotEmpty()) append("\n")
-                    append(when { file.mime == "image/gif" -> "GIF"; file.mime.startsWith("image/") -> "Фото"; file.mime.startsWith("video/") -> "Видео"; else -> "Файл: ${file.name.take(180)}" })
+                    append(when { file.isVideoCircle -> "Видеокружок"; file.mime == "image/gif" -> "GIF"; file.mime.startsWith("image/") -> "Фото"; file.mime.startsWith("video/") -> "Видео"; else -> "Файл: ${file.name.take(180)}" })
                 }
             }.ifBlank { "Сообщение" }
             val builder = NotificationCompat.Builder(context,AlertSettings.channel(context,false)).setSmallIcon(R.drawable.ic_notification_submarine)
@@ -59,7 +58,7 @@ object MessageNotifications {
             if(preview) {
                 val style = NotificationCompat.MessagingStyle(androidx.core.app.Person.Builder().setName(state.name.ifBlank { "Вы" }).build())
                 val sender = androidx.core.app.Person.Builder().setName(peer.displayName).setKey(peer.id).build()
-                unread.takeLast(10).forEach { style.addMessage(summary(it),it.base.timestamp,sender) }
+                unread.takeLast(10).forEach { style.addMessage(summary(it),it.timelineTime,sender) }
                 builder.setStyle(style).addAction(R.drawable.ic_submarine,"Прочитать",action("read",false)).addAction(reply)
             }
             if(refresh) builder.setSilent(true)

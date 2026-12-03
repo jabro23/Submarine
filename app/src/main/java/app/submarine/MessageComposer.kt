@@ -1,0 +1,186 @@
+package app.submarine
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.*
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import app.submarine.core.*
+import app.submarine.data.Repository
+import app.submarine.ui.*
+import kotlinx.coroutines.*
+
+@Composable internal fun MessageComposer(chat:String,draft:String,onDraft:(String)->Unit,editing:Boolean,quote:String,files:List<Attachment>,busy:Boolean,cancel:()->Unit,attach:()->Unit,send:()->Unit,limit:Int=16_000,repo:Repository?=null,onGif:((Attachment)->Unit)?=null,discardAttachment:(Attachment)->Unit={cancel()},attachmentPickerOpen:Boolean=false,clearAttachments:()->Unit={files.forEach(discardAttachment)},attachmentInHeader:Boolean=false,onRecordingChanged:(Boolean)->Unit={},showDraftOverlay:Boolean=true,preparing:Boolean=false,sendCircle:(suspend (Attachment)->Unit)?=null,panelOpacity:Float=0f,cancelReply:()->Unit=cancel,showReplyOverlay:Boolean=true,attachmentInside:Boolean=false,scrolledBackdrop:ScrolledBackdrop?=null) {
+    var editorValue by remember(chat) { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(draft)) }
+    val editorFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(draft,editing) {
+        if(editorValue.text != draft) editorValue = androidx.compose.ui.text.input.TextFieldValue(draft,androidx.compose.ui.text.TextRange(draft.length))
+    }
+    LaunchedEffect(editing) {
+        if(editing) { editorValue = editorValue.copy(selection = androidx.compose.ui.text.TextRange(draft.length)); editorFocus.requestFocus() }
+    }
+    var emojiOpen by remember(chat) { mutableStateOf(false) }
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val imeHeight = composerImeHeight()
+    var lastKeyboardHeight by remember { mutableStateOf(310.dp) }
+    var keyboardHandoff by remember(chat) { mutableStateOf(false) }
+    var emojiFromKeyboard by remember(chat) { mutableStateOf(false) }
+    var handoffHeight by remember(chat) { mutableStateOf(310.dp) }
+    // IME insets animate independently of our panel. Hold the occupied height across
+    // a handoff instead of taking the maximum of two crossing height animations.
+    LaunchedEffect(imeHeight,emojiOpen,keyboardHandoff) {
+        if(!emojiOpen && imeHeight > 0.dp) {
+            delay(220) // Learn only a settled IME height, never an intermediate frame.
+            if(imeHeight > 150.dp) lastKeyboardHeight = imeHeight
+            keyboardHandoff = false
+        } else if(keyboardHandoff && imeHeight == 0.dp) {
+            delay(2000)
+            // A hardware keyboard or rejected show request must not leave a blank panel.
+            keyboardHandoff = false; emojiFromKeyboard = true; emojiOpen = true
+        }
+    }
+    val panelHeight by androidx.compose.animation.core.animateDpAsState(if(emojiOpen) lastKeyboardHeight else 0.dp,tween(240),label = "composerPanelHeight")
+    val focusManager=androidx.compose.ui.platform.LocalFocusManager.current
+    val pickerSpace=remember(chat) { Animatable(0f) }
+    var heldHeight by remember(chat) {mutableStateOf(0.dp)}
+    LaunchedEffect(attachmentPickerOpen) {
+        if(attachmentPickerOpen) {
+            if(attachmentInHeader) {
+                heldHeight=maxOf(imeHeight,panelHeight,if(keyboardHandoff) handoffHeight else 0.dp)
+                emojiOpen=false; keyboardHandoff=false
+                focusManager.clearFocus(); keyboard?.hide()
+            }
+            pickerSpace.snapTo(heldHeight.value)
+        }
+        else if(heldHeight>0.dp) {
+            pickerSpace.snapTo(heldHeight.value)
+            heldHeight=0.dp
+            pickerSpace.animateTo(0f,tween(220))
+        }
+    }
+    val occupiedInputHeight = maxOf(heldHeight,pickerSpace.value.dp,when {
+        keyboardHandoff -> maxOf(imeHeight,handoffHeight)
+        emojiOpen && emojiFromKeyboard -> lastKeyboardHeight
+        else -> maxOf(imeHeight,panelHeight)
+    })
+    BackHandler(emojiOpen || keyboardHandoff) { emojiOpen = false; keyboardHandoff = false; keyboard?.hide() }
+        var recording by remember(chat) {mutableStateOf(false)}
+        val recordingFraction by androidx.compose.animation.core.animateFloatAsState(if(recording) 1f else 0f,tween(180),label="recordingControls")
+        val voice=files.firstOrNull { it.mime=="audio/x-submarine-voice" }
+        if(showReplyOverlay) CompositionLocalProvider(LocalScrolledBackdrop provides scrolledBackdrop) {
+            ReplyDraftOverlay(quote,visible=quote.isNotEmpty() && !editing,cancel=cancelReply)
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth().zIndex(if(scrolledBackdrop==null) 0f else 1f).cardBackdrop(0.dp).drawScrolledBackdrop(scrolledBackdrop)
+            .background(MaterialTheme.colorScheme.surface.copy(alpha=panelOpacity)).padding(8.dp)) {
+            val density=androidx.compose.ui.platform.LocalDensity.current
+            val measurer=androidx.compose.ui.text.rememberTextMeasurer()
+            val bodyStyle=MaterialTheme.typography.bodyLarge
+            val textStyle=bodyStyle.copy(lineHeight=bodyStyle.fontSize*1.2f)
+            val separateAttachment=!attachmentInHeader && !attachmentInside
+            fun pickAttachment() {
+                heldHeight=occupiedInputHeight
+                emojiOpen=false; keyboardHandoff=false
+                focusManager.clearFocus(); keyboard?.hide()
+                attach()
+            }
+            // Always test the original horizontal layout, so widening the field cannot immediately undo stacking.
+            val baseline=with(density) {(maxWidth-if(separateAttachment) 182.dp else 134.dp).roundToPx().coerceAtLeast(1)}
+            val stacked=remember(draft,baseline,textStyle,measurer,separateAttachment) {
+                separateAttachment && draft.isNotEmpty() && measurer.measure(draft,textStyle,maxLines=3,
+                    constraints=androidx.compose.ui.unit.Constraints(maxWidth=baseline)).lineCount>=3
+            }
+            val stack by androidx.compose.animation.core.animateFloatAsState(if(stacked) 1f else 0f,tween(220),label="composerStack")
+            val toolsWidth=if(separateAttachment) 96.dp-48.dp*stack else 48.dp
+            val extraWidth=minOf(60.dp,toolsWidth)*recordingFraction
+            if(repo!=null && showDraftOverlay) DraftAttachmentsOverlay(repo,files,preparing=preparing,clearAll={ if(!busy) clearAttachments() },busy=busy) {if(!busy) discardAttachment(it)}
+            var inputPixels by remember {mutableIntStateOf(0)}
+            val inputHeight=if(inputPixels==0) 56.dp else with(density) {inputPixels.toDp()}
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                Box(Modifier.width(toolsWidth-extraWidth).height(inputHeight).clipToBounds()
+                    .graphicsLayer { alpha=1f-recordingFraction }) {
+                    if(separateAttachment) IconButton(modifier=Modifier.align(Alignment.CenterStart).offset(y=(-24).dp*stack).size(48.dp),
+                        onClick=::pickAttachment,enabled=!busy && !recording) {
+                        Icon(Icons.Outlined.AttachFile,"Прикрепить фото, GIF или файл")
+                    }
+                    IconButton(modifier=Modifier.align(Alignment.CenterStart).offset(x=if(separateAttachment) 48.dp*(1f-stack) else 0.dp,y=24.dp*stack).size(48.dp),
+                        enabled=!busy && !recording,onClick={
+            if(emojiOpen) {
+                    handoffHeight = occupiedInputHeight
+                    keyboardHandoff = true; emojiOpen = false; editorFocus.requestFocus(); keyboard?.show()
+                } else {
+                    emojiFromKeyboard = imeHeight > 0.dp
+                    if(emojiFromKeyboard) lastKeyboardHeight = imeHeight
+                    keyboardHandoff = false; emojiOpen = true; keyboard?.hide()
+                }
+            }) { Icon(if(emojiOpen) Icons.Outlined.Keyboard else Icons.Outlined.SentimentSatisfied,if(emojiOpen) "Открыть клавиатуру" else "Выбрать эмодзи") }
+                }
+                Box(Modifier.weight(1f)) {
+                    OutlinedTextField(editorValue,{ if(it.text.length<=limit) {editorValue=it;onDraft(it.text)} },
+                        placeholder={Text("Сообщение…",style=textStyle,maxLines=1,overflow=TextOverflow.Ellipsis)},
+                        modifier=Modifier.fillMaxWidth().onSizeChanged {inputPixels=it.height}
+                            .animateContentSize(tween(180)).heightIn(min=if(stacked) 96.dp else 56.dp).focusRequester(editorFocus),
+                        textStyle=textStyle,shape=RoundedCornerShape(23.dp),maxLines=5,enabled=!busy,
+                        keyboardOptions=KeyboardOptions(capitalization=KeyboardCapitalization.Sentences))
+                    androidx.compose.animation.AnimatedVisibility(attachmentInside && !attachmentInHeader && editorValue.text.isEmpty() && !recording,
+                        modifier=Modifier.matchParentSize(),enter=fadeIn(tween(160)),exit=fadeOut(tween(120))) {
+                        Box(Modifier.fillMaxSize().padding(end=3.dp),contentAlignment=Alignment.CenterEnd) {
+                        IconButton(onClick=::pickAttachment,enabled=!busy && editorValue.text.isEmpty()) {
+                            Icon(Icons.Outlined.AttachFile,"Прикрепить файл в поле ввода")
+                        }
+                        }
+                    }
+                }
+                val recordingSettings=repo?.state?.collectAsState()?.value
+                val allowVoice=recordingSettings?.voiceMessages==true
+                val allowCircle=recordingSettings?.videoCircles==true && LocalContext.current.packageManager
+                    .hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY)
+                if(repo!=null && (allowVoice || allowCircle) && !busy && !editing && voice==null &&
+                    files.none { it.isVideoCircle } && files.size<10 && onGif!=null)
+                    key(chat) { VoiceRecordButton(repo,allowVoice,allowCircle,draft.isNotBlank() || files.isNotEmpty(),send,onGif,extraWidth,inputHeight,sendCircle=sendCircle) {
+                        recording=it; onRecordingChanged(it)
+                    } }
+                else Box(Modifier.padding(start=6.dp).width(48.dp+extraWidth).height(inputHeight),contentAlignment=Alignment.CenterEnd) {
+                    IconButton(onClick=send,enabled=!busy && (draft.isNotBlank() || files.isNotEmpty())) {
+                        if(busy) CircularProgressIndicator(Modifier.size(22.dp)) else Icon(Icons.AutoMirrored.Outlined.Send,"Отправить",tint=MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(occupiedInputHeight).then(Modifier.clipToBounds())) {
+        androidx.compose.animation.AnimatedVisibility(visible = emojiOpen,modifier = Modifier.align(Alignment.BottomCenter),
+            enter = androidx.compose.animation.slideInVertically(tween(240)) { it/3 } + fadeIn(tween(180)),
+            exit = androidx.compose.animation.slideOutVertically(tween(180)) { it/3 } + fadeOut(tween(140))) {
+        EmojiPicker(modifier = Modifier.fillMaxWidth().requiredHeight(lastKeyboardHeight),repo=repo,onGif=if(!editing && !busy && files.size<10 && onGif!=null) { file -> onGif(file); emojiOpen=false } else null) { emoji ->
+            val start = editorValue.selection.min
+            val end = editorValue.selection.max
+            val updated = editorValue.text.replaceRange(start,end,emoji)
+            if(updated.length <= limit && !busy) {
+                editorValue = androidx.compose.ui.text.input.TextFieldValue(updated,androidx.compose.ui.text.TextRange(start+emoji.length))
+                onDraft(updated); true
+            } else false
+        }
+        }
+        }
+}

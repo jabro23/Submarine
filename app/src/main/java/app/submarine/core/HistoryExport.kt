@@ -13,7 +13,7 @@ fun exportHistory(state: VaultState, chat: String, self: String): String = build
     for(entry in chatTimeline(messages(state,chat,self),state.callHistory,chat)) {
         entry.call?.let { call ->
             appendLine("[${format.format(Date(call.timestamp))}] ${callDescription(call)}")
-            if(call.connected) appendLine(call.result)
+            if(call.result.isNotBlank() && call.result != callDescription(call)) appendLine(call.result)
             appendLine()
         }
         for(message in entry.messages) {

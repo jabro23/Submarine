@@ -1,0 +1,73 @@
+package app.submarine.ui
+
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import java.text.DateFormat
+import java.util.Date
+
+internal data class HistorySearchRow(val id: String, val text: String, val file: String, val time: Long)
+
+internal fun findHistoryRows(rows: List<HistorySearchRow>, query: String): List<HistorySearchRow> {
+    val words = query.trim().split(Regex("\\s+")).filter(String::isNotEmpty)
+    if (words.isEmpty()) return emptyList()
+    return rows.asReversed().filter { row ->
+        words.all { row.text.contains(it, ignoreCase = true) || row.file.contains(it, ignoreCase = true) }
+    }
+}
+
+@Composable
+internal fun MessageHistorySearch(rows: List<HistorySearchRow>, onClose: () -> Unit, onResult: (String) -> Unit) {
+    var query by remember { mutableStateOf("") }
+    val matches = remember(rows, query) { findHistoryRows(rows, query) }
+    val list = rememberLazyListState()
+    val date = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
+    LaunchedEffect(query) { if (matches.isNotEmpty()) list.scrollToItem(0) }
+    MediaDialogWithAction(onClose,topAligned=true) { _,dismiss ->
+        Surface(Modifier.padding(20.dp).widthIn(max = 480.dp).fillMaxWidth().cardBackdrop(28.dp), shape = RoundedCornerShape(28.dp),
+            color = frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Поиск сообщений", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    FilledTonalIconButton(onClick = { dismiss(null) }) { Icon(Icons.Outlined.Close, "Закрыть поиск") }
+                }
+                OutlinedTextField(query, { query = it.take(160) }, Modifier.fillMaxWidth(), singleLine = true,
+                    leadingIcon = { Icon(Icons.Outlined.Search, null) }, placeholder = { Text("Текст или имя файла") },
+                    shape = RoundedCornerShape(18.dp))
+                Column(Modifier.fillMaxWidth().animateContentSize(tween(120),alignment=Alignment.TopStart)) {
+                if (query.isNotBlank() && matches.isEmpty()) Text("Совпадений нет", Modifier.padding(8.dp))
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp).scrollDecoration(list, transparentEdges = true),
+                    state = list, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(matches, key = { it.id }) { row ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Column(Modifier.clickable { dismiss { onResult(row.id) } }.padding(12.dp)) {
+                                Text(row.text.ifBlank { row.file }, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(date.format(Date(row.time)), style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+                }
+            }
+        }
+    }
+}

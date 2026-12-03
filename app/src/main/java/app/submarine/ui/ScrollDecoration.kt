@@ -1,6 +1,8 @@
 package app.submarine.ui
 
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.*
@@ -13,12 +15,153 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntSize
+import kotlinx.coroutines.flow.first
+import kotlin.math.roundToInt
+
+internal class ScrolledBackdrop(val layer:GraphicsLayer) {
+    var origin by mutableStateOf(Offset.Unspecified)
+}
+internal val LocalScrolledBackdrop=staticCompositionLocalOf<ScrolledBackdrop?> { null }
+
+@Composable internal fun rememberScrolledBackdrop():ScrolledBackdrop? {
+    if(LocalCardBackdrop.current==null) return null
+    val layer=rememberGraphicsLayer()
+    return remember(layer) { ScrolledBackdrop(layer) }
+}
+
+internal val ScrolledBackdrop?.overlap get()=if(this==null) 0.dp else 28.dp
+
+/** Give each edge room behind its panel while preserving the visible viewport height. */
+internal fun Modifier.underlapScrollPanels(backdrop:ScrolledBackdrop?,bottom:Boolean=true):Modifier {
+    if(backdrop==null) return this
+    return layout { measurable,constraints ->
+        val inset=backdrop.overlap.roundToPx()
+        val extendedHeight=constraints.maxHeight+inset+if(bottom) inset else 0
+        val child=measurable.measure(constraints.copy(minHeight=extendedHeight,maxHeight=extendedHeight))
+        layout(child.width,constraints.maxHeight) { child.placeRelative(0,-inset) }
+    }
+}
+
+internal fun Modifier.captureScrolledBackdrop(backdrop:ScrolledBackdrop?):Modifier {
+    if(backdrop==null) return this
+    return onGloballyPositioned { backdrop.origin=it.localToScreen(Offset.Zero) }.drawWithCache {
+        onDrawWithContent {
+            backdrop.layer.record { this@onDrawWithContent.drawContent() }
+            drawLayer(backdrop.layer)
+        }
+    }
+}
+
+@Composable internal fun Modifier.drawScrolledBackdrop(backdrop:ScrolledBackdrop?,shape:Shape=RectangleShape):Modifier {
+    if(backdrop==null) return this
+    val layer=rememberGraphicsLayer()
+    val strength=LocalBlurRadius.current.coerceAtMost(7f)
+    var origin by remember(backdrop) { mutableStateOf(Offset.Unspecified) }
+    return onGloballyPositioned { origin=it.localToScreen(Offset.Zero) }.drawWithCache {
+        val radius=strength.dp.toPx()
+        layer.renderEffect=BlurEffect(radius,radius,TileMode.Decal)
+        val viewport=IntSize(size.width.roundToInt(),size.height.roundToInt())
+        val outline=Path().apply { addOutline(shape.createOutline(size,layoutDirection,this@drawWithCache)) }
+        onDrawWithContent {
+            val source=backdrop.origin
+            val panel=origin
+            if(source.isSpecified && panel.isSpecified && viewport.width>0 && viewport.height>0) {
+                layer.record(this,layoutDirection,viewport) {
+                    translate(source.x-panel.x,source.y-panel.y) { drawLayer(backdrop.layer) }
+                }
+                clipPath(outline) { drawLayer(layer) }
+            }
+            drawContent()
+        }
+    }
+}
+
+@Composable internal fun rememberChatShortcutScroll(chatKey:String):ScrollState = key(chatKey) {
+    val context=LocalContext.current
+    val positions=remember(context) { context.getSharedPreferences("chat-shortcut-scroll",0) }
+    val saved=remember { positions.getInt(chatKey,0).coerceAtLeast(0) }
+    val scroll=rememberScrollState(saved)
+    var demoEnded by remember { mutableStateOf(false) }
+    LaunchedEffect(scroll,demoEnded) {
+        if(demoEnded) return@LaunchedEffect
+        snapshotFlow { scroll.maxValue }.first { it in 1 until Int.MAX_VALUE }
+        try {
+            scroll.animateScrollTo(0,tween(220))
+            delay(100)
+            scroll.animateScrollTo(scroll.maxValue,tween(420))
+            delay(100)
+            scroll.animateScrollTo(saved.coerceAtMost(scroll.maxValue),tween(300))
+        } finally {
+            demoEnded=true
+        }
+    }
+    LaunchedEffect(scroll,demoEnded) {
+        if(!demoEnded) {
+            scroll.interactionSource.interactions.first { it is DragInteraction.Start }
+            demoEnded=true
+        }
+    }
+    LaunchedEffect(scroll, demoEnded) {
+        if(demoEnded) snapshotFlow {
+            scroll.value.takeUnless { scroll.isScrollInProgress || scroll.maxValue==0 }
+        }.collect { offset ->
+            if(offset!=null) positions.edit().putInt(chatKey,offset).apply()
+        }
+    }
+    scroll
+}
+
+internal fun Modifier.horizontalEdgeFade(scroll:ScrollState):Modifier = scrollEdgeFade(scroll,vertical=false)
+
+internal fun Modifier.verticalEdgeFade(scroll:ScrollState):Modifier = scrollEdgeFade(scroll,vertical=true)
+
+private fun Modifier.scrollEdgeFade(scroll:ScrollState,vertical:Boolean):Modifier = composed {
+    val start by animateFloatAsState(if(scroll.canScrollBackward) 1f else 0f,tween(160),label="shortcutStart")
+    val end by animateFloatAsState(if(scroll.canScrollForward) 1f else 0f,tween(160),label="shortcutEnd")
+    graphicsLayer { compositingStrategy=CompositingStrategy.Offscreen }.drawWithCache {
+        val length=if(vertical) size.height else size.width
+        val edge=minOf(12.dp.toPx(),length/2)
+        val rtl=!vertical && layoutDirection==androidx.compose.ui.unit.LayoutDirection.Rtl
+        fun gradient(alpha:Float,atStart:Boolean):Brush {
+            val solid=Color.Black.copy(alpha=alpha)
+            val colors=if(atStart) listOf(solid,Color.Transparent) else listOf(Color.Transparent,solid)
+            val from=if(atStart) 0f else length-edge
+            val to=if(atStart) edge else length
+            return if(vertical) Brush.verticalGradient(colors,from,to) else Brush.horizontalGradient(colors,from,to)
+        }
+        val first=if(rtl) end else start
+        val last=if(rtl) start else end
+        val leading=gradient(first,true)
+        val trailing=gradient(last,false)
+        onDrawWithContent {
+            drawContent()
+            if(edge>0 && first>0) drawRect(leading,blendMode=BlendMode.DstOut)
+            if(edge>0 && last>0) drawRect(trailing,blendMode=BlendMode.DstOut)
+        }
+    }
+}
 
 private data class ScrollPosition(val before: Boolean,val after: Boolean,val start: Float,val extent: Float,val moving: Boolean)
 
