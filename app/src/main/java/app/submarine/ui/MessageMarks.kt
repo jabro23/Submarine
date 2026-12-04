@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import androidx.compose.animation.core.*
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.layout
@@ -63,17 +65,25 @@ import app.submarine.core.*
     val read = label == "прочитано"
     val pending = label == "в очереди"
     val uploaded = label == "на Диске"
+    val displayed = when(label) {
+        "прочитано" -> stringResource(LocalizedStrings.delivery_read)
+        "в очереди" -> stringResource(LocalizedStrings.delivery_pending)
+        "на Диске" -> stringResource(LocalizedStrings.delivery_uploaded)
+        "локально" -> stringResource(LocalizedStrings.delivery_local)
+        "доставлено" -> stringResource(LocalizedStrings.delivery_delivered)
+        else -> label
+    }
     val green = Color(0xff269b53)
     if(mode == "Расширенный" || label == "локально") {
-        Text(label,maxLines=1,softWrap=false,style=style)
+        Text(displayed,maxLines=1,softWrap=false,style=style)
     } else if(mode == "Пузырьки") {
         val opacity = if(pending) rememberInfiniteTransition(label="delivery").animateFloat(
             initialValue=0.35f,targetValue=1f,animationSpec=infiniteRepeatable(tween(1000),RepeatMode.Reverse),label="opacity") else remember { mutableFloatStateOf(1f) }
-        Box(Modifier.size(9.dp).semantics { contentDescription=label }.alpha(opacity.value).background(when { read -> Color(0xff329de3); pending -> Color.Gray; uploaded -> Color(0xffd69c22); else -> green },CircleShape))
+        Box(Modifier.size(9.dp).semantics { contentDescription=displayed }.alpha(opacity.value).background(when { read -> Color(0xff329de3); pending -> Color.Gray; uploaded -> Color(0xffd69c22); else -> green },CircleShape))
     } else {
         val size = with(LocalDensity.current) { MaterialTheme.typography.labelSmall.lineHeight.toDp().coerceAtMost(16.dp) }
         val color=if(read) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-        if(pending || uploaded) Canvas(Modifier.size(size).semantics { contentDescription=label }) {
+        if(pending || uploaded) Canvas(Modifier.size(size).semantics { contentDescription=displayed }) {
             val side = this.size.minDimension * (if (pending) 0.90f else 0.94f)
             val x=(this.size.width-side)/2
             val y=(this.size.height-side)/2
@@ -93,7 +103,7 @@ import app.submarine.core.*
             }
         } else Icon(
             imageVector = Icons.Outlined.DoneAll,
-            contentDescription = label,
+            contentDescription = displayed,
             modifier = Modifier.size(size),
             tint = color
         )
@@ -102,13 +112,16 @@ import app.submarine.core.*
 
 private val LocalMenuAction=staticCompositionLocalOf<((()->Unit)->Unit)?> { null }
 
-@Composable internal fun MessageMenuDialog(title:String,preview:String,close:()->Unit,content:@Composable ColumnScope.()->Unit) {
+@Composable internal fun MessageMenuDialog(title:String,preview:String,close:()->Unit,
+    historyBackdrop:ScrolledBackdrop?,content:@Composable ColumnScope.()->Unit) {
     MediaDialogWithAction(close) { _,dismiss ->
-        Surface(modifier=Modifier.cardBackdrop(28.dp),shape=androidx.compose.foundation.shape.RoundedCornerShape(28.dp),color=frostedTint(MaterialTheme.colorScheme.surfaceContainer)) {
+        val shape=androidx.compose.foundation.shape.RoundedCornerShape(28.dp)
+        Surface(modifier=Modifier.cardBackdrop(shape).drawScrolledBackdrop(historyBackdrop,shape),
+            shape=shape,color=frostedTint(MaterialTheme.colorScheme.surfaceContainer)) {
             Column(Modifier.widthIn(max=320.dp).verticalScroll(rememberScrollState()).padding(12.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Text(title,Modifier.weight(1f).padding(start=4.dp),style=MaterialTheme.typography.titleMedium)
-                    IconButton(onClick={dismiss(null)}) {Icon(Icons.Outlined.Close,"Закрыть",Modifier.size(20.dp))}
+                    IconButton(onClick={dismiss(null)}) {Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_close),Modifier.size(20.dp))}
                 }
                 if(preview.isNotBlank()) Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
                     Spacer(Modifier.size(3.dp,24.dp).background(MaterialTheme.colorScheme.primary,CircleShape))
@@ -124,7 +137,8 @@ private val LocalMenuAction=staticCompositionLocalOf<((()->Unit)->Unit)?> { null
 
 @Composable internal fun QuickCommand(label:String,icon:androidx.compose.ui.graphics.vector.ImageVector,danger:Boolean=false,action:()->Unit) {
     val runAction=LocalMenuAction.current
-    Surface(onClick={if(runAction==null) action() else runAction(action)},modifier=Modifier.cardBackdrop(15.dp),shape=androidx.compose.foundation.shape.RoundedCornerShape(15.dp),color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+    val backdrop=if(runAction==null) Modifier.cardBackdrop(15.dp) else Modifier
+    Surface(onClick={if(runAction==null) action() else runAction(action)},modifier=backdrop,shape=androidx.compose.foundation.shape.RoundedCornerShape(15.dp),color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
         Row(Modifier.fillMaxWidth().heightIn(min=46.dp).padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
             Icon(icon,null,Modifier.size(21.dp),tint=if(danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
             Text(label,style=MaterialTheme.typography.labelLarge,color=if(danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
@@ -192,8 +206,8 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
                 Surface(shape=CircleShape,color=MaterialTheme.colorScheme.primaryContainer) {
                     Box(Modifier.size(48.dp),contentAlignment=Alignment.Center){ Text(emoji,style=MaterialTheme.typography.headlineSmall) }
                 }
-                Column { Text("Кто отреагировал",style=MaterialTheme.typography.titleMedium)
-                    Text("Участники · "+people.size,style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant) }
+                Column { Text(stringResource(LocalizedStrings.ui_who_reacted),style=MaterialTheme.typography.titleMedium)
+                    Text(stringResource(LocalizedStrings.ui_participants)+people.size,style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant) }
             } },text={
                 androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().heightIn(max=340.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                     items(people.size,key={people[it]}) { index ->
@@ -207,7 +221,7 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
                         }
                     }
                 }
-            },confirmButton={FilledTonalButton(onClick={inspect=null}) {Text("Закрыть")}})
+            },confirmButton={FilledTonalButton(onClick={inspect=null}) {Text(stringResource(LocalizedStrings.ui_close))}})
     }
 }
 
@@ -309,7 +323,7 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
                 modifier=Modifier.align(if(mine) Alignment.End else Alignment.Start)) {
                 if(edited) CircleMetadata {
                     Icon(Icons.Outlined.Edit,null,Modifier.size(12.dp))
-                    Text("Изменено",style=MaterialTheme.typography.labelSmall)
+                    Text(stringResource(LocalizedStrings.ui_edited),style=MaterialTheme.typography.labelSmall)
                 }
                 if(timestamp!=null || delivery!=null) CircleMetadata {
                     if(delivery!=null && mode=="Расширенный") {
@@ -354,7 +368,7 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
         }
         if(edited) Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
             Icon(Icons.Outlined.Edit,null,Modifier.size(12.dp))
-            Text("Изменено",style=style,maxLines=1)
+            Text(stringResource(LocalizedStrings.ui_edited),style=style,maxLines=1)
         }
         if(saveGif!=null || reactions!=null) Row(verticalAlignment=Alignment.CenterVertically) {
             if(saveGif!=null) GifSaveButton(saveGif,compact=reactions!=null)

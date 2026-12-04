@@ -56,9 +56,15 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             if(files.exists("profile-install")) installProfile(codec.decodeFromString<TransferProfile>(files.read("profile-install").toString(Charsets.UTF_8)))
             if(files.exists("profile-signer")) identity=Identity(restored=app.submarine.net.TransferSigner(codec.decodeFromString(files.read("profile-signer").toString(Charsets.UTF_8))))
             val saved=history.load() ?: VaultState(profileComplete=false)
-            mutable.value=if(saved.alignMessageTextRight || (!saved.acceptVkInvites && saved.contactVkInvites.isNotEmpty())) {
-                saved.copy(alignMessageTextRight=false,contactVkInvites=if(saved.acceptVkInvites) saved.contactVkInvites else emptyMap()).also(history::save)
-            } else saved
+            // Older versions saved the imported signer before starting the restored profile.
+            val cutoff=if(saved.diskHistoryCutoff==0L && saved.diskPath.isNotEmpty())
+                files.lastModified("profile-signer").coerceIn(0L,System.currentTimeMillis())
+                else saved.diskHistoryCutoff
+            val migrated=saved.copy(alignMessageTextRight=false,
+                contactVkInvites=if(saved.acceptVkInvites) saved.contactVkInvites else emptyMap(),
+                diskHistoryCutoff=cutoff)
+            if(migrated!=saved) history.save(migrated)
+            mutable.value=migrated
             ready.value=true
         } }
         catch (_: Exception) { failure.value = "Не удалось открыть защищённую историю. Данные сохранены; автоматический сброс отключён." }
@@ -614,7 +620,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                 cloudCrypto.publicKey()
                 val pqFile=app.submarine.net.PostQuantumCloud.PRIVATE_KEY_FILE
                 TransferProfile(identity.transferable(),files.read("cloud-key-v1"),s.name,s.status,s.avatar,s.peers.map {it.copy(avatar="")},s.diskPath,s.diskUrl,
-                    if(files.exists(pqFile)) files.read(pqFile) else null)
+                    if(files.exists(pqFile)) files.read(pqFile) else null,System.currentTimeMillis())
             }
             checkNotNull(context.contentResolver.openOutputStream(uri,"wt")) {"Не удалось открыть файл для записи"}.use { ProfileArchive.write(profile,password,it) }
         } finally {password.fill('0')}
@@ -647,7 +653,10 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     }
     @Synchronized private fun installProfile(p:TransferProfile) {
         val restored=Identity(restored=app.submarine.net.TransferSigner(p.signer))
-        val next=VaultState(name=p.name,status=p.status,avatar=p.avatar,peers=p.contacts,diskPath=p.diskPath,diskUrl=p.diskUrl)
+        val now=System.currentTimeMillis()
+        val cutoff=if(p.diskPath.isEmpty()) 0L else p.exportedAt.takeIf { it in 1..now } ?: now
+        val next=VaultState(name=p.name,status=p.status,avatar=p.avatar,peers=p.contacts,
+            diskPath=p.diskPath,diskUrl=p.diskUrl,diskHistoryCutoff=cutoff)
         files.write("profile-signer",codec.encodeToString(p.signer).toByteArray())
         files.write("cloud-key-v1",p.cloud)
         p.xWing?.let { files.write(app.submarine.net.PostQuantumCloud.PRIVATE_KEY_FILE,it) }
@@ -709,6 +718,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     suspend fun removePeer(id: String, history: Boolean) = change { s ->
         val ids = s.events.filter { it.chatId == id }.map { it.id }.toSet()
         s.copy(chatFavorites=if(history) s.chatFavorites-id else s.chatFavorites,chatPins=if(history) s.chatPins-id else s.chatPins,peers = s.peers.filterNot { it.id == id },contactVkInvites=s.contactVkInvites-id,nickTints=s.nickTints-id,statusActivity=s.statusActivity-id,outbox = s.outbox.filterNot { it in ids },
+            diskHistoryContacts=s.diskHistoryContacts-id,diskHistoryPending=s.diskHistoryPending-id,
             events = if(history) s.events.filterNot { it.chatId == id } else s.events,
             localTimelineTimes = if(history) s.localTimelineTimes - s.events.filter { it.chatId == id }.map { it.id }.toSet() else s.localTimelineTimes,
             delivered = if(history) s.delivered-ids else s.delivered,
@@ -781,7 +791,11 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         if(value.version >= 2) require(app.submarine.net.verifyCloudInvitation(value)) { "Подпись или ключ приглашения Диска не подтверждены" }
         return value
     }
-    suspend fun configureDisk(path: String,url: String) = change { it.copy(diskPath = path,diskUrl = url) }
+    suspend fun configureDisk(path:String,url:String)=change { state ->
+        if(path.isEmpty()) state.copy(diskPath="",diskUrl="",diskHistoryCutoff=0L,
+            diskHistoryContacts=emptyMap(),diskHistoryPending=emptySet())
+        else state.copy(diskPath=path,diskUrl=url)
+    }
     suspend fun addPeer(invite:Invitation,host:String,folderId:String?=null)=change { state ->
         val updated=withPeer(state,invite,host)
         if(folderId==null || state.contactFolders.none { it.id==folderId }) return@change updated
@@ -896,7 +910,20 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     suspend fun acceptVkInvites(enabled:Boolean)=change { state ->
         state.copy(acceptVkInvites=enabled,contactVkInvites=if(enabled) state.contactVkInvites else emptyMap())
     }
-    suspend fun receive(peer: String, packet: Packet): String? = receiveMutex.withLock {
+    internal suspend fun selectDiskHistoryContacts(contacts:Set<String>) {
+        change { state ->
+            val cutoff=state.diskHistoryCutoff.takeIf { it>0 } ?: System.currentTimeMillis()
+            val selected=state.peers.filter { it.id in contacts && it.diskUrl.isNotEmpty() }
+            require(selected.isNotEmpty())
+            state.copy(diskHistoryContacts=state.diskHistoryContacts+
+                selected.associate { it.id to (state.diskHistoryContacts[it.id] ?: cutoff) },
+                diskHistoryPending=selected.mapTo(mutableSetOf()) { it.id })
+        }
+    }
+
+    internal suspend fun completeDiskHistoryRestore()=change { it.copy(diskHistoryPending=emptySet()) }
+
+    suspend fun receive(peer: String, packet: Packet, historyPublishedAt:Long?=null): String? = receiveMutex.withLock {
         require(state.value.peers.any { it.id == peer }) { "Контакт удалён" }
         require(packet.version == 1 && packet.name.length in 1..32 && packet.status.length <= 80)
         val incoming = packet.event?.copy(chatId = peer, origin = peer)
@@ -926,10 +953,13 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             require(state.peers.any { it.id==peer })
             val activity=if(statusTime>(state.statusActivity[peer] ?: 0L)) state.statusActivity+(peer to statusTime) else state.statusActivity
             val tints=if(tint!=null && tint.revision>(state.nickTints[peer]?.revision ?: 0)) state.nickTints+(peer to tint) else state.nickTints
-            val updated=state.copy(nickTints=tints,statusActivity=activity,peers=state.peers.map { if(it.id==peer) it.copy(name=packet.name,status=if(acceptsStatus(state)) packet.status else it.status,avatar=packet.avatar ?: it.avatar) else it })
+            val updated=if(historyPublishedAt!=null) state else state.copy(nickTints=tints,statusActivity=activity,peers=state.peers.map { if(it.id==peer) it.copy(name=packet.name,status=if(acceptsStatus(state)) packet.status else it.status,avatar=packet.avatar ?: it.avatar) else it })
             if(incoming==null) return@change updated
-            val positioned=if(incoming.kind==Kind.MESSAGE && state.events.none { it.id==incoming.id })
-                updated.placeIncomingMessage(incoming,System.currentTimeMillis()) else updated
+            val positioned=if(incoming.kind!=Kind.MESSAGE || state.events.any { it.id==incoming.id }) updated
+                else if(historyPublishedAt!=null) updated.copy(
+                    seen=updated.seen+incoming.id,
+                    localTimelineTimes=updated.localTimelineTimes+(incoming.id to minOf(incoming.timestamp,historyPublishedAt))
+                ) else updated.placeIncomingMessage(incoming,System.currentTimeMillis())
             val received=append(positioned,incoming)
             if(incoming.kind!=Kind.GROUP || received===updated) return@change received
             val wire=codec.decodeFromString<GroupWire>(incoming.text)

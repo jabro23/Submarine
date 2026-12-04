@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -24,17 +25,21 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.zIndex
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.ui.HistorySearchRow
 import app.submarine.ui.MessageHistorySearch
+import app.submarine.ui.MessageMenuDialog
+import app.submarine.ui.SavedGifThumbnail
 import app.submarine.ui.GroupPage
 import app.submarine.ui.LocalBlurRadius
 import app.submarine.ui.LocalCardBackdrop
@@ -61,6 +66,74 @@ import java.util.concurrent.atomic.AtomicReference
 
 class ConversationToolsUiTest {
     private val instrumentation=InstrumentationRegistry.getInstrumentation()
+
+    @Test fun quickMenuSamplesTheRecordedConversation() {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT>=31)
+        val sample=AtomicReference<Offset>()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                MaterialTheme {
+                    CompositionLocalProvider(LocalCardBackdrop provides WallpaperBackdrop(),LocalBlurRadius provides 10f) {
+                        val history=checkNotNull(rememberScrolledBackdrop())
+                        Box(Modifier.fillMaxSize().background(Color.Black).onGloballyPositioned {
+                            history.origin=it.localToScreen(Offset.Zero)
+                        }.drawWithContent {
+                            history.layer.record { drawRect(Color.Magenta) }
+                            drawContent()
+                        }) {
+                            MessageMenuDialog("Quick menu test","",close={},historyBackdrop=history) {
+                                Box(Modifier.fillMaxWidth().height(64.dp).onGloballyPositioned {
+                                    sample.set(it.localToScreen(Offset(it.size.width/2f,it.size.height/2f)))
+                                })
+                            }
+                        }
+                    }
+                }
+            } }
+            assertNotNull(await { it.text?.toString()=="Quick menu test" })
+            Thread.sleep(350)
+            val point=checkNotNull(sample.get())
+            val screenshot=instrumentation.uiAutomation.takeScreenshot()
+            try {
+                val color=screenshot.getPixel(point.x.toInt(),point.y.toInt())
+                val green=android.graphics.Color.green(color)
+                assertTrue("The menu did not draw the recorded history at $point",
+                    android.graphics.Color.red(color)>green+35 && android.graphics.Color.blue(color)>green+35)
+            } finally { screenshot.recycle() }
+        }
+    }
+
+    @Test fun loadingAWideGifKeepsTheGridRowsInPlace() {
+        val image=mutableStateOf<android.graphics.Bitmap?>(null)
+        val frame=AtomicReference<IntSize>()
+        val nextRow=AtomicReference<Float>()
+        val wide=android.graphics.Bitmap.createBitmap(140,32,android.graphics.Bitmap.Config.ARGB_8888)
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var description:String
+                scenario.onActivity { activity ->
+                    description=activity.getString(R.string.saved_gif_preview)
+                    activity.setContent {
+                        MaterialTheme {
+                            Column(Modifier.width(100.dp)) {
+                                SavedGifThumbnail(image.value,Modifier.onGloballyPositioned { frame.set(it.size) })
+                                SavedGifThumbnail(null,Modifier.onGloballyPositioned {
+                                    nextRow.set(it.localToScreen(Offset.Zero).y)
+                                })
+                            }
+                        }
+                    }
+                }
+                assertNotNull(await { it.text?.toString()=="GIF" })
+                val beforeFrame=checkNotNull(frame.get())
+                val beforeRow=checkNotNull(nextRow.get())
+                instrumentation.runOnMainSync { image.value=wide }
+                assertNotNull(await { it.contentDescription?.toString()==description })
+                assertEquals(beforeFrame,frame.get())
+                assertEquals(beforeRow,nextRow.get())
+            }
+        } finally { wide.recycle() }
+    }
 
     @Test fun videoAudioEnvelopeKeepsShortStereoPulseSeparateFromSilence()=runBlocking<Unit> {
         val rate=48000

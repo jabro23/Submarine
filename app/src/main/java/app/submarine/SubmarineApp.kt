@@ -16,7 +16,6 @@ class SubmarineApp : Application() {
     val incomingCalls by lazy { IncomingCalls(this) }
     val vkTurn by lazy { app.submarine.net.VkTurn(this) }
     val calls by lazy { app.submarine.net.CallController(this,repository,transport) }
-    val launchSlogan = "Слышно даже на глубине"
     override fun onCreate() {
         super.onCreate()
         androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(app.submarine.ui.AudioNotice.visibilityObserver)

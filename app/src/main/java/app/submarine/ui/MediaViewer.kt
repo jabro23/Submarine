@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.Color
@@ -80,17 +82,17 @@ import app.submarine.data.Repository
                     val inset=if(image) Modifier.background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=.52f),Color.Transparent)))
                         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top+WindowInsetsSides.Horizontal)) else Modifier
                     Row(Modifier.fillMaxWidth().then(inset).padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
-                        IconButton(onClick=dismiss) { Icon(Icons.Outlined.Close,"Закрыть просмотр") }
+                        IconButton(onClick=dismiss) { Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_close_the_view)) }
                         Column(Modifier.weight(1f)) {
-                            Text(if(image) "Просмотр изображения $position" else file.name,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleMedium)
-                            if(!image) Text("${file.size / 1024} КБ",style=MaterialTheme.typography.labelMedium)
+                            Text(if(image) stringResource(LocalizedStrings.ui_view_image_1_s, position) else file.name,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleMedium)
+                            if(!image) Text(stringResource(LocalizedStrings.ui_1_s_kb, file.size / 1024),style=MaterialTheme.typography.labelMedium)
                         }
                         if(image) Box {
-                            IconButton(onClick={more=true}) { Icon(Icons.Outlined.MoreVert,"Ещё") }
+                            IconButton(onClick={more=true}) { Icon(Icons.Outlined.MoreVert,stringResource(LocalizedStrings.ui_more)) }
                             FrostedDropdownMenu(expanded=more,onDismissRequest={more=false}) {
-                                if(allowSave) DropdownMenuItem(text={ Text("Сохранить") },leadingIcon={ Icon(Icons.Outlined.Download,null) },onClick={more=false;save()})
-                                DropdownMenuItem(text={ Text("Открыть в другом приложении") },leadingIcon={ Icon(Icons.Outlined.OpenInNew,null) },onClick={more=false;external()})
-                                DropdownMenuItem(text={ Text("Информация") },leadingIcon={ Icon(Icons.Outlined.Info,null) },onClick={more=false;info=true})
+                                if(allowSave) DropdownMenuItem(text={ Text(stringResource(LocalizedStrings.ui_save)) },leadingIcon={ Icon(Icons.Outlined.Download,null) },onClick={more=false;save()})
+                                DropdownMenuItem(text={ Text(stringResource(LocalizedStrings.ui_open_in_another_annex)) },leadingIcon={ Icon(Icons.Outlined.OpenInNew,null) },onClick={more=false;external()})
+                                DropdownMenuItem(text={ Text(stringResource(LocalizedStrings.ui_information)) },leadingIcon={ Icon(Icons.Outlined.Info,null) },onClick={more=false;info=true})
                             }
                         }
                     }
@@ -99,15 +101,15 @@ import app.submarine.data.Repository
                     Icon(if(file.mime.startsWith("video/")) Icons.Outlined.PlayCircle else Icons.Outlined.InsertDriveFile,null,
                         Modifier.align(Alignment.Center).size(96.dp),tint=MaterialTheme.colorScheme.primary)
                     Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(20.dp),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                        Button(onClick=save,modifier=Modifier.weight(1f)) { Text("Сохранить") }
-                        OutlinedButton(onClick=external,modifier=Modifier.weight(1f)) { Text(if(file.mime.startsWith("video/")) "В плеере" else "Открыть в…") }
+                        Button(onClick=save,modifier=Modifier.weight(1f)) { Text(stringResource(LocalizedStrings.ui_save)) }
+                        OutlinedButton(onClick=external,modifier=Modifier.weight(1f)) { Text(if(file.mime.startsWith("video/")) stringResource(LocalizedStrings.ui_player) else stringResource(LocalizedStrings.ui_open_in)) }
                     }
                 }
             }
         }
     }
-    if(info) FrostedAlertDialog(onDismissRequest = { info = false },title = { Text("Информация о файле") },text = {
+    if(info) FrostedAlertDialog(onDismissRequest = { info = false },title = { Text(stringResource(LocalizedStrings.ui_file_information)) },text = {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { Text(file.name); Text(android.text.format.Formatter.formatFileSize(context,file.size.toLong())) }
-    },confirmButton = { TextButton(onClick = { info = false }) { Text("Закрыть") } },shape = RoundedCornerShape(24.dp))
+    },confirmButton = { TextButton(onClick = { info = false }) { Text(stringResource(LocalizedStrings.ui_close)) } },shape = RoundedCornerShape(24.dp))
 }
 

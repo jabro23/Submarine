@@ -1,4 +1,6 @@
 package app.submarine.ui
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import androidx.compose.ui.layout.onSizeChanged
 
 import androidx.compose.animation.animateContentSize
@@ -136,7 +138,7 @@ private enum class GroupSection { Chat, Info, Members }
                 val headerOpacity=if(hasWallpaper) state.conversationPanelOpacity else 1f
                 Box(Modifier.zIndex(1f)) {
                 Row(Modifier.fillMaxWidth().cardBackdrop(0.dp).drawScrolledBackdrop(scrolledBackdrop).background(MaterialTheme.colorScheme.surface.copy(alpha=headerOpacity)).padding(horizontal=4.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
-                    IconButton(onClick=::back) {Icon(Icons.AutoMirrored.Outlined.ArrowBack,"Назад")}
+                    IconButton(onClick=::back) {Icon(Icons.AutoMirrored.Outlined.ArrowBack,stringResource(LocalizedStrings.ui_get_back))}
                     if(group!=null && !group.invited) {
                         val portrait=rememberGroupAvatar(repo,group)
                         if(portrait.isEmpty()) GroupIcon() else Avatar(group.title,photo=portrait,size=42.dp,previewEnabled=true)
@@ -148,21 +150,21 @@ private enum class GroupSection { Chat, Info, Members }
                             LatestPinButton(pinnedRows,pins) { section=GroupSection.Chat }
                         }
                         if(state.attachmentShortcut) IconButton(onClick={section=GroupSection.Chat;picking=true},enabled=!busy,modifier=Modifier.width(42.dp)) {
-                            Icon(Icons.Outlined.AttachFile,"Прикрепить файл")
+                            Icon(Icons.Outlined.AttachFile,stringResource(LocalizedStrings.ui_attach_the_file))
                         }
                         IconButton(onClick={section=GroupSection.Members},enabled=section!=GroupSection.Members) { val requestCount=group.contactRequests.keys.count { actor -> actor in group.members && state.peers.none { it.id==actor } }
                             BadgedBox(badge={ if(requestCount>0) Badge { Text(requestCount.toString()) } }) {
-                                Icon(Icons.Outlined.Group,"Участники группы")
+                                Icon(Icons.Outlined.Group,stringResource(LocalizedStrings.ui_participants_of_the_group))
                             } }
                         Box {
-                            IconButton(onClick={groupMenu=true},modifier=Modifier.width(42.dp)) {Icon(Icons.Outlined.MoreVert,"Меню группы")}
+                            IconButton(onClick={groupMenu=true},modifier=Modifier.width(42.dp)) {Icon(Icons.Outlined.MoreVert,stringResource(LocalizedStrings.ui_group_menu))}
                             FrostedDropdownMenu(expanded=groupMenu,onDismissRequest={groupMenu=false}) {
-                                DropdownMenuItem(text={Text("Поиск сообщений")},leadingIcon={Icon(Icons.Outlined.Search,null)},onClick={
+                                DropdownMenuItem(text={Text(stringResource(LocalizedStrings.ui_search_messages))},leadingIcon={Icon(Icons.Outlined.Search,null)},onClick={
                                     groupMenu=false; section=GroupSection.Chat; historySearch=true
                                 })
                             }
                         }
-                    } else Text(if(id==null) "Новая группа" else "Приглашение",style=MaterialTheme.typography.titleMedium)
+                    } else Text(if(id==null) stringResource(LocalizedStrings.ui_the_new_group) else stringResource(LocalizedStrings.ui_invitation),style=MaterialTheme.typography.titleMedium)
                 }
                 if(group!=null && !group.invited) HolidayGarland(state.holiday,Modifier.align(Alignment.TopCenter))
                 }
@@ -175,12 +177,12 @@ private enum class GroupSection { Chat, Info, Members }
                         Surface(shape=RoundedCornerShape(24.dp),color=MaterialTheme.colorScheme.surfaceContainer) {
                             Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                                 GroupIcon()
-                                OutlinedTextField(title,{title=it.take(64)},Modifier.weight(1f),label={Text("Название группы")},singleLine=true,shape=RoundedCornerShape(16.dp))
+                                OutlinedTextField(title,{title=it.take(64)},Modifier.weight(1f),label={Text(stringResource(LocalizedStrings.ui_name_of_the_group))},singleLine=true,shape=RoundedCornerShape(16.dp))
                             }
                         }
-                        Text("Кого пригласить"+(if(targets.isEmpty()) "" else " · "+targets.size),style=MaterialTheme.typography.titleMedium)
+                        Text(stringResource(LocalizedStrings.ui_who_to_invite)+(if(targets.isEmpty()) "" else " · "+targets.size),style=MaterialTheme.typography.titleMedium)
                         if(state.peers.isEmpty()) {
-                            Text("Добавьте контакт, чтобы пригласить его в группу.",style=MaterialTheme.typography.bodyMedium)
+                            Text(stringResource(LocalizedStrings.ui_add_a_contact_to_invite_him_to),style=MaterialTheme.typography.bodyMedium)
                         }
                         LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) { items(state.peers,key={it.id}) { peer ->
                             val selected=peer.id in targets
@@ -191,7 +193,7 @@ private enum class GroupSection { Chat, Info, Members }
                                 }
                             }
                         } }
-                        Button(modifier=Modifier.fillMaxWidth(),enabled=!busy && title.isNotBlank() && targets.isNotEmpty(),onClick={run {repo.createGroup(title,targets);leaving=true}}) {Text("Создать и пригласить")}
+                        Button(modifier=Modifier.fillMaxWidth(),enabled=!busy && title.isNotBlank() && targets.isNotEmpty(),onClick={run {repo.createGroup(title,targets);leaving=true}}) {Text(stringResource(LocalizedStrings.ui_create_and_invite))}
                         Spacer(Modifier.height(4.dp))
                     }
                 } else if(group!=null) {
@@ -210,8 +212,8 @@ private enum class GroupSection { Chat, Info, Members }
                                 Column(Modifier.fillMaxWidth().padding(24.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(14.dp)) {
                                     GroupIcon(76)
                                     Text(group.title,style=MaterialTheme.typography.headlineSmall,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
-                                    Text("Вас приглашает "+name(group.admin),style=MaterialTheme.typography.bodyMedium)
-                                    Button(modifier=Modifier.fillMaxWidth(),enabled=!busy && !joining,onClick={run {repo.groupAction(group.id,"join")}}) {Text(if(joining) "Ожидаем подтверждения" else "Вступить в группу")}
+                                    Text(stringResource(LocalizedStrings.ui_you_re_invited)+name(group.admin),style=MaterialTheme.typography.bodyMedium)
+                                    Button(modifier=Modifier.fillMaxWidth(),enabled=!busy && !joining,onClick={run {repo.groupAction(group.id,"join")}}) {Text(if(joining) stringResource(LocalizedStrings.ui_waiting_for_confirmation) else stringResource(LocalizedStrings.ui_join_a_group))}
                                 }
                             }
                         }
@@ -268,31 +270,31 @@ private enum class GroupSection { Chat, Info, Members }
                             LazyColumn(Modifier.fillMaxSize().scrollDecoration(scroll,transparentEdges=hasWallpaper),state=scroll,
                                 contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                                 if(management==GroupSection.Info) {
-                                    item { Text("О группе",style=MaterialTheme.typography.titleLarge) }
+                                    item { Text(stringResource(LocalizedStrings.ui_about_the_group),style=MaterialTheme.typography.titleLarge) }
                                     item { MenuOption(Icons.Outlined.PushPin,"Закрепления","Сообщения группы",{pins.listing=true},true) }
                                     item { Surface(modifier=Modifier.cardBackdrop(22.dp),shape=RoundedCornerShape(22.dp),color=frostedTint(MaterialTheme.colorScheme.surfaceContainer)) {
                                         Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                                             Avatar(group.title,photo=rememberGroupAvatar(repo,group),size=72.dp,previewEnabled=true)
                                             Text(group.title,style=MaterialTheme.typography.titleMedium)
                                             if(group.status.isNotBlank()) Text(group.status)
-                                            Text("Администратор · "+name(group.admin),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(stringResource(LocalizedStrings.ui_administrator_2)+name(group.admin),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     } }
                                 }
                                 if(admin && management==GroupSection.Info) {
-                                    item {Text("Оформление",style=MaterialTheme.typography.titleLarge)}
+                                    item {Text(stringResource(LocalizedStrings.ui_appearance),style=MaterialTheme.typography.titleLarge)}
                                     item { MenuOption(Icons.Outlined.Image,"Аватар группы","Общий для всех участников",
                                         {avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))},!busy) }
-                                    if(group.avatar!=null) item { TextButton(onClick={run { repo.groupAvatar(group.id,null) }},enabled=!busy) {Text("Убрать аватар")} }
+                                    if(group.avatar!=null) item { TextButton(onClick={run { repo.groupAvatar(group.id,null) }},enabled=!busy) {Text(stringResource(LocalizedStrings.ui_remove_the_avatar))} }
                                     item {MenuOption(Icons.Outlined.Wallpaper,"Фон группы","Общий для всех участников",{backgroundPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))},!busy)}
-                                    item { androidx.compose.animation.AnimatedVisibility(group.wallpaper!=null) {OutlinedButton(modifier=Modifier.fillMaxWidth(),enabled=!busy,onClick={run {repo.groupWallpaper(group.id,null)}}) {Text("Убрать общий фон")}} }
+                                    item { androidx.compose.animation.AnimatedVisibility(group.wallpaper!=null) {OutlinedButton(modifier=Modifier.fillMaxWidth(),enabled=!busy,onClick={run {repo.groupWallpaper(group.id,null)}}) {Text(stringResource(LocalizedStrings.ui_remove_the_background))}} }
                                     item {MenuOption(Icons.Outlined.Edit,"Статус группы",group.status.ifBlank { "Отображается под названием группы" },{statusText=group.status;statusEdit=true},!busy)}
                                 }
                                 if(management==GroupSection.Members) {
                                 if(admin) item("invite-members") {
                                     MenuOption(Icons.Outlined.PersonAdd,"Пригласить участников","Выбрать из контактов",{inviteMembers=true},!busy)
                                 }
-                                item {Text("Участники · "+group.members.size,Modifier.padding(top=12.dp),style=MaterialTheme.typography.titleLarge)}
+                                item {Text(stringResource(LocalizedStrings.ui_participants)+group.members.size,Modifier.padding(top=12.dp),style=MaterialTheme.typography.titleLarge)}
                                 items(group.members.sortedBy { if(it==group.admin) "" else name(it) },key={it}) { actor ->
                                     Surface(modifier=Modifier.animateItem().cardBackdrop(18.dp),shape=RoundedCornerShape(18.dp),color=frostedTint(MaterialTheme.colorScheme.surfaceContainer)) {
                                         Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
@@ -309,28 +311,28 @@ private enum class GroupSection { Chat, Info, Members }
                                                     if(incoming) Button(onClick=tap,enabled=!busy,shape=RoundedCornerShape(14.dp)) {Text(label)}
                                                     else FilledTonalButton(onClick=tap,enabled=!busy && !pending,shape=RoundedCornerShape(14.dp)) {Text(label)}
                                                 }
-                                                if(actor==group.admin) Text("Администратор",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                                if(actor==group.admin) Text(stringResource(LocalizedStrings.ui_administrator),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
-                                            if(admin && actor!=group.admin) IconButton(onClick={confirmation="kick" to actor}) {Icon(Icons.Outlined.PersonRemove,"Исключить "+name(actor))}
+                                            if(admin && actor!=group.admin) IconButton(onClick={confirmation="kick" to actor}) {Icon(Icons.Outlined.PersonRemove,stringResource(LocalizedStrings.ui_delete)+name(actor))}
                                         }
                                     }
                                 }
                                 if(group.pending.isNotEmpty()) {
-                                    item {Text("Приглашены · "+group.pending.size,style=MaterialTheme.typography.titleMedium)}
+                                    item {Text(stringResource(LocalizedStrings.ui_invited)+group.pending.size,style=MaterialTheme.typography.titleMedium)}
                                     items(group.pending.sortedBy(::name),key={"pending-"+it}) { actor ->
                                         Text(name(actor),Modifier.animateItem().padding(horizontal=12.dp,vertical=6.dp))
                                     }
                                 }
                                 }
                                 if((admin && management==GroupSection.Info) || (!admin && management==GroupSection.Members && repo.identity.id in group.members)) item("group-exit") { OutlinedButton(onClick={confirmation=(if(admin) "delete" else "leave") to ""},modifier=Modifier.fillMaxWidth().padding(top=14.dp),enabled=!busy,colors=ButtonDefaults.outlinedButtonColors(contentColor=MaterialTheme.colorScheme.error)) {
-                                    Icon(if(admin) Icons.Outlined.DeleteOutline else Icons.Outlined.ExitToApp,null); Spacer(Modifier.width(10.dp)); Text(if(admin) "Удалить группу" else "Покинуть группу")
+                                    Icon(if(admin) Icons.Outlined.DeleteOutline else Icons.Outlined.ExitToApp,null); Spacer(Modifier.width(10.dp)); Text(if(admin) stringResource(LocalizedStrings.ui_delete_the_team) else stringResource(LocalizedStrings.ui_leave_the_group))
                                 } }
                             }
                             if(inviteMembers) GroupInviteDialog(state.peers.filter { it.id !in group.members && it.id !in group.pending },
                                 (33-group.members.size-group.pending.size).coerceAtLeast(0),{inviteMembers=false}) { ids ->
                                 run { repo.inviteGroupMembers(group.id,ids) }
                             }
-                            if(statusEdit) FrostedAlertDialog(onDismissRequest={statusEdit=false},title={Text("Статус группы")},text={OutlinedTextField(statusText,{statusText=it.take(80)},singleLine=true,placeholder={Text("Введите статус")})},confirmButton={TextButton(onClick={run {repo.groupAction(group.id,"status",statusText.trim());statusEdit=false}}) {Text("Сохранить")}},dismissButton={TextButton(onClick={statusEdit=false}) {Text("Отмена")}})
+                            if(statusEdit) FrostedAlertDialog(onDismissRequest={statusEdit=false},title={Text(stringResource(LocalizedStrings.ui_group_status))},text={OutlinedTextField(statusText,{statusText=it.take(80)},singleLine=true,placeholder={Text(stringResource(LocalizedStrings.ui_enter_the_status))})},confirmButton={TextButton(onClick={run {repo.groupAction(group.id,"status",statusText.trim());statusEdit=false}}) {Text(stringResource(LocalizedStrings.ui_save))}},dismissButton={TextButton(onClick={statusEdit=false}) {Text(stringResource(LocalizedStrings.ui_cancellation))}})
                         } else {
                             val scroll=chatList
                             PinJumpEffect(pins,pinnedRows,scroll) { follow=false }
@@ -383,7 +385,7 @@ private enum class GroupSection { Chat, Info, Members }
                                 scroll.followGrowingTail(timeline.size) { !autoScrolling && follow && pins.selected==null && !pins.listing }
                             }
                             if(group.lines.isEmpty()) Box(Modifier.fillMaxWidth().weight(1f),contentAlignment=Alignment.Center) {
-                                Surface(shape=RoundedCornerShape(24.dp),color=MaterialTheme.colorScheme.surfaceContainer) { Text("Начните разговор в группе",Modifier.padding(horizontal=16.dp,vertical=8.dp),style=MaterialTheme.typography.bodyMedium) }
+                                Surface(shape=RoundedCornerShape(24.dp),color=MaterialTheme.colorScheme.surfaceContainer) { Text(stringResource(LocalizedStrings.ui_start_a_conversation_in_a_group),Modifier.padding(horizontal=16.dp,vertical=8.dp),style=MaterialTheme.typography.bodyMedium) }
                             } else Box(Modifier.weight(1f).fillMaxWidth()) {
                             LazyColumn(Modifier.fillMaxSize().underlapScrollPanels(scrolledBackdrop).captureScrolledBackdrop(scrolledBackdrop)
                                 .revealMeasuredHistory(scroll).followComposer(scroll).scrollDecoration(scroll,true),
@@ -548,7 +550,8 @@ private enum class GroupSection { Chat, Info, Members }
                         }
                         } }
                         val chosenId=chosen
-                        if(chosenId.isNotEmpty()) MessageMenuDialog("Действия с сообщением",group.lines.find {it.id==chosenId}?.text.orEmpty(),{chosen=""}) {
+                        if(chosenId.isNotEmpty()) MessageMenuDialog("Действия с сообщением",
+                            group.lines.find {it.id==chosenId}?.text.orEmpty(),{chosen=""},historyBackdrop=scrolledBackdrop) {
                             ReactionPicker(group.reactions[chosenId]?.get(repo.identity.id)) { emoji -> run {repo.groupAction(group.id,"react",emoji,chosenId)} }
                             group.lines.find {it.id==chosen}?.let { line ->
                                 val active=group.pins[line.id]?.active==true
@@ -556,13 +559,13 @@ private enum class GroupSection { Chat, Info, Members }
                                 CopyMessageLinkCommand(line.text) { showNotice -> chosen=""; if(showNotice) feedback("Ссылка скопирована",true) }
                             }
                             if(state.extraQuickActions) group.lines.find {it.id==chosen}?.let { line ->
-                                QuickCommand("Выделить",Icons.Outlined.CheckCircle) {chosen=""; selected=setOf(line.id)}
-                                QuickCommand("Ответить",Icons.AutoMirrored.Outlined.Reply) { beginReply(line) }
-                                QuickCommand("Переслать",Icons.AutoMirrored.Outlined.Forward) { chosen=""; forward(listOf(line.asMessage(group))) }
+                                QuickCommand(stringResource(LocalizedStrings.ui_select),Icons.Outlined.CheckCircle) {chosen=""; selected=setOf(line.id)}
+                                QuickCommand(stringResource(LocalizedStrings.ui_answer_2),Icons.AutoMirrored.Outlined.Reply) { beginReply(line) }
+                                QuickCommand(stringResource(LocalizedStrings.ui_forward),Icons.AutoMirrored.Outlined.Forward) { chosen=""; forward(listOf(line.asMessage(group))) }
                                 if(line.author==repo.identity.id && line.attachment?.isVideoCircle!=true) {
-                                    QuickCommand("Изменить",Icons.Outlined.EditNote) { chosen=""; editingLine=line }
+                                    QuickCommand(stringResource(LocalizedStrings.ui_change),Icons.Outlined.EditNote) { chosen=""; editingLine=line }
                                 }
-                                QuickCommand("Удалить",Icons.Outlined.DeleteOutline,true) { chosen=""; removingLines=listOf(line) }
+                                QuickCommand(stringResource(LocalizedStrings.ui_delete_2),Icons.Outlined.DeleteOutline,true) { chosen=""; removingLines=listOf(line) }
                             }
                             group.lines.find {it.id==chosen}?.let { line -> line.attachment?.takeIf { it.canSaveFromQuickMenu() }?.let { file ->
                                 QuickCommand(if(file.isGif) "Скачать GIF" else "Сохранить",Icons.Outlined.SaveAlt) {
@@ -572,19 +575,19 @@ private enum class GroupSection { Chat, Info, Members }
                         }
                         editingLine?.let { line ->
                             var text by rememberSaveable(line.id) { mutableStateOf(line.text) }
-                            FrostedAlertDialog(onDismissRequest={editingLine=null},title={Text("Изменить сообщение")},
-                                text={OutlinedTextField(value=text,onValueChange={text=it.take(3000)},label={Text("Текст сообщения")})},
+                            FrostedAlertDialog(onDismissRequest={editingLine=null},title={Text(stringResource(LocalizedStrings.ui_modify_the_communication))},
+                                text={OutlinedTextField(value=text,onValueChange={text=it.take(3000)},label={Text(stringResource(LocalizedStrings.ui_text_of_the_communication))})},
                                 confirmButton={TextButton(enabled=!busy && text!=line.text && (text.isNotBlank() || line.attachment!=null),onClick={
                                     run {repo.groupAction(group.id,"editLine",text,line.id); selected=emptySet(); editingLine=null}
-                                }) {Text("Сохранить")}},dismissButton={TextButton(onClick={editingLine=null}) {Text("Отмена")}})
+                                }) {Text(stringResource(LocalizedStrings.ui_save))}},dismissButton={TextButton(onClick={editingLine=null}) {Text(stringResource(LocalizedStrings.ui_cancellation))}})
                         }
                         if(removingLines.isNotEmpty()) {
                             FrostedAlertDialog(onDismissRequest={removingLines=emptyList()},title={Text(if(removingLines.size==1) "Удалить сообщение?" else "Удалить выбранные сообщения?")},
                                 text={Column { Text(if(everyone) "Сообщения исчезнут у всех участников." else "Сообщения исчезнут только у вас.")
-                                    if(removingLines.all {it.author==repo.identity.id}) Row(Modifier.clickable {everyone=!everyone},verticalAlignment=Alignment.CenterVertically) {Checkbox(everyone,null); Text("Удалить у всех участников")}
+                                    if(removingLines.all {it.author==repo.identity.id}) Row(Modifier.clickable {everyone=!everyone},verticalAlignment=Alignment.CenterVertically) {Checkbox(everyone,null); Text(stringResource(LocalizedStrings.ui_remove_from_all_participants))}
                                 }},
-                                confirmButton={TextButton(enabled=!busy,onClick={run {repo.removeGroupLines(group.id,removingLines.map {it.id}.toSet(),everyone); selected=emptySet(); removingLines=emptyList()}}) {Text("Удалить")}},
-                                dismissButton={TextButton(onClick={removingLines=emptyList()}) {Text("Отмена")}})
+                                confirmButton={TextButton(enabled=!busy,onClick={run {repo.removeGroupLines(group.id,removingLines.map {it.id}.toSet(),everyone); selected=emptySet(); removingLines=emptyList()}}) {Text(stringResource(LocalizedStrings.ui_delete_2))}},
+                                dismissButton={TextButton(onClick={removingLines=emptyList()}) {Text(stringResource(LocalizedStrings.ui_cancellation))}})
                         }
                         confirmation?.let { (op,actor) -> if(op=="contactAsk" || op=="contactAccept") {
                             val accepting=op=="contactAccept"
@@ -596,7 +599,7 @@ private enum class GroupSection { Chat, Info, Members }
                                         Text(if(accepting) "Приглашение будет принято через администратора группы."
                                             else "Ваше приглашение будет передано этому участнику через администратора группы.")
                                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
-                                            TextButton(onClick=dismiss) {Text("Отмена")}
+                                            TextButton(onClick=dismiss) {Text(stringResource(LocalizedStrings.ui_cancellation))}
                                             FilledTonalButton(enabled=!busy,onClick={
                                                 run { repo.groupContact(group.id,actor,accepting); dismiss() }
                                             }) {Text(if(accepting) "Принять" else "Отправить заявку")}
@@ -669,14 +672,14 @@ private val groupPortraits=android.util.LruCache<String,String>(48)
                         Surface(shape=RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.errorContainer) {
                             Icon(Icons.Outlined.ExitToApp,null,Modifier.padding(12.dp).size(26.dp),tint=MaterialTheme.colorScheme.onErrorContainer)
                         }
-                        Text("Покинуть группу?",style=MaterialTheme.typography.headlineSmall)
-                        Text("Вы перестанете получать сообщения из группы «$title». Остальные участники смогут продолжить переписку.",
+                        Text(stringResource(LocalizedStrings.ui_leaving_the_band),style=MaterialTheme.typography.headlineSmall)
+                        Text(stringResource(LocalizedStrings.ui_you_will_no_longer_receive_messages_from, title),
                             style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         val progress by androidx.compose.animation.core.animateFloatAsState((15-seconds)/15f,tween(300),label="leaveCountdown")
                         LinearProgressIndicator(progress={progress},drawStopIndicator={},modifier=Modifier.fillMaxWidth().padding(vertical=4.dp),
                             color=MaterialTheme.colorScheme.error)
                         Button(onClick={finish(false)},enabled=visibility.targetState,modifier=Modifier.fillMaxWidth()) {
-                            Text("Остаться в группе")
+                            Text(stringResource(LocalizedStrings.ui_stay_in_the_group))
                         }
                         FilledTonalButton(onClick={finish(true)},enabled=seconds==0 && visibility.targetState,modifier=Modifier.fillMaxWidth(),
                             colors=ButtonDefaults.filledTonalButtonColors(containerColor=MaterialTheme.colorScheme.errorContainer,
@@ -691,9 +694,9 @@ private val groupPortraits=android.util.LruCache<String,String>(48)
         }
         return
     }
-    FrostedAlertDialog(onDismissRequest=dismiss,icon={Icon(Icons.Outlined.DeleteOutline,null,tint=MaterialTheme.colorScheme.error)},title={Text("Удалить группу?")},text={Text("«$title» будет удалена у всех участников. Это действие необратимо.")},
+    FrostedAlertDialog(onDismissRequest=dismiss,icon={Icon(Icons.Outlined.DeleteOutline,null,tint=MaterialTheme.colorScheme.error)},title={Text(stringResource(LocalizedStrings.ui_delete_the_band))},text={Text(stringResource(LocalizedStrings.ui_1_s_will_be_removed_from_all, title))},
         confirmButton={TextButton(enabled=seconds==0,onClick={if(android.os.SystemClock.elapsedRealtime()>=deadline) remove()}) {Text(if(seconds>0) "Удалить через $seconds с" else "Удалить у всех")}},
-        dismissButton={TextButton(onClick=dismiss){Text("Отмена")}})
+        dismissButton={TextButton(onClick=dismiss){Text(stringResource(LocalizedStrings.ui_cancellation))}})
 }
 
 @Composable private fun GroupInviteDialog(peers:List<Peer>,remaining:Int,close:()->Unit,invite:(Set<String>)->Unit) {
@@ -702,8 +705,8 @@ private val groupPortraits=android.util.LruCache<String,String>(48)
     GroupActionDialog("Пригласить участников",
         confirmLabel=if(targets.size==1) "Отправить приглашение" else "Отправить приглашения",
         enabled=targets.isNotEmpty() && targets.size<=remaining,close=close,confirm={invite(targets)}) { interactive ->
-        if(remaining==0) Text("В группе достигнут лимит участников.")
-        else if(peers.isEmpty()) Text("Все доступные контакты уже в группе или получили приглашение.")
+        if(remaining==0) Text(stringResource(LocalizedStrings.ui_the_group_will_reach_the_limit_of))
+        else if(peers.isEmpty()) Text(stringResource(LocalizedStrings.ui_all_available_contacts_are_already_in_the))
         else {
             val scroll=rememberLazyListState()
             LazyColumn(Modifier.fillMaxWidth().heightIn(max=360.dp).scrollDecoration(scroll,transparentEdges=true),state=scroll,
@@ -738,7 +741,7 @@ private val groupPortraits=android.util.LruCache<String,String>(48)
                 body(interactive)
                 FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp,Alignment.End),
                     verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(enabled=interactive,onClick={dismiss(null)}) { Text("Отмена") }
+                    FilledTonalButton(enabled=interactive,onClick={dismiss(null)}) { Text(stringResource(LocalizedStrings.ui_cancellation)) }
                     Button(enabled=interactive && enabled,onClick={dismiss(confirm)},
                         colors=if(destructive) ButtonDefaults.buttonColors(containerColor=MaterialTheme.colorScheme.error,
                             contentColor=MaterialTheme.colorScheme.onError) else ButtonDefaults.buttonColors()) {

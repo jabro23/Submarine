@@ -1,5 +1,6 @@
 package app.submarine.net
 
+import app.submarine.R.string as LocalizedStrings
 import android.content.Context
 import app.submarine.data.EncryptedFiles
 import kotlinx.coroutines.Dispatchers
@@ -32,9 +33,9 @@ class YandexAccount(context: Context) {
     suspend fun status(): String = withContext(Dispatchers.IO) { lock.withLock {
         val state = read(EncryptedFiles(context))
         when {
-            state.optString("access_token").isNotEmpty() -> "Вход сохранён. Проверьте доступ к папке приложения."
+            state.optString("access_token").isNotEmpty() -> context.getString(LocalizedStrings.ui_signed_in_check_access_to_the_app)
             state.optLong("pending_until") > System.currentTimeMillis() -> "Ожидаем код со страницы Яндекса"
-            else -> "Яндекс не подключён"
+            else -> context.getString(LocalizedStrings.ui_yandex_is_not_connected)
         }
     } }
     suspend fun begin(): String = withContext(Dispatchers.IO) { lock.withLock {

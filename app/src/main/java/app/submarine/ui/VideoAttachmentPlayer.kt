@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
 import android.view.Surface
@@ -65,10 +67,10 @@ import kotlinx.coroutines.delay
             Row(verticalAlignment=Alignment.CenterVertically) {
                 IconButton(onClick={expanded=!expanded}) {
                     Icon(if(expanded) Icons.Rounded.ExpandLess else Icons.Rounded.Tune,
-                        if(expanded) "Свернуть инструменты" else "Инструменты видео",tint=mint)
+                        if(expanded) stringResource(LocalizedStrings.ui_roll_up_the_tools) else stringResource(LocalizedStrings.ui_video_tools),tint=mint)
                 }
-                IconButton(onClick=resize) { Icon(Icons.Rounded.CloseFullscreen,"Изменить размер плеера",tint=Color.White) }
-                IconButton(onClick=close) { Icon(Icons.Rounded.Close,"Закрыть видео",tint=Color.White) }
+                IconButton(onClick=resize) { Icon(Icons.Rounded.CloseFullscreen,stringResource(LocalizedStrings.ui_change_player_size),tint=Color.White) }
+                IconButton(onClick=close) { Icon(Icons.Rounded.Close,stringResource(LocalizedStrings.ui_close_the_video),tint=Color.White) }
             }
         }
         AnimatedVisibility(expanded,enter=expandVertically(expandFrom=Alignment.Top)+fadeIn(),exit=shrinkVertically(shrinkTowards=Alignment.Top)+fadeOut()) {
@@ -298,7 +300,7 @@ import kotlinx.coroutines.delay
             }
             }
             if(!ready && !failed) CircularProgressIndicator()
-            if(failed) TextButton(onClick=external) { Text("Открыть в другом плеере") }
+            if(failed) TextButton(onClick=external) { Text(stringResource(LocalizedStrings.ui_open_in_another_player)) }
             if(circle && porthole!=null) {
                 val buttonSize=if(minOf(width,height)<210.dp) 34.dp else 42.dp
                 val distance=(circleSide/2+buttonSize/2+8.dp)*.7071f
@@ -309,14 +311,14 @@ import kotlinx.coroutines.delay
                         modifier=Modifier.size(buttonSize).cardBackdrop(androidx.compose.foundation.shape.CircleShape)
                             .border(1.dp,Color.White.copy(alpha=.24f),androidx.compose.foundation.shape.CircleShape),
                         colors=IconButtonDefaults.filledTonalIconButtonColors(containerColor=frostedTint(Color(0xF01F2932)),contentColor=Color.White)) {
-                        Icon(Icons.Rounded.Close,"Закрыть видеокружок",Modifier.size(20.dp))
+                        Icon(Icons.Rounded.Close,stringResource(LocalizedStrings.ui_close_the_video_circle),Modifier.size(20.dp))
                     }
                 }
             }
             androidx.compose.animation.AnimatedVisibility(controls && !circle,modifier=Modifier.align(Alignment.TopEnd),enter=fadeIn(),exit=fadeOut()) {
                 if(mini) Row(Modifier.padding(6.dp).cardBackdrop(28.dp).background(frostedTint(Color(0xDB242730),.72f),RoundedCornerShape(28.dp))) {
-                    IconButton(onClick=resizePlayer) { Icon(Icons.Rounded.Fullscreen,"Изменить размер плеера",tint=Color.White) }
-                    IconButton(onClick=closePlayer) { Icon(Icons.Rounded.Close,"Закрыть видео",tint=Color.White) }
+                    IconButton(onClick=resizePlayer) { Icon(Icons.Rounded.Fullscreen,stringResource(LocalizedStrings.ui_change_player_size),tint=Color.White) }
+                    IconButton(onClick=closePlayer) { Icon(Icons.Rounded.Close,stringResource(LocalizedStrings.ui_close_the_video),tint=Color.White) }
                 } else VideoTools(forward,save,external,{ rotated=!rotated },resizePlayer,closePlayer)
             }
             androidx.compose.animation.AnimatedVisibility(controls && ready && !circle,
@@ -324,7 +326,7 @@ import kotlinx.coroutines.delay
                 Row(Modifier.padding(horizontal=10.dp,vertical=6.dp).fillMaxWidth().cardBackdrop(28.dp).background(frostedTint(Color(0xDB242730),.72f),RoundedCornerShape(28.dp)).padding(start=2.dp,end=14.dp),verticalAlignment=Alignment.CenterVertically) {
                     IconButton(onClick=::togglePlayback) {
                         Icon(if(playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            if(playing) "Пауза" else "Воспроизвести",tint=Color.White)
+                            if(playing) stringResource(LocalizedStrings.ui_pause) else stringResource(LocalizedStrings.ui_reproduce),tint=Color.White)
                     }
                     VideoSeekBar(position,duration,Modifier.weight(1f),::seek)
                 }

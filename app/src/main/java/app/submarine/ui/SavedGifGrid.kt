@@ -1,6 +1,11 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
+import android.graphics.Bitmap
 import android.graphics.ImageDecoder
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
@@ -18,6 +23,7 @@ import app.submarine.core.Attachment
 import app.submarine.data.Repository
 import java.nio.ByteBuffer
 import kotlinx.coroutines.*
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun SavedGifGrid(repo:Repository,onPick:((Attachment)->Unit)?) {
@@ -31,37 +37,48 @@ import kotlinx.coroutines.*
     fun error() { android.widget.Toast.makeText(context,"GIF недоступна",android.widget.Toast.LENGTH_SHORT).show(); revision++ }
     when {
         hashes==null -> Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) { CircularProgressIndicator() }
-        hashes.orEmpty().isEmpty() -> Box(Modifier.fillMaxSize().padding(20.dp),contentAlignment=Alignment.Center) { SettingsHint("Здесь появятся GIF, которые вы сохранили в кэш из переписки.") }
+        hashes.orEmpty().isEmpty() -> Box(Modifier.fillMaxSize().padding(20.dp),contentAlignment=Alignment.Center) { SettingsHint(stringResource(LocalizedStrings.ui_here_will_appear_gifs_which_you_saved)) }
         else -> LazyVerticalGrid(GridCells.Adaptive(88.dp),contentPadding=PaddingValues(8.dp),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
             items(hashes.orEmpty(),key={it}) { hash ->
-                val bitmap by produceState<android.graphics.Bitmap?>(null,hash) {
+                val bitmap by produceState<Bitmap?>(null,repo,hash) {
                     value=withContext(Dispatchers.IO) {
                         try {
                             val bytes=repo.attachmentCache.gifBytes(hash)
                             ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder,info,_ ->
-                                decoder.setTargetSampleSize((maxOf(info.size.width,info.size.height)/180).coerceAtLeast(1))
+                                val scale=180f/maxOf(info.size.width,info.size.height).coerceAtLeast(180)
+                                decoder.setTargetSize((info.size.width*scale).roundToInt().coerceAtLeast(1),
+                                    (info.size.height*scale).roundToInt().coerceAtLeast(1))
                             }
                         } catch(e:CancellationException) { throw e } catch(_:Exception) { null }
                     }
                 }
-                Box(Modifier.fillMaxWidth().heightIn(max=220.dp).aspectRatio(bitmap?.let { it.width.toFloat()/it.height.coerceAtLeast(1) } ?: 1f).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
-                    .combinedClickable(onLongClickLabel="Удалить GIF",onLongClick={remove=hash},onClickLabel="Прикрепить GIF",onClick={
+                SavedGifThumbnail(bitmap,Modifier.combinedClickable(onLongClickLabel="Удалить GIF",
+                    onLongClick={remove=hash},onClickLabel="Прикрепить GIF",onClick={
                         if(!loading && currentPick!=null) scope.launch {
                             loading=true
                             try { val attachment=repo.attachSavedGif(hash); currentPick?.invoke(attachment) }
                             catch(e:CancellationException) {throw e} catch(_:Exception) {error()} finally { loading=false }
                         }
-                    }),contentAlignment=Alignment.Center) {
-                    bitmap?.let { Image(it.asImageBitmap(),"Сохранённая GIF",Modifier.fillMaxSize(),contentScale=ContentScale.Fit) } ?: Text("GIF")
-                }
+                    }))
             }
         }
     }
-    remove?.let { hash -> FrostedAlertDialog(onDismissRequest={remove=null},title={Text("Удалить GIF из сохранённых?")},
-        text={Text("В переписке анимация останется.")},confirmButton={TextButton(onClick={
+    remove?.let { hash -> FrostedAlertDialog(onDismissRequest={remove=null},title={Text(stringResource(LocalizedStrings.ui_remove_the_gifs_from_the_saved_ones))},
+        text={Text(stringResource(LocalizedStrings.ui_in_the_correspondence_the_animation_will_remain))},confirmButton={TextButton(onClick={
             remove=null; scope.launch {
                 try { repo.attachmentCache.removeGif(hash); revision++ }
                 catch(e:CancellationException) {throw e} catch(_:Exception) {error()}
             }
-        }){Text("Удалить")}},dismissButton={TextButton(onClick={remove=null}){Text("Отмена")}}) }
+        }){Text(stringResource(LocalizedStrings.ui_delete_2))}},dismissButton={TextButton(onClick={remove=null}){Text(stringResource(LocalizedStrings.ui_cancellation))}}) }
+}
+
+@Composable internal fun SavedGifThumbnail(bitmap:Bitmap?,modifier:Modifier=Modifier) {
+    Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp))
+        .background(MaterialTheme.colorScheme.surfaceVariant).then(modifier),contentAlignment=Alignment.Center) {
+        Crossfade(bitmap,modifier=Modifier.fillMaxSize(),animationSpec=tween(190),label="savedGifThumbnail") { image ->
+            if(image==null) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) { Text("GIF") }
+            else Image(image.asImageBitmap(),stringResource(LocalizedStrings.saved_gif_preview),
+                Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+        }
+    }
 }

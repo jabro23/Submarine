@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import androidx.compose.foundation.border
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.LocalIndication
@@ -45,7 +47,7 @@ import androidx.compose.ui.text.style.TextAlign
         Row(Modifier.padding(horizontal=8.dp, vertical=2.dp), verticalAlignment=Alignment.CenterVertically,
             horizontalArrangement=Arrangement.spacedBy(4.dp)) {
             Icon(Icons.AutoMirrored.Outlined.Forward,null,Modifier.size(14.dp))
-            Text("Переслано",style=MaterialTheme.typography.labelSmall)
+            Text(stringResource(LocalizedStrings.ui_transmitted),style=MaterialTheme.typography.labelSmall)
         }
     }
 }
@@ -80,11 +82,11 @@ import androidx.compose.ui.text.style.TextAlign
             Column(widthModifier.padding(horizontal=10.dp,vertical=7.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if(forwarded) ForwardedLabel()
                 header?.invoke()
-                Text(if(photoAlbum) "Альбом · ${group.size} фото" else "Альбом · ${group.size}",
+                Text(if(photoAlbum) stringResource(LocalizedStrings.ui_album_1_s_photo, group.size) else stringResource(LocalizedStrings.ui_album_1_s, group.size),
                     style=MaterialTheme.typography.labelMedium)
                 for(pair in group.chunked(2)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     pair.forEach { message -> Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).flashPin(highlight==message.base.id).then(if(message.base.id in selected) Modifier.border(2.dp,MaterialTheme.colorScheme.primary,RoundedCornerShape(14.dp)) else Modifier).combinedClickable(onClick = { if(selected.isNotEmpty()) select(message) else menu(message) },onLongClick = { select(message) })) {
-                        if(message.deleted) Text("Удалено",style = MaterialTheme.typography.bodySmall)
+                        if(message.deleted) Text(stringResource(LocalizedStrings.ui_deleted),style = MaterialTheme.typography.bodySmall)
                         else {
                             if(!forwarded && message.base.forwarded) ForwardedLabel()
                             message.base.attachment?.let { AttachmentPreview(repo,message.base.origin,it,messageId=message.base.id,visible = visible,onLongPress = { select(message) },selecting = selected.isNotEmpty(),save = { save(message) }) { if(selected.isNotEmpty()) select(message) else open(message) } }
@@ -147,7 +149,7 @@ import androidx.compose.ui.text.style.TextAlign
                             exit=shrinkVertically(shrinkTowards=Alignment.Top)+fadeOut()) {
                             Row(Modifier.fillMaxWidth().padding(top=12.dp),verticalAlignment=Alignment.CenterVertically,
                                 horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                                Text("Фото №${index+1}",style=MaterialTheme.typography.labelSmall,
+                                Text(stringResource(LocalizedStrings.ui_photo_1_s, index+1),style=MaterialTheme.typography.labelSmall,
                                     color=MaterialTheme.colorScheme.onSurfaceVariant)
                                 ReactionList(reactions.ifEmpty { previous },{ actor -> actorName?.invoke(actor) ?: if(actor==repo.identity.id) "Вы"
                                     else repo.state.value.peers.find { it.id==actor }?.displayName.orEmpty() },visible=visible) { emoji ->
@@ -165,6 +167,6 @@ import androidx.compose.ui.text.style.TextAlign
 @Composable private fun AlbumEditedLabel(modifier:Modifier=Modifier) {
     Row(modifier,verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
         Icon(Icons.Outlined.Edit,null,Modifier.size(12.dp))
-        Text("Изменено",style=MaterialTheme.typography.labelSmall)
+        Text(stringResource(LocalizedStrings.ui_edited),style=MaterialTheme.typography.labelSmall)
     }
 }

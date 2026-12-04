@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
@@ -42,14 +44,14 @@ internal fun MessageHistorySearch(rows: List<HistorySearchRow>, onClose: () -> U
             color = frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Поиск сообщений", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    FilledTonalIconButton(onClick = { dismiss(null) }) { Icon(Icons.Outlined.Close, "Закрыть поиск") }
+                    Text(stringResource(LocalizedStrings.ui_search_messages), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    FilledTonalIconButton(onClick = { dismiss(null) }) { Icon(Icons.Outlined.Close, stringResource(LocalizedStrings.ui_close_the_search)) }
                 }
                 OutlinedTextField(query, { query = it.take(160) }, Modifier.fillMaxWidth(), singleLine = true,
-                    leadingIcon = { Icon(Icons.Outlined.Search, null) }, placeholder = { Text("Текст или имя файла") },
+                    leadingIcon = { Icon(Icons.Outlined.Search, null) }, placeholder = { Text(stringResource(LocalizedStrings.ui_text_or_file_name)) },
                     shape = RoundedCornerShape(18.dp))
                 Column(Modifier.fillMaxWidth().animateContentSize(tween(120),alignment=Alignment.TopStart)) {
-                if (query.isNotBlank() && matches.isEmpty()) Text("Совпадений нет", Modifier.padding(8.dp))
+                if (query.isNotBlank() && matches.isEmpty()) Text(stringResource(LocalizedStrings.ui_no_match), Modifier.padding(8.dp))
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp).scrollDecoration(list, transparentEdges = true),
                     state = list, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(matches, key = { it.id }) { row ->

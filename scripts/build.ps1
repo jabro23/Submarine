@@ -2,6 +2,15 @@ param([string[]]$Tasks = @('assembleDebug','testDebugUnitTest','lintDebug'))
 $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path $PSScriptRoot -Parent
 $releaseBuild = $Tasks | Where-Object { $_ -match '(^|:)assembleRelease$' }
+function Get-SubmarineVersionName([hashtable]$VersionData, [int]$BuildCode) {
+    $series = if ($VersionData.versionSeries) { $VersionData.versionSeries } else { '0.1' }
+    if ($series -notin @('0.1','0.2')) { throw 'Unsupported Submarine version series.' }
+    $offset = if ($series -eq '0.2') {
+        if ($VersionData.version02Base) { [int]$VersionData.version02Base } else { 407 }
+    } else { 0 }
+    if ($BuildCode -le $offset) { throw 'The Android version code must be larger than the version series offset.' }
+    return "$series.$($BuildCode - $offset)"
+}
 function Assert-ReleaseTree([string]$ExpectedCommit) {
     $currentCommit = git -C $taskRoot rev-parse --verify HEAD
     if ($LASTEXITCODE -ne 0 -or !$currentCommit) { throw 'Commit the release sources and version.properties before building.' }
@@ -14,10 +23,12 @@ if ($releaseBuild) {
     if ($Tasks | Where-Object { $_ -match 'submarineVersionCode' }) { throw 'Set the release version in version.properties and commit it.' }
     if ($env:ORG_GRADLE_PROJECT_submarineVersionCode) { throw 'Remove the version override for the release build.' }
     $releaseCommit = Assert-ReleaseTree
-    $releaseVersionLine = git -C $taskRoot show "${releaseCommit}:version.properties"
-    if ($LASTEXITCODE -ne 0 -or $releaseVersionLine -notmatch '^versionCode=(\d+)$') { throw 'Invalid version.properties in the release commit.' }
-    $releaseVersionCode = [int]$Matches[1]
-    $releaseVersion = "0.1.$releaseVersionCode"
+    $releaseVersionLines = git -C $taskRoot show "${releaseCommit}:version.properties"
+    if ($LASTEXITCODE -ne 0) { throw 'Missing version.properties in the release commit.' }
+    $releaseVersions = ConvertFrom-StringData ($releaseVersionLines -join "`n")
+    if ($releaseVersions.versionCode -notmatch '^\d+$') { throw 'Invalid version.properties in the release commit.' }
+    $releaseVersionCode = [int]$releaseVersions.versionCode
+    $releaseVersion = Get-SubmarineVersionName $releaseVersions $releaseVersionCode
     $releaseSigner = git -C $taskRoot show "${releaseCommit}:release-signing.sha256"
     if ($LASTEXITCODE -ne 0 -or $releaseSigner -notmatch '^[0-9a-f]{64}$') { throw 'Expected a certificate fingerprint in release-signing.sha256.' }
     $releaseDir = Join-Path (Join-Path $taskRoot 'artifacts') "verified-$releaseVersion-$($releaseCommit.Substring(0,12))"
@@ -37,8 +48,11 @@ New-Item -ItemType Directory -Force -Path "$toolsDir/sockets" | Out-Null
 $env:JAVA_TOOL_OPTIONS = '-Djava.net.preferIPv4Stack=true -Djdk.net.unixdomain.tmpdir="{0}"' -f "$toolsDir/sockets"
 if (!$releaseBuild -and ($Tasks | Where-Object { $_ -match '(?i)assemble|bundle|build|install' })) {
     $versionPath = Join-Path $taskRoot 'version.properties'
-    $currentVersion = [int](([System.IO.File]::ReadAllText($versionPath) -split '=')[1].Trim())
-    [System.IO.File]::WriteAllText($versionPath, "versionCode=$($currentVersion + 1)`n")
+    $versionContents = [System.IO.File]::ReadAllText($versionPath)
+    $versionData = ConvertFrom-StringData $versionContents
+    $debugVersionCode = [int]$versionData.versionCode + 1
+    $debugVersion = Get-SubmarineVersionName $versionData $debugVersionCode
+    [System.IO.File]::WriteAllText($versionPath, ($versionContents -replace '(?m)^versionCode=\d+', "versionCode=$debugVersionCode"))
 }
 & "$toolsDir/gradle-8.11.1/bin/gradle.bat" -p $taskRoot @Tasks --console=plain --stacktrace
 $buildExit = $LASTEXITCODE
@@ -92,11 +106,10 @@ if ($buildExit -eq 0 -and $releaseBuild) {
     [IO.Directory]::Move($stagingDir, $releaseDir)
     Write-Output "Release assets: $releaseDir"
 } elseif ($buildExit -eq 0 -and ($Tasks | Where-Object { $_ -match '(^|:)assembleDebug$' })) {
-    $buildNumber = [int](([System.IO.File]::ReadAllText((Join-Path $taskRoot 'version.properties')) -split '=')[1].Trim())
     $artifactDir = Join-Path $taskRoot 'artifacts'
     New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
     $builtApk = Join-Path $taskRoot 'app/build/outputs/apk/debug/app-debug.apk'
-    Copy-Item -LiteralPath $builtApk -Destination (Join-Path $artifactDir "submarine-0.1.$buildNumber.apk") -Force
+    Copy-Item -LiteralPath $builtApk -Destination (Join-Path $artifactDir "submarine-$debugVersion.apk") -Force
     Copy-Item -LiteralPath $builtApk -Destination (Join-Path $artifactDir 'submarine-latest.apk') -Force
 }
 exit $buildExit

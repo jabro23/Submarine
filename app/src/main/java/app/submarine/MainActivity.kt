@@ -1,5 +1,7 @@
 package app.submarine
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -165,6 +167,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     var offerQuickSetup by rememberSaveable { mutableStateOf(false) }
+    var offerRestoredConnection by rememberSaveable { mutableStateOf(false) }
     var messageMenu by remember { mutableStateOf<Message?>(null) }
     var forwarding by remember { mutableStateOf<List<Message>?>(null) }
     var forwardingFrom by remember { mutableStateOf<String?>(null) }
@@ -354,6 +357,7 @@ class MainActivity : ComponentActivity() {
         }
         DisposableEffect(repo) { onDispose { SharedAudio.close() } }
         LaunchedEffect(callState?.id) { if(callState!=null) { SharedAudio.close(); if(media?.base?.attachment?.mime?.startsWith("video/")==true) media=null } }
+        val menuHistoryBackdrop=if(chat!=null) key(chat) { rememberScrolledBackdrop() } else null
         val entryScreen = when {
             dive && failure == null -> "intro"
             !ready -> "loading"
@@ -375,10 +379,19 @@ class MainActivity : ComponentActivity() {
                 } }
                 return@entry
             }
-            "profile" -> { ProfileWelcome(repo) { offerQuickSetup=it }; return@entry }
+            "profile" -> {
+                ProfileWelcome(repo,openRestoredConnection={ offerRestoredConnection=true }) { offerQuickSetup=it }
+                return@entry
+            }
             "setupOffer" -> {
                 ProfileSetupOffer(open={ tab="quick"; offerQuickSetup=false },skip={ offerQuickSetup=false })
                 return@entry
+            }
+        }
+        if(offerRestoredConnection) {
+            RestoredConnectionOffer { openSetup ->
+                if(openSetup) tab="quick"
+                offerRestoredConnection=false
             }
         }
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -404,13 +417,20 @@ class MainActivity : ComponentActivity() {
         }
         Scaffold(modifier = Modifier.fillMaxSize(),containerColor = Color.Transparent,contentColor = MaterialTheme.colorScheme.onBackground, snackbarHost = { SnackbarHost(snack) { data -> Snackbar(snackbarData=data,modifier=Modifier.padding(horizontal=16.dp,vertical=8.dp),shape=RoundedCornerShape(20.dp),containerColor=MaterialTheme.colorScheme.secondaryContainer,contentColor=MaterialTheme.colorScheme.onSecondaryContainer) } },floatingActionButton = {
             val showHelm = screenId == null && tab == "chats" && forwarding == null
+            val disk=(context.applicationContext as SubmarineApp).disk
+            val restoreProgress by disk.historyRestoreProgress.collectAsStateWithLifecycle()
+            val showHistory = screenId==null && groupPage==null && forwarding==null
+            val reserveHistory = showHistory && (restoreProgress?.running==true || state.diskHistoryPending.isNotEmpty())
             val playerInset by androidx.compose.animation.core.animateDpAsState(
-                if(showHelm) 72.dp else 0.dp, tween(320), label="playerAboveHelm"
+                if(showHelm || reserveHistory) 72.dp else 0.dp, tween(320), label="playerAboveHelm"
             )
             Box(contentAlignment=Alignment.BottomEnd) {
-                FloatingControlVisibility(visible=showHelm) {
-                    FloatingActionButton(onClick={ tab="settings" },modifier=Modifier.size(56.dp).cardBackdrop(24.dp),shape=RoundedCornerShape(24.dp),
-                        containerColor=frostedTint(MaterialTheme.colorScheme.primary),contentColor=MaterialTheme.colorScheme.onPrimary) { HelmIcon() }
+                Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
+                    FloatingDiskHistoryRestore(enabled=showHistory)
+                    FloatingControlVisibility(visible=showHelm) {
+                        FloatingActionButton(onClick={ tab="settings" },modifier=Modifier.size(56.dp).cardBackdrop(24.dp),shape=RoundedCornerShape(24.dp),
+                            containerColor=frostedTint(MaterialTheme.colorScheme.primary),contentColor=MaterialTheme.colorScheme.onPrimary) { HelmIcon() }
+                    }
                 }
                 if(screenId==null && groupPage==null) AudioMiniPlayer(Modifier.padding(bottom=playerInset))
             }
@@ -438,8 +458,8 @@ class MainActivity : ComponentActivity() {
                 }
                 Column(Modifier.fillMaxSize().padding(padding)) {
                 if(screenChat == null && destination.first != "chats") Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { tab = if(destination.first == "settings") "chats" else if(destination.first in setOf("details","security")) "about" else "settings" }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack,"Назад") }
-                    Text(if(destination.first == "settings") "К сообщениям" else if(destination.first in setOf("details","security")) "О приложении" else "Настройки",style = MaterialTheme.typography.labelLarge)
+                    IconButton(onClick = { tab = if(destination.first == "settings") "chats" else if(destination.first in setOf("details","security")) "about" else "settings" }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack,stringResource(LocalizedStrings.ui_get_back)) }
+                    Text(if(destination.first == "settings") stringResource(LocalizedStrings.settings_back_to_messages) else if(destination.first in setOf("details","security")) "О приложении" else "Настройки",style = MaterialTheme.typography.labelLarge)
                 }
                 Box(Modifier.weight(1f)) {
                 if(screenChat != null) {
@@ -449,6 +469,7 @@ class MainActivity : ComponentActivity() {
                     val items = remember(state.events,state.hiddenMessages,state.delivered,state.localTimelineTimes,chat) { messages(state,chat!!,repo.identity.id) }
                     ChatScreen(repo,chat!!,peer,items,links[chat],draft,{ draft = it },quote,editing != null,selectedFiles,busy,
                         back = { openChatList() },videoOverlay={ visible -> chatVideo(screenChat,visible,false) },
+                        sharedHistoryBackdrop=menuHistoryBackdrop.takeIf { isCurrentChat },
                         readingVisible=isCurrentChat && groupPage==null && media==null && callState==null && messageMenu==null && !attachmentSheet && editHost==null && confirmDelete==null,
                         preparing=preparing && oversized==null,clearAttachments={selectedFiles=emptyList()},discardAttachment={ voice -> selectedFiles=selectedFiles.filterNot { it.id==voice.id } },
                         sendCircle={ file -> repo.send(chat!!,"",attachment=file) },
@@ -496,8 +517,8 @@ class MainActivity : ComponentActivity() {
         if(attachmentSheet) RecentPhotoSheet(busy = busy,onLarge={publicChat=chat; attachmentSheet=false; publicWarning=true},onDismiss = { attachmentSheet = false },onSelect = { pickingChat = chat; importSelection(it) },onDocuments = { pickingChat = chat; picker.launch(arrayOf("*/*")) },onSystemPicker = { pickingChat = chat; photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) })
         if(addChoice) AddConversationSheet({addChoice=false},{addChoice=false; invite=true},{addChoice=false; groupPage=""})
         groupPage?.let { GroupPage(repo,state,it.ifEmpty { null },open={media=it},save=::requestSave,forward=::beginForward,shareLarge=::shareLarge,chooseLarge={ publicChat=it; publicWarning=true },videoOverlay=chatVideo) { groupPage=null } }
-        if(publicWarning) FrostedAlertDialog(onDismissRequest={publicWarning=false},title={Text("Загрузить без шифрования?")},text={Text("Яндекс и любой обладатель ссылки смогут открыть файл. Чтобы отозвать доступ, удалите публикацию на Диске. В чат будет отправлена ссылка.")},icon={Icon(Icons.Outlined.CloudUpload,null)},confirmButton={Button(onClick={publicWarning=false; largePicker.launch(arrayOf("*/*"))}) { Text("Выбрать файл") }},dismissButton={FilledTonalButton(onClick={publicWarning=false}) { Text("Отмена") }})
-        if(uploadInfo!=null) FrostedAlertDialog(onDismissRequest={},title={Text("Яндекс Диск")},text={Column { Text(uploadInfo.orEmpty()); Spacer(Modifier.height(8.dp)); uploadFraction?.let { fraction -> LinearProgressIndicator(progress={fraction},modifier=Modifier.fillMaxWidth(),drawStopIndicator={}) } ?: LinearProgressIndicator(Modifier.fillMaxWidth()) }},confirmButton={})
+        if(publicWarning) FrostedAlertDialog(onDismissRequest={publicWarning=false},title={Text(stringResource(LocalizedStrings.ui_download_it_without_encryption))},text={Text(stringResource(LocalizedStrings.ui_yandex_and_anyone_who_has_a_link))},icon={Icon(Icons.Outlined.CloudUpload,null)},confirmButton={Button(onClick={publicWarning=false; largePicker.launch(arrayOf("*/*"))}) { Text(stringResource(LocalizedStrings.ui_select_a_file)) }},dismissButton={FilledTonalButton(onClick={publicWarning=false}) { Text(stringResource(LocalizedStrings.ui_cancellation)) }})
+        if(uploadInfo!=null) FrostedAlertDialog(onDismissRequest={},title={Text(stringResource(LocalizedStrings.ui_yandex_disk))},text={Column { Text(uploadInfo.orEmpty()); Spacer(Modifier.height(8.dp)); uploadFraction?.let { fraction -> LinearProgressIndicator(progress={fraction},modifier=Modifier.fillMaxWidth(),drawStopIndicator={}) } ?: LinearProgressIndicator(Modifier.fillMaxWidth()) }},confirmButton={})
         state.contactIntroductions.values.firstOrNull()?.let { request -> key(request.id) { ContactIntroductionNotice(repo,request) } }
         if(invite) key(invitationInput,addingToFolder) { InviteDialog(repo,invitationInput,addingToFolder==null,onClose = { invite = false; invitationInput=null; addingToFolder=null },copy = ::copy,share = {
             context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT,repo.invitation()) },"Пригласить в Submarine"))
@@ -512,15 +533,15 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.padding(24.dp).widthIn(max=420.dp),shape=RoundedCornerShape(28.dp),
                     color=MaterialTheme.colorScheme.surfaceContainerHigh) {
                 Column(Modifier.verticalScroll(rememberScrollState()).padding(24.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
-                Text("Информация о контакте",style=MaterialTheme.typography.titleLarge)
+                Text(stringResource(LocalizedStrings.ui_contact_information),style=MaterialTheme.typography.titleLarge)
                 Avatar(peer.displayName,photo = peer.avatar,actor=peer.id)
                 Text(peer.displayName,Modifier.nickShimmer(peer.id,MaterialTheme.colorScheme.surfaceContainerHigh),color=nickColor(peer.id,MaterialTheme.colorScheme.surfaceContainerHigh),style = MaterialTheme.typography.titleLarge)
                 if(peer.status.isNotBlank()) Text(peer.status)
-                LocalActivityTimes.current?.get(peer.id)?.let { Text("Последняя активность по событиям: "+SimpleDateFormat("dd.MM.yyyy HH:mm",Locale.getDefault()).format(Date(it))) }
-                Text("Ключ контакта",style = MaterialTheme.typography.labelLarge)
+                LocalActivityTimes.current?.get(peer.id)?.let { Text(stringResource(LocalizedStrings.ui_recent_activity_on_events)+SimpleDateFormat("dd.MM.yyyy HH:mm",Locale.getDefault()).format(Date(it))) }
+                Text(stringResource(LocalizedStrings.ui_contact_key),style = MaterialTheme.typography.labelLarge)
                 Text(peer.id.chunked(8).joinToString(" "),style = MaterialTheme.typography.bodySmall)
-                Text("Сверьте этот ключ с собеседником по доверенному каналу.",style = MaterialTheme.typography.bodySmall)
-                FilledTonalButton(onClick=dismiss,modifier=Modifier.align(Alignment.End)) { Text("Закрыть") }
+                Text(stringResource(LocalizedStrings.ui_check_this_key_with_the_interlocutor_through),style = MaterialTheme.typography.bodySmall)
+                FilledTonalButton(onClick=dismiss,modifier=Modifier.align(Alignment.End)) { Text(stringResource(LocalizedStrings.ui_close)) }
                 } }
             }
         }
@@ -528,7 +549,8 @@ class MainActivity : ComponentActivity() {
             CallScreen(call,callPeer,calls,state.callRecordingEnabled,state.experimentalVideo) { Avatar(callPeer?.displayName ?: "",photo = callPeer?.avatar.orEmpty(),size = 96.dp,actor=callPeer?.id) }
         }
         messageMenu?.let { message ->
-            MessageMenuDialog("Сообщение",if(message.deleted) "Сообщение удалено" else message.text.ifBlank { message.base.attachment?.name.orEmpty() },{messageMenu=null}) {
+            MessageMenuDialog("Сообщение",if(message.deleted) "Сообщение удалено" else message.text.ifBlank { message.base.attachment?.name.orEmpty() },
+                {messageMenu=null},historyBackdrop=menuHistoryBackdrop) {
                 if(!message.deleted) ReactionPicker(message.reactions[repo.identity.id]) { emoji -> action { repo.react(message,emoji) }; messageMenu=null }
                 if(!message.deleted) {
                     val chatId=message.base.chatId
@@ -547,33 +569,33 @@ class MainActivity : ComponentActivity() {
                 if(!message.deleted && message.base.attachment?.canSaveFromQuickMenu()==true)
                     QuickCommand(if(message.base.attachment.isGif) "Скачать GIF" else "Сохранить",Icons.Outlined.SaveAlt) { messageMenu=null;requestSave(message) }
                 if(state.extraQuickActions) {
-                    QuickCommand("Ответить",Icons.AutoMirrored.Outlined.Reply) { quote = message.text.ifBlank { message.base.attachment?.name.orEmpty() }; replyReference = ReplyReference(message.base.messageId,message.base.origin,message.text.take(500),message.base.attachment?.name.orEmpty()); editing = null; messageMenu = null }
-                    QuickCommand("Выделить",Icons.Outlined.CheckCircle) { selectedMessages = setOf(message.base.id); messageMenu = null }
-                    QuickCommand("Удалить",Icons.Outlined.DeleteOutline,danger=true) { confirmDelete = listOf(message); messageMenu = null }
-                    QuickCommand("Переслать",Icons.AutoMirrored.Outlined.Forward) { beginForward(listOf(message)); messageMenu = null }
+                    QuickCommand(stringResource(LocalizedStrings.ui_answer_2),Icons.AutoMirrored.Outlined.Reply) { quote = message.text.ifBlank { message.base.attachment?.name.orEmpty() }; replyReference = ReplyReference(message.base.messageId,message.base.origin,message.text.take(500),message.base.attachment?.name.orEmpty()); editing = null; messageMenu = null }
+                    QuickCommand(stringResource(LocalizedStrings.ui_select),Icons.Outlined.CheckCircle) { selectedMessages = setOf(message.base.id); messageMenu = null }
+                    QuickCommand(stringResource(LocalizedStrings.ui_delete_2),Icons.Outlined.DeleteOutline,danger=true) { confirmDelete = listOf(message); messageMenu = null }
+                    QuickCommand(stringResource(LocalizedStrings.ui_forward),Icons.AutoMirrored.Outlined.Forward) { beginForward(listOf(message)); messageMenu = null }
                     if(message.base.origin == repo.identity.id && !message.deleted && message.base.attachment?.isVideoCircle!=true) {
-                        QuickCommand("Редактировать",Icons.Outlined.Edit) { editing = message; selectedFiles=listOfNotNull(message.base.attachment); editDraft.value = message.text; quote = ""; replyReference = null; messageMenu = null }
+                        QuickCommand(stringResource(LocalizedStrings.ui_edit),Icons.Outlined.Edit) { editing = message; selectedFiles=listOfNotNull(message.base.attachment); editDraft.value = message.text; quote = ""; replyReference = null; messageMenu = null }
                         
                     }
                 }
             }
         }
-        clearChat?.let { id -> FrostedAlertDialog(onDismissRequest = { clearChat = null },title = { Text("Очистить историю?") },text = { Text("Все сообщения этого диалога будут скрыты на вашем устройстве. У собеседника переписка останется. При необходимости сначала экспортируйте её в TXT.") },confirmButton = { TextButton(onClick = { action { repo.clearHistory(id); clearChat = null; selectedMessages = emptySet(); editing = null; quote = ""; replyReference = null; draft = "" } }) { Text("Очистить у себя") } },dismissButton = { TextButton(onClick = { clearChat = null }) { Text("Отмена") } }) }
-        confirmDelete?.let { chosen -> FrostedAlertDialog(onDismissRequest = { confirmDelete = null },title = { Text("Удалить сообщений: ${chosen.size}?") },text = { Column {
-            Text("Удаление у себя скрывает сообщения только на этом устройстве.")
+        clearChat?.let { id -> FrostedAlertDialog(onDismissRequest = { clearChat = null },title = { Text(stringResource(LocalizedStrings.ui_clear_the_story)) },text = { Text(stringResource(LocalizedStrings.ui_all_of_the_messages_in_this_dialog)) },confirmButton = { TextButton(onClick = { action { repo.clearHistory(id); clearChat = null; selectedMessages = emptySet(); editing = null; quote = ""; replyReference = null; draft = "" } }) { Text(stringResource(LocalizedStrings.ui_clean_your_own_house)) } },dismissButton = { TextButton(onClick = { clearChat = null }) { Text(stringResource(LocalizedStrings.ui_cancellation)) } }) }
+        confirmDelete?.let { chosen -> FrostedAlertDialog(onDismissRequest = { confirmDelete = null },title = { Text(stringResource(LocalizedStrings.ui_delete_messages_1_s, chosen.size)) },text = { Column {
+            Text(stringResource(LocalizedStrings.ui_deleting_itself_hides_messages_only_on_this))
             DialogAction("У себя",Icons.Outlined.DeleteOutline) { action { repo.deleteMessages(chosen,false); confirmDelete = null; selectedMessages = emptySet() } }
             if(chosen.all { it.base.origin == repo.identity.id && !it.deleted } && chosen.any { it.base.chatId != repo.identity.id }) {
                 DialogAction("У всех",Icons.Outlined.DeleteForever) { action { repo.deleteMessages(chosen,true); confirmDelete = null; selectedMessages = emptySet(); snack.showSnackbar("Удаление добавлено в очередь") } }
-                Text("Запрос дойдёт при восстановлении связи. Сохранённые копии останутся.",style = MaterialTheme.typography.bodySmall)
-            } else if(chosen.any { it.base.origin != repo.identity.id }) Text("У всех можно удалить только свои сообщения.",style = MaterialTheme.typography.bodySmall)
-        } },confirmButton = { TextButton(onClick = { confirmDelete = null }) { Text("Отмена") } }) }
+                Text(stringResource(LocalizedStrings.ui_the_request_will_come_back_when_you),style = MaterialTheme.typography.bodySmall)
+            } else if(chosen.any { it.base.origin != repo.identity.id }) Text(stringResource(LocalizedStrings.ui_everyone_can_only_delete_their_messages),style = MaterialTheme.typography.bodySmall)
+        } },confirmButton = { TextButton(onClick = { confirmDelete = null }) { Text(stringResource(LocalizedStrings.ui_cancellation)) } }) }
 
-        if(saveChoice.isNotEmpty()) FrostedAlertDialog(onDismissRequest = { saveChoice = emptyList(); saveCurrent = null },title = { Text("Сохранить фото") },text = {
+        if(saveChoice.isNotEmpty()) FrostedAlertDialog(onDismissRequest = { saveChoice = emptyList(); saveCurrent = null },title = { Text(stringResource(LocalizedStrings.ui_save_the_photo)) },text = {
             Column {
                 DialogAction("Все фото · ${saveChoice.size} шт.",Icons.Outlined.Collections) { exportAlbum = saveChoice; saveChoice = emptyList(); saveCurrent = null; albumSaver.launch(null) }
                 DialogAction("Только это фото",Icons.Outlined.Image) { val item = saveCurrent; saveChoice = emptyList(); saveCurrent = null; if(item != null) saveOne(item) }
             }
-        },confirmButton = { TextButton(onClick = { saveChoice = emptyList(); saveCurrent = null }) { Text("Отмена") } },shape = RoundedCornerShape(24.dp))
+        },confirmButton = { TextButton(onClick = { saveChoice = emptyList(); saveCurrent = null }) { Text(stringResource(LocalizedStrings.ui_cancellation)) } },shape = RoundedCornerShape(24.dp))
         media?.let { message -> val file = message.base.attachment
             val album=remember(state.events,state.hiddenMessages,state.groups,message.base.albumId,message.base.chatId,message.base.origin) { albumPhotosForSaving(state,message,repo.identity.id) }
             val index=album.indexOfFirst { it.base.id==message.base.id }
@@ -611,7 +633,7 @@ private val avatarImages=object:android.util.LruCache<String,android.graphics.Bi
             Image(androidx.compose.ui.graphics.painter.BitmapPainter(image,filterQuality=androidx.compose.ui.graphics.FilterQuality.High),name,Modifier.fillMaxWidth().aspectRatio(image.width.toFloat()/image.height),contentScale=androidx.compose.ui.layout.ContentScale.Fit)
             IconButton(onClick={expanded=false},modifier=Modifier.align(Alignment.TopEnd).padding(2.dp)) {
                 Box(Modifier.size(28.dp).background(Color.Black.copy(alpha=.52f),androidx.compose.foundation.shape.CircleShape),contentAlignment=Alignment.Center) {
-                    Icon(Icons.Outlined.Close,"Закрыть аватар",Modifier.size(16.dp),tint=Color.White)
+                    Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_close_the_avatar),Modifier.size(16.dp),tint=Color.White)
                 }
             }
         }
@@ -681,13 +703,13 @@ private val avatarImages=object:android.util.LruCache<String,android.graphics.Bi
     val bannerPreferences = remember { bannerContext.getSharedPreferences("ui_preferences",android.content.Context.MODE_PRIVATE) }
     var showWelcome by remember { mutableStateOf(!bannerPreferences.getBoolean("welcome_dismissed",false)) }
     var scene by remember { mutableStateOf(false) }
-    if(scene) FrostedAlertDialog(onDismissRequest = { scene = false },title = { Text("Состояние сети") },
+    if(scene) FrostedAlertDialog(onDismissRequest = { scene = false },title = { Text(stringResource(LocalizedStrings.ui_status_of_the_network)) },
         text = { Column(horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.spacedBy(24.dp)) {
             ConnectionSubmarine(serviceAccess,Modifier.size(220.dp),state.detailedSubmarine)
-            NetworkStatusRow("Доступ к глобальной сети",networkStatus.google)
-            NetworkStatusRow("Доступ к API Яндекс Диска",networkStatus.disk)
+            NetworkStatusRow(stringResource(LocalizedStrings.ui_access_to_the_global_network),networkStatus.google)
+            NetworkStatusRow(stringResource(LocalizedStrings.ui_access_to_the_yandex_disk_api),networkStatus.disk)
 
-        } },confirmButton = { FilledTonalButton(onClick={scene=false},shape=RoundedCornerShape(16.dp),modifier=Modifier.heightIn(min=48.dp)) { Text("Закрыть") } })
+        } },confirmButton = { FilledTonalButton(onClick={scene=false},shape=RoundedCornerShape(16.dp),modifier=Modifier.heightIn(min=48.dp)) { Text(stringResource(LocalizedStrings.ui_close)) } })
     folderEditor?.let { id ->
         ContactFolderEditor(state.contactFolders.firstOrNull { it.id==id },state.peers,close={folderEditor=null},
             save={ folder -> folderChange { repo.saveContactFolder(folder); selectedFolder=folder.id; folderEditor=null } },
@@ -713,11 +735,11 @@ private val avatarImages=object:android.util.LruCache<String,android.graphics.Bi
                 Column(Modifier.fillMaxWidth().padding(20.dp),verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.AutoMirrored.Outlined.Forward,null)
-                        Text("Выберите получателя",Modifier.weight(1f).padding(horizontal = 12.dp),style = MaterialTheme.typography.titleLarge)
-                        IconButton(enabled = !forwardingBusy,onClick = cancelForward) { Icon(Icons.Outlined.Close,"Отменить пересылку") }
+                        Text(stringResource(LocalizedStrings.ui_select_the_recipient),Modifier.weight(1f).padding(horizontal = 12.dp),style = MaterialTheme.typography.titleLarge)
+                        IconButton(enabled = !forwardingBusy,onClick = cancelForward) { Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_cancel_transfer)) }
                     }
                     Text(selection.singleOrNull()?.let { chatPreview(it.text,it.base.attachment).ifBlank { "Сообщение" } } ?: "Выбрано сообщений: ${selection.size}",maxLines = 2,overflow = TextOverflow.Ellipsis)
-                    Text("Нажмите на чат, чтобы переслать сообщение",style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(LocalizedStrings.ui_click_on_the_chat_to_forward_the),style = MaterialTheme.typography.bodySmall)
                     if(forwardingBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
             }
@@ -728,7 +750,7 @@ private val avatarImages=object:android.util.LruCache<String,android.graphics.Bi
         state=chatsScroll,contentPadding=PaddingValues(top=forwardingGlass.overlap,bottom=104.dp)) {
         if(forwarding == null) item { Box {
         Row(Modifier.fillMaxWidth().padding(24.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.SpaceBetween) {
-            Column { Caption("НА СВОЕЙ ВОЛНЕ"); ConnectionWordmark(serviceAccess,state.wordmarkMode,state.wordmarkSeconds) }
+            Column { Caption(stringResource(LocalizedStrings.ui_on_his_own_free)); ConnectionWordmark(serviceAccess,state.wordmarkMode,state.wordmarkSeconds) }
             Box(Modifier.size(96.dp,72.dp),contentAlignment=Alignment.Center) {
                 IconButton(onClick={scene=true},modifier=Modifier.matchParentSize()) {
                     ConnectionSubmarine(serviceAccess,Modifier.size(72.dp),state.detailedSubmarine)
@@ -751,12 +773,12 @@ private val avatarImages=object:android.util.LruCache<String,android.graphics.Bi
             }
         }
         if(currentFolder!=null && showFolders && !ordering && keys.isEmpty()) item {
-            FilledTonalButton(onClick={folderEditor=currentFolder.id},modifier=Modifier.padding(horizontal=24.dp)) {Text("Добавить контакты в папку")}
+            FilledTonalButton(onClick={folderEditor=currentFolder.id},modifier=Modifier.padding(horizontal=24.dp)) {Text(stringResource(LocalizedStrings.ui_add_contacts_to_the_folder))}
         }
         if(forwarding == null) item {
             Row(Modifier.fillMaxWidth().padding(start=24.dp,end=16.dp,top=18.dp),verticalAlignment=Alignment.CenterVertically,
                 horizontalArrangement=Arrangement.SpaceBetween) {
-                Text(currentFolder?.name ?: "Сообщения",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
+                Text(currentFolder?.name ?: stringResource(LocalizedStrings.chat_list_default_title),Modifier.weight(1f),style=MaterialTheme.typography.titleMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
                 Row {
                     if(ordering || keys.size>1) IconButton(onClick=::order) {
                         androidx.compose.animation.Crossfade(ordering,label="order") { edit ->
@@ -769,7 +791,7 @@ private val avatarImages=object:android.util.LruCache<String,android.graphics.Bi
                 }
             }
         }
-        if(state.showSavedChat && (!showFolders || currentFolder==null)) item { ChatRow("Сохранённое",remember(eventsByChat,state.hiddenMessages) { messages(state,repo.identity.id,repo.identity.id,eventsByChat[repo.identity.id].orEmpty()).lastOrNull() }?.let { if(it.deleted) "Сообщение удалено" else chatPreview(it.text,it.base.attachment) } ?: "Заметки и файлы на этом устройстве",true,false,opacity=state.chatCardOpacity) { onChat(repo.identity.id) } }
+        if(state.showSavedChat && (!showFolders || currentFolder==null)) item { ChatRow(stringResource(LocalizedStrings.chat_list_saved_messages),remember(eventsByChat,state.hiddenMessages) { messages(state,repo.identity.id,repo.identity.id,eventsByChat[repo.identity.id].orEmpty()).lastOrNull() }?.let { if(it.deleted) "Сообщение удалено" else chatPreview(it.text,it.base.attachment) } ?: stringResource(LocalizedStrings.chat_list_saved_preview),true,false,opacity=state.chatCardOpacity) { onChat(repo.identity.id) } }
         items(keys,key={it}) { key ->
             val group=groups[key]
             val peer=contacts[key]
@@ -780,9 +802,9 @@ private val avatarImages=object:android.util.LruCache<String,android.graphics.Bi
                     val unread=remember(history,state.seen) { history.count { it.base.origin==peer.id && !it.deleted && it.base.id !in state.seen } }
                     val last=history.lastOrNull()
                     val lastCall=lastCalls[peer.id]
-            ChatRow(peer.displayName + remember(peer.status) { statusEmoji(peer.status) },if(lastCall != null && lastCall.timestamp > (last?.timelineTime ?: 0)) callDescription(lastCall) else last?.let { if(it.deleted) "Сообщение удалено" else chatPreview(it.text,it.base.attachment,incoming=it.base.origin!=repo.identity.id) } ?: peer.status.ifBlank { "Начните разговор" },false,links[peer.id]?.connected == true,unread,peer.avatar,peer.id,opacity=state.chatCardOpacity,eventPreview=(lastCall!=null && lastCall.timestamp>(last?.timelineTime ?: 0)) || last?.text?.let(::groupInvitationPreview)!=null) { if(!ordering) onChat(peer.id) }
+            ChatRow(peer.displayName + remember(peer.status) { statusEmoji(peer.status) },if(lastCall != null && lastCall.timestamp > (last?.timelineTime ?: 0)) callDescription(lastCall) else last?.let { if(it.deleted) "Сообщение удалено" else chatPreview(it.text,it.base.attachment,incoming=it.base.origin!=repo.identity.id) } ?: peer.status.ifBlank { stringResource(LocalizedStrings.chat_list_empty_preview) },false,links[peer.id]?.connected == true,unread,peer.avatar,peer.id,opacity=state.chatCardOpacity,eventPreview=(lastCall!=null && lastCall.timestamp>(last?.timelineTime ?: 0)) || last?.text?.let(::groupInvitationPreview)!=null) { if(!ordering) onChat(peer.id) }
                 }
-            }; AnimatedVisibility(ordering) { Icon(Icons.Outlined.Menu,"Перетащить "+(group?.title ?: peer?.displayName.orEmpty()),Modifier.size(48.dp).pointerInput(key) {
+            }; AnimatedVisibility(ordering) { Icon(Icons.Outlined.Menu,stringResource(LocalizedStrings.ui_drag)+(group?.title ?: peer?.displayName.orEmpty()),Modifier.size(48.dp).pointerInput(key) {
                 var offset=0f
                 detectDragGestures(onDragStart={offset=0f}) { change,delta ->
                     change.consume(); offset+=delta.y
@@ -801,11 +823,11 @@ private val avatarImages=object:android.util.LruCache<String,android.graphics.Bi
         if(showWelcome && forwarding == null && currentFolder==null) item { Surface(color = frostedTint(MaterialTheme.colorScheme.surfaceContainer),shape = RoundedCornerShape(22.dp),modifier = Modifier.padding(24.dp).fillMaxWidth().cardBackdrop()) {
             Column(Modifier.padding(22.dp),verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) { Caption("ВАШ КРУГ ОБЩЕНИЯ"); Text("Ближе друг к другу.",style = MaterialTheme.typography.titleLarge) }
-                    IconButton(onClick = { showWelcome = false; bannerPreferences.edit().putBoolean("welcome_dismissed",true).apply() }) { Icon(Icons.Outlined.Close,"Скрыть подсказку знакомства") }
+                    Column(Modifier.weight(1f)) { Caption(stringResource(LocalizedStrings.ui_your_circle_of_communication)); Text(stringResource(LocalizedStrings.ui_closer_together),style = MaterialTheme.typography.titleLarge) }
+                    IconButton(onClick = { showWelcome = false; bannerPreferences.edit().putBoolean("welcome_dismissed",true).apply() }) { Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_hide_the_dating_tip)) }
                 }
-                Text("Обменяйтесь приглашениями через QR или с помощью ссылок",style = MaterialTheme.typography.bodyMedium,color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TextButton(onClick = { add(if(showFolders) currentFolder?.id else null) },contentPadding = PaddingValues(0.dp)) { Text("Добавить друга"); Icon(Icons.Outlined.NorthEast,null,Modifier.padding(start = 8.dp).size(16.dp)) }
+                Text(stringResource(LocalizedStrings.ui_exchange_invitations_via_qr_or_through_links),style = MaterialTheme.typography.bodyMedium,color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = { add(if(showFolders) currentFolder?.id else null) },contentPadding = PaddingValues(0.dp)) { Text(stringResource(LocalizedStrings.ui_add_a_friend)); Icon(Icons.Outlined.NorthEast,null,Modifier.padding(start = 8.dp).size(16.dp)) }
             }
         } }
     }
@@ -834,22 +856,22 @@ private val avatarImages=object:android.util.LruCache<String,android.graphics.Bi
     var showDetails by rememberSaveable { mutableStateOf(false) }
     val networkScroll = rememberScrollState()
     Column(Modifier.fillMaxSize().scrollDecoration(networkScroll).verticalScroll(networkScroll).padding(24.dp),verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Caption("ОСТАВАТЬСЯ НА СВЯЗИ"); Text("Соединение",style = MaterialTheme.typography.headlineLarge)
+        Caption(stringResource(LocalizedStrings.ui_stay_connected)); Text(stringResource(LocalizedStrings.ui_connection_2),style = MaterialTheme.typography.headlineLarge)
         Surface(color = MaterialTheme.colorScheme.surfaceContainer,shape = RoundedCornerShape(18.dp)) {
             Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Очередь отправки", style = MaterialTheme.typography.titleMedium)
-                if (waiting > 0) QueueCount("К отправке", waiting)
-                if (awaitingReceipt > 0) QueueCount("Ожидают доставки", awaitingReceipt)
-                if (pending.isEmpty()) Text("Очередь пуста", style = MaterialTheme.typography.headlineSmall)
+                Text(stringResource(LocalizedStrings.ui_outgoing_queue), style = MaterialTheme.typography.titleMedium)
+                if (waiting > 0) QueueCount(stringResource(LocalizedStrings.ui_waiting_to_send), waiting)
+                if (awaitingReceipt > 0) QueueCount(stringResource(LocalizedStrings.ui_waiting_for_delivery), awaitingReceipt)
+                if (pending.isEmpty()) Text(stringResource(LocalizedStrings.ui_the_queue_is_empty), style = MaterialTheme.typography.headlineSmall)
                 if (state.diskUrl.isEmpty())
-                    Text("Для обмена подключите Яндекс Диск.", style = MaterialTheme.typography.bodyMedium)
-                SettingsActionButton("Подробности обмена") { showDetails = true }
+                    Text(stringResource(LocalizedStrings.ui_connect_yandex_disk_to_exchange_messages), style = MaterialTheme.typography.bodyMedium)
+                SettingsActionButton(stringResource(LocalizedStrings.ui_exchange_details)) { showDetails = true }
             }
         }
 
         val diagnosticScope=rememberCoroutineScope()
         var cancelId by remember { mutableStateOf<String?>(null) }
-        cancelId?.let { id -> FrostedAlertDialog(onDismissRequest={cancelId=null},title={Text("Отменить дальнейшую отправку?")},text={Text("Уже переданная копия может дойти до собеседника.")},confirmButton={TextButton(onClick={cancelId=null;diagnosticScope.launch { disk.cancelEvent(id) }}){Text("Отменить отправку")}},dismissButton={TextButton(onClick={cancelId=null}){Text("Назад")}}) }
+        cancelId?.let { id -> FrostedAlertDialog(onDismissRequest={cancelId=null},title={Text(stringResource(LocalizedStrings.ui_cancel_any_further_shipment))},text={Text(stringResource(LocalizedStrings.ui_the_already_transmitted_copy_can_reach_the))},confirmButton={TextButton(onClick={cancelId=null;diagnosticScope.launch { disk.cancelEvent(id) }}){Text(stringResource(LocalizedStrings.ui_cancel_shipment))}},dismissButton={TextButton(onClick={cancelId=null}){Text(stringResource(LocalizedStrings.ui_get_back))}}) }
         if (showDetails) {
             ExchangeDetails(state, pending, uploaded, disk,
                 onClose = { showDetails = false },
@@ -857,7 +879,8 @@ private val avatarImages=object:android.util.LruCache<String,android.graphics.Bi
                 onCancel = { id -> cancelId = id; showDetails = false })
         }
         YandexSetup()
-        OutlinedButton(onClick = add,modifier = Modifier.fillMaxWidth()) { Text("Приглашения и QR") }
+        DiskHistoryRestoreSettings()
+        OutlinedButton(onClick = add,modifier = Modifier.fillMaxWidth()) { Text(stringResource(LocalizedStrings.ui_invitations_and_qr_codes)) }
     }
 }
 
@@ -894,7 +917,7 @@ private val avatarImages=object:android.util.LruCache<String,android.graphics.Bi
     var name by remember(state.name) { mutableStateOf(state.name) }; var status by remember(state.status) { mutableStateOf(state.status) }
     Column(Modifier.fillMaxSize().imePadding().scrollDecoration(scroll).verticalScroll(scroll).padding(24.dp),verticalArrangement = Arrangement.spacedBy(18.dp)) {
         Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) { Caption("ВАША ЧАСТЬ ОКЕАНА"); Text("Профиль",style = MaterialTheme.typography.headlineLarge) }
+            Column(Modifier.weight(1f)) { Caption(stringResource(LocalizedStrings.ui_your_part_of_the_ocean_2)); Text(stringResource(LocalizedStrings.ui_profile),style = MaterialTheme.typography.headlineLarge) }
             IconButton(enabled = !saving,onClick = { editingProfile = !editingProfile; name = state.name; status = state.status; if(!editingProfile) { focus.clearFocus(); keyboard?.hide() } }) { Icon(if(editingProfile) Icons.Outlined.Close else Icons.Outlined.Edit,if(editingProfile) "Отменить редактирование профиля" else "Редактировать профиль") }
         }
         ExpandableSetting(editingProfile,spacing=18.dp,header={ Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally) {
@@ -902,19 +925,19 @@ private val avatarImages=object:android.util.LruCache<String,android.graphics.Bi
             if(state.nickTints[repo.identity.id]?.mode?.let { it!=WordmarkMode.PLAIN }==true) Text(state.name,Modifier.nickShimmer(repo.identity.id),style=MaterialTheme.typography.titleMedium)
         } }) {
         Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(12.dp,Alignment.CenterHorizontally)) {
-            TextButton(enabled = editingProfile && !saving,onClick = { avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text("Изменить фото") }
-            if(state.avatar.isNotEmpty()) TextButton(enabled = editingProfile && !saving,onClick = { savePhoto(null) }) { Text("Убрать фото") }
+            TextButton(enabled = editingProfile && !saving,onClick = { avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text(stringResource(LocalizedStrings.ui_change_the_photo)) }
+            if(state.avatar.isNotEmpty()) TextButton(enabled = editingProfile && !saving,onClick = { savePhoto(null) }) { Text(stringResource(LocalizedStrings.ui_delete_the_photo)) }
         }
         }
-        OutlinedTextField(name,{ if(it.length <= 32) name = it },textStyle=LocalTextStyle.current.copy(color=nickColor(repo.identity.id)),enabled = editingProfile && !saving,label = { Text("Ник") },singleLine = true,modifier = Modifier.fillMaxWidth(),shape = RoundedCornerShape(14.dp))
-        OutlinedTextField(status,{ if(it.length <= 80) status = it },enabled = editingProfile && !saving,label = { Text("Статус") },modifier = Modifier.fillMaxWidth(),shape = RoundedCornerShape(14.dp))
+        OutlinedTextField(name,{ if(it.length <= 32) name = it },textStyle=LocalTextStyle.current.copy(color=nickColor(repo.identity.id)),enabled = editingProfile && !saving,label = { Text(stringResource(LocalizedStrings.ui_nick)) },singleLine = true,modifier = Modifier.fillMaxWidth(),shape = RoundedCornerShape(14.dp))
+        OutlinedTextField(status,{ if(it.length <= 80) status = it },enabled = editingProfile && !saving,label = { Text(stringResource(LocalizedStrings.ui_status)) },modifier = Modifier.fillMaxWidth(),shape = RoundedCornerShape(14.dp))
         Button(onClick = {
             focus.clearFocus(); keyboard?.hide()
             scope.launch { saving = true; try { repo.profile(name,status); editingProfile = false; feedback("Профиль сохранён",true) } catch(e: Exception) { feedback(e.message ?: "Не удалось сохранить профиль",false) } finally { saving = false } }
-        },enabled = editingProfile && !saving && name.isNotBlank(),modifier = Modifier.fillMaxWidth()) { Text("Сохранить") }
-        OutlinedButton(onClick = invite,modifier = Modifier.fillMaxWidth()) { Text("Моё приглашение") }
+        },enabled = editingProfile && !saving && name.isNotBlank(),modifier = Modifier.fillMaxWidth()) { Text(stringResource(LocalizedStrings.ui_save)) }
+        OutlinedButton(onClick = invite,modifier = Modifier.fillMaxWidth()) { Text(stringResource(LocalizedStrings.ui_my_invitation)) }
         ProfileTransferButton(repo)
-        Text("Мой ключ",style = MaterialTheme.typography.labelLarge)
+        Text(stringResource(LocalizedStrings.ui_my_key),style = MaterialTheme.typography.labelLarge)
         Text(repo.identity.id.chunked(8).joinToString(" "),style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -947,11 +970,11 @@ private val avatarImages=object:android.util.LruCache<String,android.graphics.Bi
         Surface(color = Color.White,shape = RoundedCornerShape(24.dp),modifier = Modifier.fillMaxWidth().padding(8.dp)) {
             Column(Modifier.padding(12.dp),horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
-                    Text("QR приглашения",Modifier.weight(1f),color = Color.Black)
-                    IconButton(onClick = { largeQr = false }) { Icon(Icons.Outlined.Close,"Закрыть QR",tint = Color.Black) }
+                    Text(stringResource(LocalizedStrings.ui_qr_invitations),Modifier.weight(1f),color = Color.Black)
+                    IconButton(onClick = { largeQr = false }) { Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_close_the_qr),tint = Color.Black) }
                 }
                 Image(bitmap,"Крупный QR приглашения",Modifier.fillMaxWidth().aspectRatio(1f))
-                Text("Держите второй телефон чуть дальше, чтобы код целиком попал в рамку.",Modifier.padding(12.dp),color = Color.Black,style = MaterialTheme.typography.bodySmall)
+                Text(stringResource(LocalizedStrings.ui_hold_the_second_phone_a_little_further),Modifier.padding(12.dp),color = Color.Black,style = MaterialTheme.typography.bodySmall)
             }
         }
     }
@@ -959,31 +982,31 @@ private val avatarImages=object:android.util.LruCache<String,android.graphics.Bi
     ModalBottomSheet(onDismissRequest = onClose,sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().scrollDecoration(inviteScroll).verticalScroll(inviteScroll).padding(horizontal = 24.dp).padding(bottom = 28.dp),verticalArrangement = Arrangement.spacedBy(20.dp),horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) { Caption("ВАШ КРУГ"); Text("Обмен контактами",style = MaterialTheme.typography.headlineSmall) }
-                IconButton(onClick = onClose) { Icon(Icons.Outlined.Close,"Закрыть") }
+                Column(Modifier.weight(1f)) { Caption(stringResource(LocalizedStrings.ui_your_circle)); Text(stringResource(LocalizedStrings.ui_exchange_of_contacts),style = MaterialTheme.typography.headlineSmall) }
+                IconButton(onClick = onClose) { Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_close)) }
             }
             Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                FilterChip(selected = shareTab,onClick = { shareTab = true },label = { Text("Мой QR") },modifier = Modifier.weight(1f))
-                FilterChip(selected = !shareTab,onClick = { shareTab = false },label = { Text("Добавить друга") },modifier = Modifier.weight(1f))
+                FilterChip(selected = shareTab,onClick = { shareTab = true },label = { Text(stringResource(LocalizedStrings.ui_my_qr)) },modifier = Modifier.weight(1f))
+                FilterChip(selected = !shareTab,onClick = { shareTab = false },label = { Text(stringResource(LocalizedStrings.ui_add_a_friend)) },modifier = Modifier.weight(1f))
             }
             if(shareTab && inviteState.diskUrl.isEmpty() && repo.addresses().isEmpty()) {
                 Icon(Icons.Outlined.CloudQueue,null,Modifier.size(56.dp),tint = MaterialTheme.colorScheme.primary)
-                Text("Сначала подключите обмен через Диск",style = MaterialTheme.typography.titleMedium)
-                Text("В разделе «Связь» войдите в Яндекс и нажмите «Подготовить обмен через Диск». После этого здесь появится приглашение без IP-адреса.")
+                Text(stringResource(LocalizedStrings.ui_first_connect_the_exchange_via_disk),style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(LocalizedStrings.ui_in_the_connection_section_log_in_to))
             } else if(shareTab) {
                 Avatar(inviteState.name,photo = inviteState.avatar)
                 Text(inviteState.name,style = MaterialTheme.typography.titleLarge)
                 Surface(color = Color.White,shape = RoundedCornerShape(28.dp)) {
                     Box(Modifier.padding(18.dp),contentAlignment = Alignment.Center) {
                         if(bitmap != null) Image(bitmap,"QR приглашения Submarine — увеличить",Modifier.fillMaxWidth().aspectRatio(1f).clickable { largeQr = true })
-                        else Text("Не удалось создать QR",color = Color.Black)
+                        else Text(stringResource(LocalizedStrings.ui_failed_to_create_a_qr),color = Color.Black)
                     }
                 }
-                Text("Поделитесь своим контактом по QR или ссылке. Собеседник сможет отправить вам своё приглашение для взаимного добавления.",style = MaterialTheme.typography.bodyMedium,color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(LocalizedStrings.ui_share_your_contact_by_qr_or_link),style = MaterialTheme.typography.bodyMedium,color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if(inviteState.diskUrl.isNotEmpty()) {
                     if(secureInvitation!=null) {
-                        SettingsHint("Входящие сообщения через Диск будут использовать X-Wing. Для защиты в обе стороны попросите собеседника прислать такое же приглашение.")
-                        FilledTonalButton(onClick={secureInvitation=null}) { Text("Открыть обычное приглашение") }
+                        SettingsHint(stringResource(LocalizedStrings.ui_incoming_messages_through_the_disc_will_use))
+                        FilledTonalButton(onClick={secureInvitation=null}) { Text(stringResource(LocalizedStrings.ui_opening_a_regular_invitation)) }
                     } else FilledTonalButton(enabled=!generatingSecure,onClick={
                         generatingSecure=true; error=null
                         scope.launch {
@@ -995,7 +1018,7 @@ private val avatarImages=object:android.util.LruCache<String,android.graphics.Bi
                     }) { Text(if(generatingSecure) "Подготавливаем ключ…" else "Постквантовое приглашение") }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    FilledTonalButton(onClick = { copy(invitation) },modifier = Modifier.weight(1f)) { Text("Копировать") }
+                    FilledTonalButton(onClick = { copy(invitation) },modifier = Modifier.weight(1f)) { Text(stringResource(LocalizedStrings.ui_copy)) }
                     Button(onClick = {
                         if(secureInvitation==null) share() else {
                             val context=inviteShareContext
@@ -1003,29 +1026,29 @@ private val avatarImages=object:android.util.LruCache<String,android.graphics.Bi
                                 type="text/plain"; putExtra(Intent.EXTRA_TEXT,invitation)
                             },"Поделиться приглашением X-Wing"))
                         }
-                    },modifier = Modifier.weight(1f)) { Text("Поделиться контактом") }
+                    },modifier = Modifier.weight(1f)) { Text(stringResource(LocalizedStrings.ui_share_the_contact)) }
                 }
             } else if(parsed == null) {
                 Icon(Icons.Outlined.QrCodeScanner,null,Modifier.size(56.dp),tint = MaterialTheme.colorScheme.primary)
-                Text("Ближе одним сканированием",style = MaterialTheme.typography.titleMedium)
-                Button(onClick = { scan.launch(ScanOptions().setCaptureActivity(SubmarineQrActivity::class.java).setDesiredBarcodeFormats(ScanOptions.QR_CODE).setPrompt("Наведите камеру на QR Submarine").setBeepEnabled(false).setOrientationLocked(false)) },modifier = Modifier.fillMaxWidth()) { Text("Открыть камеру") }
-                TextButton(onClick = { manual = !manual }) { Text("У меня есть ссылка-приглашение") }
+                Text(stringResource(LocalizedStrings.ui_closer_to_one_scan),style = MaterialTheme.typography.titleMedium)
+                Button(onClick = { scan.launch(ScanOptions().setCaptureActivity(SubmarineQrActivity::class.java).setDesiredBarcodeFormats(ScanOptions.QR_CODE).setPrompt("Наведите камеру на QR Submarine").setBeepEnabled(false).setOrientationLocked(false)) },modifier = Modifier.fillMaxWidth()) { Text(stringResource(LocalizedStrings.ui_open_the_camera)) }
+                TextButton(onClick = { manual = !manual }) { Text(stringResource(LocalizedStrings.ui_i_have_an_invitation_link)) }
                 if(manual) {
-                    OutlinedTextField(input,{ input = it; error = null },label = { Text("Вставьте приглашение") },modifier = Modifier.fillMaxWidth(),maxLines = 4,shape = RoundedCornerShape(16.dp))
-                    FilledTonalButton(onClick = { runCatching { repo.parseInvitation(input.trim()) }.onSuccess { parsed = it; host = it.hosts.firstOrNull().orEmpty() }.onFailure { error = it.message } },modifier = Modifier.fillMaxWidth()) { Text("Продолжить") }
+                    OutlinedTextField(input,{ input = it; error = null },label = { Text(stringResource(LocalizedStrings.ui_insert_the_invitation)) },modifier = Modifier.fillMaxWidth(),maxLines = 4,shape = RoundedCornerShape(16.dp))
+                    FilledTonalButton(onClick = { runCatching { repo.parseInvitation(input.trim()) }.onSuccess { parsed = it; host = it.hosts.firstOrNull().orEmpty() }.onFailure { error = it.message } },modifier = Modifier.fillMaxWidth()) { Text(stringResource(LocalizedStrings.ui_continue)) }
                 }
             } else {
                 Avatar(parsed!!.name)
                 Text(parsed!!.name,style = MaterialTheme.typography.titleLarge)
                 Surface(color = MaterialTheme.colorScheme.surfaceVariant,shape = RoundedCornerShape(18.dp)) {
                     Column(Modifier.padding(16.dp),verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Ключ собеседника",style = MaterialTheme.typography.labelLarge)
+                        Text(stringResource(LocalizedStrings.ui_key_of_the_interlocutor),style = MaterialTheme.typography.labelLarge)
                         Text(parsed!!.fingerprint.chunked(8).joinToString(" "),fontSize = 12.sp)
-                        Text("Сверьте ключ через доверенный канал перед добавлением.",style = MaterialTheme.typography.bodySmall)
+                        Text(stringResource(LocalizedStrings.ui_verify_the_key_through_a_trusted_channel),style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                if(parsed?.version == 1 && parsed?.hosts.isNullOrEmpty()) OutlinedTextField(host,{ host = it },label = { Text("Адрес из приглашения") },singleLine = true)
-                Button(onClick = { add(parsed!!,host.trim()) },enabled = host.isNotBlank() || (parsed?.version ?: 0)>=2,modifier = Modifier.fillMaxWidth()) { Text("Подтвердить и добавить") }
+                if(parsed?.version == 1 && parsed?.hosts.isNullOrEmpty()) OutlinedTextField(host,{ host = it },label = { Text(stringResource(LocalizedStrings.ui_address_from_the_invitation)) },singleLine = true)
+                Button(onClick = { add(parsed!!,host.trim()) },enabled = host.isNotBlank() || (parsed?.version ?: 0)>=2,modifier = Modifier.fillMaxWidth()) { Text(stringResource(LocalizedStrings.ui_confirm_and_add)) }
                 val target = parsed!!.fingerprint
                 val sharedGroups=inviteState.groups.filter {
                     !it.closed && !it.invited && repo.identity.id in it.members && target in it.members && target!=it.admin &&
@@ -1043,9 +1066,9 @@ private val avatarImages=object:android.util.LruCache<String,android.graphics.Bi
                     }
                 }
                 if(inviteState.diskUrl.isNotEmpty() || repo.addresses().isNotEmpty()) {
-                    FilledTonalButton(onClick=share,modifier=Modifier.fillMaxWidth()) { Text("Отправить своё приглашение") }
+                    FilledTonalButton(onClick=share,modifier=Modifier.fillMaxWidth()) { Text(stringResource(LocalizedStrings.ui_send_your_invitation)) }
                 }
-                TextButton(onClick = { parsed = null }) { Text("Другое приглашение") }
+                TextButton(onClick = { parsed = null }) { Text(stringResource(LocalizedStrings.ui_another_invitation)) }
             }
             error?.let { Text(it,color = MaterialTheme.colorScheme.error) }
         }
@@ -1058,12 +1081,12 @@ private val avatarImages=object:android.util.LruCache<String,android.graphics.Bi
             Column(Modifier.fillMaxSize().systemBarsPadding().padding(28.dp),horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.Center) {
                 Caption("SUBMARINE")
                 Spacer(Modifier.height(12.dp))
-                Text("На своей волне",style = MaterialTheme.typography.headlineLarge)
+                Text(stringResource(LocalizedStrings.ui_on_your_own_wavelength),style = MaterialTheme.typography.headlineLarge)
 
                 Spacer(Modifier.height(36.dp))
                 ConnectionSubmarine(ServiceAccess.GOOGLE,Modifier.size(260.dp),detailed)
                 Spacer(Modifier.height(28.dp))
-                Text((androidx.compose.ui.platform.LocalContext.current.applicationContext as app.submarine.SubmarineApp).launchSlogan,modifier = Modifier.fillMaxWidth(),textAlign = androidx.compose.ui.text.style.TextAlign.Center,color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(LocalizedStrings.app_slogan),modifier = Modifier.fillMaxWidth(),textAlign = androidx.compose.ui.text.style.TextAlign.Center,color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(16.dp))
 
             }

@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.RectF
@@ -148,9 +150,9 @@ const val GIF_REPEAT_COUNT = 2
         if(!large && file.mime.startsWith("video/")) {
             Surface(onClick=open,shape=RoundedCornerShape(18.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh) {
                 Row(Modifier.widthIn(max=240.dp).padding(12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                    FilledTonalIconButton(onClick=open) { Icon(Icons.Outlined.PlayArrow,"Открыть видео") }
+                    FilledTonalIconButton(onClick=open) { Icon(Icons.Outlined.PlayArrow,stringResource(LocalizedStrings.ui_open_video)) }
                     Column { Text(file.name,maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                        Text("Видео · "+android.text.format.Formatter.formatShortFileSize(androidx.compose.ui.platform.LocalContext.current,file.size.toLong()),style=MaterialTheme.typography.labelSmall) }
+                        Text(stringResource(LocalizedStrings.ui_video)+android.text.format.Formatter.formatShortFileSize(androidx.compose.ui.platform.LocalContext.current,file.size.toLong()),style=MaterialTheme.typography.labelSmall) }
                 }
             }
         }
@@ -163,7 +165,7 @@ const val GIF_REPEAT_COUNT = 2
                     val format=file.name.substringAfterLast('.',"").take(12).uppercase().ifEmpty { "Документ" }
                     Text(format+" · "+android.text.format.Formatter.formatShortFileSize(context,file.size.toLong()),style=MaterialTheme.typography.labelMedium)
                     if(save!=null) FilledTonalButton(onClick=if(selecting) open else save) {
-                        Icon(Icons.Outlined.Download,null,Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Сохранить")
+                        Icon(Icons.Outlined.Download,null,Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(stringResource(LocalizedStrings.ui_save))
                     }
                     OutlinedButton(onClick={
                         if(selecting) open() else scope.launch {
@@ -171,7 +173,7 @@ const val GIF_REPEAT_COUNT = 2
                             catch(e:CancellationException) { throw e }
                             catch(_:Exception) { android.widget.Toast.makeText(context,"Не удалось открыть документ",android.widget.Toast.LENGTH_SHORT).show() }
                         }
-                    }) { Icon(Icons.Outlined.OpenInNew,null,Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Открыть в…") }
+                    }) { Icon(Icons.Outlined.OpenInNew,null,Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(stringResource(LocalizedStrings.ui_open_in)) }
                 }
             }
         }
@@ -191,7 +193,7 @@ const val GIF_REPEAT_COUNT = 2
             Row(Modifier.clickable(role=androidx.compose.ui.semantics.Role.Button,onClick=save).heightIn(min=30.dp).padding(horizontal=10.dp),
                 verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
             Icon(Icons.Outlined.Download,if(compact) "Сохранить GIF" else null,Modifier.size(16.dp))
-            if(!compact) { Spacer(Modifier.width(5.dp)); Text("Сохранить",maxLines=1,style=MaterialTheme.typography.labelMedium) }
+            if(!compact) { Spacer(Modifier.width(5.dp)); Text(stringResource(LocalizedStrings.ui_save),maxLines=1,style=MaterialTheme.typography.labelMedium) }
             }
         }
 }

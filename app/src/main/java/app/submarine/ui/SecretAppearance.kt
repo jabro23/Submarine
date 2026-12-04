@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.ui.draw.drawWithContent
@@ -76,7 +78,7 @@ internal fun readableNick(rgb:Int,background:Color):Color {
         Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
             app.submarine.Avatar(name,photo=photo,size=48.dp)
             Column(Modifier.weight(1f)) {
-                Text("Текущий ник",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(LocalizedStrings.ui_current_nick),style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 CompositionLocalProvider(LocalNickTints provides mapOf(actor to tint)) {
                     Text(name,Modifier.nickShimmer(actor,background),color=nickColor(actor,background),style=MaterialTheme.typography.titleLarge)
                 }
@@ -86,18 +88,18 @@ internal fun readableNick(rgb:Int,background:Color):Color {
 }
 
 @Composable internal fun SecretAppearanceSettings(state:VaultState,ownId:String,setLogo:(WordmarkMode,Int)->Unit,setNick:(Int,WordmarkMode,Int)->Unit,disable:()->Unit) {
-    SettingsHeading("Секретное оформление")
-    Text("Перелив надписи Submarine",style=MaterialTheme.typography.titleMedium)
+    SettingsHeading(stringResource(LocalizedStrings.ui_secret_clearance))
+    Text(stringResource(LocalizedStrings.ui_overflow_of_submarine_inscription),style=MaterialTheme.typography.titleMedium)
     for((mode,label) in listOf(WordmarkMode.PLAIN to "Без перелива",WordmarkMode.GRADIENT to "Волна по буквам",WordmarkMode.SOLID to "Смена цвета всей надписи")) {
         RadioSetting(label,state.wordmarkMode==mode) { setLogo(mode,state.wordmarkSeconds) }
     }
     ExpandableSetting(state.wordmarkMode!=WordmarkMode.PLAIN,header={ ConnectionWordmark(app.submarine.net.ServiceAccess.GOOGLE,state.wordmarkMode,state.wordmarkSeconds,showDot=false) }) {
         var seconds by remember(state.wordmarkSeconds) { mutableIntStateOf(state.wordmarkSeconds) }
-        Text("Длительность перелива · $seconds с")
+        Text(stringResource(LocalizedStrings.ui_duration_of_overflow_1_s_s, seconds))
         Slider(value=seconds.toFloat(),onValueChange={seconds=it.roundToInt()},valueRange=2f..20f,steps=17,
             onValueChangeFinished={setLogo(state.wordmarkMode,seconds)})
     }
-    Text("Цвет моего ника",style=MaterialTheme.typography.titleMedium)
+    Text(stringResource(LocalizedStrings.ui_the_color_of_my_nick),style=MaterialTheme.typography.titleMedium)
     val published=state.nickTints[ownId] ?: NickTint()
     PublishedNickname(state.name,state.avatar,ownId,published)
     var tint by remember(published) { mutableStateOf(published) }
@@ -126,17 +128,17 @@ internal fun readableNick(rgb:Int,background:Color):Color {
             }
             var custom by remember { mutableStateOf(false) }
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(onClick={custom=true}) { Text("Свой цвет") }
-                TextButton(enabled=current>=0 || tint.mode!=WordmarkMode.PLAIN,onClick={tint=NickTint(revision=published.revision)}) { Text("Сбросить") }
+                FilledTonalButton(onClick={custom=true}) { Text(stringResource(LocalizedStrings.ui_your_color)) }
+                TextButton(enabled=current>=0 || tint.mode!=WordmarkMode.PLAIN,onClick={tint=NickTint(revision=published.revision)}) { Text(stringResource(LocalizedStrings.ui_drop_it)) }
             }
             ExpandableSetting(tint.mode!=WordmarkMode.PLAIN,header={
-                Text("Перелив ника",style=MaterialTheme.typography.titleSmall)
+                Text(stringResource(LocalizedStrings.ui_the_nick_overflow),style=MaterialTheme.typography.titleSmall)
                 for((mode,label) in listOf(WordmarkMode.PLAIN to "Без перелива",WordmarkMode.GRADIENT to "Волна по буквам",WordmarkMode.SOLID to "Смена цвета всего имени")) {
                     RadioSetting(label,tint.mode==mode) { tint=tint.copy(mode=mode,seconds=if(mode==WordmarkMode.PLAIN) 8 else tint.seconds) }
                 }
             }) {
                 var seconds by remember(tint.seconds) { mutableIntStateOf(tint.seconds) }
-                Text("Длительность перелива · $seconds с")
+                Text(stringResource(LocalizedStrings.ui_duration_of_overflow_1_s_s, seconds))
                 Slider(seconds.toFloat(),{seconds=it.roundToInt()},valueRange=2f..20f,steps=17,onValueChangeFinished={tint=tint.copy(seconds=seconds)})
             }
             if(custom) {
@@ -145,27 +147,27 @@ internal fun readableNick(rgb:Int,background:Color):Color {
                 var saturation by remember { mutableFloatStateOf(hsv[1]) }
                 var value by remember { mutableFloatStateOf(hsv[2]) }
                 val rgb=android.graphics.Color.HSVToColor(floatArrayOf(hue,saturation,value)) and 0xffffff
-                FrostedAlertDialog(onDismissRequest={custom=false},title={Text("Свой цвет ника")},text={Column {
+                FrostedAlertDialog(onDismissRequest={custom=false},title={Text(stringResource(LocalizedStrings.ui_his_nick_color))},text={Column {
                     Text(state.name,color=readableNick(rgb,MaterialTheme.colorScheme.surfaceContainerHigh),style=MaterialTheme.typography.titleLarge)
-                    Text("Оттенок"); Slider(hue,{hue=it},valueRange=0f..359f)
-                    Text("Насыщенность"); Slider(saturation,{saturation=it})
-                    Text("Яркость"); Slider(value,{value=it})
-                }},confirmButton={Button(onClick={setTint(rgb);custom=false}) {Text("Применить")}},dismissButton={TextButton(onClick={custom=false}) {Text("Отмена")}})
+                    Text(stringResource(LocalizedStrings.ui_the_hue)); Slider(hue,{hue=it},valueRange=0f..359f)
+                    Text(stringResource(LocalizedStrings.ui_saturation)); Slider(saturation,{saturation=it})
+                    Text(stringResource(LocalizedStrings.ui_brightness)); Slider(value,{value=it})
+                }},confirmButton={Button(onClick={setTint(rgb);custom=false}) {Text(stringResource(LocalizedStrings.ui_apply))}},dismissButton={TextButton(onClick={custom=false}) {Text(stringResource(LocalizedStrings.ui_cancellation))}})
             }
-            Button(onClick={announcing=true; setNick(current,tint.mode,tint.seconds)},enabled=tint!=published,modifier=Modifier.fillMaxWidth()) { Text("Объявить изменения") }
-            if(demonstration) FrostedAlertDialog(onDismissRequest={demonstration=false},title={Text("Так выглядит ваш ник")},
+            Button(onClick={announcing=true; setNick(current,tint.mode,tint.seconds)},enabled=tint!=published,modifier=Modifier.fillMaxWidth()) { Text(stringResource(LocalizedStrings.ui_announce_changes)) }
+            if(demonstration) FrostedAlertDialog(onDismissRequest={demonstration=false},title={Text(stringResource(LocalizedStrings.ui_this_is_what_your_nickname_looks_like))},
                 text={ PublishedNickname(state.name,state.avatar,ownId,published) },
-                confirmButton={FilledTonalButton(onClick={demonstration=false},modifier=Modifier.fillMaxWidth()) {Text("Готово")}})
+                confirmButton={FilledTonalButton(onClick={demonstration=false},modifier=Modifier.fillMaxWidth()) {Text(stringResource(LocalizedStrings.ui_done))}})
         }
     }
-    SettingsHint("Контакты увидят выбранный оттенок после синхронизации. На каждом телефоне яркость ника подстраивается под фон.")
+    SettingsHint(stringResource(LocalizedStrings.ui_contacts_will_see_the_chosen_hue_after))
     var confirmReset by remember { mutableStateOf(false) }
     FilledTonalButton(onClick={confirmReset=true},modifier=Modifier.fillMaxWidth(),
         colors=ButtonDefaults.filledTonalButtonColors(containerColor=MaterialTheme.colorScheme.errorContainer,contentColor=MaterialTheme.colorScheme.onErrorContainer)) {
-        Text("Отключить секретный режим")
+        Text(stringResource(LocalizedStrings.ui_disable_the_secret_mode))
     }
-    if(confirmReset) FrostedAlertDialog(onDismissRequest={confirmReset=false},title={Text("Вернуть обычное оформление?")},
-        text={Text("Надпись Submarine и ваш ник вернутся к стандартному виду. Контакты получат обновление цвета ника, а секретный раздел скроется.")},
-        confirmButton={Button(onClick={confirmReset=false; disable()}) {Text("Отключить")}},
-        dismissButton={TextButton(onClick={confirmReset=false}) {Text("Отмена")}})
+    if(confirmReset) FrostedAlertDialog(onDismissRequest={confirmReset=false},title={Text(stringResource(LocalizedStrings.ui_bring_back_the_usual_design))},
+        text={Text(stringResource(LocalizedStrings.ui_submarine_and_your_nickname_will_return_to))},
+        confirmButton={Button(onClick={confirmReset=false; disable()}) {Text(stringResource(LocalizedStrings.ui_turn_off))}},
+        dismissButton={TextButton(onClick={confirmReset=false}) {Text(stringResource(LocalizedStrings.ui_cancellation))}})
 }

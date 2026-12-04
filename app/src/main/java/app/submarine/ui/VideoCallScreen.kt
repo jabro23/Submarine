@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import android.content.Context
 import android.graphics.SurfaceTexture
 import android.view.TextureView
@@ -108,19 +110,19 @@ private class CallTexture(context:Context,egl:EglBase.Context,private val frames
             ) {
                 Icon(Icons.Outlined.Videocam,null,Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Включить камеру")
+                Text(stringResource(LocalizedStrings.ui_turn_on_the_camera))
             }
         }
         AnimatedVisibility(controls,Modifier.align(Alignment.BottomCenter).padding(bottom=24.dp),enter=fadeIn()+slideInVertically { it/2 },exit=fadeOut()) {
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                if(call.canInvite && !call.inviting && call.member==null) FilledTonalIconButton(onClick=invite) { Icon(Icons.Outlined.PersonAdd,"Пригласить участника") }
-                FilledTonalIconButton(onClick=controller::toggleMute) { Icon(if(call.muted) Icons.Outlined.MicOff else Icons.Outlined.Mic,"Микрофон") }
-                if(!call.localVideo) FilledTonalIconButton(onClick=controller::toggleSpeaker) { Icon(if(call.speaker) Icons.Outlined.VolumeUp else Icons.Outlined.Hearing,"Громкая связь") }
+                if(call.canInvite && !call.inviting && call.member==null) FilledTonalIconButton(onClick=invite) { Icon(Icons.Outlined.PersonAdd,stringResource(LocalizedStrings.ui_invite_a_participant)) }
+                FilledTonalIconButton(onClick=controller::toggleMute) { Icon(if(call.muted) Icons.Outlined.MicOff else Icons.Outlined.Mic,stringResource(LocalizedStrings.ui_microphone)) }
+                if(!call.localVideo) FilledTonalIconButton(onClick=controller::toggleSpeaker) { Icon(if(call.speaker) Icons.Outlined.VolumeUp else Icons.Outlined.Hearing,stringResource(LocalizedStrings.ui_high_pitched)) }
                 FilledTonalIconButton(onClick={ if(call.localVideo) controller.stopCamera() else enable() }) {
-                    Icon(if(call.localVideo) Icons.Outlined.VideocamOff else Icons.Outlined.Videocam,if(call.localVideo) "Выключить камеру" else "Включить камеру")
+                    Icon(if(call.localVideo) Icons.Outlined.VideocamOff else Icons.Outlined.Videocam,if(call.localVideo) stringResource(LocalizedStrings.ui_turn_off_the_camera) else stringResource(LocalizedStrings.ui_turn_on_the_camera))
                 }
-                if(call.localVideo) FilledTonalIconButton(onClick=controller::switchCamera) { Icon(Icons.Outlined.Cameraswitch,"Сменить камеру") }
-                FilledIconButton(onClick=controller::end,colors=IconButtonDefaults.filledIconButtonColors(containerColor=Color(0xffc84050))) { Icon(Icons.Outlined.CallEnd,"Завершить",tint=Color.White) }
+                if(call.localVideo) FilledTonalIconButton(onClick=controller::switchCamera) { Icon(Icons.Outlined.Cameraswitch,stringResource(LocalizedStrings.ui_change_the_camera)) }
+                FilledIconButton(onClick=controller::end,colors=IconButtonDefaults.filledIconButtonColors(containerColor=Color(0xffc84050))) { Icon(Icons.Outlined.CallEnd,stringResource(LocalizedStrings.ui_complete),tint=Color.White) }
             }
         }
         }

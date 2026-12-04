@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import android.app.*
 import android.content.*
 import android.content.pm.PackageManager
@@ -67,10 +69,10 @@ internal val LocalPlayerObstacles=compositionLocalOf<PlayerObstacles?> { null }
 @Composable internal fun AudioMiniPlayer(modifier:Modifier=Modifier) {
     AnimatedVisibility(SharedAudio.fileId!=null,modifier) {
         Surface(modifier=Modifier.cardBackdrop(24.dp),shape=CircleShape,color=frostedTint(MaterialTheme.colorScheme.floatingSurface),contentColor=MaterialTheme.colorScheme.onSurface,shadowElevation=6.dp) { Row {
-            IconButton(onClick={SharedAudio.skip(-1)},enabled=SharedAudio.hasPrevious){Icon(Icons.Outlined.SkipPrevious,"Предыдущее аудио")}
-            IconButton(onClick=SharedAudio::toggle,enabled=SharedAudio.ready){Icon(if(SharedAudio.playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,if(SharedAudio.playing) "Пауза" else "Воспроизвести")}
-            IconButton(onClick={SharedAudio.skip(1)},enabled=SharedAudio.hasNext){Icon(Icons.Outlined.SkipNext,"Следующее аудио")}
-            IconButton(onClick=SharedAudio::close){Icon(Icons.Outlined.Close,"Закрыть плеер")}
+            IconButton(onClick={SharedAudio.skip(-1)},enabled=SharedAudio.hasPrevious){Icon(Icons.Outlined.SkipPrevious,stringResource(LocalizedStrings.ui_previous_audio))}
+            IconButton(onClick=SharedAudio::toggle,enabled=SharedAudio.ready){Icon(if(SharedAudio.playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,if(SharedAudio.playing) stringResource(LocalizedStrings.ui_pause) else stringResource(LocalizedStrings.ui_reproduce))}
+            IconButton(onClick={SharedAudio.skip(1)},enabled=SharedAudio.hasNext){Icon(Icons.Outlined.SkipNext,stringResource(LocalizedStrings.ui_the_next_audio))}
+            IconButton(onClick=SharedAudio::close){Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_close_the_player))}
         } }
     }
 }

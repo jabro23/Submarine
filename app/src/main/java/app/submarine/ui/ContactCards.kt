@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,10 +31,10 @@ import kotlinx.coroutines.launch
         Surface(Modifier.padding(20.dp).widthIn(max=450.dp).fillMaxWidth().cardBackdrop(28.dp),shape=RoundedCornerShape(28.dp),
             color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
             Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                Text("Поделиться контактом",style=MaterialTheme.typography.titleLarge)
-                Text("Ключи передаются через вас. Для добавления нужно согласие обеих сторон.",style=MaterialTheme.typography.bodyMedium)
+                Text(stringResource(LocalizedStrings.ui_share_the_contact),style=MaterialTheme.typography.titleLarge)
+                Text(stringResource(LocalizedStrings.ui_the_keys_are_transmitted_through_you_and),style=MaterialTheme.typography.bodyMedium)
                 val list=rememberLazyListState()
-                if(contacts.isEmpty()) Text("Нет контактов, подключённых через Яндекс Диск")
+                if(contacts.isEmpty()) Text(stringResource(LocalizedStrings.ui_no_contacts_connected_via_yandex_disk))
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max=340.dp).scrollDecoration(list,transparentEdges=true),state=list,
                     verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     items(contacts,key={it.id}) { peer ->
@@ -55,7 +57,7 @@ import kotlinx.coroutines.launch
                     }
                 }
                 error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
-                FilledTonalButton(onClick=dismiss,modifier=Modifier.align(Alignment.End)) { Text("Закрыть") }
+                FilledTonalButton(onClick=dismiss,modifier=Modifier.align(Alignment.End)) { Text(stringResource(LocalizedStrings.ui_close)) }
             }
         }
     }
@@ -94,7 +96,7 @@ import kotlinx.coroutines.launch
                         catch(e:Exception) { error=e.message ?: "Не удалось отправить запрос" }
                         finally { submitting=false }
                     }
-                }) { Icon(Icons.Outlined.PersonAdd,null); Spacer(Modifier.width(6.dp)); Text("Обменяться ключами") }
+                }) { Icon(Icons.Outlined.PersonAdd,null); Spacer(Modifier.width(6.dp)); Text(stringResource(LocalizedStrings.ui_exchange_keys)) }
             }
             error?.let { Text(it,style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.error) }
         }
@@ -120,12 +122,12 @@ import kotlinx.coroutines.launch
                 }
             }
             Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                Text("Запрос на обмен ключами",style=MaterialTheme.typography.titleLarge)
-                Text("$name хочет добавить вас через общего знакомого. После согласия вы появитесь в списках контактов друг у друга.")
+                Text(stringResource(LocalizedStrings.ui_request_for_key_exchange),style=MaterialTheme.typography.titleLarge)
+                Text(stringResource(LocalizedStrings.ui_1_s_wants_to_add_you_through, name))
                 error?.let {Text(it,color=MaterialTheme.colorScheme.error)}
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp,Alignment.End)) {
-                    FilledTonalButton(enabled=!busy,onClick={answer(false)}) { Text("Отклонить") }
-                    Button(enabled=!busy,onClick={answer(true)}) { Text("Обменяться ключами") }
+                    FilledTonalButton(enabled=!busy,onClick={answer(false)}) { Text(stringResource(LocalizedStrings.ui_reject)) }
+                    Button(enabled=!busy,onClick={answer(true)}) { Text(stringResource(LocalizedStrings.ui_exchange_keys)) }
                 }
             }
         }

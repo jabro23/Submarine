@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -32,7 +34,7 @@ internal fun VkPageDialog(compact:Boolean, close:()->Unit, actionLabel:String?, 
                 Column {
                     Row(Modifier.fillMaxWidth().padding(8.dp).height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                         FilledTonalButton(onClick={closing=true},modifier=Modifier.weight(1f).fillMaxHeight(),contentPadding=PaddingValues(6.dp)) {
-                            Text("Закрыть",textAlign=TextAlign.Center)
+                            Text(stringResource(LocalizedStrings.ui_close),textAlign=TextAlign.Center)
                         }
                         if (actionLabel != null) FilledTonalButton(onClick=action,modifier=Modifier.weight(1f).fillMaxHeight(),contentPadding=PaddingValues(6.dp)) {
                             Text(actionLabel,textAlign=TextAlign.Center)

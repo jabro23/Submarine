@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import androidx.compose.animation.*
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.foundation.layout.*
@@ -24,11 +26,11 @@ import app.submarine.data.AttachmentTooLarge
                 Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     val file=oversized ?: last
                     if(file!=null) {
-                        Text("Файл больше 15 МБ",style=MaterialTheme.typography.titleLarge)
+                        Text(stringResource(LocalizedStrings.ui_file_more_than_15mb),style=MaterialTheme.typography.titleLarge)
                         Text(file.filename,maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                        Text("Можно загрузить файл на Яндекс Диск без шифрования и отправить в чат ссылку. Файл сможет открыть любой, у кого есть ссылка.",style=MaterialTheme.typography.bodyMedium)
-                        Button(onClick={oversized?.let(share)},modifier=Modifier.fillMaxWidth()) { Text("Отправить через Диск") }
-                        FilledTonalButton(onClick=onDismiss,modifier=Modifier.fillMaxWidth()) { Text("Отмена") }
+                        Text(stringResource(LocalizedStrings.ui_you_can_upload_a_file_to_yandex),style=MaterialTheme.typography.bodyMedium)
+                        Button(onClick={oversized?.let(share)},modifier=Modifier.fillMaxWidth()) { Text(stringResource(LocalizedStrings.ui_send_over_the_disk)) }
+                        FilledTonalButton(onClick=onDismiss,modifier=Modifier.fillMaxWidth()) { Text(stringResource(LocalizedStrings.ui_cancellation)) }
                     }
                 }
             }

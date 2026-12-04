@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import android.os.Bundle
 import android.view.Gravity
 import androidx.activity.ComponentActivity
@@ -44,7 +46,7 @@ class OriginPlayerActivity : ComponentActivity() {
                             Text(SharedAudio.trackTitle,Modifier.weight(1f).padding(start=8.dp),
                                 maxLines=1,overflow=TextOverflow.Ellipsis)
                             PlaybackBars(SharedAudio.playing)
-                            IconButton(onClick={SharedAudio.close();finish()}) { Icon(Icons.Default.Close,"Закрыть плеер") }
+                            IconButton(onClick={SharedAudio.close();finish()}) { Icon(Icons.Default.Close,stringResource(LocalizedStrings.ui_close_the_player)) }
                         }
                         var dragging by remember(SharedAudio.fileId){ mutableStateOf<Float?>(null) }
                         val duration=SharedAudio.duration.coerceAtLeast(1)
@@ -57,12 +59,12 @@ class OriginPlayerActivity : ComponentActivity() {
                             Text(playerTime(duration),style=MaterialTheme.typography.labelSmall)
                         }
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) {
-                            IconButton(onClick={SharedAudio.skip(-1)},enabled=SharedAudio.hasPrevious) { Icon(Icons.Default.SkipPrevious,"Предыдущий трек") }
+                            IconButton(onClick={SharedAudio.skip(-1)},enabled=SharedAudio.hasPrevious) { Icon(Icons.Default.SkipPrevious,stringResource(LocalizedStrings.ui_previous_track)) }
                             IconButton(onClick=SharedAudio::toggle) {
                                 Icon(if(SharedAudio.playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    if(SharedAudio.playing) "Пауза" else "Воспроизвести")
+                                    if(SharedAudio.playing) stringResource(LocalizedStrings.ui_pause) else stringResource(LocalizedStrings.ui_reproduce))
                             }
-                            IconButton(onClick={SharedAudio.skip(1)},enabled=SharedAudio.hasNext) { Icon(Icons.Default.SkipNext,"Следующий трек") }
+                            IconButton(onClick={SharedAudio.skip(1)},enabled=SharedAudio.hasNext) { Icon(Icons.Default.SkipNext,stringResource(LocalizedStrings.ui_next_track)) }
                         }
                     }
                 }

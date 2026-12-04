@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandHorizontally
@@ -88,8 +90,8 @@ import app.submarine.core.newId
                 AnimatedVisibility(expanded,enter=expandHorizontally(tween(190),expandFrom=Alignment.End)+fadeIn(),
                     exit=shrinkHorizontally(tween(175),shrinkTowards=Alignment.End)+fadeOut()) {
                     Row {
-                        if(active!=null) IconButton(onClick={expanded=false; edit(active)}) { Icon(Icons.Outlined.Edit,"Настроить папку") }
-                        IconButton(onClick={expanded=false; create()}) { Icon(Icons.Outlined.Add,"Создать папку") }
+                        if(active!=null) IconButton(onClick={expanded=false; edit(active)}) { Icon(Icons.Outlined.Edit,stringResource(LocalizedStrings.ui_set_up_a_folder)) }
+                        IconButton(onClick={expanded=false; create()}) { Icon(Icons.Outlined.Add,stringResource(LocalizedStrings.ui_create_a_folder)) }
                     }
                 }
                 IconButton(onClick={expanded=!expanded}) { FolderOptionsIcon(expanded) }
@@ -140,13 +142,13 @@ import app.submarine.core.newId
     var members by remember(id) { mutableStateOf(folder?.members.orEmpty()) }
     var confirmDelete by remember(id) { mutableStateOf(false) }
     if(confirmDelete && folder!=null) {
-        FrostedAlertDialog(onDismissRequest={confirmDelete=false},title={Text("Удалить папку «${folder.name}»?")},
-            text={Text("Контакты вернутся в общий список.")},
-            confirmButton={Button(onClick={delete(id)}) {Text("Удалить")}},
-            dismissButton={TextButton(onClick={confirmDelete=false}) {Text("Отмена")}})
+        FrostedAlertDialog(onDismissRequest={confirmDelete=false},title={Text(stringResource(LocalizedStrings.ui_delete_the_folder_1_s, folder.name))},
+            text={Text(stringResource(LocalizedStrings.ui_contacts_will_return_to_the_general_list))},
+            confirmButton={Button(onClick={delete(id)}) {Text(stringResource(LocalizedStrings.ui_delete_2))}},
+            dismissButton={TextButton(onClick={confirmDelete=false}) {Text(stringResource(LocalizedStrings.ui_cancellation))}})
         return
     }
-    FrostedAlertDialog(onDismissRequest=close,title={Text(if(folder==null) "Новая папка" else "Настроить папку")},
+    FrostedAlertDialog(onDismissRequest=close,title={Text(if(folder==null) stringResource(LocalizedStrings.ui_new_folder) else stringResource(LocalizedStrings.ui_set_up_a_folder))},
         text={
             val list=androidx.compose.foundation.lazy.rememberLazyListState()
             LazyColumn(Modifier.fillMaxWidth().heightIn(max=430.dp).scrollDecoration(list,transparentEdges=true),state=list,verticalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -155,7 +157,7 @@ import app.submarine.core.newId
                         Box(Modifier.size(56.dp).background(MaterialTheme.colorScheme.primaryContainer,CircleShape),contentAlignment=Alignment.Center) {
                             Text(emoji.ifBlank { "📁" },fontSize=30.sp,maxLines=1)
                         }
-                        OutlinedTextField(title,{title=it.take(36)},Modifier.weight(1f),singleLine=true,label={Text("Название")})
+                        OutlinedTextField(title,{title=it.take(36)},Modifier.weight(1f),singleLine=true,label={Text(stringResource(LocalizedStrings.ui_title))})
                     }
                 }
                 item {
@@ -172,9 +174,9 @@ import app.submarine.core.newId
                         val end=iterator.last()
                         val start=iterator.previous()
                         emoji=if(start==android.icu.text.BreakIterator.DONE) "" else text.substring(start,end).takeIf { it.length<=24 }.orEmpty()
-                    },Modifier.fillMaxWidth(),singleLine=true,label={Text("Свой эмодзи")})
+                    },Modifier.fillMaxWidth(),singleLine=true,label={Text(stringResource(LocalizedStrings.ui_his_emoji))})
                 }
-                item { Text("Контакты",style=MaterialTheme.typography.titleSmall) }
+                item { Text(stringResource(LocalizedStrings.ui_contacts),style=MaterialTheme.typography.titleSmall) }
                 items(peers.sortedBy { it.displayName.lowercase() },key={it.id}) { peer ->
                     Surface(shape=RoundedCornerShape(14.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh) {
                         Row(Modifier.fillMaxWidth().clickable { members=if(peer.id in members) members-peer.id else members+peer.id }
@@ -186,9 +188,9 @@ import app.submarine.core.newId
                     }
                 }
                 if(folder!=null) item { TextButton(onClick={confirmDelete=true}) {
-                    Text("Удалить папку",color=MaterialTheme.colorScheme.error)
+                    Text(stringResource(LocalizedStrings.ui_delete_the_folder),color=MaterialTheme.colorScheme.error)
                 } }
             }
         },confirmButton={Button(onClick={save(ContactFolder(id,title.trim(),emoji.trim().ifBlank { "📁" },members,folder?.order.orEmpty()))},
-            enabled=title.isNotBlank()) {Text("Сохранить")}},dismissButton={TextButton(onClick=close) {Text("Отмена")}})
+            enabled=title.isNotBlank()) {Text(stringResource(LocalizedStrings.ui_save))}},dismissButton={TextButton(onClick=close) {Text(stringResource(LocalizedStrings.ui_cancellation))}})
 }

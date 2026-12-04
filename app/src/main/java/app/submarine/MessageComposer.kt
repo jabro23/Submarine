@@ -1,5 +1,7 @@
 package app.submarine
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -122,7 +124,7 @@ import kotlinx.coroutines.*
                     .graphicsLayer { alpha=1f-recordingFraction }) {
                     if(separateAttachment) IconButton(modifier=Modifier.align(Alignment.CenterStart).offset(y=(-24).dp*stack).size(48.dp),
                         onClick=::pickAttachment,enabled=!busy && !recording) {
-                        Icon(Icons.Outlined.AttachFile,"Прикрепить фото, GIF или файл")
+                        Icon(Icons.Outlined.AttachFile,stringResource(LocalizedStrings.ui_attach_a_photo_gif_or_file))
                     }
                     IconButton(modifier=Modifier.align(Alignment.CenterStart).offset(x=if(separateAttachment) 48.dp*(1f-stack) else 0.dp,y=24.dp*stack).size(48.dp),
                         enabled=!busy && !recording,onClick={
@@ -134,11 +136,11 @@ import kotlinx.coroutines.*
                     if(emojiFromKeyboard) lastKeyboardHeight = imeHeight
                     keyboardHandoff = false; emojiOpen = true; keyboard?.hide()
                 }
-            }) { Icon(if(emojiOpen) Icons.Outlined.Keyboard else Icons.Outlined.SentimentSatisfied,if(emojiOpen) "Открыть клавиатуру" else "Выбрать эмодзи") }
+            }) { Icon(if(emojiOpen) Icons.Outlined.Keyboard else Icons.Outlined.SentimentSatisfied,if(emojiOpen) stringResource(LocalizedStrings.ui_open_the_keyboard) else stringResource(LocalizedStrings.ui_choose_an_emoji)) }
                 }
                 Box(Modifier.weight(1f)) {
                     OutlinedTextField(editorValue,{ if(it.text.length<=limit) {editorValue=it;onDraft(it.text)} },
-                        placeholder={Text("Сообщение…",style=textStyle,maxLines=1,overflow=TextOverflow.Ellipsis)},
+                        placeholder={Text(stringResource(LocalizedStrings.ui_message),style=textStyle,maxLines=1,overflow=TextOverflow.Ellipsis)},
                         modifier=Modifier.fillMaxWidth().onSizeChanged {inputPixels=it.height}
                             .animateContentSize(tween(180)).heightIn(min=if(stacked) 96.dp else 56.dp).focusRequester(editorFocus),
                         textStyle=textStyle,shape=RoundedCornerShape(23.dp),maxLines=5,enabled=!busy,
@@ -147,7 +149,7 @@ import kotlinx.coroutines.*
                         modifier=Modifier.matchParentSize(),enter=fadeIn(tween(160)),exit=fadeOut(tween(120))) {
                         Box(Modifier.fillMaxSize().padding(end=3.dp),contentAlignment=Alignment.CenterEnd) {
                         IconButton(onClick=::pickAttachment,enabled=!busy && editorValue.text.isEmpty()) {
-                            Icon(Icons.Outlined.AttachFile,"Прикрепить файл в поле ввода")
+                            Icon(Icons.Outlined.AttachFile,stringResource(LocalizedStrings.ui_attach_the_file_in_the_input_field))
                         }
                         }
                     }
@@ -163,7 +165,7 @@ import kotlinx.coroutines.*
                     } }
                 else Box(Modifier.padding(start=6.dp).width(48.dp+extraWidth).height(inputHeight),contentAlignment=Alignment.CenterEnd) {
                     IconButton(onClick=send,enabled=!busy && (draft.isNotBlank() || files.isNotEmpty())) {
-                        if(busy) CircularProgressIndicator(Modifier.size(22.dp)) else Icon(Icons.AutoMirrored.Outlined.Send,"Отправить",tint=MaterialTheme.colorScheme.primary)
+                        if(busy) CircularProgressIndicator(Modifier.size(22.dp)) else Icon(Icons.AutoMirrored.Outlined.Send,stringResource(LocalizedStrings.ui_send),tint=MaterialTheme.colorScheme.primary)
                     }
                 }
             }

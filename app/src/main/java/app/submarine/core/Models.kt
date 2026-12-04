@@ -133,6 +133,12 @@ internal fun parseNickTint(data:String?):NickTint? {
     val avatar: String = "",
     val listWallpaper: String = "", val chatWallpaper: String = "", val visualEffect: String = "off", val themePalette: String = "ocean",
     val diskPath: String = "", val diskUrl: String = "", val callHistory: List<CallLog> = emptyList(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val diskHistoryCutoff: Long = 0L,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val diskHistoryContacts: Map<String,Long> = emptyMap(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val diskHistoryPending: Set<String> = emptySet(),
     val detailedSubmarine: Boolean = true,
     val autoNextAudio: Boolean = false,
     val repeatAudio: Boolean = false,

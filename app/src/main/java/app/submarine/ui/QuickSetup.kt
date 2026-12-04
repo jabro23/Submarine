@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import android.Manifest
 import android.app.NotificationManager
 import android.content.Intent
@@ -62,12 +64,12 @@ import kotlinx.coroutines.launch
     val scroll=rememberScrollState()
     var showPermissions by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().imePadding().scrollDecoration(scroll).verticalScroll(scroll).padding(24.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-        Text("Быстрая настройка",style=MaterialTheme.typography.headlineLarge)
-        SettingsActionButton("Проверить все разрешения") { showPermissions = true }
+        Text(stringResource(LocalizedStrings.ui_quick_setup),style=MaterialTheme.typography.headlineLarge)
+        SettingsActionButton(stringResource(LocalizedStrings.ui_check_all_permits)) { showPermissions = true }
         if (showPermissions) {
             FrostedAlertDialog(
                 onDismissRequest = { showPermissions = false },
-                title = { Text("Разрешения Submarine") },
+                title = { Text(stringResource(LocalizedStrings.ui_submarine_permissions)) },
                 text = {
                     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         results.forEach { result ->
@@ -83,11 +85,11 @@ import kotlinx.coroutines.launch
                                         tint = if (result.allowed) Color(0xFF30994B) else Color(0xFFDC4545)
                                     )
                                     Column {
-                                        Text(result.label, style = MaterialTheme.typography.titleSmall)
-                                        Text(result.detail, style = MaterialTheme.typography.bodySmall)
+                                        Text(stringResource(result.label), style = MaterialTheme.typography.titleSmall)
+                                        Text(stringResource(result.detail), style = MaterialTheme.typography.bodySmall)
                                         if (result.allowed != true) {
                                             val fallback = result.permissions.isNotEmpty() && result.permissions.all { it in blocked }
-                                            SettingsActionButton(if (fallback || result.allowed == null) "Открыть настройки" else "Дать разрешение") {
+                                            SettingsActionButton(if (fallback || result.allowed == null) stringResource(LocalizedStrings.ui_open_the_settings) else stringResource(LocalizedStrings.ui_grant_permission)) {
                                                 if (fallback) openSettings(result) else request(result)
                                             }
                                         }
@@ -97,47 +99,52 @@ import kotlinx.coroutines.launch
                         }
                     }
                 },
-                confirmButton = { SettingsActionButton("Готово") { showPermissions = false } }
+                confirmButton = { SettingsActionButton(stringResource(LocalizedStrings.ui_done)) { showPermissions = false } }
             )
         }
-        SettingsHeading("1. Вход и папка обмена")
+        SettingsHeading(stringResource(LocalizedStrings.ui_1_the_login_and_the_exchange_folder))
         YandexSetup()
-        SettingsHeading("2. Уведомления и работа в фоне")
+        DiskHistoryRestoreSettings()
+        SettingsHeading(stringResource(LocalizedStrings.ui_2_notifications_and_background_work))
         BackgroundReceptionSettings()
         PermissionSettings {MessageNotifications.update(context,repo)}
-        SettingsHeading("3. Микрофон, камера и фотографии")
+        SettingsHeading(stringResource(LocalizedStrings.ui_microphone_camera_and_photographs))
         results.take(3).forEach { result ->
             OutlinedButton(enabled = result.allowed != true, onClick = {
                 if (result.permissions.all { it in blocked }) openSettings(result) else request(result)
-            }) { Text(if (result.allowed == true) "${result.label} · разрешено" else "Разрешить: ${result.label}") }
+            }) {
+                val label=stringResource(result.label)
+                Text(if(result.allowed==true) stringResource(LocalizedStrings.ui_1_s_permitted,label)
+                    else stringResource(LocalizedStrings.ui_permission_1_s,label))
+            }
         }
-        SettingsHint("Для документов Android открывает системный выбор файла. Доступ ко всему хранилищу не требуется.")
-        SettingsHeading("4. Вид входящего вызова")
+        SettingsHint(stringResource(LocalizedStrings.ui_for_documents_android_opens_a_system_file))
+        SettingsHeading(stringResource(LocalizedStrings.ui_4_type_of_incoming_call))
         IncomingCallSettings(showHeading=false)
-        SettingsHeading("Обновления Submarine")
+        SettingsHeading(stringResource(LocalizedStrings.ui_submarine_updates))
         val updateState by repo.state.collectAsState()
         val updateScope = rememberCoroutineScope()
-        Toggle("Проверять обновления при запуске", updateState.checkUpdatesOnLaunch) { value ->
+        Toggle(stringResource(LocalizedStrings.ui_check_for_updates_at_launch), updateState.checkUpdatesOnLaunch) { value ->
             updateScope.launch { repo.checkUpdatesOnLaunch(value) }
         }
         val installAllowed = remember(revision) { context.packageManager.canRequestPackageInstalls() }
-        if (installAllowed) SettingsHint("Установка обновлений разрешена")
-        else SettingsActionButton("Разрешить установку обновлений") {
-            openSettings(PermissionResult("Установка обновлений", false, updatePermissionIntent(context)))
+        if (installAllowed) SettingsHint(stringResource(LocalizedStrings.ui_installation_of_updates_permitted))
+        else SettingsActionButton(stringResource(LocalizedStrings.ui_allow_installation_of_updates)) {
+            openSettings(PermissionResult(LocalizedStrings.permission_install_updates,false,updatePermissionIntent(context)))
         }
-        SettingsHeading("5. VK TURN · по желанию")
+        SettingsHeading(stringResource(LocalizedStrings.ui_5_vk_turn_optionally))
         VkTurnSettings()
     }
 }
 
 private data class PermissionResult(
-    val label: String,
+    @androidx.annotation.StringRes val label: Int,
     val allowed: Boolean?,
     val settings: Intent,
-    val detail: String = when (allowed) {
-        true -> "Разрешено"
-        false -> "Выключено"
-        null -> "Не удалось проверить"
+    @androidx.annotation.StringRes val detail: Int = when (allowed) {
+        true -> LocalizedStrings.permission_allowed
+        false -> LocalizedStrings.permission_off
+        null -> LocalizedStrings.permission_unknown
     },
     val permissions: List<String> = emptyList()
 )
@@ -156,31 +163,31 @@ private fun permissionReport(context: Context): List<PermissionResult> {
     val notificationSettings = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
         .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
     return buildList {
-        add(PermissionResult("Микрофон", granted(Manifest.permission.RECORD_AUDIO), details, permissions = listOf(Manifest.permission.RECORD_AUDIO)))
-        add(PermissionResult("Камера", granted(Manifest.permission.CAMERA), details, permissions = listOf(Manifest.permission.CAMERA)))
-        add(PermissionResult("Фотографии", photos || selected, details, when {
-            photos -> "Все фотографии"
-            selected -> "Только выбранные фотографии"
-            else -> "Выключено"
+        add(PermissionResult(LocalizedStrings.permission_microphone, granted(Manifest.permission.RECORD_AUDIO), details, permissions = listOf(Manifest.permission.RECORD_AUDIO)))
+        add(PermissionResult(LocalizedStrings.permission_camera, granted(Manifest.permission.CAMERA), details, permissions = listOf(Manifest.permission.CAMERA)))
+        add(PermissionResult(LocalizedStrings.permission_photos, photos || selected, details, when {
+            photos -> LocalizedStrings.permission_all_photos
+            selected -> LocalizedStrings.permission_selected_photos
+            else -> LocalizedStrings.permission_off
         }, permissions = when {
             sdk >= 34 -> listOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
             sdk >= 33 -> listOf(Manifest.permission.READ_MEDIA_IMAGES)
             else -> listOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }))
-        add(PermissionResult("Уведомления", NotificationManagerCompat.from(context).areNotificationsEnabled(), notificationSettings,
+        add(PermissionResult(LocalizedStrings.permission_notifications, NotificationManagerCompat.from(context).areNotificationsEnabled(), notificationSettings,
             permissions = if (sdk >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS)) listOf(Manifest.permission.POST_NOTIFICATIONS) else emptyList()))
-        add(PermissionResult("Установка обновлений", context.packageManager.canRequestPackageInstalls(), updatePermissionIntent(context)))
-        add(PermissionResult("Работа без ограничений батареи",
+        add(PermissionResult(LocalizedStrings.permission_install_updates, context.packageManager.canRequestPackageInstalls(), updatePermissionIntent(context)))
+        add(PermissionResult(LocalizedStrings.permission_battery,
             context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName),
             Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, details.data)))
-        add(PermissionResult("Показ поверх других приложений", Settings.canDrawOverlays(context),
+        add(PermissionResult(LocalizedStrings.permission_overlay, Settings.canDrawOverlays(context),
             Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, details.data)))
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) add(PermissionResult("Полноэкранные вызовы", notifications.canUseFullScreenIntent(),
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) add(PermissionResult(LocalizedStrings.permission_full_screen, notifications.canUseFullScreenIntent(),
             Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, details.data)))
         if (sdk >= 36) {
             // This public API was added after the project's compile SDK.
             val promoted = runCatching { NotificationManager::class.java.getMethod("canPostPromotedNotifications").invoke(notifications) as Boolean }.getOrNull()
-            add(PermissionResult("Расширенные текущие уведомления", promoted,
+            add(PermissionResult(LocalizedStrings.permission_promoted, promoted,
                 Intent("android.settings.APP_NOTIFICATION_PROMOTION_SETTINGS").putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)))
         }
     }

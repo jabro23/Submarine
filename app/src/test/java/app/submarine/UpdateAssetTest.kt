@@ -2,6 +2,7 @@ package app.submarine
 
 import app.submarine.ui.compatibleAsset
 import app.submarine.ui.releaseTagVersion
+import app.submarine.ui.releaseVersionCode
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -9,8 +10,17 @@ class UpdateAssetTest {
     @Test fun recognizesPublishedTagSpellingsAndRejectsOtherPaths() {
         assertEquals("0.1.398",releaseTagVersion("v.0.1.398"))
         assertEquals("0.1.404",releaseTagVersion("v0.1.404"))
+        assertEquals("0.2.1",releaseTagVersion("v0.2.1"))
+        assertNull(releaseTagVersion("v0.2.0"))
         assertNull(releaseTagVersion("v0.1.404/extra"))
         assertNull(releaseTagVersion("v0.1.2147483648"))
+    }
+
+    @Test fun restartedDisplayNumberKeepsAndroidUpgradeOrder() {
+        assertEquals(404,releaseVersionCode("0.1.404"))
+        assertEquals(408,releaseVersionCode("0.2.1"))
+        assertEquals(409,releaseVersionCode("0.2.2"))
+        assertNull(releaseVersionCode("0.2.2147483647"))
     }
 
     @Test fun prefersDeviceAbiThenUniversalAndRejectsAnUnrelatedApk() {

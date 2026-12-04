@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import androidx.compose.animation.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
@@ -59,10 +61,10 @@ import kotlinx.coroutines.launch
                     Row(Modifier.padding(start=13.dp,end=3.dp),verticalAlignment=Alignment.CenterVertically,
                         horizontalArrangement=Arrangement.spacedBy(9.dp)) {
                         Icon(Icons.AutoMirrored.Outlined.Reply,null,Modifier.size(20.dp),tint=MaterialTheme.colorScheme.primary)
-                        Text("Ответ: "+text.ifEmpty { lastText },Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,
+                        Text(stringResource(LocalizedStrings.ui_answer)+text.ifEmpty { lastText },Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,
                             style=MaterialTheme.typography.labelLarge)
                         IconButton(onClick=cancel,modifier=Modifier.size(42.dp)) {
-                            Icon(Icons.Outlined.Close,"Отменить ответ",Modifier.size(18.dp))
+                            Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_cancel_reply),Modifier.size(18.dp))
                         }
                     }
                 }
@@ -134,10 +136,10 @@ import kotlinx.coroutines.launch
                                 measurer.measure("Вложения · 10",style).size.width) }.toDp()
                         }
                         Box(Modifier.width(width),contentAlignment=Alignment.Center) {
-                            Text(if(loading) "Подготовка" else "Вложения · ${preview.size}",style=style,maxLines=1)
+                            Text(if(loading) stringResource(LocalizedStrings.ui_preparation) else stringResource(LocalizedStrings.ui_investments_1_s, preview.size),style=style,maxLines=1)
                         }
                         if(loading) Spacer(Modifier.size(18.dp))
-                        else Icon(Icons.Outlined.ExpandLess,"Предпросмотр вложений",Modifier.size(18.dp))
+                        else Icon(Icons.Outlined.ExpandLess,stringResource(LocalizedStrings.ui_preview_of_investments),Modifier.size(18.dp))
                     }
                 }
             }
@@ -184,8 +186,8 @@ import kotlinx.coroutines.launch
         DialogWindowFrost((androidx.compose.ui.platform.LocalView.current.parent as? DialogWindowProvider)?.window) { frost }
         Column(Modifier.fillMaxWidth().padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically) {
-                Text("Вложения · ${displayedFiles.size}",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
-                IconButton(onClick={scope.launch {sheet.hide();close()}}) {Icon(Icons.Outlined.Close,"Закрыть предпросмотр")}
+                Text(stringResource(LocalizedStrings.ui_investments_1_s, displayedFiles.size),Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
+                IconButton(onClick={scope.launch {sheet.hide();close()}}) {Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_close_the_preview))}
             }
             FilledTonalButton(enabled=displayedFiles.isNotEmpty() && !busy,onClick={
                 if(closingFiles==null) {
@@ -193,7 +195,7 @@ import kotlinx.coroutines.launch
                     clearAll()
                 }
             },modifier=Modifier.fillMaxWidth()) {
-                Icon(Icons.Outlined.ClearAll,null); Spacer(Modifier.width(8.dp)); Text("Убрать все вложения")
+                Icon(Icons.Outlined.ClearAll,null); Spacer(Modifier.width(8.dp)); Text(stringResource(LocalizedStrings.ui_remove_all_investments))
             }
             if(error.isNotEmpty()) Text(error,color=MaterialTheme.colorScheme.error)
             LazyColumn(Modifier.fillMaxWidth().heightIn(max=460.dp),state=list,contentPadding=PaddingValues(bottom=12.dp)) {
@@ -221,7 +223,7 @@ import kotlinx.coroutines.launch
                                     }
                                 }
                             }
-                            IconButton(enabled=present,onClick={if(closingFiles==null) remove(file)}) {Icon(Icons.Outlined.Close,"Убрать ${file.name}",Modifier.size(18.dp))}
+                            IconButton(enabled=present,onClick={if(closingFiles==null) remove(file)}) {Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_remove_1_s, file.name),Modifier.size(18.dp))}
                         }
                     }
                     }
@@ -234,7 +236,7 @@ import kotlinx.coroutines.launch
             Surface(Modifier.fillMaxSize()) {
                 Box(Modifier.fillMaxSize().systemBarsPadding()) {
                     AttachmentPreview(repo,repo.identity.id,file,large=true,modifier=Modifier.fillMaxSize()) {}
-                    FilledTonalIconButton(onClick={photo=null},modifier=Modifier.align(Alignment.TopEnd).padding(10.dp)) {Icon(Icons.Outlined.Close,"Закрыть фото")}
+                    FilledTonalIconButton(onClick={photo=null},modifier=Modifier.align(Alignment.TopEnd).padding(10.dp)) {Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_close_the_photo))}
                 }
             }
         }

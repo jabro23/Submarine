@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import androidx.compose.animation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -54,7 +56,7 @@ internal fun TurnRecoveryScreen(call: CallState, name: String, close: () -> Unit
         Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.errorContainer) {
             Icon(Icons.Outlined.CallEnd, null, Modifier.padding(18.dp).size(32.dp))
         }
-        Text("Не удалось соединиться", Modifier.fillMaxWidth(), textAlign=androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.headlineSmall)
+        Text(stringResource(LocalizedStrings.ui_couldn_t_connect), Modifier.fillMaxWidth(), textAlign=androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.headlineSmall)
         if (name.isNotBlank()) Text(name, style = MaterialTheme.typography.titleMedium)
         Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
             Column(Modifier.fillMaxWidth().animateContentSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -63,7 +65,7 @@ internal fun TurnRecoveryScreen(call: CallState, name: String, close: () -> Unit
             }
         }
         FilledTonalButton(onClick = { settingsOpen = !settingsOpen }) {
-            Text(if (settingsOpen) "Скрыть настройки VK" else if(expired) "Заменить ссылку VK" else "Пройти подключение к VK")
+            Text(if (settingsOpen) stringResource(LocalizedStrings.ui_hide_the_vk_settings) else if(expired) stringResource(LocalizedStrings.ui_replace_the_reference_vk) else stringResource(LocalizedStrings.ui_get_connected_to_vk))
         }
         AnimatedVisibility(settingsOpen, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             VkTurnSettings()
@@ -73,11 +75,11 @@ internal fun TurnRecoveryScreen(call: CallState, name: String, close: () -> Unit
                 try {
                     context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(invitation)))
                 } catch (_:android.content.ActivityNotFoundException) { openError=true }
-            }) { Text("Открыть звонок собеседника в VK") }
-            if(openError) Text("Установите VK или браузер для открытия приглашения.")
+            }) { Text(stringResource(LocalizedStrings.ui_open_the_call_of_the_interlocutor_in)) }
+            if(openError) Text(stringResource(LocalizedStrings.ui_install_a_vk_or_browser_to_open))
         }
-        if (!call.incoming) Button(onClick = retry) { Text("Повторить звонок") }
-        FilledTonalButton(onClick = close) { Text("Закрыть") }
+        if (!call.incoming) Button(onClick = retry) { Text(stringResource(LocalizedStrings.ui_repeat_the_call)) }
+        FilledTonalButton(onClick = close) { Text(stringResource(LocalizedStrings.ui_close)) }
     }
 }
 
@@ -133,7 +135,7 @@ internal fun VkVerificationCard(page:String,onError:(String)->Unit,close:()->Uni
                 Column(Modifier.padding(20.dp),horizontalAlignment=Alignment.CenterHorizontally,
                     verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     if(!needsInput) CircularProgressIndicator()
-                    Text(if(needsInput) "Проверка пока не появилась. Можно открыть страницу VK." else "VK требует проверки. Подготовка…",
+                    Text(if(needsInput) stringResource(LocalizedStrings.ui_the_check_hasn_t_come_up_yet) else stringResource(LocalizedStrings.ui_vk_requires_inspection_preparation),
                         textAlign=androidx.compose.ui.text.style.TextAlign.Center)
                 }
             }

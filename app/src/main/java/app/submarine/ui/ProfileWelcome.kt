@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -19,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -34,7 +37,7 @@ import app.submarine.data.Repository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-@Composable fun ProfileWelcome(repo:Repository, offerSetup:(Boolean)->Unit) {
+@Composable fun ProfileWelcome(repo:Repository, openRestoredConnection:()->Unit={}, offerSetup:(Boolean)->Unit) {
     val scope=rememberCoroutineScope()
     var creating by rememberSaveable {mutableStateOf(false)}
     var name by rememberSaveable {mutableStateOf("")}
@@ -62,33 +65,35 @@ import kotlinx.coroutines.launch
                     verticalArrangement=Arrangement.Center) {
                     WelcomeOcean()
                     Spacer(Modifier.height(26.dp))
-                    Text("Добро пожаловать на\u00a0борт",style=MaterialTheme.typography.headlineLarge,fontWeight=FontWeight.SemiBold)
+                    Text(stringResource(LocalizedStrings.ui_welcome_aboard),style=MaterialTheme.typography.headlineLarge,fontWeight=FontWeight.SemiBold)
                     Spacer(Modifier.height(8.dp))
-                    Text("Создайте профиль или перенесите свой с другого телефона.",style=MaterialTheme.typography.bodyLarge,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(stringResource(LocalizedStrings.ui_create_a_profile_or_transfer_yours_from),style=MaterialTheme.typography.bodyLarge,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(26.dp))
                     Button(modifier=Modifier.fillMaxWidth().heightIn(min=58.dp),shape=RoundedCornerShape(19.dp),onClick={creating=true}) {
                         Icon(Icons.Outlined.PersonAdd,null); Spacer(Modifier.width(12.dp))
-                        Text("Создать профиль",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
+                        Text(stringResource(LocalizedStrings.ui_create_profile),Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
                         Icon(Icons.AutoMirrored.Outlined.ArrowForward,null)
                     }
                     Spacer(Modifier.height(10.dp))
-                    ProfileTransferButton(repo,importing=true)
+                    ProfileTransferButton(repo,importing=true,onRestored={
+                        if(repo.state.value.diskPath.isNotEmpty()) openRestoredConnection()
+                    })
                 }
             }
         } else
         Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(28.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
             Spacer(Modifier.height(16.dp))
-            Text("Ваш профиль",style=MaterialTheme.typography.headlineLarge)
+            Text(stringResource(LocalizedStrings.ui_your_profile),style=MaterialTheme.typography.headlineLarge)
                 Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally) {
                     Avatar(name,photo=avatar,size=84.dp)
-                    TextButton(onClick={picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))},enabled=!busy) {Text(if(photo==null) "Добавить фото" else "Изменить фото")}
+                    TextButton(onClick={picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))},enabled=!busy) {Text(if(photo==null) stringResource(LocalizedStrings.ui_add_a_photo) else stringResource(LocalizedStrings.ui_change_the_photo))}
                 }
-                OutlinedTextField(name,{name=it.take(32)},Modifier.fillMaxWidth(),singleLine=true,label={Text("Имя")})
-                OutlinedTextField(status,{status=it.take(80)},Modifier.fillMaxWidth(),singleLine=true,label={Text("Статус · необязательно")})
+                OutlinedTextField(name,{name=it.take(32)},Modifier.fillMaxWidth(),singleLine=true,label={Text(stringResource(LocalizedStrings.ui_name))})
+                OutlinedTextField(status,{status=it.take(80)},Modifier.fillMaxWidth(),singleLine=true,label={Text(stringResource(LocalizedStrings.ui_status_not_necessarily))})
                 Button(modifier=Modifier.fillMaxWidth(),enabled=name.isNotBlank(),onClick={if(busy) return@Button; busy=true;scope.launch {
                     try {offerSetup(true);repo.finishProfile(name,status,photo)} catch(e:CancellationException){throw e} catch(e:Exception){busy=false;offerSetup(false);error=e.localizedMessage.orEmpty()}
-                }}) {Text("Начать общение")}
-                TextButton(enabled=!busy,onClick={creating=false}) {Text("Назад")}
+                }}) {Text(stringResource(LocalizedStrings.ui_start_communicating))}
+                TextButton(enabled=!busy,onClick={creating=false}) {Text(stringResource(LocalizedStrings.ui_get_back))}
             if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
         }
         }
@@ -102,20 +107,51 @@ import kotlinx.coroutines.launch
             color=MaterialTheme.colorScheme.surfaceContainer) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(24.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
                 PixelSubmarine(Modifier.size(104.dp,68.dp))
-                Text("Профиль готов",style=MaterialTheme.typography.headlineMedium)
-                Text("В быстрых настройках можно включить уведомления и проверить разрешения для звонков и работы в фоне.",
+                Text(stringResource(LocalizedStrings.ui_profile_ready),style=MaterialTheme.typography.headlineMedium)
+                Text(stringResource(LocalizedStrings.ui_in_quick_settings_you_can_turn_on),
                     color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Button(onClick=open,modifier=Modifier.fillMaxWidth().heightIn(min=56.dp),shape=RoundedCornerShape(18.dp)) {
-                    Text("Открыть быстрые настройки",Modifier.weight(1f))
+                    Text(stringResource(LocalizedStrings.ui_open_quick_setup_2),Modifier.weight(1f))
                     Icon(Icons.AutoMirrored.Outlined.ArrowForward,null)
                 }
-                TextButton(onClick=skip,modifier=Modifier.align(Alignment.CenterHorizontally)) { Text("Настроить позже") }
+                TextButton(onClick=skip,modifier=Modifier.align(Alignment.CenterHorizontally)) { Text(stringResource(LocalizedStrings.ui_set_up_later)) }
             }
         }
     }
 }
 
-@Composable fun ProfileTransferButton(repo:Repository,importing:Boolean=false) {
+@Composable internal fun RestoredConnectionOffer(onClose:(Boolean)->Unit) {
+    var openSetup by remember { mutableStateOf(false) }
+    MediaDialogWithAction(close={ onClose(openSetup) }) { active,dismiss ->
+        Surface(Modifier.padding(horizontal=24.dp),shape=RoundedCornerShape(28.dp),
+            color=MaterialTheme.colorScheme.surfaceContainerHigh) {
+            Column(
+                Modifier.widthIn(max=420.dp).verticalScroll(rememberScrollState()).padding(24.dp),
+                verticalArrangement=Arrangement.spacedBy(14.dp)
+            ) {
+                Surface(shape=RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.primaryContainer) {
+                    Icon(Icons.Outlined.Cloud,null,Modifier.padding(12.dp).size(28.dp),
+                        tint=MaterialTheme.colorScheme.onPrimaryContainer)
+                }
+                Text(stringResource(LocalizedStrings.ui_profile_restored),style=MaterialTheme.typography.headlineSmall)
+                Text(stringResource(LocalizedStrings.ui_sign_back_in_to_the_same_yandex),
+                    color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(LocalizedStrings.restore_disk_after_profile),
+                    color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Button(onClick={ openSetup=true; dismiss(null) },enabled=active,
+                    modifier=Modifier.fillMaxWidth().heightIn(min=52.dp)) {
+                    Text(stringResource(LocalizedStrings.ui_open_quick_setup),Modifier.weight(1f))
+                    Icon(Icons.AutoMirrored.Outlined.ArrowForward,null)
+                }
+                FilledTonalButton(onClick={ dismiss(null) },enabled=active,modifier=Modifier.fillMaxWidth()) {
+                    Text(stringResource(LocalizedStrings.ui_later))
+                }
+            }
+        }
+    }
+}
+
+@Composable fun ProfileTransferButton(repo:Repository,importing:Boolean=false,onRestored:()->Unit={}) {
     val scope=rememberCoroutineScope()
     var uri by rememberSaveable {mutableStateOf<Uri?>(null)}
     var busy by remember {mutableStateOf(false)}
@@ -128,18 +164,18 @@ import kotlinx.coroutines.launch
     }) {
         if(importing) {
             Icon(Icons.Outlined.FileOpen,null); Spacer(Modifier.width(12.dp))
-            Text("Импортировать профиль",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
-        } else Text("Экспорт профиля и ключей")
+            Text(stringResource(LocalizedStrings.ui_import_profile),Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
+        } else Text(stringResource(LocalizedStrings.ui_export_of_profile_and_keys))
     }
     uri?.let { file ->
         var password by remember(file) {mutableStateOf("")}
         var confirm by remember(file) {mutableStateOf("")}
         val options=KeyboardOptions(keyboardType=KeyboardType.Password)
-        FrostedAlertDialog(onDismissRequest={if(!busy) uri=null},title={Text(if(importing) "Восстановить профиль" else "Защитить файл профиля")},text={
+        FrostedAlertDialog(onDismissRequest={if(!busy) uri=null},title={Text(if(importing) stringResource(LocalizedStrings.ui_restore_profile) else stringResource(LocalizedStrings.ui_protect_the_profile_file))},text={
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                Text(if(importing) "Введите пароль от файла. После переноса войдите в тот же аккаунт Яндекса на новом телефоне." else "В файле будут ключи, контакты, имя, фото и статус. Группы, переписка и вход в Яндекс остаются на телефоне. Для переноса обновите Submarine у собеседников. Храните пароль отдельно: он даёт доступ к профилю.")
-                OutlinedTextField(password,{password=it},enabled=!busy,singleLine=true,label={Text(if(importing) "Пароль от файла" else "Пароль · от 10 символов")},keyboardOptions=options,visualTransformation=PasswordVisualTransformation())
-                if(!importing) OutlinedTextField(confirm,{confirm=it},enabled=!busy,singleLine=true,label={Text("Повторите пароль")},keyboardOptions=options,visualTransformation=PasswordVisualTransformation())
+                Text(if(importing) stringResource(LocalizedStrings.ui_enter_the_password_from_the_file_after) else stringResource(LocalizedStrings.ui_the_file_will_have_keys_contacts_name))
+                OutlinedTextField(password,{password=it},enabled=!busy,singleLine=true,label={Text(if(importing) stringResource(LocalizedStrings.ui_file_password) else stringResource(LocalizedStrings.ui_password_from_10_characters))},keyboardOptions=options,visualTransformation=PasswordVisualTransformation())
+                if(!importing) OutlinedTextField(confirm,{confirm=it},enabled=!busy,singleLine=true,label={Text(stringResource(LocalizedStrings.ui_repeat_the_password))},keyboardOptions=options,visualTransformation=PasswordVisualTransformation())
                 if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
             }
@@ -149,10 +185,11 @@ import kotlinx.coroutines.launch
             scope.launch {
                 try {
                     if(importing) repo.importProfile(file,key) else repo.exportProfile(file,key)
-                    uri=null; if(!importing) feedback("Профиль и ключи сохранены",true)
+                    uri=null
+                    if(importing) onRestored() else feedback("Профиль и ключи сохранены",true)
                 } catch(e:CancellationException) {throw e} catch(e:Exception){error=e.localizedMessage?.takeIf {it.isNotBlank()} ?: "Не удалось обработать файл"}
                 finally {key.fill('0');busy=false}
             }
-        }) {Text(if(importing) "Восстановить" else "Сохранить")}},dismissButton={TextButton(enabled=!busy,onClick={uri=null}) {Text("Отмена")}})
+        }) {Text(if(importing) stringResource(LocalizedStrings.ui_restore) else stringResource(LocalizedStrings.ui_save))}},dismissButton={TextButton(enabled=!busy,onClick={uri=null}) {Text(stringResource(LocalizedStrings.ui_cancellation))}})
     }
 }

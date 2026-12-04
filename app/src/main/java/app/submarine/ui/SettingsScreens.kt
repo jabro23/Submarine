@@ -1,5 +1,9 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateDpAsState
@@ -80,11 +84,11 @@ import kotlinx.coroutines.*
         draft=ArrayList(draft).apply { add(to,removeAt(from)) }
         return true
     }
-    FrostedAlertDialog(onDismissRequest=close,title={Text("Порядок кнопок")},text={
+    FrostedAlertDialog(onDismissRequest=close,title={Text(stringResource(LocalizedStrings.ui_order_of_buttons))},text={
         Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Surface(shape=RoundedCornerShape(18.dp),color=MaterialTheme.colorScheme.secondaryContainer) {
                 Row(Modifier.fillMaxWidth().padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
-                    Text("Диалог",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall,maxLines=1)
+                    Text(stringResource(LocalizedStrings.ui_dialogue),Modifier.weight(1f),style=MaterialTheme.typography.titleSmall,maxLines=1)
                     Box(Modifier.widthIn(max=96.dp).horizontalEdgeFade(previewScroll).horizontalScroll(previewScroll)) {
                         val shown=order.filter { it in enabled }
                         Box(Modifier.width(48.dp*shown.size).height(48.dp)) {
@@ -94,10 +98,10 @@ import kotlinx.coroutines.*
                             } }
                         }
                     }
-                    Icon(Icons.Outlined.MoreVert,"Меню диалога",Modifier.size(32.dp).padding(6.dp))
+                    Icon(Icons.Outlined.MoreVert,stringResource(LocalizedStrings.ui_dialogue_menu),Modifier.size(32.dp).padding(6.dp))
                 }
             }
-            Text("Потяните за три полоски. В шапке кнопки идут слева направо.",style=MaterialTheme.typography.bodySmall)
+            Text(stringResource(LocalizedStrings.ui_pull_three_bars_the_buttons_go_from),style=MaterialTheme.typography.bodySmall)
             val step=rowHeight+spacing
             val stepPx=with(androidx.compose.ui.platform.LocalDensity.current) { step.toPx() }
             Box(Modifier.fillMaxWidth().heightIn(max=332.dp).shortcutOrderFade().verticalScroll(orderScroll)) {
@@ -122,7 +126,7 @@ import kotlinx.coroutines.*
                             Column(Modifier.weight(1f)) {
                                 Text(shortcut.title,style=MaterialTheme.typography.labelLarge,maxLines=1,
                                     overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                                if(shortcut !in enabled) Text("Скрыта",style=MaterialTheme.typography.labelSmall)
+                                if(shortcut !in enabled) Text(stringResource(LocalizedStrings.ui_hidden),style=MaterialTheme.typography.labelSmall)
                             }
                             Box(Modifier.size(48.dp).semantics {
                                 contentDescription="Перетащить: ${shortcut.title}"
@@ -145,7 +149,7 @@ import kotlinx.coroutines.*
                 } }
             }
         }
-    },confirmButton={Button(onClick={save(draft)}) {Text("Готово")}},dismissButton={TextButton(onClick=close) {Text("Отмена")}})
+    },confirmButton={Button(onClick={save(draft)}) {Text(stringResource(LocalizedStrings.ui_done))}},dismissButton={TextButton(onClick=close) {Text(stringResource(LocalizedStrings.ui_cancellation))}})
 }
 
 private fun Modifier.shortcutOrderFade() = graphicsLayer {
@@ -204,16 +208,25 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
 }
 @Composable fun SettingsHome(open: (String)->Unit) {
     val scroll=rememberScrollState()
+    val context=LocalContext.current
     Column(Modifier.fillMaxSize().scrollDecoration(scroll).verticalScroll(scroll).padding(24.dp),verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text("Настройки",style = MaterialTheme.typography.headlineLarge)
-        Text("Ваша часть океана",color = MaterialTheme.colorScheme.onSurfaceVariant)
-        listOf(Triple("quick","Быстрая настройка","Подключение и разрешения"),Triple("profile","Профиль","Фото, имя и статус"),Triple("general","Основные","Чаты, приватность и хранилище"),Triple("appearance","Оформление","Тема, шрифты и фон"),Triple("notifications","Уведомления","Сообщения, звонки и работа в фоне"),Triple("calls","Звонки","Видео, запись и входящие вызовы"),Triple("network","Связь","Яндекс Диск и очередь отправки"),Triple("about","О приложении","Submarine, возможности и авторы")).forEach { (key,title,subtitle) ->
+        Text(stringResource(LocalizedStrings.ui_settings),style = MaterialTheme.typography.headlineLarge)
+        Text(stringResource(LocalizedStrings.ui_your_part_of_the_ocean),color = MaterialTheme.colorScheme.onSurfaceVariant)
+        listOf(Triple("quick",stringResource(LocalizedStrings.ui_quick_setup),stringResource(LocalizedStrings.ui_connection_and_permissions)),Triple("profile",stringResource(LocalizedStrings.ui_profile),stringResource(LocalizedStrings.ui_photo_name_and_status)),Triple("general",stringResource(LocalizedStrings.ui_general),stringResource(LocalizedStrings.ui_chats_privacy_and_storage)),Triple("appearance",stringResource(LocalizedStrings.ui_appearance),stringResource(LocalizedStrings.ui_subject_fonts_and_background)),Triple("notifications",stringResource(LocalizedStrings.ui_notifications),stringResource(LocalizedStrings.ui_messages_calls_and_work_in_the_background)),Triple("calls",stringResource(LocalizedStrings.ui_calls),stringResource(LocalizedStrings.ui_video_recording_and_incoming_calls)),Triple("network",stringResource(LocalizedStrings.ui_connection),stringResource(LocalizedStrings.ui_yandex_disk_and_the_queue_of_sending)),Triple("about",stringResource(LocalizedStrings.ui_about),stringResource(LocalizedStrings.ui_submarine_opportunities_and_authors))).forEach { (key,title,subtitle) ->
             Surface(onClick = { open(key) },shape = RoundedCornerShape(24.dp),color = MaterialTheme.colorScheme.surfaceContainer) {
                 Row(Modifier.fillMaxWidth().padding(22.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                     Icon(when(key) { "profile" -> Icons.Outlined.PersonOutline; "quick" -> Icons.Outlined.Checklist; "appearance" -> Icons.Outlined.Palette; "notifications" -> Icons.Outlined.Notifications; "general" -> Icons.Outlined.Tune; "calls" -> Icons.Outlined.Call; "about" -> Icons.Outlined.Info; else -> Icons.Outlined.CellTower },null,tint = MaterialTheme.colorScheme.primary)
                     Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(6.dp)) { Text(title,style = MaterialTheme.typography.titleMedium); Text(subtitle,style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     Icon(Icons.Outlined.ChevronRight,null)
                 }
+            }
+        }
+        SettingsActionButton(stringResource(LocalizedStrings.app_language)) {
+            val settings=if(android.os.Build.VERSION.SDK_INT>=33) {
+                Intent(android.provider.Settings.ACTION_APP_LOCALE_SETTINGS,Uri.fromParts("package",context.packageName,null))
+            } else Intent(android.provider.Settings.ACTION_LOCALE_SETTINGS)
+            runCatching { context.startActivity(settings) }.onFailure {
+                context.startActivity(Intent(android.provider.Settings.ACTION_LOCALE_SETTINGS))
             }
         }
     }
@@ -249,22 +262,22 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         }
     }
     Column(Modifier.fillMaxSize().imePadding().scrollDecoration(scroll).verticalScroll(scroll).padding(24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        Text("Звонки",style=MaterialTheme.typography.headlineLarge)
+        Text(stringResource(LocalizedStrings.ui_calls),style=MaterialTheme.typography.headlineLarge)
         ExpandableSetting(state.callsEnabled,header={
-            Toggle("Поддержка видео- и аудиозвонков",state.callsEnabled) { enabled -> action { repo.setCallsEnabled(enabled) } }
-            SettingsHint("При выключении кнопки звонков скрываются, входящие вызовы игнорируются.")
+            Toggle(stringResource(LocalizedStrings.ui_support_for_video_and_audio_calls),state.callsEnabled) { enabled -> action { repo.setCallsEnabled(enabled) } }
+            SettingsHint(stringResource(LocalizedStrings.ui_when_you_turn_off_the_call_buttons))
         }) {
-            SettingsHeading("Запись разговора")
-            Toggle("Запись звонков",state.callRecordingEnabled) { enabled -> action { repo.setCallRecordingEnabled(enabled) } }
-            SettingsHint("Кнопка «Записать разговор» появится во время голосового звонка. Запись запускается вручную и сохраняется в Music/Submarine.")
-            SettingsHeading("Видео")
+            SettingsHeading(stringResource(LocalizedStrings.ui_record_of_the_conversation))
+            Toggle(stringResource(LocalizedStrings.ui_recording_calls),state.callRecordingEnabled) { enabled -> action { repo.setCallRecordingEnabled(enabled) } }
+            SettingsHint(stringResource(LocalizedStrings.ui_the_record_conversation_button_will_appear_during))
+            SettingsHeading(stringResource(LocalizedStrings.ui_video_2))
             ExpandableSetting(state.experimentalVideo,header={
-            Toggle("Видеосвязь",state.experimentalVideo) { enabled -> action {repo.experimentalVideo(enabled)} }
-            SettingsHint("Видеосвязь включена по умолчанию. Во время разговора вдвоём нажмите кнопку камеры, чтобы показать своё видео.")
+            Toggle(stringResource(LocalizedStrings.ui_video_link),state.experimentalVideo) { enabled -> action {repo.experimentalVideo(enabled)} }
+            SettingsHint(stringResource(LocalizedStrings.ui_video_is_on_by_default_when_you))
             }) {
-                Toggle("Включать камеру при ответе на видеовызов",state.answerWithCamera) { action {repo.answerWithCamera(it)} }
-                Toggle("Громкая связь при входящем видео",state.incomingVideoSpeaker) { enabled -> action { repo.incomingVideoSpeaker(enabled) } }
-                SettingsHint("При входящем видео громкая связь включается, только если экран активен и датчик подтверждает, что телефон далеко от уха. Гарнитура имеет приоритет.")
+                Toggle(stringResource(LocalizedStrings.ui_turn_on_the_camera_when_responding_to),state.answerWithCamera) { action {repo.answerWithCamera(it)} }
+                Toggle(stringResource(LocalizedStrings.ui_loud_communication_when_incoming_video),state.incomingVideoSpeaker) { enabled -> action { repo.incomingVideoSpeaker(enabled) } }
+                SettingsHint(stringResource(LocalizedStrings.ui_with_incoming_video_the_speakerphone_only_turns))
             }
             CallNetworkNotice()
             CallAlertPreferences()
@@ -286,20 +299,20 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
     Column(Modifier.fillMaxSize().scrollDecoration(scroll).verticalScroll(scroll).padding(24.dp),verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(if(appearance) "Оформление" else "Основные",style = MaterialTheme.typography.headlineLarge)
         if(appearance) {
-        SettingsHeading("Тема")
+        SettingsHeading(stringResource(LocalizedStrings.ui_theme))
         val themeMode = if(state.themeMode == "legacy") { if(state.dark) "dark" else "light" } else state.themeMode
         for((mode,label) in listOf("system" to "Как в системе","light" to "Светлая","dark" to "Тёмная")) {
             RadioSetting(label,themeMode==mode) { action { repo.themeMode(mode) } }
         }
-        SettingsHeading("Анимация подлодки")
+        SettingsHeading(stringResource(LocalizedStrings.ui_submarine_animation))
         RadioSetting("Упрощённая", !state.detailedSubmarine) { action { repo.detailedSubmarine(false) } }
         RadioSetting("Детализированная", state.detailedSubmarine) { action { repo.detailedSubmarine(true) } }
         app.submarine.widget.WidgetSettingsEntry()
-        SettingsHeading("Праздничное оформление")
+        SettingsHeading(stringResource(LocalizedStrings.ui_holiday_decoration))
         HolidayMode.entries.forEach { mode ->
             RadioSetting(mode.title,state.holiday.mode==mode) { action { repo.holidayAppearance { it.copy(mode=mode) } } }
         }
-        SettingsHint("Авто включает оформление с 1 декабря по 15 января включительно.")
+        SettingsHint(stringResource(LocalizedStrings.ui_the_car_includes_registration_from_december_1))
         AnimatedVisibility(state.holiday.mode!=HolidayMode.OFF) {
             val preview=if(state.holiday.mode==HolidayMode.AUTO) HolidayAppearance(mode=HolidayMode.CUSTOM,style=GarlandStyle.COLOR) else state.holiday
             Surface(shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -315,54 +328,54 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         }
         AnimatedVisibility(state.holiday.mode==HolidayMode.CUSTOM) {
             Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                SettingsHeading("Гирлянда")
+                SettingsHeading(stringResource(LocalizedStrings.ui_garland))
                 GarlandStyle.entries.forEach { style ->
                     RadioSetting(style.title,state.holiday.style==style) { action { repo.holidayAppearance { it.copy(style=style) } } }
                 }
-                SettingsHeading("Режим гирлянды")
+                SettingsHeading(stringResource(LocalizedStrings.ui_garland_regime))
                 GarlandMotion.entries.forEach { motion ->
                     RadioSetting(motion.title,state.holiday.motion==motion) { action { repo.holidayAppearance { it.copy(motion=motion) } } }
                 }
-                Toggle("Шапка Санты на подлодке",state.holiday.hat) { hat -> action { repo.holidayAppearance { it.copy(hat=hat) } } }
+                Toggle(stringResource(LocalizedStrings.ui_santa_s_cap_on_the_sub),state.holiday.hat) { hat -> action { repo.holidayAppearance { it.copy(hat=hat) } } }
             }
         }
-        SettingsHeading("Размытие интерфейса")
-        Toggle("Включить размытие",state.interfaceBlurEnabled) { enabled -> action { repo.interfaceBlurEnabled(enabled) } }
+        SettingsHeading(stringResource(LocalizedStrings.ui_interface_blurring))
+        Toggle(stringResource(LocalizedStrings.ui_turn_on_the_blur),state.interfaceBlurEnabled) { enabled -> action { repo.interfaceBlurEnabled(enabled) } }
         AnimatedVisibility(state.interfaceBlurEnabled) {
             Column {
                 var radius by remember(state.interfaceBlur) { mutableFloatStateOf(state.interfaceBlur) }
-                Text("Сила размытия · ${radius.toInt()}",style=MaterialTheme.typography.labelLarge)
+                Text(stringResource(LocalizedStrings.ui_strength_of_blur_1_s, radius.toInt()),style=MaterialTheme.typography.labelLarge)
                 Slider(radius,{radius=it},onValueChangeFinished={ action { repo.interfaceBlur(radius) } },valueRange=0f..24f,
                     steps=23)
-                Toggle("Размывать фон подложек сообщений",state.blurMessageBubbles) { enabled -> action { repo.blurMessageBubbles(enabled) } }
-                SettingsHint("Размытие работает на экранах с выбранным фоновым изображением.")
+                Toggle(stringResource(LocalizedStrings.ui_blurring_the_background_of_message_substrates),state.blurMessageBubbles) { enabled -> action { repo.blurMessageBubbles(enabled) } }
+                SettingsHint(stringResource(LocalizedStrings.ui_the_blur_works_on_screens_with_a))
             }
         }
-        SettingsHeading("Карточки в списке чатов")
+        SettingsHeading(stringResource(LocalizedStrings.ui_cards_on_the_chat_list))
         var opacity by remember(state.chatCardOpacity) { mutableFloatStateOf(state.chatCardOpacity) }
-        Text("Непрозрачность · ${(opacity*100).toInt()}%")
+        Text(stringResource(LocalizedStrings.ui_opacity_1_s, (opacity*100).toInt()))
         Slider(value=opacity,onValueChange={opacity=it},onValueChangeFinished={action { repo.chatCardOpacity(opacity) }},valueRange=.2f..1f)
-        SettingsHeading("Форма пузырей сообщений")
+        SettingsHeading(stringResource(LocalizedStrings.ui_the_shape_of_message_bubbles))
         for((style,label) in listOf(BubbleStyle.ROUND to "Округлые",BubbleStyle.CORNER to "С уголком",BubbleStyle.GROUPED to "По автору")) {
             RadioSetting(label,state.bubbleStyle==style) { action { repo.bubbleStyle(style) } }
         }
-        SettingsHint("В режиме «По автору» соседние сообщения одного человека образуют серию. Скругление учитывает ширину каждого пузыря.")
+        SettingsHint(stringResource(LocalizedStrings.ui_in_author_s_mode_the_adjacent_messages))
         ExpandableSetting(state.mergeMinuteMessages,header={
-            Toggle("Объединять сообщения за минуту",state.mergeMinuteMessages) { enabled -> action { repo.mergeMinuteMessages(enabled) } }
+            Toggle(stringResource(LocalizedStrings.ui_combine_messages_in_a_minute),state.mergeMinuteMessages) { enabled -> action { repo.mergeMinuteMessages(enabled) } }
         }) {
-            Toggle("Показывать время каждого сообщения",state.showEachMessageTime) { enabled -> action { repo.showEachMessageTime(enabled) } }
+            Toggle(stringResource(LocalizedStrings.ui_show_the_time_of_each_message),state.showEachMessageTime) { enabled -> action { repo.showEachMessageTime(enabled) } }
         }
-        SettingsHint("В общую плашку собираются близкие по ширине сообщения одного автора в пределах одной минуты. Пересланные объединяются только с пересланными. Заметно более узкие или широкие остаются отдельно.")
-        SettingsHeading("Реакции")
-        Toggle("Крупные реакции",state.largeReactions) { enabled -> action { repo.largeReactions(enabled) } }
-        SettingsHeading("Статус доставки сообщений")
-        Toggle("Показывать «Ожидают отправки»",state.showPendingCount) { enabled -> action { repo.showPendingCount(enabled) } }
+        SettingsHint(stringResource(LocalizedStrings.ui_in_a_common_plaque_one_author_s))
+        SettingsHeading(stringResource(LocalizedStrings.ui_reactions))
+        Toggle(stringResource(LocalizedStrings.ui_major_reactions),state.largeReactions) { enabled -> action { repo.largeReactions(enabled) } }
+        SettingsHeading(stringResource(LocalizedStrings.ui_status_of_delivery_of_messages))
+        Toggle(stringResource(LocalizedStrings.ui_showing_waiting_to_be_sent),state.showPendingCount) { enabled -> action { repo.showPendingCount(enabled) } }
         for(mode in listOf("Расширенный","Пузырьки","Галочки")) {
             RadioSetting(mode,state.deliveryMode==mode) { action { repo.deliveryMode(mode) } }
         }
-        SettingsHeading("Шрифт и читаемость")
+        SettingsHeading(stringResource(LocalizedStrings.ui_font_and_readability))
         var textScale by remember(state.fontScale) { mutableFloatStateOf(state.fontScale) }
-        Text("Размер текста: ${(textScale*100).toInt()}%",Modifier.padding(horizontal=settingsTextInset),style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(LocalizedStrings.ui_text_size_1_s, (textScale*100).toInt()),Modifier.padding(horizontal=settingsTextInset),style = MaterialTheme.typography.titleSmall)
         Slider(value = textScale,onValueChange = { textScale = it },onValueChangeFinished = { action { repo.typography(textScale,state.fontStyle,state.boldText) } },valueRange = 1f..1.6f,steps = 5)
         for(pair in listOf("system" to "Системный","sans" to "Без засечек","serif" to "С засечками","mono" to "Моноширинный").chunked(2)) {
             Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -375,25 +388,25 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         SettingsActionButton(if (state.customFontStyle.isEmpty()) "Выбрать файл шрифта" else "Заменить файл шрифта") {
             fontPicker.launch(arrayOf("*/*"))
         }
-        SettingsHint("Поддерживаются шрифты TTF и OTF.")
-        Toggle("Более жирный текст",state.boldText) { action { repo.typography(state.fontScale,state.fontStyle,it) } }
+        SettingsHint(stringResource(LocalizedStrings.ui_ttf_and_otf_fonts_are_supported))
+        Toggle(stringResource(LocalizedStrings.ui_more_bold_text),state.boldText) { action { repo.typography(state.fontScale,state.fontStyle,it) } }
         SubmarineTheme(resolvedDark(state),state.themePalette,textScale,state.fontStyle,state.boldText) {
             Surface(shape = RoundedCornerShape(18.dp),color = MaterialTheme.colorScheme.surfaceContainer) {
                 Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text((androidx.compose.ui.platform.LocalContext.current.applicationContext as app.submarine.SubmarineApp).launchSlogan,style = MaterialTheme.typography.bodyMedium)
-                    Text("12:30 · на Диске · доставлено · прочитано",style = MaterialTheme.typography.labelSmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(stringResource(LocalizedStrings.app_slogan),style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(LocalizedStrings.ui_12_30_disc_delivered_read),style = MaterialTheme.typography.labelSmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
-        SettingsHint("Размер применяется к сообщениям, статусам и подписям интерфейса, дополнительно к масштабу Android. Вид системных уведомлений и клавиатуры задаётся в настройках телефона.")
-        TextButton(onClick = { action { repo.typography(1f,"system",false) } }) { Text("Вернуть стандартный шрифт") }
+        SettingsHint(stringResource(LocalizedStrings.ui_size_is_applied_to_messages_statuses_and))
+        TextButton(onClick = { action { repo.typography(1f,"system",false) } }) { Text(stringResource(LocalizedStrings.ui_return_the_standard_font)) }
         val dark = resolvedDark(state)
-        Text("Цветовая палитра",Modifier.padding(horizontal=settingsTextInset),style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(LocalizedStrings.ui_color_palette),Modifier.padding(horizontal=settingsTextInset),style = MaterialTheme.typography.titleSmall)
         for(pair in themePalettes.chunked(2)) Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             pair.forEach { palette -> FilterChip(selected = state.themePalette == palette.id,onClick = { action { repo.palette(palette.id) } },modifier = Modifier.weight(1f),
                 leadingIcon = { Canvas(Modifier.size(18.dp)) { drawCircle(if(dark) palette.night else palette.day) } },label = { Text(palette.name) }) }
         }
-        SettingsHint("У каждой палитры свои цвета для светлой и тёмной темы.")
+        SettingsHint(stringResource(LocalizedStrings.ui_each_palette_has_its_own_colors_for))
         for(list in listOf(true,false)) {
             val key = if(list) state.listWallpaper else state.chatWallpaper
             Surface(shape = RoundedCornerShape(20.dp),color = MaterialTheme.colorScheme.surfaceContainer) {
@@ -412,14 +425,14 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(enabled = !busy,onClick = { targetList = list; picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text(if(key.isEmpty()) "Выбрать фото" else "Изменить") }
-                        AnimatedVisibility(key.isNotEmpty()) { TextButton(enabled = !busy,onClick = { action { repo.wallpaper(list,null) } }) { Text("Убрать") } }
+                        AnimatedVisibility(key.isNotEmpty()) { TextButton(enabled = !busy,onClick = { action { repo.wallpaper(list,null) } }) { Text(stringResource(LocalizedStrings.ui_put_it_away)) } }
                     }
                 }
             }
         }
         Surface(shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.surfaceContainer) {
             Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                Text("Фон групп",style=MaterialTheme.typography.titleSmall)
+                Text(stringResource(LocalizedStrings.ui_background_groups),style=MaterialTheme.typography.titleSmall)
                 WallpaperLightSlider("Яркость",state.wallpaperBrightness["group"] ?: .45f) {
                     action { repo.wallpaperBrightness("group",it) }
                 }
@@ -429,8 +442,8 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 val opacity=state.conversationPanelOpacity
                 var transparency by remember(opacity) { mutableFloatStateOf(1f-opacity) }
-                Text("Прозрачность панелей переписки · ${(transparency*100).roundToInt()}%",style=MaterialTheme.typography.titleSmall)
-                Text("Статус-бар, шапка, поле ввода и панель навигации в чатах и группах.",
+                Text(stringResource(LocalizedStrings.ui_transparency_of_correspondence_panels_1_s, (transparency*100).roundToInt()),style=MaterialTheme.typography.titleSmall)
+                Text(stringResource(LocalizedStrings.ui_status_bar_hat_input_field_and_navigation),
                     style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Slider(transparency,{transparency=it},onValueChangeFinished={ action { repo.conversationPanelOpacity(1f-transparency) } })
             }
@@ -439,31 +452,31 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             setLogo={ mode,seconds -> action { repo.wordmark(mode,seconds) } },setNick={ rgb,mode,seconds -> action { repo.nickTint(rgb,mode,seconds) } },
             disable={action { repo.resetSecretAppearance(); feedback("Обычное оформление восстановлено",true) }}) } }
         } else {
-        SettingsHeading("Список чатов")
-        Toggle("Показывать папки контактов",state.showContactFolders) { action { repo.showContactFolders(it) } }
-        Toggle("Показывать Сохранённое",state.showSavedChat) { show -> action { repo.setShowSavedChat(show) } }
-        SettingsHint("Скрывает или возвращает личный чат в списке и при пересылке. Заметки и файлы сохраняются.")
+        SettingsHeading(stringResource(LocalizedStrings.ui_chat_list))
+        Toggle(stringResource(LocalizedStrings.ui_showing_contact_folders),state.showContactFolders) { action { repo.showContactFolders(it) } }
+        Toggle(stringResource(LocalizedStrings.ui_showing_save),state.showSavedChat) { show -> action { repo.setShowSavedChat(show) } }
+        SettingsHint(stringResource(LocalizedStrings.ui_hiding_or_returning_personal_chat_in_the))
         AnimatedVisibility(state.callsEnabled && state.experimentalVideo) {
-            Toggle("Отдельная кнопка видеозвонка",state.videoShortcut) { enabled -> action { repo.videoShortcut(enabled) } }
+            Toggle(stringResource(LocalizedStrings.ui_separate_video_call_button),state.videoShortcut) { enabled -> action { repo.videoShortcut(enabled) } }
         }
-        Toggle("Кнопка избранного в диалогах",state.favoriteShortcut) { enabled -> action { repo.setFavoriteShortcut(enabled) } }
-        Toggle("Кнопка закреплений в диалогах",state.pinShortcut) { enabled -> action { repo.setPinShortcut(enabled) } }
-        SettingsHint("Кнопки ведут к последнему отмеченному сообщению. Списки доступны и через меню диалога. Избранное видно только вам.")
-        SettingsHeading("Расположение скрепки")
+        Toggle(stringResource(LocalizedStrings.ui_chosen_button_in_dialogues),state.favoriteShortcut) { enabled -> action { repo.setFavoriteShortcut(enabled) } }
+        Toggle(stringResource(LocalizedStrings.ui_the_anchoring_button_in_the_dialogues),state.pinShortcut) { enabled -> action { repo.setPinShortcut(enabled) } }
+        SettingsHint(stringResource(LocalizedStrings.ui_the_buttons_lead_to_the_last_message))
+        SettingsHeading(stringResource(LocalizedStrings.ui_location_of_the_paper_clip))
         RadioSetting("Рядом с эмодзи",!state.attachmentShortcut && !state.attachmentInsideComposer) {
             action { repo.setAttachmentShortcut(false); repo.setAttachmentInsideComposer(false) }
         }
         RadioSetting("В шапке переписки",state.attachmentShortcut) { action { repo.setAttachmentShortcut(true) } }
         RadioSetting("Внутри поля ввода",state.attachmentInsideComposer && !state.attachmentShortcut) { action { repo.setAttachmentInsideComposer(true) } }
-        SettingsHint("В группах скрепка находится в шапке или внутри поля. Положение рядом с эмодзи доступно в личных чатах и «Сохранённом». Скрепка внутри поля видна, пока поле пустое.")
+        SettingsHint(stringResource(LocalizedStrings.ui_in_groups_the_paperclip_is_in_the))
         var reorder by rememberSaveable { mutableStateOf(false) }
-        OutlinedButton(onClick={reorder=true},shape=RoundedCornerShape(18.dp)) { Text("Порядок кнопок в шапке диалога") }
+        OutlinedButton(onClick={reorder=true},shape=RoundedCornerShape(18.dp)) { Text(stringResource(LocalizedStrings.ui_order_of_buttons_in_the_dialogue_cap)) }
         if(reorder) ShortcutOrderDialog(state,close={reorder=false},save={ order ->
             action { repo.setShortcutOrder(order); reorder=false }
         })
-        Toggle("Дополнительные команды при касании",state.extraQuickActions) { action { repo.setExtraQuickActions(it) } }
-        SettingsHint("Добавляет команды выделения и работы с сообщением в меню реакций. Все команды доступны при долгом нажатии.")
-        SettingsHeading("Аудиоплеер")
+        Toggle(stringResource(LocalizedStrings.ui_additional_commands_when_touching),state.extraQuickActions) { action { repo.setExtraQuickActions(it) } }
+        SettingsHint(stringResource(LocalizedStrings.ui_adds_selection_and_message_commands_to_the))
+        SettingsHeading(stringResource(LocalizedStrings.ui_audioplayer))
         val originMode=AudioNotice.supportsOrigin && state.originAudioPlayer
         RadioSetting("Классическое управление Android",!originMode) {
             action { repo.originAudioPlayer(false); SharedAudio.refreshNotice() }
@@ -472,9 +485,9 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         RadioSetting("Пространство Origin",originMode,enabled=AudioNotice.supportsOrigin) {
             action { repo.originAudioPlayer(true); SharedAudio.refreshNotice() }
         }
-        SettingsHint("Для совместимых телефонов vivo и iQOO с OriginOS. При сворачивании Submarine плеер появляется у камеры.")
+        SettingsHint(stringResource(LocalizedStrings.ui_for_compatible_phones_vivo_and_iqoo_with))
         }) {
-            SettingsHeading("Справа в свёрнутой капсуле")
+            SettingsHeading(stringResource(LocalizedStrings.ui_on_the_right_in_a_folded_capsule))
             OriginCaption.entries.forEach { option ->
                 val label = when (option) {
                     OriginCaption.APP_NAME -> "Имя приложения"
@@ -486,17 +499,22 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                 }
             }
         }
-        Toggle("Автоматически включать следующее аудиовложение",state.autoNextAudio) { action {repo.autoNextAudio(it)} }
-        Toggle("Повтор воспроизведения",state.repeatAudio) { action {repo.repeatAudio(it)} }
-        Toggle("Голосовые сообщения",state.voiceMessages) { action {repo.voiceMessages(it)} }
-        Toggle("Видеокружки",state.videoCircles) { action { repo.videoCircles(it) } }
+        Toggle(stringResource(LocalizedStrings.ui_automatically_include_the_following_audio_attachment),state.autoNextAudio) { action {repo.autoNextAudio(it)} }
+        Toggle(stringResource(LocalizedStrings.ui_replaying),state.repeatAudio) { action {repo.repeatAudio(it)} }
+        Toggle(stringResource(LocalizedStrings.ui_voice_communications),state.voiceMessages) { action {repo.voiceMessages(it)} }
+        Toggle(stringResource(LocalizedStrings.ui_video_messages),state.videoCircles) { action { repo.videoCircles(it) } }
+        AnimatedVisibility(state.voiceMessages || state.videoCircles) {
+            SettingsHint(stringResource(if(state.voiceMessages && state.videoCircles && context.packageManager
+                    .hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY))
+                LocalizedStrings.recording_gesture_switch else LocalizedStrings.recording_gesture_hold))
+        }
         AnimatedVisibility(state.videoCircles,enter=expandVertically(tween(225))+fadeIn(tween(180)),
             exit=shrinkVertically(tween(210))+fadeOut(tween(160))) {
             Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                Toggle("Записывать видеокружок, пока держу кнопку",state.holdVideoCircle,enabled=state.videoCircles) {
+                Toggle(stringResource(LocalizedStrings.ui_record_a_video_circle_while_holding_the),state.holdVideoCircle,enabled=state.videoCircles) {
                     action { repo.holdVideoCircle(it) }
                 }
-                Text("Окантовка видеокружков",Modifier.padding(start=settingsTextInset),style=MaterialTheme.typography.titleSmall)
+                Text(stringResource(LocalizedStrings.ui_video_circles),Modifier.padding(start=settingsTextInset),style=MaterialTheme.typography.titleSmall)
                 Row(Modifier.fillMaxWidth().selectableGroup(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                     VideoPortholeStyle.entries.forEach { style ->
                         val selected=state.videoPorthole==style
@@ -516,38 +534,34 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                         }
                     }
                 }
-                Text("Пузырьки видеокружков",Modifier.padding(start=settingsTextInset),style=MaterialTheme.typography.titleSmall)
+                Text(stringResource(LocalizedStrings.ui_video_circle_bubbles),Modifier.padding(start=settingsTextInset),style=MaterialTheme.typography.titleSmall)
                 CircleBubbles.entries.forEach { mode ->
                     RadioSetting(mode.title, state.circleBubbles == mode) { action { repo.circleBubbles(mode) } }
                 }
-                SettingsHint("Громкость управляет размером и количеством пузырьков при раскрытии кружка.")
+                SettingsHint(stringResource(LocalizedStrings.ui_volume_controls_the_size_and_number_of))
             }
         }
-        if(state.voiceMessages || state.videoCircles)
-            SettingsHint(if(state.voiceMessages && state.videoCircles)
-                "Смахните вверх от кнопки отправки, чтобы сменить режим. Удерживайте кнопку для записи."
-                else "Удерживайте кнопку отправки для записи. Отпустите, чтобы прикрепить запись.")
         ExpandableSetting(state.voiceMessages && state.voiceStartVibration,header={
-            Toggle("Короткая вибрация перед записью",state.voiceStartVibration,enabled=state.voiceMessages) { action {repo.voiceStartVibration(it)} }
+            Toggle(stringResource(LocalizedStrings.ui_short_vibration_before_recording),state.voiceStartVibration,enabled=state.voiceMessages) { action {repo.voiceStartVibration(it)} }
         }) { VoiceHapticSettings() }
         AppLockSettings()
-        SettingsHeading("Общение и приватность")
-        Toggle("Отображать статус активности",state.showActivity) { enabled -> action { repo.showActivity(enabled) } }
-        SettingsHint("Сообщения и смена статуса отмечают активность. Первые 5 минут кружок зелёный, до 15 минут — жёлтый, затем серый.")
-        Toggle("Сообщать о прочтении",state.sendReadReceipts) { action { repo.setReadReceipts(it) } }
-        SettingsHint("Если выключено, собеседник не узнает, что вы прочитали сообщение. Уже отправленные отметки не отменяются.")
+        SettingsHeading(stringResource(LocalizedStrings.ui_communication_and_privacy))
+        Toggle(stringResource(LocalizedStrings.ui_display_activity_status),state.showActivity) { enabled -> action { repo.showActivity(enabled) } }
+        SettingsHint(stringResource(LocalizedStrings.ui_messages_and_status_changes_indicate_activity_the))
+        Toggle(stringResource(LocalizedStrings.ui_report_the_reading),state.sendReadReceipts) { action { repo.setReadReceipts(it) } }
+        SettingsHint(stringResource(LocalizedStrings.ui_if_it_is_turned_off_the_person))
 
-        SettingsHeading("Хранилище")
-        Text("Сохранение GIF",Modifier.padding(horizontal=settingsTextInset),style=MaterialTheme.typography.titleMedium)
+        SettingsHeading(stringResource(LocalizedStrings.ui_warehouse))
+        Text(stringResource(LocalizedStrings.ui_preserving_gifs),Modifier.padding(horizontal=settingsTextInset),style=MaterialTheme.typography.titleMedium)
         RadioSetting("В файлах",!state.saveGifInCache) { action { repo.saveGifInCache(false) } }
         RadioSetting("В кэш",state.saveGifInCache) { action { repo.saveGifInCache(true) } }
-        SettingsHint("GIF из кэша доступны для быстрого выбора в меню смайликов. Удерживайте GIF в этом меню, чтобы удалить её из сохранённых.")
+        SettingsHint(stringResource(LocalizedStrings.ui_cache_gifs_are_available_for_quick_selection))
         AttachmentCacheSettings(repo)
         SharedDiskSettings(repo)
-        SettingsHeading("Диагностика")
+        SettingsHeading(stringResource(LocalizedStrings.ui_diagnostics))
         val debug by app.submarine.Diagnostics.enabled.collectAsState()
         ExpandableSetting(debug,header={
-            Toggle("Debug-режим",debug) { app.submarine.Diagnostics.setEnabled(context,it) }
+            Toggle(stringResource(LocalizedStrings.ui_debug_mode),debug) { app.submarine.Diagnostics.setEnabled(context,it) }
         }) {
             var logs by remember { mutableStateOf("") }
             val save=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
@@ -562,11 +576,11 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                         lines.joinToString("\n").ifBlank { "Нет записей" }
                     }
                     feedback("Журнал снят",true)
-                }}) { Text("Снять логи") }
-                TextButton(enabled=logs.isNotEmpty(),onClick={save.launch("Submarine-log.txt")}) { Text("Сохранить логи") }
+                }}) { Text(stringResource(LocalizedStrings.ui_delete_the_logs)) }
+                TextButton(enabled=logs.isNotEmpty(),onClick={save.launch("Submarine-log.txt")}) { Text(stringResource(LocalizedStrings.ui_save_the_logs)) }
             }
         }
-        SettingsHint("По умолчанию выключен. При включении записывает в локальный журнал Android технические этапы обмена, длительность операций и типы ошибок. Тексты сообщений, ключи, токены и приглашения не записываются. Выключение прекращает новые записи; уже записанные строки живут до очистки системного журнала. Проверки сети и задержка звонка работают независимо — это функции приложения.")
+        SettingsHint(stringResource(LocalizedStrings.ui_when_turned_on_it_records_the_technical))
         Spacer(Modifier.height(24.dp))
         }
     }
@@ -576,9 +590,9 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
     val reception by app.submarine.BackgroundConnection.active.collectAsState()
     val receptionStatus by app.submarine.BackgroundConnection.status.collectAsState()
     val backgroundEnabled = remember(reception,receptionStatus) { app.submarine.BackgroundConnection.enabled(context) }
-    Toggle("Постоянная фоновая связь",backgroundEnabled) { app.submarine.BackgroundConnection.setEnabled(context,it) }
+    Toggle(stringResource(LocalizedStrings.ui_continuous_background_link),backgroundEnabled) { app.submarine.BackgroundConnection.setEnabled(context,it) }
     Text(receptionStatus,style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.primary)
-    SettingsHint("Ожидание сообщений и приглашений к звонкам при свёрнутом приложении и выключенном экране. В шторке остаётся тихое уведомление. Режим расходует больше батареи и трафика; выключить его можно здесь или в уведомлении.")
+    SettingsHint(stringResource(LocalizedStrings.ui_waiting_for_messages_and_calls_when_the))
 }
 
 @Composable fun NotificationSettings(repo:Repository) {
@@ -587,20 +601,20 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
     val context=LocalContext.current
     val scroll=rememberScrollState()
     Column(Modifier.fillMaxSize().scrollDecoration(scroll).verticalScroll(scroll).padding(24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        Text("Уведомления",style=MaterialTheme.typography.headlineLarge)
+        Text(stringResource(LocalizedStrings.ui_notifications),style=MaterialTheme.typography.headlineLarge)
         AlertPreferences()
-        SettingsHeading("Разрешения и работа в фоне")
+        SettingsHeading(stringResource(LocalizedStrings.ui_permits_and_background_work))
         BackgroundReceptionSettings()
         PermissionSettings { MessageNotifications.update(context,repo) }
-        SettingsHint("Если постоянная связь выключена или остановлена Android, остаётся редкая проверка по расписанию системы — обычно от 15 минут. Для звонков её недостаточно. Разрешите уведомления, работу без ограничений батареи и автозапуск в настройках производителя. После принудительной остановки откройте Submarine заново.")
-        SettingsHeading("Активность и фоновый обмен")
-        Toggle("Поддерживать статус онлайн, пока приложение открыто",state.keepOnline) { enabled -> scope.launch { repo.keepOnline(enabled) } }
-        SettingsHint("Раз в три минуты контакты получают отметку активности, если доступен канал связи.")
-        SettingsHeading("Интенсивность фонового обмена")
+        SettingsHint(stringResource(LocalizedStrings.ui_if_you_re_permanently_disabled_or_android))
+        SettingsHeading(stringResource(LocalizedStrings.ui_activity_and_background_exchange))
+        Toggle(stringResource(LocalizedStrings.ui_maintain_online_status_while_the_application_is),state.keepOnline) { enabled -> scope.launch { repo.keepOnline(enabled) } }
+        SettingsHint(stringResource(LocalizedStrings.ui_once_every_three_minutes_the_contacts_receive))
+        SettingsHeading(stringResource(LocalizedStrings.ui_intensity_of_background_exchange))
         for((seconds,label) in listOf(2 to "Часто",15 to "До 15 секунд",60 to "До минуты")) {
             RadioSetting(label,state.backgroundPollSeconds==seconds) { scope.launch { repo.backgroundPollSeconds(seconds) } }
         }
-        SettingsHint("Во время простоя интервал постепенно растёт. При экономии заряда входящие звонки и сообщения могут приходить позже.")
+        SettingsHint(stringResource(LocalizedStrings.ui_during_downtime_the_spacing_gradually_increases_and))
 
     }
 }
@@ -732,11 +746,11 @@ private fun DrawScope.drawWallpaper(image:ImageBitmap,alpha:Float=1f) {
     val deadline = rememberSaveable { android.os.SystemClock.elapsedRealtime()+15_000 }
     var seconds by remember { mutableIntStateOf(15) }; var history by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(deadline) { while(true) { seconds = ((deadline-android.os.SystemClock.elapsedRealtime()+999)/1000).toInt().coerceAtLeast(0); if(seconds == 0) break; delay(200) } }
-    FrostedAlertDialog(onDismissRequest = onDismiss,shape = RoundedCornerShape(28.dp),title = { Text("Удалить контакт?") },text = { Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text("$name исчезнет из контактов. Отправка сообщений ему остановится. У собеседника история останется.")
-        Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(history,{ history = it }); Text("Также удалить историю на этом устройстве") }
-        if(!history) Text("История сохранится и появится после повторного добавления контакта.",style = MaterialTheme.typography.bodySmall)
-    } },confirmButton = { TextButton(enabled = seconds == 0,onClick = { onDelete(history) }) { Text(if(seconds > 0) "Удалить через $seconds с" else "Удалить",color = if(seconds == 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) } },dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } })
+    FrostedAlertDialog(onDismissRequest = onDismiss,shape = RoundedCornerShape(28.dp),title = { Text(stringResource(LocalizedStrings.ui_delete_the_contact)) },text = { Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text(stringResource(LocalizedStrings.ui_1_s_will_disappear_from_the_contacts, name))
+        Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(history,{ history = it }); Text(stringResource(LocalizedStrings.ui_also_delete_the_history_on_this_device)) }
+        if(!history) Text(stringResource(LocalizedStrings.ui_the_story_will_persist_and_reappear_after),style = MaterialTheme.typography.bodySmall)
+    } },confirmButton = { TextButton(enabled = seconds == 0,onClick = { onDelete(history) }) { Text(if(seconds > 0) "Удалить через $seconds с" else "Удалить",color = if(seconds == 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) } },dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(LocalizedStrings.ui_cancellation)) } })
 }
 
 private val LocalActionWidth=compositionLocalOf { 48.dp }
@@ -819,14 +833,14 @@ private val LocalActionWidth=compositionLocalOf { 48.dp }
     val uri = androidx.compose.ui.platform.LocalUriHandler.current
     val scroll = rememberScrollState()
     Column(Modifier.fillMaxSize().scrollDecoration(scroll).verticalScroll(scroll).padding(24.dp),verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text("О приложении",style = MaterialTheme.typography.headlineLarge)
+        Text(stringResource(LocalizedStrings.ui_about),style = MaterialTheme.typography.headlineLarge)
         Surface(shape = RoundedCornerShape(28.dp),color = MaterialTheme.colorScheme.surfaceContainer) {
             Column(Modifier.fillMaxWidth().padding(24.dp),horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 PixelSubmarine(Modifier.size(140.dp,90.dp))
                 Text("Submarine",style = MaterialTheme.typography.headlineMedium)
-                Text((androidx.compose.ui.platform.LocalContext.current.applicationContext as app.submarine.SubmarineApp).launchSlogan,color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(LocalizedStrings.app_slogan),color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(Modifier.padding(vertical=8.dp)) {
-                Text("Версия ${BuildConfig.VERSION_NAME}",Modifier.pointerInput(repo) { detectTapGestures { point ->
+                Text(stringResource(LocalizedStrings.ui_version_1_s, BuildConfig.VERSION_NAME),Modifier.pointerInput(repo) { detectTapGestures { point ->
                     if(point.x<0f || point.y<0f || point.x>=size.width || point.y>=size.height) return@detectTapGestures
                     val now=android.os.SystemClock.elapsedRealtime()
                     if(taps==0 || now-lastTap>650 || now-firstTap>3000) { taps=0; firstTap=now }
@@ -840,29 +854,29 @@ private val LocalActionWidth=compositionLocalOf { 48.dp }
                 }
             }
         }
-        SettingsHeading("Обновления")
+        SettingsHeading(stringResource(LocalizedStrings.ui_updates))
         val settings by repo.state.collectAsState()
         val updateScope = rememberCoroutineScope()
-        Toggle("Проверять обновления при запуске", settings.checkUpdatesOnLaunch) { value ->
+        Toggle(stringResource(LocalizedStrings.ui_check_for_updates_at_launch), settings.checkUpdatesOnLaunch) { value ->
             updateScope.launch { repo.checkUpdatesOnLaunch(value) }
         }
-        SettingsActionButton("Проверить обновления", checkUpdate)
-        Text("Источник обновлений · GitHub Releases")
+        SettingsActionButton(stringResource(LocalizedStrings.ui_check_for_updates), checkUpdate)
+        Text(stringResource(LocalizedStrings.ui_source_of_updates_github_releases))
         SettingsActionButton("GitHub · jabro23/Submarine") {
             runCatching { uri.openUri(UPDATE_REPOSITORY) }.onFailure { feedback("Не удалось открыть GitHub", false) }
         }
-        SettingsHeading("Возможности")
-        Text("Защищённые сообщения через Яндекс Диск, видеозвонки и голосовые разговоры с участием до трёх человек. Фото, GIF, документы и альбомы. Ответы, пересылка и Сохранённое.")
-        FilledTonalButton(onClick = details,modifier = Modifier.fillMaxWidth()) { Text("Подробнее"); Spacer(Modifier.width(8.dp)); Icon(Icons.Outlined.ChevronRight,null) }
-        SettingsHeading("Ваши данные")
-        Text("История и вложения зашифрованы на устройстве. Удаление приложения удаляет локальные ключи и историю. Текстовую историю можно экспортировать из меню диалога. Шифрование не делает приложение анонимным или неуязвимым. Подробности и ограничения приведены в разделе «Безопасность».",style = MaterialTheme.typography.bodyMedium)
-        OutlinedButton(onClick = security,modifier = Modifier.fillMaxWidth()) { Icon(Icons.Outlined.Shield,null); Spacer(Modifier.width(8.dp)); Text("Безопасность") }
-        SettingsHeading("Разработка приложения")
-        Text("Telegram-канал проекта",style = MaterialTheme.typography.labelLarge)
+        SettingsHeading(stringResource(LocalizedStrings.ui_opportunities))
+        Text(stringResource(LocalizedStrings.ui_secure_messages_via_yandex_drive_video_calls))
+        FilledTonalButton(onClick = details,modifier = Modifier.fillMaxWidth()) { Text(stringResource(LocalizedStrings.ui_details)); Spacer(Modifier.width(8.dp)); Icon(Icons.Outlined.ChevronRight,null) }
+        SettingsHeading(stringResource(LocalizedStrings.ui_your_data))
+        Text(stringResource(LocalizedStrings.ui_history_and_attachments_are_encrypted_on_the),style = MaterialTheme.typography.bodyMedium)
+        OutlinedButton(onClick = security,modifier = Modifier.fillMaxWidth()) { Icon(Icons.Outlined.Shield,null); Spacer(Modifier.width(8.dp)); Text(stringResource(LocalizedStrings.ui_security)) }
+        SettingsHeading(stringResource(LocalizedStrings.ui_development_of_the_application))
+        Text(stringResource(LocalizedStrings.ui_telegram_channel_of_the_project),style = MaterialTheme.typography.labelLarge)
         OutlinedButton(onClick = { uri.openUri("https://t.me/submarinedev") }) { Text("@submarinedev"); Spacer(Modifier.width(8.dp)); Icon(Icons.Outlined.OpenInNew,null,Modifier.size(18.dp)) }
-        Text("Создано при помощи GPT-6.2 Astra и GPT-6.2 Sol")
-        SettingsHeading("Поддержать разработку")
-        SettingsHint("Удерживайте строку, чтобы скопировать адрес кошелька.")
+        Text(stringResource(LocalizedStrings.ui_created_with_gpt_6_2_astra_and))
+        SettingsHeading(stringResource(LocalizedStrings.ui_support_development))
+        SettingsHint(stringResource(LocalizedStrings.ui_hold_the_string_to_copy_the_wallet))
         DonationAddress("BTC", "bc1qg2kp9mwuqmpslnvsctr306j2jch2n64h0665av")
         DonationAddress("ETH", "0xd1eCCa25b53b6E05724DBADB9BeD9f305d7C2890")
         DonationAddress("SOL (Solana)", "CXQLTuipwyTEzHkkqePbXzRv6hw6AQUJJRqeLABDnYUf")
@@ -918,8 +932,8 @@ private val LocalActionWidth=compositionLocalOf { 48.dp }
         "Хранение данных" to "История и вложения зашифрованы на телефоне. Кэш ускоряет повторное открытие вложений; его размер и очистка доступны в настройках. Удаление приложения удаляет локальные ключи и историю. Перед этим экспортируйте нужные переписки."
     )
     Column(Modifier.fillMaxSize().scrollDecoration(scroll).verticalScroll(scroll).padding(24.dp),verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text("Подробнее",style = MaterialTheme.typography.headlineLarge)
-        Text("Возможности Submarine",color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(stringResource(LocalizedStrings.ui_details),style = MaterialTheme.typography.headlineLarge)
+        Text(stringResource(LocalizedStrings.ui_submarine_s_capabilities),color = MaterialTheme.colorScheme.onSurfaceVariant)
         features.forEachIndexed { index,(title,description) ->
             Surface(shape = RoundedCornerShape(22.dp),color = MaterialTheme.colorScheme.surfaceContainer) {
                 Column(Modifier.fillMaxWidth().padding(20.dp),verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -935,7 +949,7 @@ const val CALL_NETWORK_LIMITATION = "С VK TURN можно звонить даж
 @Composable fun CallNetworkNotice() {
     Surface(shape = RoundedCornerShape(20.dp),color = MaterialTheme.colorScheme.surfaceContainer) {
         Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Соединение для звонков",style = MaterialTheme.typography.titleSmall,color = MaterialTheme.colorScheme.primary)
+            Text(stringResource(LocalizedStrings.ui_calling_connection),style = MaterialTheme.typography.titleSmall,color = MaterialTheme.colorScheme.primary)
             Text(CALL_NETWORK_LIMITATION,style = MaterialTheme.typography.bodySmall)
         }
     }
@@ -956,7 +970,7 @@ const val CALL_NETWORK_LIMITATION = "С VK TURN можно звонить даж
         "Проверка безопасности" to "У этой версии Submarine нет подтверждённого независимого аудита безопасности."
     )
     Column(Modifier.fillMaxSize().scrollDecoration(scroll).verticalScroll(scroll).padding(24.dp),verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text("Безопасность",style = MaterialTheme.typography.headlineLarge)
+        Text(stringResource(LocalizedStrings.ui_security),style = MaterialTheme.typography.headlineLarge)
 
         sections.forEachIndexed { index,(title,body) -> Surface(shape = RoundedCornerShape(22.dp),color = MaterialTheme.colorScheme.surfaceContainer) {
             Column(Modifier.fillMaxWidth().padding(20.dp),verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -964,8 +978,8 @@ const val CALL_NETWORK_LIMITATION = "С VK TURN можно звонить даж
                 Text(body,style = MaterialTheme.typography.bodyMedium)
             }
         } }
-        TextButton(onClick = { uri.openUri("https://www.rfc-editor.org/rfc/rfc9180.html#section-9.7.4") }) { Text("HPKE: ограничения защиты прошлых сообщений") }
-        TextButton(onClick = { uri.openUri("https://www.rfc-editor.org/rfc/rfc8827.html") }) { Text("WebRTC: архитектура безопасности") }
+        TextButton(onClick = { uri.openUri("https://www.rfc-editor.org/rfc/rfc9180.html#section-9.7.4") }) { Text(stringResource(LocalizedStrings.ui_hpke_limitations_on_protecting_past_messages)) }
+        TextButton(onClick = { uri.openUri("https://www.rfc-editor.org/rfc/rfc8827.html") }) { Text(stringResource(LocalizedStrings.ui_webrtc_security_architecture)) }
     }
 }
 

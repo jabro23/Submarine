@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
@@ -37,15 +39,15 @@ import kotlinx.coroutines.*
     Dialog(onDismissRequest = onDismiss,properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxWidth().padding(20.dp),shape = RoundedCornerShape(28.dp)) {
             Column(Modifier.padding(20.dp),horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                Text("Фото профиля",style = MaterialTheme.typography.titleLarge)
+                Text(stringResource(LocalizedStrings.ui_profile_photo),style = MaterialTheme.typography.titleLarge)
                 if(bitmap != null) AndroidView(factory = { ZoomImageView(it,fillBounds = true).also { view -> cropView = view } },update = { view ->
                     if((view.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap !== bitmap) { view.setImageBitmap(bitmap); view.post { view.resetZoom() } }
                 },modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(LocalAvatarShape.current).border(2.dp,MaterialTheme.colorScheme.primary,LocalAvatarShape.current))
                 else if(error == null) CircularProgressIndicator()
                 Text(error ?: "Приблизьте фото и переместите нужную область в рамку.",style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedButton(onClick = onDismiss,modifier = Modifier.weight(1f)) { Text("Отмена") }
-                    Button(enabled = bitmap != null,onClick = { runCatching { cropView?.cropSquare() ?: kotlin.error("Нет фото") }.onSuccess(onCrop).onFailure { error = "Не удалось обрезать фото" } },modifier = Modifier.weight(1f)) { Text("Применить") }
+                    OutlinedButton(onClick = onDismiss,modifier = Modifier.weight(1f)) { Text(stringResource(LocalizedStrings.ui_cancellation)) }
+                    Button(enabled = bitmap != null,onClick = { runCatching { cropView?.cropSquare() ?: kotlin.error("Нет фото") }.onSuccess(onCrop).onFailure { error = "Не удалось обрезать фото" } },modifier = Modifier.weight(1f)) { Text(stringResource(LocalizedStrings.ui_apply)) }
                 }
             }
         }

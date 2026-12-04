@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -74,7 +76,7 @@ internal class PinBrowser {
 }
 
 @Composable internal fun PinQuickAction(active:Boolean,change:()->Unit) =
-    QuickCommand(if(active) "Открепить" else "Закрепить",Icons.Outlined.PushPin,action=change)
+    QuickCommand(if(active) stringResource(LocalizedStrings.ui_hold_off) else stringResource(LocalizedStrings.ui_secure),Icons.Outlined.PushPin,action=change)
 
 @Composable internal fun PinButtonsVisibility(visible:Boolean,content:@Composable ()->Unit) {
     AnimatedVisibility(visible=visible,
@@ -89,7 +91,7 @@ internal class PinBrowser {
             browser.choose(favorites)
             browser.go(latest,false)
         }
-    }) { Icon(if(favorites) Icons.Outlined.Star else Icons.Outlined.PushPin,if(favorites) "К последнему избранному сообщению" else "К последнему закреплению") }
+    }) { Icon(if(favorites) Icons.Outlined.Star else Icons.Outlined.PushPin,if(favorites) stringResource(LocalizedStrings.ui_to_the_last_selected_message) else stringResource(LocalizedStrings.ui_to_the_final_fixation)) }
 }
 @Composable internal fun PinNavigation(browser:PinBrowser,rows:List<PinnedRow>,scrolledBackdrop:ScrolledBackdrop?=null,openChat:()->Unit={}) {
     val title=if(browser.favorites) "Избранное" else "Закрепления"
@@ -100,12 +102,12 @@ internal class PinBrowser {
             .drawScrolledBackdrop(scrolledBackdrop),shape=shape,color=frostedTint(MaterialTheme.colorScheme.secondaryContainer)) {
             Row(verticalAlignment=Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).clickable { browser.listing=true }.padding(start=14.dp,top=6.dp,bottom=6.dp)) {
-                    Text("$title · ${index+1} из ${rows.size}",style=MaterialTheme.typography.labelMedium)
+                    Text(stringResource(LocalizedStrings.ui_1_s_2_s_of_3_s, title, index+1, rows.size),style=MaterialTheme.typography.labelMedium)
                     Crossfade(rows.getOrNull(index)?.excerpt.orEmpty(),label="Pinned excerpt") { Text(it,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall) }
                 }
-                IconButton(enabled=index>0,onClick={rows.getOrNull(index-1)?.let { browser.go(it) }}) { Icon(Icons.Outlined.KeyboardArrowUp,if(browser.favorites) "Предыдущее избранное сообщение" else "Предыдущее закрепление") }
-                IconButton(enabled=index in 0 until rows.lastIndex,onClick={rows.getOrNull(index+1)?.let { browser.go(it) }}) { Icon(Icons.Outlined.KeyboardArrowDown,if(browser.favorites) "Следующее избранное сообщение" else "Следующее закрепление") }
-                IconButton(onClick=browser::close) { Icon(Icons.Outlined.Close,"Закрыть навигацию") }
+                IconButton(enabled=index>0,onClick={rows.getOrNull(index-1)?.let { browser.go(it) }}) { Icon(Icons.Outlined.KeyboardArrowUp,if(browser.favorites) stringResource(LocalizedStrings.ui_previous_selected_communication) else stringResource(LocalizedStrings.ui_previous_consolidation)) }
+                IconButton(enabled=index in 0 until rows.lastIndex,onClick={rows.getOrNull(index+1)?.let { browser.go(it) }}) { Icon(Icons.Outlined.KeyboardArrowDown,if(browser.favorites) stringResource(LocalizedStrings.ui_next_selected_message) else stringResource(LocalizedStrings.ui_next_fixation)) }
+                IconButton(onClick=browser::close) { Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_shut_down_navigation)) }
             }
         }
     }
@@ -115,9 +117,9 @@ internal class PinBrowser {
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     Icon(if(browser.favorites) Icons.Outlined.Star else Icons.Outlined.PushPin,null,tint=MaterialTheme.colorScheme.primary)
                     Text(title,Modifier.weight(1f).padding(start=10.dp),style=MaterialTheme.typography.titleLarge)
-                    IconButton(onClick={dismiss(null)}) { Icon(Icons.Outlined.Close,"Закрыть список") }
+                    IconButton(onClick={dismiss(null)}) { Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_close_the_list)) }
                 }
-                if(rows.isEmpty()) Text(if(browser.favorites) "В избранном пока нет сообщений." else "Закрепите сообщение через меню реакций.",style=MaterialTheme.typography.bodyMedium)
+                if(rows.isEmpty()) Text(if(browser.favorites) stringResource(LocalizedStrings.ui_there_are_no_messages_in_the_chosen) else stringResource(LocalizedStrings.ui_secure_the_message_through_the_reaction_menu),style=MaterialTheme.typography.bodyMedium)
                 LazyColumn(Modifier.heightIn(max=420.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     items(rows.asReversed(),key={it.id}) { row ->
                         Surface(onClick={dismiss {openChat();browser.go(row,true)}},shape=RoundedCornerShape(15.dp),color=MaterialTheme.colorScheme.surface) {

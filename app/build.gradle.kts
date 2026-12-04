@@ -7,6 +7,10 @@ plugins {
 }
 val appVersion = Properties().apply { rootProject.file("version.properties").inputStream().use { load(it) } }
 val buildVersionCode = providers.gradleProperty("submarineVersionCode").orElse(appVersion.getProperty("versionCode")).get().toInt()
+val buildVersionSeries = appVersion.getProperty("versionSeries", "0.1")
+val version02Base = appVersion.getProperty("version02Base", "407").toInt()
+val buildVersionOffset = if (buildVersionSeries == "0.2") version02Base else 0
+check(buildVersionSeries in setOf("0.1", "0.2") && buildVersionCode > buildVersionOffset)
 val releaseSigning = listOf(
     "SUBMARINE_RELEASE_KEYSTORE",
     "SUBMARINE_RELEASE_STORE_PASSWORD",
@@ -27,7 +31,8 @@ android {
         minSdk = 29
         targetSdk = 35
         versionCode = buildVersionCode
-        versionName = "0.1.$buildVersionCode"
+        versionName = "$buildVersionSeries.${buildVersionCode - buildVersionOffset}"
+        buildConfigField("int", "VERSION_0_2_BASE", version02Base.toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }

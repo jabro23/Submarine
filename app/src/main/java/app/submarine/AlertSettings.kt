@@ -1,5 +1,7 @@
 package app.submarine
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import app.submarine.ui.SettingsHint
 import app.submarine.ui.Toggle
 import android.app.*
@@ -34,21 +36,21 @@ object AlertSettings {
     val context = LocalContext.current
     Column {
         SoundOptions(listOf("call_sound" to "Звук звонков","call_vibration" to "Вибрация звонков","message_sound" to "Звук сообщений","message_vibration" to "Вибрация сообщений"))
-        app.submarine.ui.SettingsHeading("Конфиденциальность уведомлений")
+        app.submarine.ui.SettingsHeading(stringResource(LocalizedStrings.ui_confidentiality_of_notices))
         Spacer(Modifier.height(12.dp))
         var preview by remember { mutableStateOf(AlertSettings.showMessageContent(context)) }
-        Toggle("Показывать содержимое сообщений",preview) { enabled ->
+        Toggle(stringResource(LocalizedStrings.ui_display_the_contents_of_messages),preview) { enabled ->
                 preview = enabled
                 context.getSharedPreferences("alerts",0).edit().putBoolean("message_preview",enabled).apply()
                 MessageNotifications.update(context,(context.applicationContext as SubmarineApp).repository,refresh = true)
             }
-        SettingsHint("Когда включено, в уведомлениях видны сообщения и кнопки «Прочитать» и «Ответить». Когда выключено — только количество новых сообщений.")
+        SettingsHint(stringResource(LocalizedStrings.ui_when_it_s_turned_on_the_notifications))
     }
 }
 
 @Composable private fun SoundOptions(options:List<Pair<String,String>>) {
     val context=LocalContext.current
-    app.submarine.ui.SettingsHeading("Звуки и вибрация")
+    app.submarine.ui.SettingsHeading(stringResource(LocalizedStrings.ui_sound_and_vibration))
     Spacer(Modifier.height(12.dp))
     options.forEach { (key,label) ->
         var checked by remember { mutableStateOf(AlertSettings.enabled(context,key)) }
@@ -61,13 +63,13 @@ object AlertSettings {
     Column {
 
         Spacer(Modifier.height(16.dp))
-        app.submarine.ui.SettingsHeading("Экран при звонке")
+        app.submarine.ui.SettingsHeading(stringResource(LocalizedStrings.ui_screen_on_call))
         var maximum by remember { mutableStateOf(AlertSettings.maxCallBrightness(context)) }
-        Toggle("Максимальная яркость при входящем вызове",maximum) { value ->
+        Toggle(stringResource(LocalizedStrings.ui_maximum_brightness_at_incoming_call),maximum) { value ->
                 maximum=value
                 context.getSharedPreferences("alerts",0).edit().putBoolean(AlertSettings.MAX_CALL_BRIGHTNESS,value).apply()
             }
-        SettingsHint("Если выключено, экран проснётся с обычной яркостью.")
+        SettingsHint(stringResource(LocalizedStrings.ui_if_turned_off_the_screen_will_wake))
         Spacer(Modifier.height(16.dp))
     }
 }

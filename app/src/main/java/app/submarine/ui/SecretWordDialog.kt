@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import androidx.compose.animation.*
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
@@ -60,16 +62,16 @@ import kotlinx.coroutines.launch
                     Box(Modifier.size(44.dp).background(MaterialTheme.colorScheme.primaryContainer,CircleShape),contentAlignment=Alignment.Center) {
                         Icon(Icons.Outlined.Key,null,tint=MaterialTheme.colorScheme.onPrimaryContainer)
                     }
-                    Text("Секретное слово",style=MaterialTheme.typography.headlineSmall)
+                    Text(stringResource(LocalizedStrings.ui_secret_word),style=MaterialTheme.typography.headlineSmall)
                     OutlinedTextField(word,{ word=it.take(64); error="" },modifier=Modifier.fillMaxWidth().focusRequester(focus),
-                        label={Text("Введите слово")},enabled=!saving,singleLine=true,shape=RoundedCornerShape(15.dp),
+                        label={Text(stringResource(LocalizedStrings.ui_enter_the_word))},enabled=!saving,singleLine=true,shape=RoundedCornerShape(15.dp),
                         keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Ascii,imeAction=ImeAction.Done),
                         keyboardActions=KeyboardActions(onDone={submit()}),isError=error.isNotEmpty(),
                         supportingText=if(error.isEmpty()) null else { {Text(error)} })
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
-                        TextButton(enabled=!saving && cancelReady,onClick={dismiss()}) {Text("Отмена")}
+                        TextButton(enabled=!saving && cancelReady,onClick={dismiss()}) {Text(stringResource(LocalizedStrings.ui_cancellation))}
                         Spacer(Modifier.width(8.dp))
-                        Button(enabled=!saving && word.isNotEmpty(),onClick={submit()}) {Text("Открыть")}
+                        Button(enabled=!saving && word.isNotEmpty(),onClick={submit()}) {Text(stringResource(LocalizedStrings.ui_open))}
                     }
                     LaunchedEffect(Unit) { focus.requestFocus(); keyboard?.show() }
                 }

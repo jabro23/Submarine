@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import android.content.Context
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
@@ -113,7 +115,7 @@ internal object SystemEmojiCache {
                         }
                     }
                     section("Недавние",recent.take(14))
-                    if(recent.isEmpty()) Text("Здесь появятся выбранные эмодзи",Modifier.padding(8.dp),style = MaterialTheme.typography.bodySmall)
+                    if(recent.isEmpty()) Text(stringResource(LocalizedStrings.ui_here_will_be_selected_emojis),Modifier.padding(8.dp),style = MaterialTheme.typography.bodySmall)
                     if(frequent.isNotEmpty()) section("Часто используемые",frequent)
                     section(category,categoryEmoji)
                 }

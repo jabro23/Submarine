@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import android.graphics.Bitmap
 import android.util.Base64
 import androidx.compose.animation.animateContentSize
@@ -33,15 +35,15 @@ import java.net.URL
         val url=text.substringAfterLast('\n')
         val opener=LocalUriHandler.current
         Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
-            Text("Яндекс Диск",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)
+            Text(stringResource(LocalizedStrings.ui_yandex_disk),style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)
             Text(text.substringAfter(" · ").substringBeforeLast('\n'),style=MaterialTheme.typography.titleSmall)
             Surface(shape=RoundedCornerShape(12.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh) {
                 Column(Modifier.padding(horizontal=12.dp,vertical=8.dp)) {
-                    Text("Доступ по ссылке",style=MaterialTheme.typography.labelLarge)
-                    Text("Файл без шифрования",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(stringResource(LocalizedStrings.ui_access_by_link),style=MaterialTheme.typography.labelLarge)
+                    Text(stringResource(LocalizedStrings.ui_file_without_encryption),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            Button(onClick={opener.openUri(url)},shape=RoundedCornerShape(14.dp)) { Text("Открыть файл") }
+            Button(onClick={opener.openUri(url)},shape=RoundedCornerShape(14.dp)) { Text(stringResource(LocalizedStrings.ui_open_file)) }
         }
         return
     }
@@ -59,7 +61,7 @@ import java.net.URL
 @Composable internal fun CopyMessageLinkCommand(text:String,onCopied:(showNotice:Boolean)->Unit) {
     val link=remember(text) { firstWebLink(text) } ?: return
     val context=androidx.compose.ui.platform.LocalContext.current
-    QuickCommand("Копировать ссылку",Icons.Outlined.ContentCopy) {
+    QuickCommand(stringResource(LocalizedStrings.ui_copy_the_link),Icons.Outlined.ContentCopy) {
         context.getSystemService(android.content.ClipboardManager::class.java)
             .setPrimaryClip(android.content.ClipData.newPlainText("Ссылка",link))
         onCopied(android.os.Build.VERSION.SDK_INT<33)

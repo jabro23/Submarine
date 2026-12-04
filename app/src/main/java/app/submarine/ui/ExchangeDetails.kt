@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -83,7 +85,7 @@ internal fun ExchangeDetails(state: VaultState, pending: List<Event>, uploaded: 
         event.id in snapshot.errors -> "Ошибка отправки"
         else -> "Ожидает отправки"
     }
-    FrostedAlertDialog(onDismissRequest = onClose, title = { Text("Подробности обмена") }, text = {
+    FrostedAlertDialog(onDismissRequest = onClose, title = { Text(stringResource(LocalizedStrings.ui_exchange_details)) }, text = {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.65f)) {
             ExchangeTabs(service) { service = it }
             Crossfade(service, modifier = Modifier.weight(1f), animationSpec = tween(150), label = "Вкладка обмена") { serviceTab ->
@@ -93,14 +95,14 @@ internal fun ExchangeDetails(state: VaultState, pending: List<Event>, uploaded: 
                         val peers = (snapshot.acknowledgements.keys + snapshot.signals.keys + snapshot.profiles)
                             .sortedWith(compareBy({ recipient(it) }, { it }))
                         LazyColumn {
-                            item { Text("Передаются вложения · " + snapshot.attachments.size, Modifier.padding(vertical = 12.dp)) }
-                            if (peers.isEmpty()) item { Text("Служебных пакетов в очереди нет") }
+                            item { Text(stringResource(LocalizedStrings.ui_transfer_of_investments) + snapshot.attachments.size, Modifier.padding(vertical = 12.dp)) }
+                            if (peers.isEmpty()) item { Text(stringResource(LocalizedStrings.ui_there_are_no_service_packages_in_line)) }
                             items(peers, key = { it }) { id ->
                                 Column(Modifier.padding(vertical = 8.dp)) {
                                     Text(recipient(id), style = MaterialTheme.typography.titleSmall)
-                                    snapshot.acknowledgements[id]?.let { Text("Подтверждения получения · " + it) }
-                                    snapshot.signals[id]?.let { Text("Сигналы звонка · " + it) }
-                                    if (id in snapshot.profiles) Text("Передаётся профиль")
+                                    snapshot.acknowledgements[id]?.let { Text(stringResource(LocalizedStrings.ui_confirmation_of_receipt) + it) }
+                                    snapshot.signals[id]?.let { Text(stringResource(LocalizedStrings.ui_call_signals) + it) }
+                                    if (id in snapshot.profiles) Text(stringResource(LocalizedStrings.ui_profile_transmitted))
                                 }
                                 HorizontalDivider()
                             }
@@ -109,11 +111,11 @@ internal fun ExchangeDetails(state: VaultState, pending: List<Event>, uploaded: 
                     } else {
                         val deliveredToDisk = pending.count { it.id in uploaded }
                         Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            QueueCount("К отправке", pending.size - deliveredToDisk)
-                            QueueCount("Ожидают доставки", deliveredToDisk)
+                            QueueCount(stringResource(LocalizedStrings.ui_waiting_to_send), pending.size - deliveredToDisk)
+                            QueueCount(stringResource(LocalizedStrings.ui_waiting_for_delivery), deliveredToDisk)
                         }
                         LazyColumn {
-                            if (pending.isEmpty()) item { Text("Нет данных, ожидающих доставки") }
+                            if (pending.isEmpty()) item { Text(stringResource(LocalizedStrings.ui_no_data_awaiting_delivery)) }
                             items(pending, key = { it.id }) { event ->
                                 val data = remember(event, groups) { describe(event, groups) }
                                 Column(Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(MaterialTheme.shapes.medium)
@@ -133,7 +135,7 @@ internal fun ExchangeDetails(state: VaultState, pending: List<Event>, uploaded: 
                 }
             }
         }
-    }, confirmButton = { SettingsActionButton("Закрыть", onClose) })
+    }, confirmButton = { SettingsActionButton(stringResource(LocalizedStrings.ui_close), onClose) })
     val event = selected?.let { id -> pending.find { it.id == id } }
     if (event != null) {
         val data = remember(event, groups) { describe(event, groups) }
@@ -145,12 +147,12 @@ internal fun ExchangeDetails(state: VaultState, pending: List<Event>, uploaded: 
                 if (event.id !in uploaded) {
                     snapshot.errors[event.id]?.let { Text(it) }
                     if (event.kind == Kind.MESSAGE) {
-                        SettingsActionButton("Повторить отправку") { onRetry(event.id) }
-                        SettingsActionButton("Отменить отправку") { onCancel(event.id) }
+                        SettingsActionButton(stringResource(LocalizedStrings.ui_re_sending)) { onRetry(event.id) }
+                        SettingsActionButton(stringResource(LocalizedStrings.ui_cancel_shipment)) { onCancel(event.id) }
                     }
                 }
             }
-        }, confirmButton = { SettingsActionButton("Назад") { selected = null } })
+        }, confirmButton = { SettingsActionButton(stringResource(LocalizedStrings.ui_get_back)) { selected = null } })
     }
 }
 

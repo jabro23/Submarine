@@ -1,5 +1,7 @@
 package app.submarine.widget
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import app.submarine.ui.FrostedAlertDialog
 import android.appwidget.AppWidgetManager
 import android.content.Context
@@ -43,16 +45,16 @@ private val taps=linkedMapOf("refresh" to "Обновить статус","open"
     FilledTonalButton(onClick={
         val ids=WidgetState.ids(context)
         if(ids.size==1) open(ids.first()) else choices=ids
-    }) { Text("Виджеты рабочего стола") }
+    }) { Text(stringResource(LocalizedStrings.ui_desktop_widgets)) }
     choices?.let { ids ->
-        FrostedAlertDialog(onDismissRequest={choices=null},title={Text("Виджеты рабочего стола")},text={
+        FrostedAlertDialog(onDismissRequest={choices=null},title={Text(stringResource(LocalizedStrings.ui_desktop_widgets))},text={
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                if(ids.isEmpty()) Text("Добавьте «Submarine · связь» из списка виджетов рабочего стола.")
+                if(ids.isEmpty()) Text(stringResource(LocalizedStrings.ui_add_submarine_communication_from_the_list_of))
                 ids.forEachIndexed { index,id ->
                     TextButton(onClick={open(id)}) { Text("${index+1} · ${styles[WidgetState.layout(context,id)]}") }
                 }
             }
-        },confirmButton={FilledTonalButton(onClick={choices=null}) { Text("Закрыть") }})
+        },confirmButton={FilledTonalButton(onClick={choices=null}) { Text(stringResource(LocalizedStrings.ui_close)) }})
     }
 }
 
@@ -111,7 +113,7 @@ class WidgetSettings:ComponentActivity() {
                 onDispose { p.unregisterOnSharedPreferenceChangeListener(listener) }
             }
             Surface(Modifier.fillMaxSize()) { Column(Modifier.systemBarsPadding()) {
-                Text("Виджет связи",Modifier.padding(start=20.dp,top=12.dp,bottom=8.dp),style=MaterialTheme.typography.headlineSmall)
+                Text(stringResource(LocalizedStrings.ui_communication_widget),Modifier.padding(start=20.dp,top=12.dp,bottom=8.dp),style=MaterialTheme.typography.headlineSmall)
                 TabRow(selectedTabIndex=tab) {
                     listOf("Этот виджет","Все виджеты").forEachIndexed { i,label -> Tab(selected=tab==i,onClick={tab=i},text={Text(label)}) }
                 }
@@ -123,7 +125,7 @@ class WidgetSettings:ComponentActivity() {
                             Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
                                 if(page==0) {
                                     Options("Вид на рабочем столе",styles,style) { style=it }
-                                    if(style==3) Text("Подлодка и точка статуса на прозрачном фоне.",style=MaterialTheme.typography.bodySmall)
+                                    if(style==3) Text(stringResource(LocalizedStrings.ui_submarine_and_status_point_on_a_transparent),style=MaterialTheme.typography.bodySmall)
                                     if(style!=3) Options("Фон карточки",listOf("Тёмный","Светлый"),if(lightCard) 1 else 0) { lightCard=it==1 }
                                     Options("Подлодка",listOf("Упрощённая","Детализированная"),if(detailed) 1 else 0) { detailed=it==1 }
                                     HorizontalDivider()
@@ -131,12 +133,12 @@ class WidgetSettings:ComponentActivity() {
                                 } else {
                                     val intervals=listOf(0,30,60,180)
                                     Options("Проверять доступность",listOf("Вручную","30 минут","1 час","3 часа"),intervals.indexOf(minutes)) { minutes=intervals[it] }
-                                    FilledTonalButton(onClick={WidgetState.refresh(this@WidgetSettings)}) { Text("Обновить статус") }
+                                    FilledTonalButton(onClick={WidgetState.refresh(this@WidgetSettings)}) { Text(stringResource(LocalizedStrings.ui_update_status)) }
                                     HorizontalDivider()
                                     Options("Движение подлодки",listOf("Без анимации","При смене статуса","Постоянно"),motion) { motion=it }
-                                    Text("Прозрачность фона · ${transparency.roundToInt()}%",style=MaterialTheme.typography.titleSmall)
+                                    Text(stringResource(LocalizedStrings.ui_background_transparency_1_s, transparency.roundToInt()),style=MaterialTheme.typography.titleSmall)
                                     Slider(value=transparency,onValueChange={transparency=it},valueRange=0f..100f)
-                                    Text("Фон есть только у карточек.",style=MaterialTheme.typography.bodySmall)
+                                    Text(stringResource(LocalizedStrings.ui_only_the_cards_have_a_background),style=MaterialTheme.typography.bodySmall)
                                 }
                             }
                         }
@@ -147,7 +149,7 @@ class WidgetSettings:ComponentActivity() {
                         p.edit().putInt("minutes",minutes).putInt("layout-$id",style).putBoolean("detailed-$id",detailed)
                             .putBoolean("lightCard-$id",lightCard).putString("tap-$id",tap).putInt("motion",motion).putInt("transparency",transparency.roundToInt()).apply()
                         WidgetState.schedule(this@WidgetSettings); WidgetState.draw(this@WidgetSettings); finish()
-                    },modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp)) { Text("Сохранить") }
+                    },modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp)) { Text(stringResource(LocalizedStrings.ui_save)) }
                 }
             } }
         } }

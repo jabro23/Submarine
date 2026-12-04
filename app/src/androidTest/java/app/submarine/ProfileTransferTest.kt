@@ -58,6 +58,22 @@ class ProfileTransferTest {
             assertArrayEquals(message,other.cloudCrypto.decrypt(trusted,restored.cloudCrypto.encrypt(remote,message)))
             assertTrue(verifyCloudInvitation(restored.cloudCrypto.invitation("Капитан",url)))
             assertTrue(runCatching {restored.importProfile(uri,password.toCharArray())}.isFailure)
+            val cutoff=restored.state.value.diskHistoryCutoff
+            assertTrue(cutoff>0)
+            assertTrue(restored.state.value.diskHistoryPending.isEmpty())
+            restored.selectDiskHistoryContacts(setOf(remote.id))
+            val historical=Event(chatId=remote.id,origin=remote.id,text="Из истории",timestamp=cutoff-2000)
+            val live=Event(chatId=remote.id,origin=remote.id,text="Новое",timestamp=cutoff+1000)
+            restored.receive(remote.id,Packet(name=remote.name,status="",event=historical),historyPublishedAt=cutoff-1000)
+            restored.receive(remote.id,Packet(name=remote.name,status="",event=live))
+            restored.receive(remote.id,Packet(name=remote.name,status="",event=historical),historyPublishedAt=cutoff-1000)
+            val resumed=Repository(context("target"),Identity("submarine-fixture-target"))
+            resumed.load()
+            assertEquals(setOf(remote.id),resumed.state.value.diskHistoryPending)
+            assertEquals(listOf(historical.id,live.id),messages(resumed.state.value,remote.id,resumed.identity.id).map { it.base.id })
+            assertEquals(listOf(live.id),unreadMessages(resumed.state.value,remote.id,resumed.identity.id).map { it.base.id })
+            resumed.completeDiskHistoryRestore()
+            assertTrue(resumed.state.value.diskHistoryPending.isEmpty())
             (other.identity.context {setOf(original.fingerprint)}.serverSocketFactory.createServerSocket(0,1,java.net.InetAddress.getLoopbackAddress()) as SSLServerSocket).use { server ->
                 server.needClientAuth=true;server.enabledProtocols=arrayOf("TLSv1.3");server.soTimeout=8000
                 val result=executor.submit<String> { (server.accept() as SSLSocket).use { socket ->

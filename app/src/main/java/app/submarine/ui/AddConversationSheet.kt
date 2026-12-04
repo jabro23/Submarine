@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,7 +26,7 @@ import androidx.compose.ui.unit.dp
 @Composable fun AddConversationSheet(close:()->Unit,contact:()->Unit,group:()->Unit) {
     ModalBottomSheet(onDismissRequest=close,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
         Column(Modifier.fillMaxWidth().padding(start=20.dp,end=20.dp,bottom=24.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-            Text("Начать общение",style=MaterialTheme.typography.headlineSmall,modifier=Modifier.padding(bottom=6.dp))
+            Text(stringResource(LocalizedStrings.ui_start_communicating),style=MaterialTheme.typography.headlineSmall,modifier=Modifier.padding(bottom=6.dp))
             MenuOption(Icons.Outlined.PersonAdd,"Добавить контакт","QR-код или ссылка-приглашение",contact)
             MenuOption(Icons.Outlined.Groups,"Создать группу","Пригласить людей из контактов",group)
         }
@@ -52,14 +54,14 @@ import androidx.compose.ui.unit.dp
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                 GroupIcon(42)
                 Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
-                    Text("Приглашение в группу",style=MaterialTheme.typography.labelMedium,color=colors.onSurfaceVariant)
+                    Text(stringResource(LocalizedStrings.ui_group_invitation),style=MaterialTheme.typography.labelMedium,color=colors.onSurfaceVariant)
                     Text(title,style=MaterialTheme.typography.titleMedium,color=colors.onSurface)
                 }
             }
             if(canOpen) Button(onClick=open,modifier=Modifier.fillMaxWidth().heightIn(min=44.dp),shape=RoundedCornerShape(14.dp),
                 contentPadding=PaddingValues(horizontal=14.dp,vertical=8.dp),
                 colors=ButtonDefaults.buttonColors(containerColor=colors.primary,contentColor=colors.onPrimary)) {
-                Text(if(pending) "Посмотреть приглашение" else "Открыть группу",Modifier.weight(1f))
+                Text(if(pending) stringResource(LocalizedStrings.ui_see_the_invitation) else stringResource(LocalizedStrings.ui_open_a_team),Modifier.weight(1f))
                 Icon(Icons.Outlined.ChevronRight,null,Modifier.size(20.dp))
             }
         }

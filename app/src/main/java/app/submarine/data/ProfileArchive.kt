@@ -13,7 +13,9 @@ import kotlinx.serialization.encodeToString
     val signer:SignerRecord,val cloud:ByteArray,val name:String,val status:String,val avatar:String,
     val contacts:List<Peer>,val diskPath:String,val diskUrl:String,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
-    val xWing:ByteArray?=null
+    val xWing:ByteArray?=null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val exportedAt:Long=0L
 )
 
 internal object ProfileArchive {

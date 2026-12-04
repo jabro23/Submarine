@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -54,8 +56,16 @@ internal fun compatibleAsset(version: String, names: Set<String>, abis: List<Str
 
 internal fun releaseTagVersion(tag:String):String? {
     val version=tag.removePrefix("v.").removePrefix("v")
-    val number=Regex("""0\.1\.(\d+)""").matchEntire(version)?.groupValues?.get(1)?.toIntOrNull()
-    return version.takeIf { number!=null }
+    return version.takeIf { releaseVersionCode(it)!=null }
+}
+
+private val releaseVersionPattern=Regex("""0\.([12])\.([1-9]\d*)""")
+
+internal fun releaseVersionCode(version:String):Int? {
+    val match=releaseVersionPattern.matchEntire(version) ?: return null
+    val patch=match.groupValues[2].toIntOrNull() ?: return null
+    val offset=if(match.groupValues[1]=="2") BuildConfig.VERSION_0_2_BASE else 0
+    return (offset.toLong()+patch).takeIf { it<=Int.MAX_VALUE }?.toInt()
 }
 
 private data class Release(val version: String, val code: Int, val url: String, val size: Long, val digest: String, val notes: String)
@@ -119,7 +129,7 @@ private suspend fun latest(reason: String): Release? = withContext(Dispatchers.I
     Log.i(UPDATE_LOG, "received=$tag draft=${json.optBoolean("draft")} prerelease=${json.optBoolean("prerelease")}")
     check(!json.optBoolean("draft") && !json.optBoolean("prerelease")) { "Релиз не является стабильным" }
     val version=releaseTagVersion(tag) ?: error("Неизвестный формат версии $tag")
-    val code=version.substringAfterLast('.').toInt()
+    val code=checkNotNull(releaseVersionCode(version))
     if (code <= BuildConfig.VERSION_CODE) {
         Log.i(UPDATE_LOG, "up to date: installed=${BuildConfig.VERSION_CODE} received=$code")
         return@withContext null
@@ -231,12 +241,12 @@ internal fun UpdatePrompt(automatic: Boolean, manualRequest: Int) {
         else error = "Для установки разрешите обновления из Submarine."
     }
     fun skip() { if (!busy) { release = null; apk = null; progress = 0f; error = "" } }
-    FrostedAlertDialog(onDismissRequest = ::skip, title = { Text("Доступна версия " + update.version) },
+    FrostedAlertDialog(onDismissRequest = ::skip, title = { Text(stringResource(LocalizedStrings.ui_available_version) + update.version) },
         text = { Crossfade(busy, label = "Загрузка обновления") { loading ->
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (loading) {
                     val animated by animateFloatAsState(progress, label = "Прогресс")
-                    Text("Загрузка · " + (progress * 100).toInt() + "%")
+                    Text(stringResource(LocalizedStrings.ui_loading) + (progress * 100).toInt() + "%")
                     LinearProgressIndicator(
                         progress = { animated },
                         modifier = Modifier.fillMaxWidth(),
@@ -245,9 +255,9 @@ internal fun UpdatePrompt(automatic: Boolean, manualRequest: Int) {
                     )
                 } else {
                     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-                    if (update.notes.isBlank()) Text("Обновление Submarine из GitHub Releases")
+                    if (update.notes.isBlank()) Text(stringResource(LocalizedStrings.ui_submarine_update_from_github_releases))
                     else {
-                        Text("Что нового", style = MaterialTheme.typography.titleSmall)
+                        Text(stringResource(LocalizedStrings.ui_what_s_new), style = MaterialTheme.typography.titleSmall)
                         val notesScroll=rememberScrollState()
                         val notesScope=rememberCoroutineScope()
                         Box(Modifier.fillMaxWidth()) {
@@ -263,19 +273,19 @@ internal fun UpdatePrompt(automatic: Boolean, manualRequest: Int) {
                                             notesScroll.animateScrollTo(minOf(next,notesScroll.maxValue),tween(300))
                                         }
                                     }
-                                ) { Icon(Icons.Rounded.KeyboardArrowDown,"Листать описание ниже") }
+                                ) { Icon(Icons.Rounded.KeyboardArrowDown,stringResource(LocalizedStrings.ui_flick_through_the_description_below)) }
                             }
                         }
                         FilledTonalButton(onClick = {
                             context.getSystemService(android.content.ClipboardManager::class.java)
                                 .setPrimaryClip(android.content.ClipData.newPlainText("Submarine ${update.version}", update.notes))
                             if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, "Описание скопировано", Toast.LENGTH_SHORT).show()
-                        }) { Text("Скопировать изменения") }
+                        }) { Text(stringResource(LocalizedStrings.ui_copy_the_changes)) }
                     }
                 }
             }
-        } }, confirmButton = { if (!busy) SettingsActionButton("Обновить") {
+        } }, confirmButton = { if (!busy) SettingsActionButton(stringResource(LocalizedStrings.ui_update)) {
             if (context.packageManager.canRequestPackageInstalls()) install()
             else runCatching { permission.launch(updatePermissionIntent(context)) }.onFailure { error = "Не удалось открыть настройки установки" }
-        } }, dismissButton = { if (!busy) SettingsActionButton("Пропустить", ::skip) })
+        } }, dismissButton = { if (!busy) SettingsActionButton(stringResource(LocalizedStrings.ui_skip), ::skip) })
 }

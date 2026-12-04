@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import androidx.compose.animation.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -170,8 +172,8 @@ import kotlinx.coroutines.launch
                     CallSonar(call,controller)
                     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant,LocalAvatarShape.current),contentAlignment = Alignment.Center) { avatar() }
                 }
-                Text(if(call.member!=null) "Групповой звонок" else peer?.displayName ?: "Собеседник",Modifier.nickShimmer(peer?.id?.takeIf {call.member==null}),color=nickColor(peer?.id?.takeIf {call.member==null}),style = MaterialTheme.typography.headlineMedium)
-                Text(if(call.phase == CallPhase.PERMISSION && micGranted && !call.awaitingVk) "Подготавливаем соединение…" else call.detail,style = MaterialTheme.typography.bodyMedium)
+                Text(if(call.member!=null) stringResource(LocalizedStrings.ui_group_call) else peer?.displayName ?: "Собеседник",Modifier.nickShimmer(peer?.id?.takeIf {call.member==null}),color=nickColor(peer?.id?.takeIf {call.member==null}),style = MaterialTheme.typography.headlineMedium)
+                Text(if(call.phase == CallPhase.PERMISSION && micGranted && !call.awaitingVk) stringResource(LocalizedStrings.ui_preparing_the_connection) else call.detail,style = MaterialTheme.typography.bodyMedium)
                 androidx.compose.animation.AnimatedVisibility(call.phase==CallPhase.ACTIVE,
                     enter=expandVertically(animationSpec=androidx.compose.animation.core.tween(340),expandFrom=Alignment.Top)+fadeIn(),
                     exit=shrinkVertically(animationSpec=androidx.compose.animation.core.tween(260),shrinkTowards=Alignment.Top)+fadeOut()) {
@@ -179,13 +181,13 @@ import kotlinx.coroutines.launch
                     val seconds = ((now-call.connectedAt)/1000).coerceAtLeast(0)
                     Text("%02d:%02d".format(seconds/60,seconds%60),style = MaterialTheme.typography.headlineLarge)
                     Row(pingModifier.widthIn(min=240.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment = Alignment.CenterVertically) {
-                        Text("Задержка",maxLines=1,softWrap=false)
+                        Text(stringResource(LocalizedStrings.ui_delay),maxLines=1,softWrap=false)
                         Text(call.rttMs?.let { "$it мс" } ?: "—",Modifier.wrapContentWidth(),maxLines=1,softWrap=false,fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
                         Box(Modifier.size(9.dp).background(when { call.rttMs == null -> Color.Gray; call.rttMs < 200 -> Color(0xFF56C98B); call.rttMs < 700 -> Color(0xFFFFBF57); else -> Color(0xFFEF6B73) },CircleShape))
                     }
-                    if(call.inviting) Text("Ожидаем участника…")
+                    if(call.inviting) Text(stringResource(LocalizedStrings.ui_we_re_waiting_for_a_participant))
                     if(recordingEnabled || call.recording) OutlinedButton(onClick=controller::toggleRecording) {
-                        Text(if(call.recording) "●  Остановить запись" else "Записать разговор")
+                        Text(if(call.recording) stringResource(LocalizedStrings.ui_stop_recording) else stringResource(LocalizedStrings.ui_record_the_conversation))
                     }
                     BoxWithConstraints(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
                         val showInvite=call.member==null
@@ -196,17 +198,17 @@ import kotlinx.coroutines.launch
                         Row(verticalAlignment=Alignment.CenterVertically) {
                             androidx.compose.animation.AnimatedVisibility(showInvite,enter=expandHorizontally()+fadeIn(),exit=shrinkHorizontally()+fadeOut()) {
                                 FilledTonalIconButton(onClick={ inviting=true },enabled=call.canInvite && !call.inviting,modifier=Modifier.padding(end=6.dp).then(button)) {
-                                    Icon(Icons.Outlined.PersonAdd,"Пригласить участника")
+                                    Icon(Icons.Outlined.PersonAdd,stringResource(LocalizedStrings.ui_invite_a_participant))
                                 }
                             }
                             androidx.compose.animation.AnimatedVisibility(showVideoButton,enter=expandHorizontally()+fadeIn(),exit=shrinkHorizontally()+fadeOut()) {
                                 FilledTonalIconButton(onClick=::enableCamera,modifier=Modifier.padding(end=6.dp).then(button)) {
-                                    Icon(Icons.Outlined.Videocam,"Включить видео")
+                                    Icon(Icons.Outlined.Videocam,stringResource(LocalizedStrings.ui_turn_on_the_video))
                                 }
                             }
-                            FilledTonalIconButton(onClick=controller::toggleMute,modifier=button) { Icon(if(call.muted) Icons.Outlined.MicOff else Icons.Outlined.Mic,if(call.muted) "Включить микрофон" else "Выключить микрофон") }
+                            FilledTonalIconButton(onClick=controller::toggleMute,modifier=button) { Icon(if(call.muted) Icons.Outlined.MicOff else Icons.Outlined.Mic,if(call.muted) stringResource(LocalizedStrings.ui_turn_on_the_microphone) else stringResource(LocalizedStrings.ui_turn_off_the_microphone)) }
                             Spacer(Modifier.width(6.dp))
-                            FilledTonalIconButton(onClick=controller::toggleSpeaker,modifier=button) { Icon(if(call.speaker) Icons.Outlined.VolumeUp else Icons.Outlined.Hearing,if(call.speaker) "Выключить громкую связь" else "Громкая связь") }
+                            FilledTonalIconButton(onClick=controller::toggleSpeaker,modifier=button) { Icon(if(call.speaker) Icons.Outlined.VolumeUp else Icons.Outlined.Hearing,if(call.speaker) stringResource(LocalizedStrings.ui_turn_off_speakerphone) else stringResource(LocalizedStrings.ui_high_pitched)) }
                         }
                     }
                     }
@@ -216,34 +218,34 @@ import kotlinx.coroutines.launch
                         val status by (context.applicationContext as app.submarine.SubmarineApp).vkTurn.state.collectAsState()
                         var edit by remember(call.id) { mutableStateOf(false) }
                         var link by remember(call.id,status.link) { mutableStateOf(status.link) }
-                        FilledTonalButton(onClick={ if(app.submarine.core.validVkCallLink(link) && status.message!=VK_LINK_EXPIRED) controller.openAuthorization(call.id,link) else edit=true }) { Text("Открыть приглашение VK") }
-                        if(edit) FrostedAlertDialog(onDismissRequest={edit=false},title={Text("Ссылка на звонок VK")},
+                        FilledTonalButton(onClick={ if(app.submarine.core.validVkCallLink(link) && status.message!=VK_LINK_EXPIRED) controller.openAuthorization(call.id,link) else edit=true }) { Text(stringResource(LocalizedStrings.ui_open_the_invitation_to_vk)) }
+                        if(edit) FrostedAlertDialog(onDismissRequest={edit=false},title={Text(stringResource(LocalizedStrings.ui_link_to_vk_call))},
                             text={OutlinedTextField(link,{link=it.trim()},singleLine=true)},
-                            confirmButton={TextButton(enabled=app.submarine.core.validVkCallLink(link),onClick={edit=false; controller.openAuthorization(call.id,link)}) {Text("Открыть")}})
+                            confirmButton={TextButton(enabled=app.submarine.core.validVkCallLink(link),onClick={edit=false; controller.openAuthorization(call.id,link)}) {Text(stringResource(LocalizedStrings.ui_open))}})
                     } else call.verificationPage?.let { page ->
-                        FilledTonalButton(onClick={controller.openAuthorization(call.id,page)}) { Text("Открыть проверку VK") }
+                        FilledTonalButton(onClick={controller.openAuthorization(call.id,page)}) { Text(stringResource(LocalizedStrings.ui_open_the_vk_check)) }
                     }
-                    FilledTonalButton(onClick={controller.resumeAfterVk(call.id)}) { Text("Повторить через VK TURN") }
-                    OutlinedButton(onClick={controller.resumeAfterVk(call.id,direct=true)}) { Text("Позвонить напрямую") }
+                    FilledTonalButton(onClick={controller.resumeAfterVk(call.id)}) { Text(stringResource(LocalizedStrings.ui_repeat_through_vk_turn)) }
+                    OutlinedButton(onClick={controller.resumeAfterVk(call.id,direct=true)}) { Text(stringResource(LocalizedStrings.ui_call_directly)) }
                 }
                 if(call.phase == CallPhase.PERMISSION && !micGranted) {
-                    Button(onClick = { requestMic() }) { Text("Разрешить микрофон") }
-                    if(denied) TextButton(onClick = { context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:${context.packageName}"))) }) { Text("Настройки разрешений") }
+                    Button(onClick = { requestMic() }) { Text(stringResource(LocalizedStrings.ui_allow_the_microphone)) }
+                    if(denied) TextButton(onClick = { context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:${context.packageName}"))) }) { Text(stringResource(LocalizedStrings.ui_permit_settings)) }
                 }
                 Spacer(Modifier.weight(1f))
-                if(call.phase == CallPhase.INCOMING) Button(onClick = controller::accept,modifier = Modifier.fillMaxWidth(0.78f).widthIn(max = 320.dp)) { Icon(Icons.Outlined.Call,null); Spacer(Modifier.width(8.dp)); Text("Ответить") }
-                if(call.phase == CallPhase.ENDED) Button(onClick = ::closeAnimated) { Text("Закрыть") }
-                else Button(onClick = controller::end,colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD95060)),modifier = Modifier.fillMaxWidth(0.78f).widthIn(max = 320.dp)) { Icon(Icons.Outlined.CallEnd,null); Spacer(Modifier.width(8.dp)); Text(if(call.phase == CallPhase.INCOMING) "Отклонить" else "Завершить") }
+                if(call.phase == CallPhase.INCOMING) Button(onClick = controller::accept,modifier = Modifier.fillMaxWidth(0.78f).widthIn(max = 320.dp)) { Icon(Icons.Outlined.Call,null); Spacer(Modifier.width(8.dp)); Text(stringResource(LocalizedStrings.ui_answer_2)) }
+                if(call.phase == CallPhase.ENDED) Button(onClick = ::closeAnimated) { Text(stringResource(LocalizedStrings.ui_close)) }
+                else Button(onClick = controller::end,colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD95060)),modifier = Modifier.fillMaxWidth(0.78f).widthIn(max = 320.dp)) { Icon(Icons.Outlined.CallEnd,null); Spacer(Modifier.width(8.dp)); Text(if(call.phase == CallPhase.INCOMING) stringResource(LocalizedStrings.ui_reject) else stringResource(LocalizedStrings.ui_complete)) }
             }
             }
             }
         }
         if(videoHelp && showVideoButton && !call.videoAvailable) {
             FrostedAlertDialog(onDismissRequest={videoHelp=false},icon={Icon(Icons.Outlined.Videocam,null)},
-                title={Text("Видео ещё недоступно")},
-                text={Text(if(call.canInvite) "Для этого звонка видеоканал не согласован. Проверьте на обоих телефонах «Настройки → Звонки → Видеосвязь» и начните новый звонок."
-                    else "Собеседник ещё не подтвердил поддержку видео. Если кнопка не запускает камеру через несколько секунд, проверьте версию приложения и настройку видеосвязи на обоих телефонах.")},
-                confirmButton={TextButton(onClick={videoHelp=false}) {Text("Понятно")}})
+                title={Text(stringResource(LocalizedStrings.ui_video_still_unavailable))},
+                text={Text(if(call.canInvite) stringResource(LocalizedStrings.ui_for_this_call_the_video_channel_is)
+                    else stringResource(LocalizedStrings.ui_if_the_button_does_not_start_the))},
+                confirmButton={TextButton(onClick={videoHelp=false}) {Text(stringResource(LocalizedStrings.ui_i_understand))}})
         }
         LaunchedEffect(showVideoButton,call.videoAvailable) { if(!showVideoButton || call.videoAvailable) videoHelp=false }
         if(inviting && call.phase==CallPhase.ACTIVE && call.member==null && !call.inviting) {
@@ -267,15 +269,15 @@ import kotlinx.coroutines.launch
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
                 GroupIcon(48)
                 Column(Modifier.weight(1f)) {
-                    Text("Пригласить в звонок",style=MaterialTheme.typography.titleLarge)
-                    Text("Выберите контакт",style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
+                    Text(stringResource(LocalizedStrings.ui_invite_in_the_bell),style=MaterialTheme.typography.titleLarge)
+                    Text(stringResource(LocalizedStrings.ui_choose_a_contact),style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
                 }
-                IconButton(onClick=onDismiss) { Icon(Icons.Outlined.Close,"Закрыть") }
+                IconButton(onClick=onDismiss) { Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_close)) }
             }
             Spacer(Modifier.height(16.dp))
             if(contacts.isEmpty()) {
                 Surface(shape=RoundedCornerShape(20.dp),color=colors.surfaceContainerHigh) {
-                    Text("Нет других контактов для приглашения",Modifier.fillMaxWidth().padding(20.dp),color=colors.onSurfaceVariant)
+                    Text(stringResource(LocalizedStrings.ui_there_are_no_other_contacts_for_the),Modifier.fillMaxWidth().padding(20.dp),color=colors.onSurfaceVariant)
                 }
             } else LazyColumn(Modifier.fillMaxWidth().heightIn(max=480.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                 items(contacts,key={it.id}) { person ->

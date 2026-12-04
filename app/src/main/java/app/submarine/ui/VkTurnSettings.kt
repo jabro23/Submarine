@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import android.webkit.*
 import androidx.webkit.*
 import androidx.compose.foundation.layout.*
@@ -108,28 +110,28 @@ import org.json.JSONObject
     if (authorizationPage == null) Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Text("VK TURN",Modifier.padding(horizontal=settingsTextInset),style=MaterialTheme.typography.titleLarge)
-            Toggle("Использовать VK TURN для звонков",state.enabled,enabled=state.ready) { value -> act { store.configure(value,state.link) } }
-            Toggle("Делиться моей ссылкой на звонок",state.sharing,enabled=state.ready && (state.sharing || (validVkCallLink(state.link) && state.message!=app.submarine.net.VK_LINK_EXPIRED))) { value -> act { store.shareLink(value) } }
-            SettingsHint("Ссылка передаётся только тому, кому вы звоните, вместе с приглашением на исходящий вызов.")
-            Toggle("Принимать актуальную ссылку на звонок",vault.acceptVkInvites) { enabled -> act { repository.acceptVkInvites(enabled) } }
-            SettingsHint("Сохраняет запасную ссылку от звонящего контакта. При отключении полученные ссылки удаляются.")
-            SettingsHint("Включите VK TURN на обоих телефонах. Своя ссылка нужна для исходящих звонков. Для ответа достаточно включить VK TURN.")
-            Text("Как создать ссылку на звонок", style = MaterialTheme.typography.titleSmall)
-            SettingsHint("1. В VK откройте «Звонки» и выберите «Создать звонок».\n2. В созданном звонке нажмите «Поделиться ссылкой» и скопируйте её.\n3. Вернитесь в Submarine и вставьте ссылку в поле ниже. Если поле заблокировано, нажмите «Изменить».")
-            OutlinedTextField(link,{link=it.trim()},enabled=state.ready && !open && !locked,singleLine=true,label={Text("Ссылка на звонок VK")},modifier=Modifier.fillMaxWidth().bringIntoViewRequester(linkField).onFocusChanged { linkFocused=it.isFocused })
+            Toggle(stringResource(LocalizedStrings.ui_use_vk_turn_for_calls),state.enabled,enabled=state.ready) { value -> act { store.configure(value,state.link) } }
+            Toggle(stringResource(LocalizedStrings.ui_share_my_link_to_the_call),state.sharing,enabled=state.ready && (state.sharing || (validVkCallLink(state.link) && state.message!=app.submarine.net.VK_LINK_EXPIRED))) { value -> act { store.shareLink(value) } }
+            SettingsHint(stringResource(LocalizedStrings.ui_the_link_is_transmitted_only_to_the))
+            Toggle(stringResource(LocalizedStrings.ui_accept_an_up_to_date_link_to),vault.acceptVkInvites) { enabled -> act { repository.acceptVkInvites(enabled) } }
+            SettingsHint(stringResource(LocalizedStrings.ui_saves_a_backup_link_from_the_caller))
+            SettingsHint(stringResource(LocalizedStrings.ui_turn_on_vk_turn_on_both_phones))
+            Text(stringResource(LocalizedStrings.ui_how_to_create_a_call_link), style = MaterialTheme.typography.titleSmall)
+            SettingsHint(stringResource(LocalizedStrings.ui_1_in_vk_open_calls_and_select))
+            OutlinedTextField(link,{link=it.trim()},enabled=state.ready && !open && !locked,singleLine=true,label={Text(stringResource(LocalizedStrings.ui_link_to_vk_call))},modifier=Modifier.fillMaxWidth().bringIntoViewRequester(linkField).onFocusChanged { linkFocused=it.isFocused })
             if(state.prepared) TextButton(onClick={
                 if(editing) link=state.link
                 editing=!editing
             }) { Text(if(editing) "Отмена" else "Изменить") }
-            Button(onClick={ act { store.configure(state.enabled,link); sessionLink=link; manual=false; timedOut=false; challenge=false; open=true } },enabled=state.ready && !open && !locked && validVkCallLink(link) && (!state.prepared || link!=state.link)) { Text("Подключиться к VK / пройти CAPTCHA") }
+            Button(onClick={ act { store.configure(state.enabled,link); sessionLink=link; manual=false; timedOut=false; challenge=false; open=true } },enabled=state.ready && !open && !locked && validVkCallLink(link) && (!state.prepared || link!=state.link)) { Text(stringResource(LocalizedStrings.ui_connect_to_vk_pass_captcha)) }
             if(open) {
                 Text(if(timedOut) "VK не завершил подключение за 25 секунд." else "Подключаемся к VK…")
                 Row {
-                    TextButton(onClick={manual=true}) { Text("Открыть вручную") }
-                    TextButton(onClick={open=false}) { Text("Отменить") }
+                    TextButton(onClick={manual=true}) { Text(stringResource(LocalizedStrings.ui_open_manually)) }
+                    TextButton(onClick={open=false}) { Text(stringResource(LocalizedStrings.ui_cancel)) }
                 }
             }
-            if(state.prepared) OutlinedButton(onClick={act {store.refresh()} }) { Text("Обновить параметры") }
+            if(state.prepared) OutlinedButton(onClick={act {store.refresh()} }) { Text(stringResource(LocalizedStrings.ui_update_parameters)) }
             Text(error.ifEmpty {state.message},style=MaterialTheme.typography.bodySmall)
         }
     }
@@ -198,7 +200,7 @@ import org.json.JSONObject
                 manual=true
                 if(challenge) fullPage=!fullPage else web.loadUrl(sessionLink)
             }) {
-                if(challenge && fullPage) TextButton(onClick={manual=true; web.loadUrl(sessionLink)},modifier=Modifier.align(Alignment.CenterHorizontally)) { Text("Начать заново") }
+                if(challenge && fullPage) TextButton(onClick={manual=true; web.loadUrl(sessionLink)},modifier=Modifier.align(Alignment.CenterHorizontally)) { Text(stringResource(LocalizedStrings.ui_start_over)) }
                 AndroidView(factory={
                     (web.parent as? android.view.ViewGroup)?.removeView(web)
                     web.isFocusableInTouchMode=true

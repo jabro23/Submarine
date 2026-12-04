@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import android.Manifest
 import android.content.ContentUris
 import android.content.pm.PackageManager
@@ -41,7 +43,7 @@ import kotlinx.coroutines.withContext
     Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.size(9.dp).background(if(result == null) Color.Gray else if(result.available) Color(0xFF56C98B) else Color(0xFFEF6B73),CircleShape))
         Text(label,Modifier.weight(1f),style = MaterialTheme.typography.bodySmall)
-        Text(when { result == null -> "…"; result.timeout -> "TIMEOUT"; result.elapsedMs != null -> "${result.elapsedMs} мс"; else -> "Нет связи" },style = MaterialTheme.typography.labelSmall)
+        Text(when { result == null -> "…"; result.timeout -> "TIMEOUT"; result.elapsedMs != null -> stringResource(LocalizedStrings.ui_1_s_ms, result.elapsedMs); else -> stringResource(LocalizedStrings.ui_no_no) },style = MaterialTheme.typography.labelSmall)
     }
 }
 
@@ -77,14 +79,14 @@ import kotlinx.coroutines.withContext
                 horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 item(key="heading",span={ GridItemSpan(maxLineSpan) }) {
-                    Text("Последние фото",Modifier.fillMaxWidth().padding(bottom=8.dp),style=MaterialTheme.typography.titleLarge)
+                    Text(stringResource(LocalizedStrings.ui_the_latest_photos),Modifier.fillMaxWidth().padding(bottom=8.dp),style=MaterialTheme.typography.titleLarge)
                 }
                 item(key="files",span={ GridItemSpan(maxLineSpan) }) {
                     AttachmentActions(busy,onDocuments,onLarge)
                 }
                 if(busy || loading) item(span={ GridItemSpan(maxLineSpan) }) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                 if(!loading && photos.isEmpty()) item(span={ GridItemSpan(maxLineSpan) }) {
-                    Text(if(!allowed) "Разрешите доступ к фотографиям или откройте системную галерею." else if(failure) "Не удалось загрузить фото. Можно выбрать их через галерею." else "Нет доступных фотографий.",Modifier.padding(vertical=16.dp),style=MaterialTheme.typography.bodyMedium)
+                    Text(if(!allowed) stringResource(LocalizedStrings.ui_allow_access_to_photos_or_open_a) else if(failure) stringResource(LocalizedStrings.ui_i_couldn_t_upload_the_photos_you) else stringResource(LocalizedStrings.ui_there_are_no_photos_available),Modifier.padding(vertical=16.dp),style=MaterialTheme.typography.bodyMedium)
                 }
                 items(photos,key = { it.toString() }) { uri ->
                     val thumbnail by produceState<android.graphics.Bitmap?>(null,uri) { value = withContext(Dispatchers.IO) { runCatching { context.contentResolver.loadThumbnail(uri,Size(240,240),null) }.getOrNull() } }
@@ -97,9 +99,9 @@ import kotlinx.coroutines.withContext
                 }
             }
             Row(Modifier.fillMaxWidth().padding(bottom = 12.dp),verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onSystemPicker,enabled = !busy) { Text("Галерея") }
+                TextButton(onClick = onSystemPicker,enabled = !busy) { Text(stringResource(LocalizedStrings.ui_gallery)) }
                 Spacer(Modifier.weight(1f))
-                Button(onClick = { onSelect(selected) },enabled = !busy && selected.isNotEmpty()) { Text("Прикрепить · ${selected.size}/10") }
+                Button(onClick = { onSelect(selected) },enabled = !busy && selected.isNotEmpty()) { Text(stringResource(LocalizedStrings.ui_attach_1_s_10, selected.size)) }
             }
         }
     }

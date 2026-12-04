@@ -1,5 +1,7 @@
 package app.submarine
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.animateContentSize
@@ -42,7 +44,7 @@ import java.util.Date
 import java.util.Locale
 
 @OptIn(ExperimentalFoundationApi::class)
-@Composable internal fun ChatScreen(repo: Repository,chat: String,peer: Peer?,messages: List<Message>,link: LinkState?,draft: String,onDraft: (String)->Unit,quote: String,editing: Boolean,files: List<Attachment>,busy: Boolean,back: ()->Unit,cancel: ()->Unit,attach: ()->Unit,send: ()->Unit,call: ()->Unit,exportHistory: ()->Unit,clearHistory: ()->Unit,replySelection: ()->Unit,forwardSelection: ()->Unit,selected: Set<String>,toggle: (Message)->Unit,clearSelection: ()->Unit,deleteSelection: ()->Unit,editSelection: ()->Unit,menu: (Message)->Unit,open: (Message)->Unit,save: (Message)->Unit,info: ()->Unit,openGroup:(String)->Unit={},removeContact: ()->Unit = {},manualRead: Boolean = false,reportRead: ()->Unit = {},videoCall:()->Unit={},attachmentPickerOpen:Boolean=false,discardAttachment:(Attachment)->Unit={cancel()},onGif:((Attachment)->Unit)?=null,videoOverlay:@Composable ((String)->Boolean)->Unit={},preparing:Boolean=false,clearAttachments:()->Unit={files.forEach(discardAttachment)},readingVisible:Boolean=true,sendCircle:(suspend (Attachment)->Unit)?=null,cancelReply:()->Unit=cancel) {
+@Composable internal fun ChatScreen(repo: Repository,chat: String,peer: Peer?,messages: List<Message>,link: LinkState?,draft: String,onDraft: (String)->Unit,quote: String,editing: Boolean,files: List<Attachment>,busy: Boolean,back: ()->Unit,cancel: ()->Unit,attach: ()->Unit,send: ()->Unit,call: ()->Unit,exportHistory: ()->Unit,clearHistory: ()->Unit,replySelection: ()->Unit,forwardSelection: ()->Unit,selected: Set<String>,toggle: (Message)->Unit,clearSelection: ()->Unit,deleteSelection: ()->Unit,editSelection: ()->Unit,menu: (Message)->Unit,open: (Message)->Unit,save: (Message)->Unit,info: ()->Unit,openGroup:(String)->Unit={},removeContact: ()->Unit = {},manualRead: Boolean = false,reportRead: ()->Unit = {},videoCall:()->Unit={},attachmentPickerOpen:Boolean=false,discardAttachment:(Attachment)->Unit={cancel()},onGif:((Attachment)->Unit)?=null,videoOverlay:@Composable ((String)->Boolean)->Unit={},preparing:Boolean=false,clearAttachments:()->Unit={files.forEach(discardAttachment)},readingVisible:Boolean=true,sendCircle:(suspend (Attachment)->Unit)?=null,cancelReply:()->Unit=cancel,sharedHistoryBackdrop:ScrolledBackdrop?=null) {
     val deliveryState by repo.state.collectAsStateWithLifecycle()
     val uploaded by (LocalContext.current.applicationContext as SubmarineApp).disk.uploaded.collectAsStateWithLifecycle()
     val timeline = remember(messages,deliveryState.callHistory,chat) { chatTimeline(messages,deliveryState.callHistory,chat) }
@@ -76,19 +78,19 @@ import java.util.Locale
     val chatScope = rememberCoroutineScope()
     var aliasDraft by rememberSaveable(chat) { mutableStateOf<String?>(null) }
     var aliasError by remember(chat) { mutableStateOf<String?>(null) }
-    if(peer!=null && aliasDraft!=null) FrostedAlertDialog(onDismissRequest={aliasDraft=null},title={Text("Переименовать контакт")},text={
+    if(peer!=null && aliasDraft!=null) FrostedAlertDialog(onDismissRequest={aliasDraft=null},title={Text(stringResource(LocalizedStrings.ui_rename_the_contact))},text={
         Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(aliasDraft.orEmpty(),{aliasDraft=it.take(64); aliasError=null},label={Text("Имя на этом устройстве")},placeholder={Text(peer.name)},singleLine=true)
-            Text("Оставьте поле пустым, чтобы использовать имя из профиля.",style=MaterialTheme.typography.bodySmall)
+            OutlinedTextField(aliasDraft.orEmpty(),{aliasDraft=it.take(64); aliasError=null},label={Text(stringResource(LocalizedStrings.ui_the_name_on_this_device))},placeholder={Text(peer.name)},singleLine=true)
+            Text(stringResource(LocalizedStrings.ui_leave_the_field_blank_to_use_the),style=MaterialTheme.typography.bodySmall)
             aliasError?.let {Text(it,color=MaterialTheme.colorScheme.error)}
         }
     },confirmButton={TextButton(onClick={val name=aliasDraft.orEmpty(); chatScope.launch {
         try { repo.renamePeer(peer.id,name); aliasDraft=null } catch(e:CancellationException) {throw e} catch(e:Exception) {aliasError=e.localizedMessage ?: "Не удалось сохранить имя"}
-    }}) {Text("Сохранить")}},dismissButton={TextButton(onClick={aliasDraft=null}) {Text("Отмена")}})
+    }}) {Text(stringResource(LocalizedStrings.ui_save))}},dismissButton={TextButton(onClick={aliasDraft=null}) {Text(stringResource(LocalizedStrings.ui_cancellation))}})
     var recordingVoice by remember(chat) { mutableStateOf(false) }
     val position = rememberChatScrollPosition("${repo.identity.id}/chat/$chat", remember(timeline) { timeline.map { it.key } })
     val list = position.list
-    val scrolledBackdrop=rememberScrolledBackdrop()
+    val scrolledBackdrop=sharedHistoryBackdrop ?: rememberScrolledBackdrop()
     val obscuredEdge=with(LocalDensity.current) { scrolledBackdrop.overlap.roundToPx() }
     val pins=remember(chat) { PinBrowser() }
     val marks=deliveryState.chatPins[chat].orEmpty()
@@ -194,7 +196,7 @@ import java.util.Locale
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.zIndex(1f)) {
         Row(Modifier.fillMaxWidth().cardBackdrop(0.dp).drawScrolledBackdrop(scrolledBackdrop).background(MaterialTheme.colorScheme.surface.copy(alpha=if(deliveryState.chatWallpaper.isNotEmpty()) deliveryState.conversationPanelOpacity else 1f)).padding(8.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            IconButton(onClick = { if(!pins.back()) back() }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack,"Назад") }; Avatar(peer?.displayName ?: "Сохранённое",peer == null,peer?.avatar.orEmpty(),actor=peer?.id,previewEnabled=true)
+            IconButton(onClick = { if(!pins.back()) back() }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack,stringResource(LocalizedStrings.ui_get_back)) }; Avatar(peer?.displayName ?: "Сохранённое",peer == null,peer?.avatar.orEmpty(),actor=peer?.id,previewEnabled=true)
             Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).clickable(onClick=info).padding(horizontal=4.dp)) {
                 ChatHeaderName(peer?.displayName ?: "Сохранённое",Modifier.nickShimmer(peer?.id),color=nickColor(peer?.id))
                 val diskContact=peer?.diskUrl?.isNotEmpty()==true
@@ -225,29 +227,29 @@ import java.util.Locale
             Row(Modifier.widthIn(max=96.dp).horizontalEdgeFade(shortcutsScroll).horizontalScroll(shortcutsScroll)) {
                 orderedShortcuts(deliveryState.shortcutOrder).forEach { shortcut -> key(shortcut) {
                     when(shortcut) {
-                        ChatShortcut.CALL -> if(peer!=null && deliveryState.callsEnabled) IconButton(onClick=call) { Icon(Icons.Outlined.Call,"Позвонить") }
+                        ChatShortcut.CALL -> if(peer!=null && deliveryState.callsEnabled) IconButton(onClick=call) { Icon(Icons.Outlined.Call,stringResource(LocalizedStrings.ui_call)) }
                         ChatShortcut.VIDEO -> if(peer!=null && deliveryState.callsEnabled && deliveryState.experimentalVideo && deliveryState.videoShortcut)
-                            IconButton(onClick=videoCall) { Icon(Icons.Outlined.Videocam,"Видеовызов") }
+                            IconButton(onClick=videoCall) { Icon(Icons.Outlined.Videocam,stringResource(LocalizedStrings.ui_video_challenge)) }
                         ChatShortcut.PIN -> PinButtonsVisibility(deliveryState.pinShortcut && pinnedRows.isNotEmpty()) { LatestPinButton(pinnedRows,pins) }
                         ChatShortcut.FAVORITES -> PinButtonsVisibility(deliveryState.favoriteShortcut && favoriteRows.isNotEmpty()) { LatestPinButton(favoriteRows,pins,favorites=true) }
-                        ChatShortcut.ATTACH -> if(deliveryState.attachmentShortcut) IconButton(enabled=!busy && !recordingVoice,onClick=attach) { Icon(Icons.Outlined.AttachFile,"Прикрепить файл") }
+                        ChatShortcut.ATTACH -> if(deliveryState.attachmentShortcut) IconButton(enabled=!busy && !recordingVoice,onClick=attach) { Icon(Icons.Outlined.AttachFile,stringResource(LocalizedStrings.ui_attach_the_file)) }
                     }
                     Unit
                 } }
             }
             Box {
-                IconButton(onClick = { historyMenu = true }, modifier = Modifier.width(44.dp)) { Icon(Icons.Outlined.MoreVert,"Меню диалога") }
+                IconButton(onClick = { historyMenu = true }, modifier = Modifier.width(44.dp)) { Icon(Icons.Outlined.MoreVert,stringResource(LocalizedStrings.ui_dialogue_menu)) }
                 FrostedDropdownMenu(expanded = historyMenu,onDismissRequest = { historyMenu = false }) {
-                    DropdownMenuItem(text = { Text("Поиск сообщений") }, leadingIcon = { Icon(Icons.Outlined.Search,null) }, onClick = { historyMenu = false; historySearch = true })
-                    if(peer!=null) DropdownMenuItem(text={Text("Поделиться контактом")},leadingIcon={Icon(Icons.Outlined.PersonAdd,null)},onClick={historyMenu=false;sharingContact=true})
-                    if(pinnedRows.isNotEmpty()) DropdownMenuItem(text={Text("Закрепления")},leadingIcon={Icon(Icons.Outlined.PushPin,null)},onClick={historyMenu=false;pins.choose(false);pins.listing=true})
-                    if(favoriteRows.isNotEmpty()) DropdownMenuItem(text={Text("Избранное")},leadingIcon={Icon(Icons.Outlined.Star,null)},onClick={historyMenu=false;pins.choose(true);pins.listing=true})
-                    if(manualRead) DropdownMenuItem(text = { Text("Сообщить о прочтении") },leadingIcon = { Icon(Icons.Outlined.DoneAll,null) },onClick = { historyMenu = false; reportRead() })
-                    DropdownMenuItem(text = { Text("Экспорт истории") },onClick = { historyMenu = false; exportHistory() },leadingIcon = { Icon(Icons.Outlined.SaveAlt,null) })
-                    DropdownMenuItem(text = { Text("Очистить историю") },onClick = { historyMenu = false; clearHistory() },leadingIcon = { Icon(Icons.Outlined.DeleteOutline,null) })
-                    if(peer != null) DropdownMenuItem(text = { Text("Информация о контакте") },leadingIcon = { Icon(Icons.Outlined.PersonOutline,null) },onClick = { historyMenu = false; info() })
-                    if(peer != null) DropdownMenuItem(text = { Text("Переименовать контакт") },leadingIcon={ Icon(Icons.Outlined.Edit,null) },onClick={historyMenu=false; aliasError=null; aliasDraft=peer.localName.ifBlank { peer.name }})
-                    if(peer != null) DropdownMenuItem(text = { Text("Удалить контакт",color = MaterialTheme.colorScheme.error) },leadingIcon = { Icon(Icons.Outlined.PersonRemove,null,tint = MaterialTheme.colorScheme.error) },onClick = { historyMenu = false; removeContact() })
+                    DropdownMenuItem(text = { Text(stringResource(LocalizedStrings.ui_search_messages)) }, leadingIcon = { Icon(Icons.Outlined.Search,null) }, onClick = { historyMenu = false; historySearch = true })
+                    if(peer!=null) DropdownMenuItem(text={Text(stringResource(LocalizedStrings.ui_share_the_contact))},leadingIcon={Icon(Icons.Outlined.PersonAdd,null)},onClick={historyMenu=false;sharingContact=true})
+                    if(pinnedRows.isNotEmpty()) DropdownMenuItem(text={Text(stringResource(LocalizedStrings.ui_fixtures))},leadingIcon={Icon(Icons.Outlined.PushPin,null)},onClick={historyMenu=false;pins.choose(false);pins.listing=true})
+                    if(favoriteRows.isNotEmpty()) DropdownMenuItem(text={Text(stringResource(LocalizedStrings.ui_favorites))},leadingIcon={Icon(Icons.Outlined.Star,null)},onClick={historyMenu=false;pins.choose(true);pins.listing=true})
+                    if(manualRead) DropdownMenuItem(text = { Text(stringResource(LocalizedStrings.ui_report_the_reading_2)) },leadingIcon = { Icon(Icons.Outlined.DoneAll,null) },onClick = { historyMenu = false; reportRead() })
+                    DropdownMenuItem(text = { Text(stringResource(LocalizedStrings.ui_history_exports)) },onClick = { historyMenu = false; exportHistory() },leadingIcon = { Icon(Icons.Outlined.SaveAlt,null) })
+                    DropdownMenuItem(text = { Text(stringResource(LocalizedStrings.ui_clear_history)) },onClick = { historyMenu = false; clearHistory() },leadingIcon = { Icon(Icons.Outlined.DeleteOutline,null) })
+                    if(peer != null) DropdownMenuItem(text = { Text(stringResource(LocalizedStrings.ui_contact_information)) },leadingIcon = { Icon(Icons.Outlined.PersonOutline,null) },onClick = { historyMenu = false; info() })
+                    if(peer != null) DropdownMenuItem(text = { Text(stringResource(LocalizedStrings.ui_rename_the_contact)) },leadingIcon={ Icon(Icons.Outlined.Edit,null) },onClick={historyMenu=false; aliasError=null; aliasDraft=peer.localName.ifBlank { peer.name }})
+                    if(peer != null) DropdownMenuItem(text = { Text(stringResource(LocalizedStrings.ui_remove_contact),color = MaterialTheme.colorScheme.error) },leadingIcon = { Icon(Icons.Outlined.PersonRemove,null,tint = MaterialTheme.colorScheme.error) },onClick = { historyMenu = false; removeContact() })
                 }
             }
         }
@@ -259,7 +261,7 @@ import java.util.Locale
         LazyColumn(Modifier.fillMaxSize().underlapScrollPanels(scrolledBackdrop).captureScrolledBackdrop(scrolledBackdrop)
             .revealMeasuredHistory(list).followComposer(list).scrollDecoration(list,transparentEdges=deliveryState.chatWallpaper.isNotEmpty()),
             state=list,contentPadding=PaddingValues(horizontal=16.dp,vertical=16.dp+scrolledBackdrop.overlap)) {
-            if(timeline.isEmpty()) item { Text("Здесь начинается ваша переписка.",Modifier.padding(16.dp),color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            if(timeline.isEmpty()) item { Text(stringResource(LocalizedStrings.ui_this_is_where_your_correspondence_begins),Modifier.padding(16.dp),color = MaterialTheme.colorScheme.onSurfaceVariant) }
             itemsIndexed(timeline,key = { _,entry -> entry.key }) { index,entry ->
                 val joinAbove=seamAt(index)
                 val tightTop=joinAbove && !deliveryState.showEachMessageTime
@@ -315,9 +317,9 @@ import java.util.Locale
                             reactions=if(message.deleted || message.reactions.isEmpty()) null else { { ReactionList(message.reactions,{ if(it==repo.identity.id) "Вы" else peer?.displayName.orEmpty() },photo={ id -> if(id==repo.identity.id) repo.state.value.avatar else repo.state.value.peers.find {it.id==id}?.avatar.orEmpty() },visible=entry.key in visibleIds) { emoji -> chatScope.launch { repo.react(message,emoji) } } } },
                             mode=deliveryState.deliveryMode
                         ) {
-                            if(message.deleted) Text("Сообщение удалено",color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if(message.deleted) Text(stringResource(LocalizedStrings.ui_message_deleted),color = MaterialTheme.colorScheme.onSurfaceVariant)
                             else {
-                                if(message.base.albumId.isNotEmpty()) Text("Альбом",style = MaterialTheme.typography.labelSmall,color = MaterialTheme.colorScheme.primary)
+                                if(message.base.albumId.isNotEmpty()) Text(stringResource(LocalizedStrings.ui_album),style = MaterialTheme.typography.labelSmall,color = MaterialTheme.colorScheme.primary)
                                 if(message.base.forwarded) ForwardedLabel()
                                 if(message.base.replyTo != null) {
                                     val reference = message.base.replyTo
@@ -366,7 +368,7 @@ import java.util.Locale
         FloatingControlVisibility(deliveryState.showPendingCount && queuedCount > 0 && selected.isEmpty(),Modifier.align(Alignment.TopCenter).padding(horizontal = 16.dp,vertical = 8.dp)) {
             DisposableEffect(obstacles) { onDispose { obstacles?.queueBounds=null } }
             Surface(modifier=Modifier.cardBackdrop(24.dp).onGloballyPositioned { obstacles?.queueBounds=it.boundsInWindow() },color=frostedTint(MaterialTheme.colorScheme.floatingSurface),contentColor=MaterialTheme.colorScheme.onSurface,shape=RoundedCornerShape(50),shadowElevation=6.dp) {
-                Text("Ожидают отправки: ${if(queuedCount > 0) queuedCount else lastQueuedCount}",Modifier.padding(horizontal = 14.dp,vertical = 7.dp),style = MaterialTheme.typography.labelSmall)
+                Text(stringResource(LocalizedStrings.ui_waiting_to_send_1_s, if(queuedCount > 0) queuedCount else lastQueuedCount),Modifier.padding(horizontal = 14.dp,vertical = 7.dp),style = MaterialTheme.typography.labelSmall)
             }
         }
         HistoryScrollDate(list,Modifier.align(Alignment.TopCenter).padding(top=if(deliveryState.showPendingCount && queuedCount>0) 48.dp else 6.dp),
@@ -382,8 +384,8 @@ import java.util.Locale
                 }
             },shape=RoundedCornerShape(24.dp),color=frostedTint(MaterialTheme.colorScheme.floatingSurface),contentColor=MaterialTheme.colorScheme.onSurface,shadowElevation=6.dp) {
                 Row(Modifier.padding(start=16.dp,end=4.dp),verticalAlignment=Alignment.CenterVertically) {
-                    Text("Редактирование",style=MaterialTheme.typography.labelMedium)
-                    IconButton(onClick=cancel){Icon(Icons.Outlined.Close,"Отменить редактирование")}
+                    Text(stringResource(LocalizedStrings.ui_editing),style=MaterialTheme.typography.labelMedium)
+                    IconButton(onClick=cancel){Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_cancel_editing))}
                 }
             }
         }

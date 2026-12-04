@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
@@ -40,12 +42,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
         OutlinedButton(enabled = !notifications,onClick = {
             if(Build.VERSION.SDK_INT >= 33 && !requested) { requested=true; request.launch(Manifest.permission.POST_NOTIFICATIONS) }
             else context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,context.packageName))
-        }) { Text(if(notifications) "Уведомления разрешены" else "Включить уведомления") }
+        }) { Text(if(notifications) stringResource(LocalizedStrings.ui_notifications_permitted) else stringResource(LocalizedStrings.ui_insert_notifications)) }
         OutlinedButton(enabled = !background,onClick = {
             runCatching { context.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,Uri.parse("package:${context.packageName}"))) }
                 .onFailure { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
-        }) { Text(if(background) "Фоновая работа разрешена" else "Разрешить работу в фоне") }
-        SettingsHint("Снимает ограничение экономии батареи. Системные ограничения Android и настройки автозапуска производителя могут сохраняться.")
+        }) { Text(if(background) stringResource(LocalizedStrings.ui_background_work_allowed) else stringResource(LocalizedStrings.ui_allow_work_in_the_background)) }
+        SettingsHint(stringResource(LocalizedStrings.ui_removes_battery_savings_limitation_android_system_restrictions))
     }
 }
 
@@ -63,26 +65,26 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
         onDispose { lifecycle.removeObserver(observer) }
     }
     Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
-        if(showHeading) SettingsHeading("Входящие звонки")
-        SettingsHint("У звонков отдельное громкое уведомление с кнопками «Ответить» и «Отклонить». Тихое уведомление фоновой связи относится к другому каналу.")
+        if(showHeading) SettingsHeading(stringResource(LocalizedStrings.ui_incoming_calls))
+        SettingsHint(stringResource(LocalizedStrings.ui_calls_have_a_separate_loud_notification_with))
         OutlinedButton(onClick = {
             context.startActivity(Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,context.packageName).putExtra(Settings.EXTRA_CHANNEL_ID,app.submarine.AlertSettings.channel(context,true)))
-        }) { Text("Настроить уведомления звонков") }
-        Toggle("Входящий звонок в мини-окне",overlayEnabled,enabled=overlays) { value -> calls.setOverlayEnabled(value); overlayEnabled = calls.overlayEnabled(); fullScreen = calls.fullScreenEnabled() }
+        }) { Text(stringResource(LocalizedStrings.ui_set_up_call_notifications)) }
+        Toggle(stringResource(LocalizedStrings.ui_incoming_call_in_the_mini_window),overlayEnabled,enabled=overlays) { value -> calls.setOverlayEnabled(value); overlayEnabled = calls.overlayEnabled(); fullScreen = calls.fullScreenEnabled() }
         OutlinedButton(enabled = !overlays,onClick = {
             context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:${context.packageName}")))
-        }) { Text(if(overlays) "Показ поверх приложений разрешён" else "Разрешить показ поверх приложений") }
+        }) { Text(if(overlays) stringResource(LocalizedStrings.ui_display_over_applications_allowed) else stringResource(LocalizedStrings.ui_allow_display_over_applications)) }
         if (!overlays && Build.VERSION.SDK_INT >= 33) {
-            SettingsHint("Начиная с Android 13 система может ограничивать доступ к отдельным настройкам. Если Android блокирует переключатель, откройте настройки телефона → Приложения → Submarine. На экране «О приложении» нажмите ⋮ и выберите «Удалить ограничения в настройках» или «Разрешить доступ к настройкам». Затем вернитесь сюда, нажмите «Разрешить показ поверх приложений» и включите переключатель.")
+            SettingsHint(stringResource(LocalizedStrings.ui_starting_with_android_13_the_system_can))
         }
         TextButton(onClick = {
             context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
-        }) { Text("Открыть сведения о Submarine") }
-        SettingsHint("Дополнительная плашка с ответом и отклонением. На экране блокировки её показ зависит от Android; системное уведомление остаётся доступным. Ответ открывает Submarine: при включённой защите сначала потребуется разблокировка приложения.")
-        Toggle("Полноэкранный входящий вызов",fullScreen) { calls.setFullScreenEnabled(it); fullScreen = calls.fullScreenEnabled(); overlayEnabled = calls.overlayEnabled() }
+        }) { Text(stringResource(LocalizedStrings.ui_discover_information_about_submarine)) }
+        SettingsHint(stringResource(LocalizedStrings.ui_an_additional_drop_with_a_response_and))
+        Toggle(stringResource(LocalizedStrings.ui_full_screen_incoming_call),fullScreen) { calls.setFullScreenEnabled(it); fullScreen = calls.fullScreenEnabled(); overlayEnabled = calls.overlayEnabled() }
         if(Build.VERSION.SDK_INT >= 34) OutlinedButton(enabled = !fullScreenAllowed,onClick = {
             context.startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,Uri.parse("package:${context.packageName}")))
-        }) { Text(if(fullScreenAllowed) "Полноэкранные вызовы разрешены" else "Разрешить полноэкранные вызовы") }
-        SettingsHint("Android решает, открыть экран вызова или показать всплывающее уведомление. Обычно полный экран доступен при заблокированном или выключенном экране; поверх работающего приложения система может оставить плашку. Защита Submarine паролем сохраняется.")
+        }) { Text(if(fullScreenAllowed) stringResource(LocalizedStrings.ui_full_screen_calls_allowed) else stringResource(LocalizedStrings.ui_allow_full_screen_calls)) }
+        SettingsHint(stringResource(LocalizedStrings.ui_android_decides_whether_to_open_the_call))
     }
 }

@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import android.Manifest
 import android.content.pm.PackageManager
 import app.submarine.data.AudioBytes
@@ -71,12 +73,12 @@ import java.io.File
         Row(Modifier.widthIn(max=if(isDraft) 420.dp else if(compactVoice) 240.dp else 270.dp).padding(if(compactVoice) 0.dp else 6.dp),verticalAlignment=Alignment.CenterVertically) {
             val playbackButton: @Composable () -> Unit = {
                 FilledTonalIconButton(modifier=if(compactVoice) Modifier.size(36.dp) else Modifier, colors=if(compactVoice) IconButtonDefaults.filledTonalIconButtonColors(containerColor=MaterialTheme.colorScheme.primary,contentColor=MaterialTheme.colorScheme.onPrimary) else IconButtonDefaults.filledTonalIconButtonColors(),enabled=!active || ready || error,onClick={SharedAudio.play(context,repo,author,file,chat.takeIf { onDiscard==null })}) {if(active && !ready && !error) CircularProgressIndicator(Modifier.size(32.dp),strokeWidth=2.dp)
-                    Icon(if(playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,if(playing) "Пауза" else if(file.mime=="audio/x-submarine-voice") "Прослушать голосовое" else "Воспроизвести")}
+                    Icon(if(playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,if(playing) stringResource(LocalizedStrings.ui_pause) else if(file.mime=="audio/x-submarine-voice") stringResource(LocalizedStrings.ui_listen_to_the_voice) else stringResource(LocalizedStrings.ui_reproduce))}
             }
             if (isDraft) playbackButton()
             Column(Modifier.weight(1f).padding(horizontal=6.dp)) {
                 val playbackInfo: @Composable () -> Unit = {
-                    if(error) Text("Не удалось открыть аудио",style=MaterialTheme.typography.labelSmall)
+                    if(error) Text(stringResource(LocalizedStrings.ui_i_was_unable_to_open_the_audio),style=MaterialTheme.typography.labelSmall)
                     else if(!compactVoice) Text("%d:%02d / %d:%02d".format(position/60000,position/1000%60,total/60000,total/1000%60),style=MaterialTheme.typography.labelSmall)
                 }
                 if (!compactVoice && !isDraft) {
@@ -119,7 +121,7 @@ import java.io.File
             }
             if (compactVoice) playbackButton()
             if(onDiscard!=null) IconButton(onClick=onDiscard) {
-                Icon(Icons.Outlined.Close,"Убрать голосовое",Modifier.size(18.dp))
+                Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_remove_the_voice),Modifier.size(18.dp))
             }
         }
     }
@@ -392,7 +394,7 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                             Row(Modifier.padding(horizontal=14.dp,vertical=9.dp),verticalAlignment=Alignment.CenterVertically,
                                 horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                                 Icon(if(video) Icons.Outlined.Videocam else Icons.Outlined.Mic,null,Modifier.size(18.dp))
-                                Text(if(video) "Видеокружок" else "Голосовое",style=MaterialTheme.typography.labelLarge)
+                                Text(if(video) stringResource(LocalizedStrings.ui_video_message) else stringResource(LocalizedStrings.ui_voice_message),style=MaterialTheme.typography.labelLarge)
                             }
                         }
                     }
@@ -418,7 +420,7 @@ private fun touchVibrationEnabled(context:android.content.Context):Boolean {
         onDispose {lifecycle.removeObserver(observer)}
     }
     if(!enabled) {
-        SettingsHint("В Android отключён виброотклик касаний. Чтобы почувствовать начало записи, включите его и выберите интенсивность выше нуля.")
-        TextButton(onClick={context.startActivity(android.content.Intent(android.provider.Settings.ACTION_SOUND_SETTINGS))}) {Text("Звук и вибрация Android")}
+        SettingsHint(stringResource(LocalizedStrings.ui_in_android_the_vibration_response_to_the))
+        TextButton(onClick={context.startActivity(android.content.Intent(android.provider.Settings.ACTION_SOUND_SETTINGS))}) {Text(stringResource(LocalizedStrings.ui_android_sound_and_vibration))}
     }
 }

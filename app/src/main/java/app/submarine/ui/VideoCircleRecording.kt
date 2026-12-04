@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import android.graphics.SurfaceTexture
 import android.view.TextureView
 import android.view.Surface
@@ -97,7 +99,7 @@ internal val LocalPlaybackCircleLayer=staticCompositionLocalOf<PlaybackCircleLay
         BoxWithConstraints(Modifier.matchParentSize().systemBarsPadding().padding(16.dp)) {
             val side=minOf(maxWidth-8.dp,maxHeight-112.dp,420.dp).coerceAtLeast(72.dp)
             FilledTonalIconButton(onClick=cancel,modifier=Modifier.align(Alignment.TopEnd).graphicsLayer { alpha=reveal.value }) {
-                Icon(Icons.Outlined.Close,"Отменить видеозапись")
+                Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_cancel_video_recording))
             }
             if(recording) Surface(Modifier.align(Alignment.TopCenter),shape=CircleShape,
                 color=MaterialTheme.colorScheme.errorContainer) {
@@ -129,19 +131,19 @@ internal val LocalPlaybackCircleLayer=staticCompositionLocalOf<PlaybackCircleLay
             }
             if(review==null) Row(Modifier.align(Alignment.BottomStart).graphicsLayer { alpha=reveal.value },horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 FilledTonalIconButton(onClick=toggleCamera,enabled=cameras.size>1 && recording) {
-                    Icon(Icons.Outlined.SwitchCamera,"Сменить камеру")
+                    Icon(Icons.Outlined.SwitchCamera,stringResource(LocalizedStrings.ui_change_the_camera))
                 }
                 FilledIconToggleButton(checked=controls.light,onCheckedChange={toggleLight()},
                     enabled=recording && (controls.front || cameras.any { !it.front && it.flash })) {
                     Icon(if(controls.light) Icons.Outlined.FlashOn else Icons.Outlined.FlashOff,
-                        if(controls.front) "Подсветка экрана" else "Вспышка")
+                        if(controls.front) stringResource(LocalizedStrings.ui_screenlighting) else stringResource(LocalizedStrings.ui_outbreak))
                 }
             }
             if(!hold) FilledIconButton(onClick=finish,enabled=shown && (recording || review!=null),modifier=Modifier.align(Alignment.BottomEnd).size(54.dp).graphicsLayer { alpha=reveal.value },
                 colors=IconButtonDefaults.filledIconButtonColors(containerColor=MaterialTheme.colorScheme.error,
                     contentColor=MaterialTheme.colorScheme.onError)) {
                 Icon(if(review!=null) Icons.Outlined.Send else Icons.Outlined.Stop,
-                    if(review!=null) "Отправить видеокружок" else "Завершить видеозапись")
+                    if(review!=null) stringResource(LocalizedStrings.ui_send_a_video_circle) else stringResource(LocalizedStrings.ui_complete_the_videotape))
             }
         }
             if(hold && holdControl!=null) {
@@ -198,7 +200,7 @@ internal val LocalPlaybackCircleLayer=staticCompositionLocalOf<PlaybackCircleLay
             }
         }},modifier=Modifier.fillMaxSize())
         if(!playing) FilledTonalIconButton(onClick={ if(ready) { player.start(); playing=true } },enabled=ready) {
-            Icon(Icons.Outlined.PlayArrow,"Посмотреть запись")
+            Icon(Icons.Outlined.PlayArrow,stringResource(LocalizedStrings.ui_watch_the_tape))
         }
     }
 }
