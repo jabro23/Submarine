@@ -35,9 +35,9 @@ internal fun rememberChatMeasurements(profile:String,chat:String,deliveryMode:St
     }
 }
 
-/** A merge never crosses a minute boundary. Measure only minutes requested by the lazy list. */
+/** A merge never crosses a minute boundary. Group only minutes requested by the lazy list. */
 internal class MinuteLayoutIndex<T>(private val rows:List<T>,private val author:(T)->String?,
-    private val time:(T)->Long,private val width:(T)->Int,private val forwarded:(T)->Boolean) {
+    private val time:(T)->Long,private val forwarded:(T)->Boolean,private val width:(T)->Int) {
     private val starts=IntArray(rows.size)
     private val cached=HashMap<Int,State<Array<IntRange?>>>()
     init {
@@ -54,7 +54,7 @@ internal class MinuteLayoutIndex<T>(private val rows:List<T>,private val author:
             while(end<rows.size && starts[end]==start) end++
             val minute=rows.subList(start,end)
             derivedStateOf {
-                val local=minuteJoins(minute,author,time,width,forwarded).minuteRanges()
+                val local=minuteJoins(minute,author,time,forwarded,width).minuteRanges()
                 var indexInMinute=0
                 while(indexInMinute<local.size) {
                     val run=local[indexInMinute]

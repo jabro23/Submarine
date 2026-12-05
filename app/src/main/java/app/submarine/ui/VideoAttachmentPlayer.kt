@@ -39,6 +39,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.contentDescription
@@ -228,7 +229,8 @@ import kotlinx.coroutines.delay
     val audioAtTop=audio!=null && audio.center.y<(obstacles?.viewport?.center?.y ?: 0f)
     val lowerBanner=listOfNotNull(obstacles?.draft,obstacles?.reply,obstacles?.edit?.takeUnless { obstacles.editAtTop },obstacles?.scrollBounds,audio?.takeUnless {audioAtTop}).minByOrNull { it.top }
     var overlayBottom by remember { mutableFloatStateOf(0f) }
-    val topLimit=maxOf(obstacles?.viewport?.top ?: 0f,listOfNotNull(obstacles?.edit?.takeIf { obstacles.editAtTop },obstacles?.queueBounds,audio?.takeIf {audioAtTop}).maxOfOrNull { it.bottom } ?: 0f)
+    val topLimit=maxOf(obstacles?.viewport?.top ?: 0f,listOfNotNull(obstacles?.edit?.takeIf { obstacles.editAtTop },obstacles?.queueBounds,
+        obstacles?.selectionBounds,audio?.takeIf {audioAtTop}).maxOfOrNull { it.bottom } ?: 0f)
     val bottomInset=with(density) { lowerBanner?.let { ((overlayBottom-it.top).coerceAtLeast(0f)).toDp()+8.dp } ?: 0.dp }
     var overlayRight by remember { mutableFloatStateOf(0f) }
     val restingBottom=maxOf(8.dp,bottomInset)
@@ -385,6 +387,10 @@ import kotlinx.coroutines.delay
     val inset by animateDpAsState(if(playing) 2.dp else 5.dp,tween(220),label="Circle progress inset")
     val alpha by animateFloatAsState(if(playing) .55f else 1f,tween(220),label="Circle progress opacity")
     val thumb by animateFloatAsState(if(playing) 0f else 1f,tween(160),label="Circle slider thumb")
+    val accent=MaterialTheme.colorScheme.primary
+    val progressColor=lerp(accent,Color.White,.22f)
+    val thumbColor=lerp(accent,Color.White,.45f)
+    val trackColor=lerp(Color.Black,accent,.18f)
     val seek by rememberUpdatedState(onSeek)
     val seekable=if(playing || duration==0) Modifier else Modifier.semantics {
         contentDescription="Перемотка видеокружка"
@@ -413,14 +419,17 @@ import kotlinx.coroutines.delay
         val bounds=Size(radius*2f,radius*2f)
         val topLeft=center-Offset(radius,radius)
         val line=Stroke(stroke,cap=StrokeCap.Round)
-        drawArc(Color.Black.copy(alpha=.28f*alpha),-90f,360f,false,topLeft,bounds,style=line)
-        if(fraction>0f) drawArc(Color(0xffa7f4e9).copy(alpha=alpha),-90f,fraction*360f,
-            false,topLeft,bounds,style=line)
+        drawArc(trackColor.copy(alpha=.43f*alpha),-90f,360f,false,topLeft,bounds,style=line)
+        if(fraction>0f) {
+            drawArc(Color.Black.copy(alpha=.52f*alpha),-90f,fraction*360f,false,topLeft,bounds,
+                style=Stroke(stroke+1.5.dp.toPx(),cap=StrokeCap.Round))
+            drawArc(progressColor.copy(alpha=alpha),-90f,fraction*360f,false,topLeft,bounds,style=line)
+        }
         if(thumb>0f) {
             val angle=(fraction*2-.5)*kotlin.math.PI
             val point=center+Offset((kotlin.math.cos(angle)*radius).toFloat(),(kotlin.math.sin(angle)*radius).toFloat())
-            drawCircle(Color(0xff122a32).copy(alpha=thumb),6.5.dp.toPx(),point)
-            drawCircle(Color(0xffd7fff8).copy(alpha=thumb),5.dp.toPx(),point)
+            drawCircle(trackColor.copy(alpha=thumb),6.5.dp.toPx(),point)
+            drawCircle(thumbColor.copy(alpha=thumb),5.dp.toPx(),point)
         }
     }
 }

@@ -89,7 +89,7 @@ internal fun parseNickTint(data:String?):NickTint? {
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val order:List<String> = emptyList())
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable data class VaultState(
-    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val showContactFolders:Boolean=false,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val showContactFolders:Boolean=true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val contactFolders:List<ContactFolder> = emptyList(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val wallpaperBrightness:Map<String,Float> = emptyMap(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val wallpaperPanelOpacity:Map<String,Float> = emptyMap(),
@@ -116,6 +116,7 @@ internal fun parseNickTint(data:String?):NickTint? {
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val interfaceBlur: Float = 8f,
     val glassStyle: GlassStyle = GlassStyle.STRONG,
+    val glassOutline: Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val contactIntroductions: Map<String, ContactIntroduction> = emptyMap(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
@@ -141,6 +142,8 @@ internal fun parseNickTint(data:String?):NickTint? {
     val diskHistoryContacts: Map<String,Long> = emptyMap(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val diskHistoryPending: Set<String> = emptySet(),
+    val backupTextHistory:Boolean = true,
+    val backupSentAttachments:Boolean = false,
     val detailedSubmarine: Boolean = true,
     val autoNextAudio: Boolean = false,
     val repeatAudio: Boolean = false,
@@ -177,6 +180,7 @@ internal fun parseNickTint(data:String?):NickTint? {
     val showRotationShortcut:Boolean = false,
     val oceanWallpaperEnabled:Boolean = true,
     val listOceanWallpaperEnabled:Boolean = true,
+    val invertLightOceanWallpaper:Boolean = false,
     val chatCardOpacity:Float=.70f,
     val bubbleStyle:BubbleStyle = BubbleStyle.GROUPED,
     val mergeMinuteMessages:Boolean=true,

@@ -5,6 +5,7 @@ import app.submarine.R.string as LocalizedStrings
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,6 +28,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.animation.core.Animatable
 import app.submarine.net.ServiceAccess
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.CacheDrawScope
 import androidx.compose.ui.geometry.Size
@@ -358,6 +360,11 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                     labels.forEach { (option,label) ->
                         RadioSetting(stringResource(label),style==option) { action { repo.glassStyle(option) } }
                     }
+                    AnimatedVisibility(style!=GlassStyle.CLASSIC) {
+                        Toggle(stringResource(LocalizedStrings.glass_outline),state.glassOutline) { enabled ->
+                            action { repo.glassOutline(enabled) }
+                        }
+                    }
                 }
                 AnimatedVisibility(style==GlassStyle.CLASSIC || style==GlassStyle.SOFT) {
                     Column {
@@ -453,10 +460,10 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                         .background(MaterialTheme.colorScheme.surface).semantics {
                             contentDescription=if(list) "Предпросмотр фона списка чатов" else "Предпросмотр фона переписки"
                         },contentAlignment=Alignment.Center) {
-                        SceneWallpaper(rememberLoadedWallpaper(repo,key,null,""),brightness,
-                            liveBrightness={brightnessDraft.value ?: brightness},blackBase=customKey.isEmpty())
+                        SceneWallpaper(rememberLoadedWallpaper(repo,key,null,"",state.invertLightOceanWallpaper),brightness,
+                            liveBrightness={brightnessDraft.value ?: brightness},oceanBase=key.isOceanWallpaper)
                         androidx.compose.animation.AnimatedVisibility(key.isEmpty()) {
-                            Text(stringResource(LocalizedStrings.ocean_wallpaper_off),color=Color(0xffedf5f5),
+                            Text(stringResource(LocalizedStrings.ocean_wallpaper_off),color=MaterialTheme.colorScheme.onSurfaceVariant,
                                 style=MaterialTheme.typography.bodyMedium)
                         }
                     }
@@ -468,6 +475,11 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                         AnimatedVisibility(customKey.isNotEmpty()) { TextButton(enabled = !busy,onClick = { action { repo.wallpaper(list,null) } }) { Text(stringResource(LocalizedStrings.ui_put_it_away)) } }
                     }
                 }
+            }
+        }
+        AnimatedVisibility(!dark && (state.effectiveListWallpaper.isOceanWallpaper || state.conversationWallpaper.isOceanWallpaper)) {
+            Toggle(stringResource(LocalizedStrings.ocean_wallpaper_invert_light),state.invertLightOceanWallpaper) { enabled ->
+                action(markBusy=false) { repo.invertLightOceanWallpaper(enabled) }
             }
         }
         Surface(shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.surfaceContainer) {
@@ -493,10 +505,6 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             setLogo={ mode,seconds -> action { repo.wordmark(mode,seconds) } },setNick={ rgb,mode,seconds -> action { repo.nickTint(rgb,mode,seconds) } },
             disable={action { repo.resetSecretAppearance(); feedback("Обычное оформление восстановлено",true) }}) } }
         } else {
-        SettingsHeading(stringResource(LocalizedStrings.rotation_title))
-        Toggle(stringResource(LocalizedStrings.rotation_auto),state.autoRotateScreen) { enabled -> action { repo.autoRotateScreen(enabled) } }
-        Toggle(stringResource(LocalizedStrings.rotation_shortcut),state.showRotationShortcut) { enabled -> action { repo.showRotationShortcut(enabled) } }
-        SettingsHint(stringResource(LocalizedStrings.rotation_hint))
         SettingsHeading(stringResource(LocalizedStrings.ui_chat_list))
         Toggle(stringResource(LocalizedStrings.ui_showing_contact_folders),state.showContactFolders) { action { repo.showContactFolders(it) } }
         Toggle(stringResource(LocalizedStrings.ui_showing_save),state.showSavedChat) { show -> action { repo.setShowSavedChat(show) } }
@@ -572,7 +580,7 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                             Column(Modifier.padding(horizontal=4.dp,vertical=10.dp),horizontalAlignment=Alignment.CenterHorizontally,
                                 verticalArrangement=Arrangement.spacedBy(5.dp)) {
                                 Box(Modifier.size(48.dp).clip(androidx.compose.foundation.shape.CircleShape)
-                                    .background(Brush.linearGradient(listOf(Color(0xff285069),Color(0xff142e44))))) {
+                                    .background(Brush.linearGradient(listOf(MaterialTheme.colorScheme.primaryContainer,MaterialTheme.colorScheme.surface)))) {
                                     VideoPorthole(style,Modifier.fillMaxSize())
                                 }
                                 Text(style.settingLabel(),style=MaterialTheme.typography.labelSmall)
@@ -604,6 +612,10 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         SettingsHint(stringResource(LocalizedStrings.ui_cache_gifs_are_available_for_quick_selection))
         AttachmentCacheSettings(repo)
         SharedDiskSettings(repo)
+        SettingsHeading(stringResource(LocalizedStrings.rotation_title))
+        Toggle(stringResource(LocalizedStrings.rotation_auto),state.autoRotateScreen) { enabled -> action { repo.autoRotateScreen(enabled) } }
+        Toggle(stringResource(LocalizedStrings.rotation_shortcut),state.showRotationShortcut) { enabled -> action { repo.showRotationShortcut(enabled) } }
+        SettingsHint(stringResource(LocalizedStrings.rotation_hint))
         SettingsHeading(stringResource(LocalizedStrings.ui_diagnostics))
         val debug by app.submarine.Diagnostics.enabled.collectAsState()
         ExpandableSetting(debug,header={
@@ -715,12 +727,15 @@ private fun DrawScope.drawWallpaper(image:ImageBitmap,alpha:Float=1f) {
         dstSize=IntSize(width,height),alpha=alpha)
 }
 
-@Composable private fun rememberLoadedWallpaper(repo:Repository,key:String,groupFile:Attachment?,owner:String):LoadedWallpaper? {
+@Composable private fun rememberLoadedWallpaper(repo:Repository,key:String,groupFile:Attachment?,owner:String,
+    invertLight:Boolean=LocalOceanWallpaperInverse.current):LoadedWallpaper? {
     val builtIn=groupFile==null && key.isOceanWallpaper
+    val light=MaterialTheme.colorScheme.background.luminance()>=.5f
     val resources=LocalContext.current.resources
     val landscape=androidx.compose.ui.platform.LocalConfiguration.current.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE
     val oceanResource=if(landscape) app.submarine.R.drawable.ocean_wallpaper_landscape else app.submarine.R.drawable.ocean_wallpaper_portrait
-    val cacheKey=groupFile?.let { "$owner/${it.sha256}" } ?: if(builtIn) "$key/$oceanResource" else key
+    val inverted=light && invertLight
+    val cacheKey=groupFile?.let { "$owner/${it.sha256}" } ?: if(builtIn) "$key/$oceanResource/$light/$inverted" else key
     return androidx.compose.runtime.key(repo,cacheKey) {
         val cached=remember { wallpaperFrames.get(cacheKey)?.let(::LoadedWallpaper) }
         produceState(if(cacheKey.isEmpty()) LoadedWallpaper(null) else cached,cacheKey) {
@@ -731,7 +746,7 @@ private fun DrawScope.drawWallpaper(image:ImageBitmap,alpha:Float=1f) {
                             if(builtIn) {
                                 oceanWallpaperLoads.lock()
                                 try {
-                                    wallpaperFrames.get(cacheKey) ?: renderOceanWallpaper(resources,oceanResource,key.substringAfter('/'))
+                                    wallpaperFrames.get(cacheKey) ?: renderOceanWallpaper(resources,oceanResource,key.substringAfter('/'),light,inverted)
                                         ?.also { wallpaperFrames.put(cacheKey,it) }
                                 } finally { oceanWallpaperLoads.unlock() }
                             }
@@ -767,11 +782,11 @@ private fun DrawScope.drawWallpaper(image:ImageBitmap,alpha:Float=1f) {
 @Composable internal fun SceneWallpaper(repo:Repository,key:String,groupFile:Attachment?=null,owner:String="",brightness:Float=.45f,
     regions:WallpaperBackdrop?=null,blurRadius:Float=LocalBlurRadius.current,liveBrightness:(()->Float)?=null) {
     SceneWallpaper(rememberLoadedWallpaper(repo,key,groupFile,owner),brightness,regions,blurRadius,liveBrightness,
-        blackBase=groupFile==null && key.isOceanWallpaper)
+        oceanBase=groupFile==null && key.isOceanWallpaper)
 }
 
 @Composable internal fun SceneWallpaper(loaded:LoadedWallpaper?,brightness:Float,regions:WallpaperBackdrop?=null,
-    blurRadius:Float=LocalBlurRadius.current,liveBrightness:(()->Float)?=null,blackBase:Boolean=false) {
+    blurRadius:Float=LocalBlurRadius.current,liveBrightness:(()->Float)?=null,oceanBase:Boolean=false) {
     val blend=remember { Animatable(1f) }
     var displayed by remember { mutableStateOf(loaded?.bitmap) }
     var previous by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
@@ -784,7 +799,8 @@ private fun DrawScope.drawWallpaper(image:ImageBitmap,alpha:Float=1f) {
             previous=null
         }
     }
-    val base=if(blackBase) Color.Black else MaterialTheme.colorScheme.background
+    val background=MaterialTheme.colorScheme.background
+    val base=if(!oceanBase) background else if(background.luminance()>=.5f) Color.White else Color.Black
     val style=LocalGlassStyle.current
     val light=androidx.compose.animation.core.animateFloatAsState(brightness,tween(300),label="Wallpaper brightness")
     val latestBrightness=rememberUpdatedState(liveBrightness)
@@ -833,32 +849,56 @@ private fun DrawScope.drawWallpaper(image:ImageBitmap,alpha:Float=1f) {
 }
 
 private val LocalActionWidth=compositionLocalOf { 48.dp }
+private val LocalSelectionActionsEnabled=compositionLocalOf { true }
 
 @Composable internal fun SelectionHeaderExtension(count:Int,total:Int,slots:Int,close:()->Unit,delete:()->Unit,actions:@Composable RowScope.()->Unit) {
+    var previousCount by remember { mutableIntStateOf(count) }
+    var previousSlots by remember { mutableIntStateOf(slots) }
+    val previousActions=remember { arrayOf(actions) }
+    SideEffect {
+        if(count>0) {
+            previousCount=count
+            previousSlots=slots
+            previousActions[0]=actions
+        }
+    }
+    val visibleCount=if(count>0) count else previousCount
+    val visibleSlots=if(count>0) slots else previousSlots
     AnimatedVisibility(count>0,
-        enter=expandVertically(tween(230),expandFrom=Alignment.Top)+fadeIn(tween(160)),
-        exit=shrinkVertically(tween(200),shrinkTowards=Alignment.Top)+fadeOut(tween(120))) {
+        enter=slideInVertically(tween(260,easing=FastOutSlowInEasing)) { -it/3 }+
+            scaleIn(tween(260),initialScale=.965f,transformOrigin=TransformOrigin(.5f,0f))+fadeIn(tween(190)),
+        exit=slideOutVertically(tween(210,easing=FastOutSlowInEasing)) { -it/4 }+
+            scaleOut(tween(210),targetScale=.975f,transformOrigin=TransformOrigin(.5f,0f))+fadeOut(tween(175))) {
         Column {
-        Surface(modifier=Modifier.cardBackdrop(),color=frostedTint(MaterialTheme.colorScheme.surface)) {
+        val panelShape=RoundedCornerShape(22.dp)
+        val actionScroll=rememberScrollState()
+        val obstacles=LocalPlayerObstacles.current
+        DisposableEffect(obstacles) { onDispose { obstacles?.selectionBounds=null } }
+        Spacer(Modifier.height(6.dp))
+        Surface(modifier=Modifier.padding(horizontal=4.dp).onGloballyPositioned {
+            obstacles?.selectionBounds=it.boundsInWindow()
+        }.cardBackdrop(panelShape),shape=panelShape,
+            color=frostedTint(MaterialTheme.colorScheme.surface)) {
             BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal=4.dp)) {
                 val endGap by animateDpAsState(
-                    targetValue=if(count>1) 0.dp else 4.dp,
+                    targetValue=if(visibleCount>1) 0.dp else 4.dp,
                     animationSpec=tween(240),label="Selection action spacing")
                 val slotWidth by animateDpAsState(
-                    if(count==1) ((maxWidth-64.dp-endGap)/(slots+1).coerceAtLeast(1)).coerceAtLeast(48.dp) else 48.dp,
+                    if(visibleCount==1) ((maxWidth-64.dp-endGap)/(visibleSlots+1).coerceAtLeast(1)).coerceAtLeast(48.dp) else 48.dp,
                     tween(240),label="Selection action width")
-                CompositionLocalProvider(LocalActionWidth provides slotWidth) {
+                CompositionLocalProvider(LocalActionWidth provides slotWidth,LocalSelectionActionsEnabled provides (count>0)) {
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                        Row(Modifier.weight(1f).horizontalEdgeFade(actionScroll).horizontalScroll(actionScroll),
                             horizontalArrangement=Arrangement.End,verticalAlignment=Alignment.CenterVertically) {
-                            actions()
-                            MessageAction(stringResource(LocalizedStrings.extra_delete),Icons.Outlined.DeleteOutline,delete,danger=true,enabled=count>0)
+                            val displayedActions=if(count>0) actions else previousActions[0]
+                            displayedActions()
+                            MessageAction(stringResource(LocalizedStrings.extra_delete),Icons.Outlined.DeleteOutline,delete,danger=true)
                         }
                         Box(Modifier.padding(start=endGap,end=4.dp).heightIn(min=48.dp).clip(RoundedCornerShape(18.dp))
-                            .clickable(role=Role.Button,onClick=close)
-                            .semantics { contentDescription="Отменить выделение"; stateDescription="Выбрано: $count" },
+                            .clickable(enabled=count>0,role=Role.Button,onClick=close)
+                            .semantics { contentDescription="Отменить выделение"; stateDescription="Выбрано: $visibleCount" },
                             contentAlignment=Alignment.Center) {
-                            Row(Modifier.offset(y=(-3).dp).background(MaterialTheme.colorScheme.secondaryContainer,RoundedCornerShape(50))
+                            Row(Modifier.offset(y=(-3).dp).background(frostedTint(MaterialTheme.colorScheme.secondaryContainer),RoundedCornerShape(50))
                                 .padding(horizontal=10.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically,
                                 horizontalArrangement=Arrangement.spacedBy(4.dp)) {
                                 val labelStyle=MaterialTheme.typography.labelLarge.copy(fontFeatureSettings="tnum")
@@ -868,7 +908,7 @@ private val LocalActionWidth=compositionLocalOf { 48.dp }
                                 val counterWidth=remember(measurer,digits,labelStyle,density) {
                                     with(density) { measurer.measure("0".repeat(digits),labelStyle).size.width.toDp().coerceAtLeast(16.dp) }
                                 }
-                                Text(count.toString(),Modifier.width(counterWidth),style=labelStyle,maxLines=1,
+                                Text(visibleCount.toString(),Modifier.width(counterWidth),style=labelStyle,maxLines=1,
                                     textAlign=androidx.compose.ui.text.style.TextAlign.Center,color=MaterialTheme.colorScheme.onSecondaryContainer)
                                 Icon(Icons.Outlined.Close,null,Modifier.size(18.dp),tint=MaterialTheme.colorScheme.onSecondaryContainer)
                             }
@@ -877,8 +917,7 @@ private val LocalActionWidth=compositionLocalOf { 48.dp }
                 }
             }
         }
-        val edge=MaterialTheme.colorScheme.surface
-        Spacer(Modifier.fillMaxWidth().height(14.dp).background(Brush.verticalGradient(listOf(edge,edge.copy(alpha=0f)))))
+        Spacer(Modifier.height(8.dp))
         }
     }
 }
@@ -891,7 +930,7 @@ private val LocalActionWidth=compositionLocalOf { 48.dp }
 @Composable fun MessageAction(label: String,icon: androidx.compose.ui.graphics.vector.ImageVector,action: ()->Unit,danger: Boolean = false,enabled:Boolean=true) {
     val color = if(!enabled) MaterialTheme.colorScheme.onSurface.copy(alpha=.38f) else if(danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
     val slot=LocalActionWidth.current
-    Column(Modifier.widthIn(min=slot).heightIn(min=48.dp).clip(RoundedCornerShape(12.dp)).clickable(enabled=enabled,onClick=action).padding(horizontal=3.dp,vertical=3.dp),horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.spacedBy(3.dp,Alignment.CenterVertically)) {
+    Column(Modifier.widthIn(min=slot).heightIn(min=48.dp).clip(RoundedCornerShape(12.dp)).clickable(enabled=enabled && LocalSelectionActionsEnabled.current,onClick=action).padding(horizontal=3.dp,vertical=3.dp),horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.spacedBy(3.dp,Alignment.CenterVertically)) {
         Box(Modifier.size(24.dp),contentAlignment=Alignment.Center) {
             Icon(icon,null,Modifier.size((slot*.28f).coerceIn(20.dp,24.dp)),tint = color)
         }

@@ -366,7 +366,8 @@ class MainActivity : ComponentActivity() {
     val activeBackdrop=(if(chat!=null) chatBackdrop else listBackdrop).takeIf {blurRadius>0f}
     CompositionLocalProvider(LocalPlayerObstacles provides playerObstacles,LocalNickTints provides state.nickTints,LocalAudioChat provides (groupPage ?: chat),LocalActivityTimes provides activity,LocalMessageTextRight provides false,LocalLargeReactions provides state.largeReactions,
         LocalBlurRadius provides blurRadius,LocalCardBackdrop provides activeBackdrop,LocalBlurMessageBubbles provides state.blurMessageBubbles,
-        LocalGlassStyle provides state.glassStyle.forDevice()) {
+        LocalGlassStyle provides state.glassStyle.forDevice(),LocalGlassOutline provides state.glassOutline,
+        LocalOceanWallpaperInverse provides state.invertLightOceanWallpaper) {
     SubmarineTheme(dark,state.themePalette,state.fontScale,state.fontStyle,state.boldText) {
         HeldCircleHost {
         if (ready) UpdatePrompt(state.checkUpdatesOnLaunch, updateRequest)
@@ -378,9 +379,8 @@ class MainActivity : ComponentActivity() {
                 window.isNavigationBarContrastEnforced = false
                 window.isStatusBarContrastEnforced = false
                 WindowCompat.getInsetsController(window,window.decorView).apply {
-                    val darkListWallpaper=tab=="chats" && chat==null && groupPage==null && listWallpaperKey.isOceanWallpaper
-                    isAppearanceLightStatusBars = !dark && !darkListWallpaper
-                    isAppearanceLightNavigationBars = !dark && !darkListWallpaper
+                    isAppearanceLightStatusBars = !dark
+                    isAppearanceLightNavigationBars = !dark
                 }
             }
         }
@@ -433,6 +433,7 @@ class MainActivity : ComponentActivity() {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         PreloadConversationWallpaper(repo,conversationWallpaper)
         val listWallpaper=rememberListWallpaper(repo,listWallpaperKey)
+        val listContentBackdrop=rememberScrolledBackdrop(listWallpaperKey.isNotEmpty() && blurStrength>0f)
         AnimatedContent(targetState = chat, modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.TopStart,
             transitionSpec = {
@@ -470,7 +471,8 @@ class MainActivity : ComponentActivity() {
                         val helmRadius=if(listWallpaperKey.isNotEmpty()) blurStrength else 0f
                         CompositionLocalProvider(
                             LocalCardBackdrop provides listBackdrop.takeIf { helmRadius>0f },
-                            LocalBlurRadius provides helmRadius
+                            LocalBlurRadius provides helmRadius,
+                            LocalScrolledBackdrop provides listContentBackdrop
                         ) {
                             val glass=helmRadius>0f
                             FloatingActionButton(
@@ -507,7 +509,7 @@ class MainActivity : ComponentActivity() {
                 Box(Modifier.fillMaxSize().then(if(screenChat==null) Modifier.background(MaterialTheme.colorScheme.background) else Modifier)) {
                 if(screenChat==null && section=="chats" && listWallpaperKey.isNotEmpty()) {
                     SceneWallpaper(listWallpaper,brightness=state.conversationWallpaperBrightness("list",listWallpaperKey.isOceanWallpaper),
-                        regions=sectionBackdrop,blackBase=listWallpaperKey.isOceanWallpaper)
+                        regions=sectionBackdrop,oceanBase=listWallpaperKey.isOceanWallpaper)
                 }
                 Column(Modifier.fillMaxSize().padding(padding)) {
                 if(screenChat == null && destination.first != "chats") Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),verticalAlignment = Alignment.CenterVertically) {
@@ -553,7 +555,7 @@ class MainActivity : ComponentActivity() {
                         videoCall={chat?.let {calls.start(it,true)}},call = { chat?.let {calls.start(it)} }, exportHistory = { exportChat = chat; historySaver.launch("Submarine-${java.time.LocalDate.now()}.txt") }, clearHistory = { clearChat = chat }, replySelection = { items.singleOrNull { it.base.id in selectedMessages }?.let { message -> quote = message.text.ifBlank { message.base.attachment?.name.orEmpty() }; replyReference = ReplyReference(message.base.messageId,message.base.origin,message.text.take(500),message.base.attachment?.name.orEmpty()); editing = null; selectedMessages = emptySet() } }, forwardSelection = { items.filter { it.base.id in selectedMessages }.takeIf { it.size in 1..20 && it.none { m->m.deleted } }?.let(::beginForward) }, selected = selectedMessages, toggle = { message -> selectedMessages = if(message.base.id in selectedMessages) selectedMessages - message.base.id else selectedMessages + message.base.id }, clearSelection = { selectedMessages = emptySet() }, deleteSelection = { confirmDelete = items.filter { it.base.id in selectedMessages } }, editSelection = { items.singleOrNull { it.base.id in selectedMessages }?.let { editing = it; selectedFiles=listOfNotNull(it.base.attachment); editDraft.value = it.text; quote = ""; replyReference = null; selectedMessages = emptySet() } }, menu = { if(!it.deleted || state.extraQuickActions) messageMenu = it }, open = { media = it }, save = ::requestSave, info = { if(peer != null) editHost = peer },openGroup={groupPage=it},removeContact = { deletingPeer = peer },manualRead = peer != null && !state.sendReadReceipts,reportRead = { action { repo.reportRead(chat); snack.showSnackbar("Подтверждения прочтения добавлены в очередь") } })
                 } else when(destination.first) {
                     "chats" -> {
-                        ChatsScreen(repo,state,links,serviceAccess,networkStatus,onChat = ::chooseRecipient,forwarding = forwarding,forwardingBusy = forwardingBusy,cancelForward = ::cancelForward,add = { folder -> addingToFolder=folder; if(folder==null) addChoice=true else invite=true },openGroup={groupPage=it},dive = { dive = true },network = { tab = "network" })
+                        ChatsScreen(repo,state,links,serviceAccess,networkStatus,onChat = ::chooseRecipient,forwarding = forwarding,forwardingBusy = forwardingBusy,cancelForward = ::cancelForward,add = { folder -> addingToFolder=folder; if(folder==null) addChoice=true else invite=true },openGroup={groupPage=it},dive = { dive = true },network = { tab = "network" },listContentBackdrop=listContentBackdrop)
                     }
                     "network" -> NetworkScreen(repo,transport,state,links,add = { invite = true },edit = { editHost = it },dive = { dive = true })
                     "settings" -> SettingsHome { tab = it }
@@ -724,7 +726,7 @@ private val avatarImages=object:android.util.LruCache<String,android.graphics.Bi
     }
 }
 @OptIn(ExperimentalFoundationApi::class)
-@Composable private fun ChatsScreen(repo: Repository,state: VaultState,links: Map<String,LinkState>,serviceAccess: ServiceAccess,networkStatus: app.submarine.net.NetworkStatus,onChat: (String)->Unit,forwarding: List<Message>?,forwardingBusy: Boolean,cancelForward: ()->Unit,add: (String?)->Unit,openGroup:(String)->Unit,dive: ()->Unit,network: ()->Unit) {
+@Composable private fun ChatsScreen(repo: Repository,state: VaultState,links: Map<String,LinkState>,serviceAccess: ServiceAccess,networkStatus: app.submarine.net.NetworkStatus,onChat: (String)->Unit,forwarding: List<Message>?,forwardingBusy: Boolean,cancelForward: ()->Unit,add: (String?)->Unit,openGroup:(String)->Unit,dive: ()->Unit,network: ()->Unit,listContentBackdrop:ScrolledBackdrop?) {
     val orderScope=rememberCoroutineScope()
     var ordering by remember { mutableStateOf(false) }
     var ordered by remember { mutableStateOf(emptyList<String>()) }
@@ -792,14 +794,15 @@ private val avatarImages=object:android.util.LruCache<String,android.graphics.Bi
             delete={ folder -> folderChange { repo.deleteContactFolder(folder); selectedFolder=null; folderEditor=null } })
     }
     val chatsScroll = rememberLazyListState()
-    val listInk=if(state.effectiveListWallpaper.isOceanWallpaper) Color(0xffedf5f5) else LocalContentColor.current
+    val listInk=if(state.effectiveListWallpaper.isOceanWallpaper && resolvedDark(state)) Color(0xffedf5f5) else LocalContentColor.current
     val forwardingReveal=remember { androidx.compose.animation.core.MutableTransitionState(false) }
     var forwardingPreview by remember { mutableStateOf(emptyList<Message>()) }
     SideEffect {
         if(forwarding!=null) forwardingPreview=forwarding
         forwardingReveal.targetState=forwarding!=null
     }
-    val forwardingGlass=rememberScrolledBackdrop().takeIf { forwardingReveal.targetState || forwardingReveal.currentState }
+    val forwardingGlass=listContentBackdrop.takeIf { forwardingReveal.targetState || forwardingReveal.currentState }
+    val overscroll=rememberBackdropOverscroll(listContentBackdrop)
     Column(Modifier.fillMaxSize()) {
         if(forwarding!=null || forwardingReveal.currentState || !forwardingReveal.isIdle) {
             val selection=forwarding ?: forwardingPreview
@@ -823,8 +826,9 @@ private val avatarImages=object:android.util.LruCache<String,android.graphics.Bi
         }
         }
     LazyColumn(Modifier.weight(1f).fillMaxWidth().underlapScrollPanels(forwardingGlass,bottom=false)
-        .captureScrolledBackdrop(forwardingGlass).scrollDecoration(chatsScroll,transparentEdges=state.effectiveListWallpaper.isNotEmpty()),
-        state=chatsScroll,contentPadding=PaddingValues(top=forwardingGlass.overlap,bottom=104.dp)) {
+        .placeBackdropOverscroll(overscroll).captureScrolledBackdrop(listContentBackdrop)
+        .scrollDecoration(chatsScroll,transparentEdges=state.effectiveListWallpaper.isNotEmpty()),
+        state=chatsScroll,overscrollEffect=overscroll,contentPadding=PaddingValues(top=forwardingGlass.overlap,bottom=104.dp)) {
         if(forwarding == null) item { Box {
         Row(Modifier.fillMaxWidth().padding(24.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.SpaceBetween) {
             CompositionLocalProvider(LocalContentColor provides listInk) {

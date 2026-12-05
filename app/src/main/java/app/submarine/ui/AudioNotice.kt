@@ -40,6 +40,7 @@ internal class PlayerObstacles {
     var audioBounds by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
     var queueBounds by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
     var scrollBounds by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
+    var selectionBounds by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
     var editAtTop by mutableStateOf(false)
 }
 internal val LocalPlayerObstacles=compositionLocalOf<PlayerObstacles?> { null }
@@ -51,7 +52,8 @@ internal val LocalPlayerObstacles=compositionLocalOf<PlayerObstacles?> { null }
     val density=androidx.compose.ui.platform.LocalDensity.current
     SideEffect { obstacles?.lastMessage=lastBubble }
     val gap=with(density) { 6.dp.toPx() }
-    val topLimit=obstacles?.edit?.takeIf { obstacles.editAtTop }?.bottom?.plus(gap) ?: area.top
+    val topLimit=listOfNotNull(obstacles?.edit?.takeIf { obstacles.editAtTop },obstacles?.selectionBounds)
+        .maxOfOrNull { it.bottom+gap } ?: area.top
     val lowerObstacles=listOfNotNull(obstacles?.edit?.takeUnless { obstacles.editAtTop },obstacles?.draft,obstacles?.reply)
     val bottomLimit=lowerObstacles.minOfOrNull { it.top-gap } ?: area.bottom
     val resting=androidx.compose.ui.geometry.Rect(area.left,minOf(area.bottom,bottomLimit)-playerSize.height,area.left+playerSize.width,minOf(area.bottom,bottomLimit))

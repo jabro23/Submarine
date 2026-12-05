@@ -7,7 +7,7 @@
     <string name="disk_quota_full">Yandex Disk is full. Disk uploads are stalled until space is available.</string>
     <string name="disk_quota_no_copies">Storage is still low. There may be no eligible copies left. Review your personal files on Yandex Disk.</string>
     <string name="disk_quota_clean_title">Remove old cloud copies when storage is low</string>
-    <string name="disk_quota_clean_hint">This removes cloud packets for attachments you sent over 30 days ago that were delivered and are still stored on this phone. Those packets can no longer be restored from Disk.</string>
+    <string name="disk_quota_clean_hint">Removes delivered attachments you sent over 30 days ago with no text, quote, or reply, when a complete copy is still on this phone. Removed packets cannot be restored from Disk.</string>
     <string name="disk_quota_phone_hint">Clear the phone cache separately in Security settings.</string>
     <string name="disk_quota_check">Refresh</string>
     <string name="disk_quota_clean">Remove cloud copies</string>

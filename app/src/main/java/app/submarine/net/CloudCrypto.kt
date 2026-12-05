@@ -29,11 +29,23 @@ class CloudCrypto(context: Context,private val identity: Identity) {
         Invitation(version = if(postQuantum) 3 else 2,fingerprint = identity.id,name = name,hosts = emptyList(),diskUrl = url,
             signingKey = b64(identity.publicKeyBytes),encryptionKey = if(postQuantum) b64(PostQuantumCloud.publicKey(files)) else publicKey())
             .let { it.copy(signature = b64(identity.sign(invitationBytes(it)))) }
-    fun encrypt(peer: Peer,plain: ByteArray): ByteArray {
+    fun encrypt(peer: Peer,plain: ByteArray): ByteArray = encrypt(peer,plain,null)
+
+    private fun historyPeer(encryptionKey:String="")=Peer(identity.id,"","",signingKey=b64(identity.publicKeyBytes),encryptionKey=encryptionKey)
+    internal fun encryptHistory(name:String,plain:ByteArray,contact:Peer?=null):ByteArray {
+        val contactKey=contact?.encryptionKey?.takeIf(String::isNotEmpty)
+        val xWing=files.exists(PostQuantumCloud.PRIVATE_KEY_FILE) ||
+            contactKey?.let { PostQuantumCloud.importPublic(unb64(it))!=null }==true
+        val public=if(xWing) b64(PostQuantumCloud.publicKey(files)) else publicKey()
+        return encrypt(historyPeer(public),plain,name)
+    }
+    internal fun decryptHistory(name:String,envelope:ByteArray)=decrypt(historyPeer(),envelope,name)
+
+    private fun encrypt(peer:Peer,plain:ByteArray,historyName:String?):ByteArray {
         require(peer.encryptionKey.isNotEmpty() && plain.size <= MAX_FRAME)
         val public=unb64(peer.encryptionKey)
         val pq=PostQuantumCloud.importPublic(public)
-        val context = binding(identity.id,peer.id,pq!=null)
+        val context = binding(identity.id,peer.id,pq!=null,historyName)
         val ciphertext = if(pq!=null) PostQuantumCloud.encrypt(pq,plain,context)
             else KeysetHandle.readNoSecret(BinaryKeysetReader.withBytes(public)).getPrimitive(HybridEncrypt::class.java).encrypt(plain,context)
         val signature = identity.sign(context+ciphertext)
@@ -42,7 +54,9 @@ class CloudCrypto(context: Context,private val identity: Identity) {
             it.writeInt(signature.size); it.write(signature); it.write(ciphertext)
         } }.toByteArray()
     }
-    fun decrypt(peer: Peer,envelope: ByteArray): ByteArray {
+    fun decrypt(peer: Peer,envelope: ByteArray): ByteArray = decrypt(peer,envelope,null)
+
+    private fun decrypt(peer:Peer,envelope:ByteArray,historyName:String?):ByteArray {
         require(envelope.size in 50..MAX_ENVELOPE)
         val input = DataInputStream(ByteArrayInputStream(envelope))
         val marker = input.readInt()
@@ -50,14 +64,15 @@ class CloudCrypto(context: Context,private val identity: Identity) {
         val size=if(pq) input.readInt() else marker
         require(size in 8..2048 && size<input.available())
         val signature = ByteArray(size); input.readFully(signature); val ciphertext = input.readBytes()
-        val context = binding(peer.id,identity.id,pq)
+        val context = binding(peer.id,identity.id,pq,historyName)
         require(verify(peer.signingKey,peer.id,context+ciphertext,signature)) { "Подпись отправителя не подтверждена" }
         return (if(pq) PostQuantumCloud.decrypt(PostQuantumCloud.importPrivate(files.read(PostQuantumCloud.PRIVATE_KEY_FILE)),ciphertext,context)
             else handle.getPrimitive(HybridDecrypt::class.java).decrypt(ciphertext,context)).also { require(it.size <= MAX_FRAME) }
     }
 }
-private fun binding(sender: String,recipient: String,pq:Boolean) =
-    "submarine-cloud-${if(pq) "xwing-v1" else "v1"}\n$sender\n$recipient".toByteArray()
+private fun binding(sender:String,recipient:String,pq:Boolean,historyName:String?) =
+    (if(historyName==null) "submarine-cloud-${if(pq) "xwing-v1" else "v1"}\n$sender\n$recipient"
+    else "submarine-history-${if(pq) "xwing-v1" else "v1"}\n$sender\n$historyName").toByteArray()
 private fun b64(bytes: ByteArray) = Base64.encodeToString(bytes,Base64.NO_WRAP)
 private fun unb64(value: String) = Base64.decode(value,Base64.NO_WRAP)
 private fun invitationBytes(invitation: Invitation) = codec.encodeToString(invitation.copy(signature = "")).toByteArray()

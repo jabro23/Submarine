@@ -12,6 +12,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.animation.core.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
@@ -32,8 +33,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.submarine.SubmarineApp
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 
 class OriginPlayerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState:Bundle?) {
@@ -43,8 +42,8 @@ class OriginPlayerActivity : ComponentActivity() {
         setFinishOnTouchOutside(true)
         val repo = (application as SubmarineApp).repository
         setContent {
-            val showPlayhead by remember(repo) { repo.state.map { it.showAudioPlayhead }.distinctUntilChanged() }
-                .collectAsState(initial=repo.state.value.showAudioPlayhead)
+            val settings=repo.state.collectAsState()
+            val showPlayhead by remember(settings) { derivedStateOf { settings.value.showAudioPlayhead } }
             LaunchedEffect(SharedAudio.fileId){ if(SharedAudio.fileId==null) finish() }
             MaterialTheme(colorScheme=darkColorScheme()) {
                 Surface(shape=RoundedCornerShape(28.dp)) {

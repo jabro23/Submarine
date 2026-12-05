@@ -4,6 +4,7 @@ import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.test.core.app.ActivityScenario
@@ -15,6 +16,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.positionInWindow
 import android.os.SystemClock
 import android.view.MotionEvent
@@ -22,6 +26,8 @@ import androidx.compose.ui.unit.dp
 import app.submarine.ui.rememberChatMeasurements
 import app.submarine.ui.PlayerObstacles
 import app.submarine.ui.LocalPlayerObstacles
+import app.submarine.ui.MessageBubbleContent
+import app.submarine.ui.SelectionHeaderExtension
 import androidx.compose.runtime.CompositionLocalProvider
 import app.submarine.data.Repository
 import kotlinx.coroutines.runBlocking
@@ -29,6 +35,72 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 class ChatSelectionLayoutTest {
+ @Test fun selectionPanelLeavesRoomAboveItAndPublishesItsBounds() {
+  val selected=mutableStateOf(1)
+  val obstacles=PlayerObstacles()
+  var headerBottom=0f
+  var expectedGap=0f
+  ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+   scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+    val density=LocalDensity.current
+    Column {
+     Box(Modifier.fillMaxWidth().height(64.dp).onGloballyPositioned {
+      headerBottom=it.boundsInWindow().bottom
+      expectedGap=with(density) { 6.dp.toPx() }
+     })
+     CompositionLocalProvider(LocalPlayerObstacles provides obstacles) {
+      SelectionHeaderExtension(selected.value,3,1,{},{}) {}
+     }
+    }
+   } } }
+   Thread.sleep(450)
+   scenario.onActivity {
+    val panel=checkNotNull(obstacles.selectionBounds)
+    assertTrue(kotlin.math.abs(panel.top-headerBottom-expectedGap)<=1f)
+    assertTrue(panel.bottom>panel.top)
+    selected.value=0
+   }
+   Thread.sleep(450)
+   scenario.onActivity { assertNull(obstacles.selectionBounds) }
+  }
+ }
+
+ @Test fun changingTheGroupedBubbleWidthDoesNotReflowTheMessageText() {
+  val joined=mutableStateOf(false)
+  val bubbleWidths=mutableListOf<Int>()
+  val textConstraints=mutableListOf<Int>()
+  val lineBreaks=mutableListOf<List<Int>>()
+  ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+   scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+    val expanded=with(LocalDensity.current) { 268.dp.roundToPx() }
+    MessageBubbleContent(Modifier.widthIn(max=268.dp).onGloballyPositioned { bubbleWidths.add(it.size.width) },
+     4.dp,"12:45",null,"Галочки",showFooterTime=!joined.value,runWidth=if(joined.value) expanded else 0) {
+     Text("Длинная фраза проверяет, как переносится текст при объединении соседних сообщений.",
+      Modifier.layout { measurable,constraints ->
+       textConstraints.add(constraints.maxWidth)
+       val text=measurable.measure(constraints)
+       layout(text.width,text.height) { text.placeRelative(0,0) }
+      }.widthIn(max=150.dp),onTextLayout={ result ->
+       lineBreaks.add((0 until result.lineCount).map { result.getLineEnd(it) })
+      })
+    }
+   } } }
+   Thread.sleep(420)
+   repeat(3) {
+    scenario.onActivity { joined.value=true }
+    Thread.sleep(290)
+    scenario.onActivity { joined.value=false }
+    Thread.sleep(290)
+   }
+   scenario.onActivity {
+    assertTrue(bubbleWidths.toSet().size>1)
+    assertEquals(1,textConstraints.toSet().size)
+    assertTrue(lineBreaks.first().size>1)
+    assertEquals(1,lineBreaks.toSet().size)
+   }
+  }
+ }
+
  @Test fun latestMessagesButtonWidensWithoutMovingItsRightEdge() {
   org.junit.Assume.assumeTrue(android.animation.ValueAnimator.areAnimatorsEnabled())
   val compact=mutableStateOf(true)

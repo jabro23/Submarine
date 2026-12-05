@@ -10,6 +10,11 @@ import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Shader
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.graphics.ColorUtils
+
+internal val LocalOceanWallpaperInverse=staticCompositionLocalOf { false }
 
 private val oceanRamps=mapOf(
     "ocean" to intArrayOf(0xff184b69.toInt(),0xff236e87.toInt(),0xff22828e.toInt(),0xff2a9682.toInt()),
@@ -20,16 +25,25 @@ private val oceanRamps=mapOf(
     "graphite" to intArrayOf(0xff343b46.toInt(),0xff4c5664.toInt(),0xff657586.toInt(),0xff8493a0.toInt())
 )
 
-/** Reuse the two alpha masks for every palette while keeping unpainted pixels pure black. */
-internal fun renderOceanWallpaper(resources:Resources,maskResource:Int,palette:String):Bitmap? {
+/** Use the same portrait and landscape masks with colors suited to each theme. */
+internal fun renderOceanWallpaper(resources:Resources,maskResource:Int,palette:String,light:Boolean=false,invertLight:Boolean=false):Bitmap? {
     val mask=BitmapFactory.decodeResource(resources,maskResource) ?: return null
     try {
         val wallpaper=Bitmap.createBitmap(mask.width,mask.height,Bitmap.Config.ARGB_8888)
         val canvas=Canvas(wallpaper)
+        val ramp=oceanRamps[palette] ?: oceanRamps.getValue("ocean")
+        val colors=when {
+            !light -> ramp
+            invertLight -> IntArray(ramp.size) { ramp[it] xor 0x00ffffff }
+            else -> {
+                val accent=(themePalettes.find { it.id==palette } ?: themePalettes.first()).day.toArgb()
+                floatArrayOf(.46f,.64f,.58f,.39f).map { ColorUtils.blendARGB(Color.WHITE,accent,it) }.toIntArray()
+            }
+        }
         val paint=Paint().apply {
             shader=LinearGradient(
                 0f,mask.height*.08f,mask.width*.95f,mask.height.toFloat(),
-                oceanRamps[palette] ?: oceanRamps.getValue("ocean"),
+                colors,
                 floatArrayOf(0f,.26f,.63f,1f),Shader.TileMode.CLAMP
             )
         }
@@ -37,7 +51,7 @@ internal fun renderOceanWallpaper(resources:Resources,maskResource:Int,palette:S
         paint.shader=null
         paint.xfermode=PorterDuffXfermode(PorterDuff.Mode.DST_IN)
         canvas.drawBitmap(mask,0f,0f,paint)
-        canvas.drawColor(Color.BLACK,PorterDuff.Mode.DST_OVER)
+        canvas.drawColor(if(light) Color.WHITE else Color.BLACK,PorterDuff.Mode.DST_OVER)
         return wallpaper
     } finally { mask.recycle() }
 }

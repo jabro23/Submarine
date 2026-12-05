@@ -31,6 +31,9 @@ class CloudCryptoTest {
             val envelope=sender.encrypt(asPeer(modern),payload)
             assertEquals(PostQuantumCloud.ENVELOPE_MARKER,java.nio.ByteBuffer.wrap(envelope).int)
             assertArrayEquals(payload,receiver.decrypt(asPeer(classic),envelope))
+            val backup=sender.encryptHistory("batch.bin",payload,asPeer(modern))
+            assertEquals(PostQuantumCloud.ENVELOPE_MARKER,java.nio.ByteBuffer.wrap(backup).int)
+            assertArrayEquals(payload,sender.decryptHistory("batch.bin",backup))
             envelope[3]=0
             assertThrows(Exception::class.java) { receiver.decrypt(asPeer(classic),envelope) }
         } finally {
@@ -58,6 +61,11 @@ class CloudCryptoTest {
             assertThrows(Exception::class.java) { crypto[1].decrypt(peers[2],envelope) }
             envelope[envelope.lastIndex] = (envelope.last().toInt() xor 1).toByte()
             assertThrows(Exception::class.java) { crypto[1].decrypt(peers[0],envelope) }
+            val backup=crypto[0].encryptHistory("batch.bin",plain)
+            assertArrayEquals(plain,crypto[0].decryptHistory("batch.bin",backup))
+            assertThrows(Exception::class.java) { crypto[0].decryptHistory("other.bin",backup) }
+            assertThrows(Exception::class.java) { crypto[1].decryptHistory("batch.bin",backup) }
+            assertThrows(Exception::class.java) { crypto[0].decrypt(peers[0],backup) }
         } finally {
             roots.forEach { check(it.canonicalFile.parentFile == app.cacheDir.canonicalFile); it.deleteRecursively() }
             val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }; aliases.forEach { store.deleteEntry(it) }

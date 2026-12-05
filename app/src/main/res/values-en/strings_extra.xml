@@ -5,6 +5,7 @@
     <string name="glass_style_soft">Liquid Glass · soft + blur</string>
     <string name="glass_style_medium">Liquid Glass · medium</string>
     <string name="glass_style_strong">Liquid Glass · strong</string>
+    <string name="glass_outline">Liquid Glass edge highlight</string>
     <string name="extra_15_seconds">"15 seconds."</string>
     <string name="extra_action_with_the_message">"Message actions"</string>
     <string name="extra_all_photos_1_s_pcs">"All photos · %1$s pcs."</string>

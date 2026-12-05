@@ -3,6 +3,7 @@ package app.submarine.ui
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.*
@@ -12,6 +13,7 @@ import androidx.compose.animation.core.tween
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -41,8 +43,8 @@ internal class ScrolledBackdrop(val layer:GraphicsLayer) {
 }
 internal val LocalScrolledBackdrop=staticCompositionLocalOf<ScrolledBackdrop?> { null }
 
-@Composable internal fun rememberScrolledBackdrop():ScrolledBackdrop? {
-    if(LocalCardBackdrop.current==null) return null
+@Composable internal fun rememberScrolledBackdrop(enabled:Boolean=LocalCardBackdrop.current!=null):ScrolledBackdrop? {
+    if(!enabled) return null
     val layer=rememberGraphicsLayer()
     return remember(layer) { ScrolledBackdrop(layer) }
 }
@@ -70,14 +72,15 @@ internal fun Modifier.captureScrolledBackdrop(backdrop:ScrolledBackdrop?):Modifi
     }
 }
 
-@Composable internal fun Modifier.drawScrolledBackdrop(backdrop:ScrolledBackdrop?,shape:Shape=RectangleShape):Modifier {
+@Composable internal fun Modifier.drawScrolledBackdrop(backdrop:ScrolledBackdrop?,shape:Shape=RectangleShape,
+    minimumBlur:Dp=0.dp):Modifier {
     if(backdrop==null) return this
     val layer=rememberGraphicsLayer()
     val strength=LocalBlurRadius.current.coerceAtMost(7f)
     val style=LocalGlassStyle.current
     var origin by remember(backdrop) { mutableStateOf(Offset.Unspecified) }
     return onGloballyPositioned { origin=it.localToScreen(Offset.Zero) }.drawWithCache {
-        val pass=panelBackdropPass(size,density,strength.dp.toPx(),style)
+        val pass=panelBackdropPass(size,density,strength.dp.toPx(),style,minimumBlur.toPx())
         layer.renderEffect=pass.effect
         val bleed=pass.bleed.toFloat()
         val outline=Path().apply { addOutline(shape.createOutline(size,layoutDirection,this@drawWithCache)) }
@@ -130,11 +133,11 @@ internal fun Modifier.captureScrolledBackdrop(backdrop:ScrolledBackdrop?):Modifi
     scroll
 }
 
-internal fun Modifier.horizontalEdgeFade(scroll:ScrollState):Modifier = scrollEdgeFade(scroll,vertical=false)
+internal fun Modifier.horizontalEdgeFade(scroll:ScrollableState):Modifier = scrollEdgeFade(scroll,vertical=false)
 
 internal fun Modifier.verticalEdgeFade(scroll:ScrollState):Modifier = scrollEdgeFade(scroll,vertical=true)
 
-private fun Modifier.scrollEdgeFade(scroll:ScrollState,vertical:Boolean):Modifier = composed {
+private fun Modifier.scrollEdgeFade(scroll:ScrollableState,vertical:Boolean):Modifier = composed {
     val start by animateFloatAsState(if(scroll.canScrollBackward) 1f else 0f,tween(160),label="shortcutStart")
     val end by animateFloatAsState(if(scroll.canScrollForward) 1f else 0f,tween(160),label="shortcutEnd")
     graphicsLayer { compositingStrategy=CompositingStrategy.Offscreen }.drawWithCache {

@@ -49,7 +49,14 @@ import kotlinx.coroutines.launch
             onDismissRequest={pendingDelete=null},
             title={Text(stringResource(Strings.macro_delete))},
             text={Text(state.chatMacros.find { it.key==id }?.definition?.name.orEmpty())},
-            confirmButton={Button(onClick={pendingDelete=null; scope.launch { repo.removeChatMacro(id) }}) {
+            confirmButton={Button(
+                onClick={pendingDelete=null; scope.launch { repo.removeChatMacro(id) }},
+                shape=RoundedCornerShape(16.dp),
+                colors=ButtonDefaults.buttonColors(
+                    containerColor=MaterialTheme.colorScheme.error,
+                    contentColor=MaterialTheme.colorScheme.onError
+                )
+            ) {
                 Text(stringResource(Strings.macro_delete))
             }},
             dismissButton={FilledTonalButton(onClick={pendingDelete=null}) { Text(stringResource(Strings.ui_cancellation)) }}
@@ -118,7 +125,14 @@ import kotlinx.coroutines.launch
                                 Text(stringResource(Strings.macro_status_code))
                             }
                         }
-                        FilledTonalButton(onClick={pendingDelete=entry.key}) { Text(stringResource(Strings.macro_delete)) }
+                        FilledTonalButton(
+                            onClick={pendingDelete=entry.key},
+                            shape=RoundedCornerShape(16.dp),
+                            colors=ButtonDefaults.filledTonalButtonColors(
+                                containerColor=MaterialTheme.colorScheme.errorContainer,
+                                contentColor=MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        ) { Text(stringResource(Strings.macro_delete)) }
                     }
                 }
             }

@@ -9,4 +9,5 @@
     <string name="ocean_wallpaper_title">Built-in AMOLED wallpaper</string>
     <string name="ocean_wallpaper_hint">Wallpaper colors follow the selected palette. A custom photo takes priority.</string>
     <string name="ocean_wallpaper_off">Wallpaper is off</string>
+    <string name="ocean_wallpaper_invert_light">Invert wallpaper pattern colors in light theme</string>
 </resources>

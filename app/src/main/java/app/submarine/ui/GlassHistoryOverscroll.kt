@@ -17,17 +17,17 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sign
 
-@Composable internal fun rememberGlassHistoryOverscroll(backdrop:ScrolledBackdrop?):OverscrollEffect? {
+@Composable internal fun rememberBackdropOverscroll(backdrop:ScrolledBackdrop?):OverscrollEffect? {
     val limit=with(LocalDensity.current) { 36.dp.toPx() }
-    return if(backdrop!=null && LocalGlassStyle.current!=app.submarine.core.GlassStyle.CLASSIC) {
-        remember(limit) { GlassHistoryOverscroll(limit) }
+    return if(backdrop!=null) {
+        remember(limit) { BackdropOverscroll(limit) }
     } else rememberOverscrollEffect()
 }
 
-internal fun Modifier.placeHistoryOverscroll(effect:OverscrollEffect?):Modifier =
-    if(effect is GlassHistoryOverscroll) offset { IntOffset(0,effect.displacement.roundToInt()) } else this
+internal fun Modifier.placeBackdropOverscroll(effect:OverscrollEffect?):Modifier =
+    if(effect is BackdropOverscroll) offset { IntOffset(0,effect.displacement.roundToInt()) } else this
 
-private class GlassHistoryOverscroll(private val limit:Float):OverscrollEffect {
+private class BackdropOverscroll(private val limit:Float):OverscrollEffect {
     var displacement by mutableFloatStateOf(0f)
         private set
     override val isInProgress get()=abs(displacement)>=.5f

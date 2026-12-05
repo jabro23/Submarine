@@ -33,10 +33,12 @@
     <string name="permission_full_screen">Full-screen calls</string>
     <string name="permission_promoted">Enhanced ongoing notifications</string>
     <string name="restore_disk_history">Yandex Disk history</string>
-    <string name="restore_disk_history_summary">Restore incoming messages and attachments still available from your contacts.</string>
+    <string name="restore_disk_history_summary">Text from private chats is backed up to your Disk in encrypted batches, including messages sent directly. Incoming attachments are restored when they are still available from your contacts.</string>
+    <string name="restore_disk_text_backup">Back up private chats</string>
+    <string name="restore_disk_attachment_backup">Include sent attachments in backups</string>
     <string name="restore_disk_view_progress">Show restore progress</string>
     <string name="restore_disk_choose">Choose chats to restore</string>
-    <string name="restore_disk_data_limits">Old messages return to the chat without individual notifications. These packets do not contain your sent messages or Saved Messages.</string>
+    <string name="restore_disk_data_limits">Messages return without individual notifications. Sent attachments can be restored if they were included in a backup. Saved Messages are excluded.</string>
     <string name="restore_disk_start">Restore history</string>
     <string name="restore_disk_unselect_all">Clear selection</string>
     <string name="restore_disk_select_all">Select all</string>

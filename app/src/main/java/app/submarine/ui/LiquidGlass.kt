@@ -30,7 +30,8 @@ internal data class PanelBackdropPass(val viewport:IntSize,val bleed:Int,val eff
 private data class LensKey(val size:Size,val bleed:Int,val bend:Float,val scatter:Float,val blur:Float?)
 private val glassEffects=LruCache<LensKey,RenderEffect>(48)
 
-internal fun panelBackdropPass(size:Size,pixelsPerDp:Float,blurPixels:Float,style:GlassStyle):PanelBackdropPass {
+internal fun panelBackdropPass(size:Size,pixelsPerDp:Float,blurPixels:Float,style:GlassStyle,
+    minimumBlurPixels:Float=0f):PanelBackdropPass {
     val (bend,scatter)=when(style) {
         GlassStyle.CLASSIC -> 0f to 0f
         GlassStyle.SOFT -> 4f to 0f
@@ -39,12 +40,13 @@ internal fun panelBackdropPass(size:Size,pixelsPerDp:Float,blurPixels:Float,styl
     }
     val displacement=bend*pixelsPerDp
     val softness=scatter*pixelsPerDp
-    val blur=blurPixels.coerceAtLeast(.1f)
-    val blurBleed=if(style==GlassStyle.CLASSIC || style==GlassStyle.SOFT) 2*blur else 0f
+    val blur=maxOf(blurPixels,minimumBlurPixels,.1f)
+    val lensBlur=if(style==GlassStyle.SOFT) blur else minimumBlurPixels.takeIf { it>0f }
+    val blurBleed=2*(if(style==GlassStyle.CLASSIC) blur else lensBlur ?: 0f)
     val bleed=ceil(blurBleed+displacement+2*softness).toInt()
     val viewport=IntSize(size.width.roundToInt()+2*bleed,size.height.roundToInt()+2*bleed)
     val lens=if(style!=GlassStyle.CLASSIC && supportsLiquidGlass && size.width>0f && size.height>0f) {
-        val key=LensKey(size,bleed,displacement,softness,blur.takeIf { style==GlassStyle.SOFT })
+        val key=LensKey(size,bleed,displacement,softness,lensBlur)
         glassEffects.get(key) ?: runCatching { glassEffect(key) }.getOrNull()?.also { glassEffects.put(key,it) }
     } else null
     return PanelBackdropPass(viewport,bleed,lens ?: BlurEffect(blur,blur,TileMode.Decal))

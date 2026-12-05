@@ -469,7 +469,7 @@
     <string name="ui_share_your_contact_by_qr_or_link">"Поделитесь своим контактом по QR или ссылке. Собеседник сможет отправить вам своё приглашение для взаимного добавления."</string>
     <string name="ui_short_vibration_before_recording">"Короткая вибрация перед записью"</string>
     <string name="ui_show_the_time_of_each_message">"Показывать время каждого сообщения"</string>
-    <string name="ui_showing_contact_folders">"Показывать папки контактов"</string>
+    <string name="ui_showing_contact_folders">Разделять контакты</string>
     <string name="ui_showing_save">"Показывать Сохранённое"</string>
     <string name="ui_showing_waiting_to_be_sent">"Показывать «Ожидают отправки»"</string>
     <string name="ui_shut_down_navigation">"Закрыть навигацию"</string>

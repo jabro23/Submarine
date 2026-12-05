@@ -469,7 +469,7 @@
     <string name="ui_share_your_contact_by_qr_or_link">"Share your contact by QR or link, and the interviewer will be able to send you an invitation for mutual addition."</string>
     <string name="ui_short_vibration_before_recording">"Short vibration before recording"</string>
     <string name="ui_show_the_time_of_each_message">"Show the time of each message"</string>
-    <string name="ui_showing_contact_folders">"Showing contact folders"</string>
+    <string name="ui_showing_contact_folders">Organize contacts into folders</string>
     <string name="ui_showing_save">"Showing Save."</string>
     <string name="ui_showing_waiting_to_be_sent">"Showing \"Waiting to be sent\""</string>
     <string name="ui_shut_down_navigation">"End navigation"</string>

@@ -34,7 +34,7 @@ import app.submarine.data.Repository
 import app.submarine.ui.*
 import kotlinx.coroutines.*
 
-@Composable internal fun MessageComposer(chat:String,draft:String,onDraft:(String)->Unit,editing:Boolean,quote:String,files:List<Attachment>,busy:Boolean,cancel:()->Unit,attach:()->Unit,send:()->Unit,limit:Int=16_000,repo:Repository?=null,onGif:((Attachment)->Unit)?=null,discardAttachment:(Attachment)->Unit={cancel()},attachmentPickerOpen:Boolean=false,clearAttachments:()->Unit={files.forEach(discardAttachment)},attachmentInHeader:Boolean=false,onRecordingChanged:(Boolean)->Unit={},showDraftOverlay:Boolean=true,preparing:Boolean=false,sendCircle:(suspend (Attachment)->Unit)?=null,panelOpacity:Float=0f,cancelReply:()->Unit=cancel,showReplyOverlay:Boolean=true,attachmentInside:Boolean=false,scrolledBackdrop:ScrolledBackdrop?=null) {
+@Composable internal fun MessageComposer(chat:String,draft:String,onDraft:(String)->Unit,editing:Boolean,quote:String,files:List<Attachment>,busy:Boolean,cancel:()->Unit,attach:()->Unit,send:()->Unit,limit:Int=16_000,repo:Repository?=null,onGif:((Attachment)->Unit)?=null,discardAttachment:(Attachment)->Unit={cancel()},attachmentPickerOpen:Boolean=false,clearAttachments:()->Unit={files.forEach(discardAttachment)},attachmentInHeader:Boolean=false,onRecordingChanged:(Boolean)->Unit={},showDraftOverlay:Boolean=true,preparing:Boolean=false,sendCircle:(suspend (Attachment)->Unit)?=null,panelOpacity:Float=0f,cancelReply:()->Unit=cancel,showReplyOverlay:Boolean=true,attachmentInside:Boolean=false,scrolledBackdrop:ScrolledBackdrop?=null,onVideoRecordingChanged:(Boolean)->Unit={}) {
     var editorValue by remember(chat) { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(draft)) }
     val editorFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(draft,editing) {
@@ -170,7 +170,7 @@ import kotlinx.coroutines.*
                     .hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY)
                 if(repo!=null && (allowVoice || allowCircle) && !busy && !editing && voice==null &&
                     files.none { it.isVideoCircle } && files.size<10 && onGif!=null)
-                    key(chat) { VoiceRecordButton(repo,allowVoice,allowCircle,draft.isNotBlank() || files.isNotEmpty(),send,onGif,extraWidth,inputHeight,sendCircle=sendCircle) {
+                    key(chat) { VoiceRecordButton(repo,allowVoice,allowCircle,draft.isNotBlank() || files.isNotEmpty(),send,onGif,extraWidth,inputHeight,sendCircle=sendCircle,onVideoRecording=onVideoRecordingChanged) {
                         recording=it; onRecordingChanged(it)
                     } }
                 else Box(Modifier.padding(start=6.dp).width(48.dp+extraWidth).height(inputHeight),contentAlignment=Alignment.CenterEnd) {

@@ -78,16 +78,15 @@ class ChatTimelineTest {
         assertEquals(6_000L,reordered.copy(delivered=true).timelineTime)
     }
 
-    @Test fun forwardedRunsAreSeparateAndStillRespectWidth() {
+    @Test fun forwardedRunsAreSeparate() {
         val flags=listOf(false,false,true,true,true,false,false)
-        val widths=listOf(100,100,100,100,200,200,200)
-        assertArrayEquals(booleanArrayOf(false,true,false,true,false,false,true),
-            minuteJoins(flags.indices.toList(),{"sender"},{0L},{widths[it]},{flags[it]}))
+        assertArrayEquals(booleanArrayOf(false,true,false,true,true,false,true),
+            minuteJoins(flags,{"sender"},{0L},forwarded={it}))
     }
-    @org.junit.Test fun widthOutlierStartsAnotherRun() {
-        val widths=listOf(100,115,210,200,80)
-        org.junit.Assert.assertArrayEquals(booleanArrayOf(false,true,false,true,false),
-            minuteJoins(widths,{"a"},{100L},{it}))
+    @Test fun narrowAndWideBubblesMakeSeparateRuns() {
+        val rows=listOf(238,80,89,101,220,210,0,233)
+        val ranges=minuteJoins(rows,author={"a"},time={200L},width={it}).minuteRanges()
+        assertEquals(listOf(null,1..3,1..3,1..3,4..5,4..5,null,null),ranges.toList())
     }
     @org.junit.Test fun minuteStartsAtFirstMessageAndBreaksAtCallsOrAnotherAuthor() {
         val rows=listOf("a" to 20L,"a" to 59_999L,"a" to 60_000L,null to 60_021L,

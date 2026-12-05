@@ -12,6 +12,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.*
 import app.submarine.data.Repository
 import app.submarine.net.Identity
+import app.submarine.net.TextHistoryEntry
+import app.submarine.net.digest
 import app.submarine.ui.GroupPage
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -65,6 +67,32 @@ class GroupExchangeTest {
             assertEquals(listOf("Пользователь «bob» присоединился к группе."),
                 alice.state.value.groups.single().lines.filter { it.system }.map { it.text })
             assertEquals("bob",alice.state.value.groups.single().memberNames[bob.identity.id])
+            val historicalTime=System.currentTimeMillis()-60_000
+            val historical=Event(chatId=admin.identity.id,origin=alice.identity.id,kind=Kind.GROUP,timestamp=historicalTime,
+                text=codec.encodeToString(GroupWire.serializer(),GroupWire("say",group,"A previously delivered line")))
+            val outbox=admin.state.value.outbox
+            val rosterVersion=admin.state.value.groups.single().version
+            admin.receive(alice.identity.id,Packet(name="alice",status="",event=historical),historicalTime+1000)
+            admin.receive(alice.identity.id,Packet(name="alice",status="",event=historical),historicalTime+1000)
+            assertEquals(outbox,admin.state.value.outbox)
+            assertEquals(rosterVersion,admin.state.value.groups.single().version)
+            assertEquals(historicalTime,admin.state.value.groups.single().lines.single { it.text=="A previously delivered line" }.time)
+            val sent=Event(chatId=alice.identity.id,origin=admin.identity.id,text="Sent directly",timestamp=historicalTime)
+            val received=Event(chatId=alice.identity.id,origin=alice.identity.id,text="Received directly",timestamp=historicalTime+1)
+            val backup=listOf(TextHistoryEntry(sent,sent.timestamp),TextHistoryEntry(received,received.timestamp))
+            assertEquals(2,admin.restoreDiskHistoryBatch(alice.identity.id,backup))
+            assertEquals(0,admin.restoreDiskHistoryBatch(alice.identity.id,backup))
+            assertEquals(outbox,admin.state.value.outbox)
+            assertTrue(sent.id in admin.state.value.delivered)
+            assertTrue(received.id in admin.state.value.seen)
+            val bytes="document from the backup".encodeToByteArray()
+            val file=Attachment(newId(),"note.txt","text/plain",bytes.size,digest(bytes))
+            val sentFile=Event(chatId=alice.identity.id,origin=admin.identity.id,attachment=file,timestamp=historicalTime+2)
+            val fileBackup=listOf(TextHistoryEntry(sentFile,sentFile.timestamp))
+            assertTrue(runCatching { admin.restoreDiskHistoryBatch(alice.identity.id,fileBackup,ByteArray(bytes.size)) }.isFailure)
+            assertEquals(1,admin.restoreDiskHistoryBatch(alice.identity.id,fileBackup,bytes))
+            assertArrayEquals(bytes,admin.attachmentBytes(admin.identity.id,file))
+            assertEquals(outbox,admin.state.value.outbox)
             alice.groupContact(group,bob.identity.id,false)
             deliver(alice,admin,"contactAsk")
             deliver(admin,bob,"contactAsk")

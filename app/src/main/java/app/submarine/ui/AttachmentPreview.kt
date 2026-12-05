@@ -48,7 +48,7 @@ import java.nio.ByteBuffer
 const val GIF_REPEAT_COUNT = 2
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-@Composable fun AttachmentPreview(repo: Repository, author: String, file: Attachment, visible: Boolean = true, large: Boolean = false, messageId:String?=null, modifier: Modifier = Modifier, onLongPress: (() -> Unit)? = null, selecting: Boolean = false, save: (() -> Unit)? = null, drag: ((Float)->Unit)? = null, swipe: ((Int)->Unit)? = null, circleBubbleVisits:MutableSet<String>?=null, circleAutoplay:Boolean=false, open: () -> Unit) {
+@Composable fun AttachmentPreview(repo: Repository, author: String, file: Attachment, visible: Boolean = true, large: Boolean = false, messageId:String?=null, modifier: Modifier = Modifier, onLongPress: (() -> Unit)? = null, selecting: Boolean = false, save: (() -> Unit)? = null, drag: ((Float)->Unit)? = null, swipe: ((Int)->Unit)? = null, circleBubbleVisits:MutableSet<String>?=null, circleAutoplay:Boolean=false,circleScrolling:Boolean=false, open: () -> Unit) {
     if(!large && file.mime.startsWith("audio/")) {
         Column(modifier) {
             AudioAttachment(repo,author,file)
@@ -58,7 +58,7 @@ const val GIF_REPEAT_COUNT = 2
     }
 
     if(!large && file.isVideoCircle) {
-        VideoCircleThumbnail(repo,author,file,modifier,visible,onLongPress,open,messageId,circleBubbleVisits,circleAutoplay)
+        VideoCircleThumbnail(repo,author,file,modifier,visible,onLongPress,open,messageId,circleBubbleVisits,circleAutoplay,circleScrolling)
         return
     }
 
@@ -82,19 +82,20 @@ const val GIF_REPEAT_COUNT = 2
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val animated = drawable as? AnimatedImageDrawable
+    val animationAllowed=large || !LocalPauseAttachmentAnimations.current
     fun tapPreview() {
         when {
             selecting -> open()
-            animated!=null -> { animated.stop(); animated.start() }
-            file.isGif -> if(still || error || drawable==null) { replayRequested=true; still=false; if(error) retry++ }
+            animated!=null -> if(animationAllowed) { animated.stop(); animated.start() }
+            file.isGif -> if(animationAllowed && (still || error || drawable==null)) { replayRequested=true; still=false; if(error) retry++ }
             else -> open()
         }
     }
     // No animation callbacks: Android may dispatch an end callback after unregistering it.
-    DisposableEffect(animated,lifecycle,visible,playbackKey) {
+    DisposableEffect(animated,lifecycle,visible,playbackKey,animationAllowed) {
         var started = false
         fun startIfNeeded() {
-            if(animated==null || !visible || started || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+            if(animated==null || !visible || !animationAllowed || started || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
             if(playbackKey==null || repo.attachmentCache.claimGifPlayback(playbackKey) || replayRequested) {
                 animated.repeatCount=GIF_REPEAT_COUNT
                 animated.start()
@@ -136,7 +137,7 @@ const val GIF_REPEAT_COUNT = 2
                 },
                     modifier = Modifier.fillMaxSize())
                 if(file.isGif) {
-                    androidx.compose.animation.AnimatedVisibility(visible=!error && (drawable==null || replayRequested),enter=fadeIn(),exit=fadeOut()) {
+                    androidx.compose.animation.AnimatedVisibility(visible=animationAllowed && !error && (drawable==null || replayRequested),enter=fadeIn(),exit=fadeOut()) {
                         Surface(shape=androidx.compose.foundation.shape.CircleShape,
                             color=MaterialTheme.colorScheme.surface.copy(alpha=.88f)) {
                             CircularProgressIndicator(Modifier.padding(9.dp).size(20.dp).semantics {

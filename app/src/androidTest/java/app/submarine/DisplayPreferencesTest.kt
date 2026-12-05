@@ -50,20 +50,53 @@ class DisplayPreferencesTest {
         assertFalse(state.showRotationShortcut)
     }
 
-    @Test fun allSixPalettesKeepABlackBaseAndColorTheSamePatternDifferently() {
-        val resource=R.drawable.ocean_wallpaper_portrait
-        val mask=BitmapFactory.decodeResource(context.resources,resource)
-        val black=(0 until 360).first { android.graphics.Color.alpha(mask.getPixel(it,100))==0 }
-        val stroke=(0 until 360).first { android.graphics.Color.alpha(mask.getPixel(it,100))>=120 }
-        mask.recycle()
-        val colors=listOf("ocean","blue","violet","amber","rose","graphite").map { palette ->
-            val wallpaper=requireNotNull(renderOceanWallpaper(context.resources,resource,palette))
+    @Test fun wallpaperStrokesFollowEachLightPaletteAndKeepTheDarkBase() {
+        for(resource in listOf(R.drawable.ocean_wallpaper_portrait,R.drawable.ocean_wallpaper_landscape)) {
+            val mask=BitmapFactory.decodeResource(context.resources,resource)
+            var clear:Pair<Int,Int>?=null
+            var stroke:Pair<Int,Int>?=null
             try {
-                assertEquals(android.graphics.Color.BLACK,wallpaper.getPixel(black,100))
-                wallpaper.getPixel(stroke,100)
-            } finally { wallpaper.recycle() }
+                sample@ for(y in mask.height/4 until mask.height/2 step 5) for(x in 0 until mask.width step 5) {
+                    val alpha=android.graphics.Color.alpha(mask.getPixel(x,y))
+                    if(alpha==0 && clear==null) clear=x to y
+                    if(alpha>=120 && stroke==null) stroke=x to y
+                    if(clear!=null && stroke!=null) break@sample
+                }
+            } finally { mask.recycle() }
+            val (clearX,clearY)=requireNotNull(clear)
+            val (strokeX,strokeY)=requireNotNull(stroke)
+            val colors=app.submarine.ui.themePalettes.map { palette ->
+                val dark=requireNotNull(renderOceanWallpaper(context.resources,resource,palette.id))
+                val darkStroke=try {
+                    assertEquals(android.graphics.Color.BLACK,dark.getPixel(clearX,clearY))
+                    dark.getPixel(strokeX,strokeY)
+                }
+                finally { dark.recycle() }
+                val inverse=requireNotNull(renderOceanWallpaper(context.resources,resource,palette.id,light=true,invertLight=true))
+                try {
+                    assertEquals(android.graphics.Color.WHITE,inverse.getPixel(clearX,clearY))
+                    val invertedStroke=inverse.getPixel(strokeX,strokeY)
+                    for(shift in listOf(0,8,16)) {
+                        assertTrue(kotlin.math.abs(((darkStroke ushr shift) and 255)+((invertedStroke ushr shift) and 255)-255)<=2)
+                    }
+                } finally { inverse.recycle() }
+                val light=requireNotNull(renderOceanWallpaper(context.resources,resource,palette.id,light=true))
+                try {
+                    assertEquals(android.graphics.Color.WHITE,light.getPixel(clearX,clearY))
+                    val lightStroke=light.getPixel(strokeX,strokeY)
+                    val accent=palette.day
+                    val weights=listOf(
+                        (255-android.graphics.Color.red(lightStroke))/(255*(1-accent.red)),
+                        (255-android.graphics.Color.green(lightStroke))/(255*(1-accent.green)),
+                        (255-android.graphics.Color.blue(lightStroke))/(255*(1-accent.blue))
+                    )
+                    assertTrue("${palette.id}: $weights",weights.all { it in .16f..0.66f })
+                    assertTrue("${palette.id}: $weights",weights.max()-weights.min()<.035f)
+                    lightStroke
+                } finally { light.recycle() }
+            }
+            assertEquals(6,colors.toSet().size)
         }
-        assertEquals(6,colors.toSet().size)
     }
 
     @Test fun turningOffTheBuiltInWallpaperKeepsTheSettingsPreviewInPlace() {

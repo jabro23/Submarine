@@ -28,6 +28,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.boundsInRoot
@@ -43,16 +44,14 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.submarine.core.Attachment
 import app.submarine.data.Repository
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import java.io.File
 
 @Composable internal fun AudioAttachment(repo:Repository,author:String,file:Attachment,onDiscard:(()->Unit)?=null,modifier:Modifier=Modifier)=key(author,file.id) {
     val context=LocalContext.current.applicationContext
     val chat=LocalAudioChat.current
     val active=SharedAudio.author==author && SharedAudio.fileId==file.id
-    val showPlayhead by remember(repo) { repo.state.map { it.showAudioPlayhead }.distinctUntilChanged() }
-        .collectAsState(initial=repo.state.value.showAudioPlayhead)
+    val settings=repo.state.collectAsState()
+    val showPlayhead by remember(settings) { derivedStateOf { settings.value.showAudioPlayhead } }
     val playing=active && SharedAudio.playing
     val ready=active && SharedAudio.ready
     val duration=if(ready) SharedAudio.duration else 0
@@ -137,12 +136,14 @@ private enum class RecordGesture { Tap, Switch, Cancel }
 
 @Composable internal fun VoiceRecordButton(
     repo:Repository,allowVoice:Boolean,allowCircle:Boolean,canSend:Boolean,send:()->Unit,
-    attach:(Attachment)->Unit,extraWidth:Dp,inputHeight:Dp,sendCircle:(suspend (Attachment)->Unit)?=null,onRecording:(Boolean)->Unit
+    attach:(Attachment)->Unit,extraWidth:Dp,inputHeight:Dp,sendCircle:(suspend (Attachment)->Unit)?=null,
+    onVideoRecording:(Boolean)->Unit={},onRecording:(Boolean)->Unit
 ) {
     val context=LocalContext.current
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     val view=androidx.compose.ui.platform.LocalView.current
     val recordingChange by rememberUpdatedState(onRecording)
+    val videoRecordingChange by rememberUpdatedState(onVideoRecording)
     val latest by rememberUpdatedState(attach)
     val deliverCircle by rememberUpdatedState(sendCircle)
     val tap by rememberUpdatedState { if(canSend) send() }
@@ -203,11 +204,13 @@ private enum class RecordGesture { Tap, Switch, Cancel }
             else arrayOf(Manifest.permission.RECORD_AUDIO)
         val missing=required.filter { ContextCompat.checkSelfPermission(context,it)!=PackageManager.PERMISSION_GRANTED }
         if(missing.isNotEmpty()) { request.launch(missing.toTypedArray()); return }
+        val capturingVideo=video
         capture=scope.launch {
             val file=File.createTempFile(if(video) "circle-" else "voice-",if(video) ".mp4" else ".m4a",context.cacheDir)
             try {
                 seconds=0
                 recordingChange(true)
+                if(capturingVideo) videoRecordingChange(true)
                 suspend fun waitUntilRelease(stop:CompletableDeferred<Boolean>,limit:Int,recorder:MediaRecorder?=null,peaks:MutableList<Pair<Int,Int>>?=null):Boolean {
                     started=SystemClock.elapsedRealtime()
                     if(repo.state.value.voiceStartVibration) view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
@@ -292,6 +295,7 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                 videoStop=null
                 started=0
                 recordingChange(false)
+                if(capturingVideo) videoRecordingChange(false)
                 file.delete()
             }
         }
@@ -395,12 +399,17 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                 } }
                 Popup(popupPosition,properties=PopupProperties(focusable=false)) {
                     AnimatedVisibility(modeHint,enter=fadeIn()+scaleIn(initialScale=.9f),exit=fadeOut()+scaleOut(targetScale=.9f)) {
-                        Surface(modifier=Modifier.cardBackdrop(16.dp),shape=RoundedCornerShape(16.dp),shadowElevation=4.dp,
-                            color=frostedTint(MaterialTheme.colorScheme.primaryContainer)) {
-                            Row(Modifier.padding(horizontal=14.dp,vertical=9.dp),verticalAlignment=Alignment.CenterVertically,
-                                horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                                Icon(if(video) Icons.Outlined.Videocam else Icons.Outlined.Mic,null,Modifier.size(18.dp))
-                                Text(if(video) stringResource(LocalizedStrings.ui_video_message) else stringResource(LocalizedStrings.ui_voice_message),style=MaterialTheme.typography.labelLarge)
+                        CompositionLocalProvider(LocalScrolledBackdrop provides null) {
+                            val shape=RoundedCornerShape(16.dp)
+                            val glass=LocalCardBackdrop.current!=null
+                            val backdrop=if(glass) Modifier.clip(shape).cardBackdrop(shape) else Modifier
+                            Surface(modifier=backdrop,shape=shape,shadowElevation=if(glass) 0.dp else 4.dp,
+                                color=frostedTint(MaterialTheme.colorScheme.primaryContainer)) {
+                                Row(Modifier.padding(horizontal=14.dp,vertical=9.dp),verticalAlignment=Alignment.CenterVertically,
+                                    horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                    Icon(if(video) Icons.Outlined.Videocam else Icons.Outlined.Mic,null,Modifier.size(18.dp))
+                                    Text(if(video) stringResource(LocalizedStrings.ui_video_message) else stringResource(LocalizedStrings.ui_voice_message),style=MaterialTheme.typography.labelLarge)
+                                }
                             }
                         }
                     }

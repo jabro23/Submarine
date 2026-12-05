@@ -14,12 +14,16 @@ class QuotaAndMacroTest {
         val custom=defaults.copy(internetMessages=false,deliveryMode="Галочки",typingStatusBelowComposer=false,saveGifInCache=false)
         assertTrue(defaults.typingStatusBelowComposer)
         assertTrue(defaults.saveGifInCache)
+        assertTrue(defaults.showContactFolders)
+        assertFalse(codec.decodeFromString<VaultState>("""{"showContactFolders":false}""").showContactFolders)
         assertEquals(custom,codec.decodeFromString<VaultState>(codec.encodeToString(VaultState.serializer(),custom)))
     }
 
     @Test fun strongGlassIsTheDefaultAndAnExplicitChoiceIsPreserved() {
         assertEquals(GlassStyle.STRONG,codec.decodeFromString<VaultState>("{}").glassStyle)
         assertEquals(GlassStyle.CLASSIC,codec.decodeFromString<VaultState>("""{"glassStyle":"CLASSIC"}""").glassStyle)
+        assertTrue(codec.decodeFromString<VaultState>("{}").glassOutline)
+        assertFalse(codec.decodeFromString<VaultState>("""{"glassOutline":false}""").glassOutline)
     }
 
     @Test fun quotaDistinguishesWarningCriticalAndFull() {
@@ -107,6 +111,7 @@ class QuotaAndMacroTest {
         val attachment=Attachment(newId(),"photo.jpg","image/jpeg",100,"0".repeat(64))
         val old=Event(chatId="peer",origin="me",timestamp=now-31L*24*60*60*1000,attachment=attachment)
         assertTrue(eligibleDiskAttachmentCopy(old,"me",setOf(old.id),emptySet(),now))
+        assertFalse(eligibleDiskAttachmentCopy(old.copy(text="Caption"),"me",setOf(old.id),emptySet(),now))
         assertFalse(eligibleDiskAttachmentCopy(old,"me",setOf(old.id),setOf(old.id),now))
         assertFalse(eligibleDiskAttachmentCopy(old,"me",emptySet(),emptySet(),now))
         assertFalse(eligibleDiskAttachmentCopy(old.copy(origin="peer"),"me",setOf(old.id),emptySet(),now))

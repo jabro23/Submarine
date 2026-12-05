@@ -3,11 +3,15 @@ package app.submarine
 import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.Attachment
 import app.submarine.core.newId
 import app.submarine.data.AttachmentCache
+import app.submarine.data.CIRCLE_PREVIEW_FPS
+import app.submarine.data.CIRCLE_PREVIEW_MAX_SECONDS
 import app.submarine.data.EncryptedFiles
+import app.submarine.data.decodeCirclePreview
 import app.submarine.net.digest
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -16,6 +20,53 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 
 class AttachmentCacheTest {
+    @Test fun circlePreviewDecodesTenSecondsInOrderAndPublishesEarly() = runBlocking {
+        val context=InstrumentationRegistry.getInstrumentation().context
+        val bytes=context.assets.open("circle-preview-24fps.mp4").use { it.readBytes() }
+        val prefixSizes=mutableListOf<Int>()
+        val started=SystemClock.elapsedRealtime()
+        var firstMillis=0L
+        val frames=decodeCirclePreview(bytes) {
+            if(prefixSizes.isEmpty()) firstMillis=SystemClock.elapsedRealtime()-started
+            prefixSizes.add(it.size)
+        }
+        android.util.Log.i("CirclePreviewTest","first=${firstMillis}ms complete=${SystemClock.elapsedRealtime()-started}ms frames=${frames.size}")
+        assertEquals(240,frames.size)
+        assertEquals(1,prefixSizes.first())
+        assertTrue(prefixSizes.any { it in 2..239 })
+        assertTrue(Color.red(frames.first().getPixel(80,80))<85)
+        assertTrue(Color.red(frames.last().getPixel(80,80))>155)
+        assertEquals(Bitmap.Config.RGB_565,frames.last().config)
+    }
+
+    @Test fun circleSequenceReopensWithoutDecodingTheOriginal() = runBlocking {
+        val app=InstrumentationRegistry.getInstrumentation().targetContext
+        val root=File(app.cacheDir,"circle-frames-test-${newId()}").apply { mkdirs() }
+        val context=object:ContextWrapper(app) { override fun getCacheDir()=root }
+        val hash=digest("circle-fixture".toByteArray())
+        val frameCount=CIRCLE_PREVIEW_FPS*CIRCLE_PREVIEW_MAX_SECONDS
+        val frames=List(frameCount) { index ->
+            val color=if(index%2==0) Color.RED else Color.BLUE
+            Bitmap.createBitmap(160,160,Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
+        }
+        try {
+            val first=AttachmentCache(context)
+            assertEquals(frames,first.loadCircleFrames(hash) { frames })
+            val reopened=AttachmentCache(context)
+            val cached=reopened.loadCircleFrames(hash) { error("An existing sequence must not decode video again") }
+            assertEquals(frameCount,cached.size)
+            assertTrue(Color.red(cached[0].getPixel(80,80))>240)
+            assertTrue(Color.blue(cached[1].getPixel(80,80))>240)
+            assertTrue(reopened.sizes().first>0)
+            reopened.clear()
+            assertNull(reopened.peekCircleFrames(hash))
+            assertEquals(0L,reopened.sizes().first)
+        } finally {
+            check(root.canonicalFile.parentFile==app.cacheDir.canonicalFile)
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun decryptedCopiesSurviveReopeningAndExpireWithoutDeletingTheVault() = runBlocking {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val root = File(app.cacheDir,"original-cache-test-${newId()}").apply { mkdirs() }

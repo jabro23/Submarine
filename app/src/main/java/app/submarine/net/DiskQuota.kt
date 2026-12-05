@@ -63,7 +63,7 @@ internal suspend fun countDiskAppUsage(
                 if(name.isEmpty() || name=="." || name==".." || '/' in name || '\\' in name) continue
                 if(folder==root) {
                     if(entry.directory) {
-                        if(!name.startsWith("submarine-") || !validId(name.removePrefix("submarine-"))) continue
+                        if(!name.startsWith("submarine-") || !validId(name.removePrefix("submarine-").removeSuffix("-history"))) continue
                     } else {
                         val suffix=name.removePrefix("submarine-share-")
                         if(suffix==name || suffix.getOrNull(36)!='-' || !validId(suffix.take(36))) continue
@@ -87,6 +87,6 @@ internal suspend fun countDiskAppUsage(
 internal fun eligibleDiskAttachmentCopy(
     event:Event,owner:String,delivered:Collection<String>,outbox:Collection<String>,now:Long
 ):Boolean = event.kind==Kind.MESSAGE && event.origin==owner && event.attachment!=null &&
-    event.attachment.mime!=LINK_PREVIEW_MIME &&
+    event.attachment.mime!=LINK_PREVIEW_MIME && event.text.isBlank() && event.quote.isBlank() && event.replyTo==null &&
     event.timestamp in 1..(now-AGE_OF_COPY_MS) && validId(event.id) &&
     event.id in delivered && event.id !in outbox

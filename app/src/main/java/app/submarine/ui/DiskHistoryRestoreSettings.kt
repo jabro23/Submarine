@@ -1,6 +1,7 @@
 package app.submarine.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -44,6 +46,7 @@ import app.submarine.BackgroundConnection
 import app.submarine.FloatingControlVisibility
 import app.submarine.R
 import app.submarine.SubmarineApp
+import kotlinx.coroutines.launch
 
 @Composable internal fun DiskHistoryRestoreSettings() {
     val app=LocalContext.current.applicationContext as SubmarineApp
@@ -53,11 +56,20 @@ import app.submarine.SubmarineApp
     if(state.diskPath.isEmpty() || contacts.isEmpty()) return
 
     var visible by rememberSaveable { mutableStateOf(false) }
+    val scope=rememberCoroutineScope()
     val pending=state.diskHistoryPending.isNotEmpty()
     Surface(shape=RoundedCornerShape(22.dp),color=MaterialTheme.colorScheme.surfaceContainer) {
         Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement=Arrangement.spacedBy(9.dp)) {
             Text(stringResource(R.string.restore_disk_history),style=MaterialTheme.typography.titleMedium)
             Text(stringResource(R.string.restore_disk_history_summary),color=MaterialTheme.colorScheme.onSurfaceVariant)
+            Toggle(stringResource(R.string.restore_disk_text_backup),state.backupTextHistory) { enabled ->
+                scope.launch { app.repository.backupTextHistory(enabled) }
+            }
+            AnimatedVisibility(state.backupTextHistory) {
+                Toggle(stringResource(R.string.restore_disk_attachment_backup),state.backupSentAttachments) { enabled ->
+                    scope.launch { app.repository.backupSentAttachments(enabled) }
+                }
+            }
             progress?.takeIf { !it.running && it.imported>0 }?.let {
                 Text(stringResource(R.string.restore_disk_done,it.imported),style=MaterialTheme.typography.labelLarge)
             }

@@ -33,10 +33,12 @@
     <string name="permission_full_screen">Полноэкранные вызовы</string>
     <string name="permission_promoted">Расширенные текущие уведомления</string>
     <string name="restore_disk_history">История с Яндекс Диска</string>
-    <string name="restore_disk_history_summary">Восстановление входящих сообщений и вложений, которые ещё доступны у контактов.</string>
+    <string name="restore_disk_history_summary">В личных чатах копии текста сохраняются на ваш Диск зашифрованными пачками, включая сообщения, доставленные напрямую. Доступные входящие вложения восстанавливаются с Дисков контактов.</string>
+    <string name="restore_disk_text_backup">Сохранять копию истории личных чатов</string>
+    <string name="restore_disk_attachment_backup">Включать отправленные вложения в копию</string>
     <string name="restore_disk_view_progress">Показать ход восстановления</string>
     <string name="restore_disk_choose">Выбрать чаты для восстановления</string>
-    <string name="restore_disk_data_limits">Старые пакеты появятся в переписке без отдельных уведомлений. Ваши отправленные сообщения и «Сохранённое» в этих пакетах не хранятся.</string>
+    <string name="restore_disk_data_limits">Сообщения появятся без отдельных уведомлений. Отправленные вложения восстанавливаются, если были включены в копию. «Сохранённое» в резервную копию не входит.</string>
     <string name="restore_disk_start">Восстановить историю</string>
     <string name="restore_disk_unselect_all">Снять выбор</string>
     <string name="restore_disk_select_all">Выбрать все</string>

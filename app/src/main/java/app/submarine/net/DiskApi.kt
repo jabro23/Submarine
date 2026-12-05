@@ -144,7 +144,7 @@ class DiskApi(private val account: YandexAccount) {
     suspend fun downloadSmall(url: String,path: String): ByteArray {
         val names = mutableSetOf<String>()
         var offset = 0
-        while(offset < 10000) {
+        while(true) {
             val items = publicMetadata(url,path,offset).getJSONObject("_embedded").getJSONArray("items")
             for(i in 0 until items.length()) names.add(items.getJSONObject(i).getString("name"))
             val commits=names.filter { it.startsWith("done_") }
@@ -254,16 +254,21 @@ class DiskApi(private val account: YandexAccount) {
                     onFile(name,if(checksum.isEmpty()) modified else "$modified/$checksum")
                 }
             }
-            if(items.length() < 100) return result
+            if(items.length() < 100) break
             offset += items.length()
         }
-        error("Достигнут лимит транспортной папки. Нужна очистка подтверждённых файлов.")
+        return result
     }
     suspend fun download(publicUrl: String,path: String): ByteArray {
         require(validPublicDiskUrl(publicUrl))
         if(path.endsWith(".meta")) return downloadSmall(publicUrl,path)
         val href = api("GET","/public/resources/download",mapOf("public_key" to publicUrl,"path" to path),false).getString("href")
         return transfer(href,null)
+    }
+
+    internal suspend fun downloadHistory(path:String,maxBytes:Int):ByteArray {
+        val href=api("GET","/resources/download",mapOf("path" to path)).getString("href")
+        return transfer(href,null,maxBytes)
     }
     private suspend fun transfer(href: String,bytes: ByteArray?,downloadLimit:Int=app.submarine.core.MAX_ENVELOPE): ByteArray = withContext(Dispatchers.IO) {
         var address = href

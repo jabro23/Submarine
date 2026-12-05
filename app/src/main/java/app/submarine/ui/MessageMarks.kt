@@ -13,6 +13,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
@@ -116,8 +117,11 @@ private val LocalMenuAction=staticCompositionLocalOf<((()->Unit)->Unit)?> { null
     historyBackdrop:ScrolledBackdrop?,content:@Composable ColumnScope.()->Unit) {
     MediaDialogWithAction(close) { _,dismiss ->
         val shape=androidx.compose.foundation.shape.RoundedCornerShape(28.dp)
-        Surface(modifier=Modifier.cardBackdrop(shape).drawScrolledBackdrop(historyBackdrop,shape),
-            shape=shape,color=frostedTint(MaterialTheme.colorScheme.surfaceContainer)) {
+        val surface=MaterialTheme.colorScheme.surfaceContainer
+        val contrast=if(surface.luminance()<.5f) Color.Black else Color.White
+        val tint=if(LocalCardBackdrop.current!=null) lerp(surface,contrast,.18f).copy(alpha=.80f) else surface
+        Surface(modifier=Modifier.cardBackdrop(shape).drawScrolledBackdrop(historyBackdrop,shape,minimumBlur=10.dp),
+            shape=shape,color=tint) {
             Column(Modifier.widthIn(max=320.dp).verticalScroll(rememberScrollState()).padding(12.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Text(title,Modifier.weight(1f).padding(start=4.dp),style=MaterialTheme.typography.titleMedium)
@@ -151,8 +155,9 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
 @Composable fun ReactionPicker(selected:String?=null,pick:(String)->Unit) {
     val emojiStyle=if(LocalLargeReactions.current) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium
     val runAction=LocalMenuAction.current
+    val scroll=rememberLazyListState()
     Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(20.dp),color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHighest)) {
-        LazyRow(Modifier.fillMaxWidth(),contentPadding=PaddingValues(4.dp),horizontalArrangement=Arrangement.spacedBy(2.dp)) {
+        LazyRow(Modifier.fillMaxWidth().horizontalEdgeFade(scroll),state=scroll,contentPadding=PaddingValues(horizontal=10.dp,vertical=4.dp),horizontalArrangement=Arrangement.spacedBy(2.dp)) {
             items(reactionChoices,key={it}) { emoji ->
                 Surface(onClick={if(runAction==null) pick(emoji) else runAction { pick(emoji) }},shape=CircleShape,color=if(emoji in selected.reactionSet()) MaterialTheme.colorScheme.primaryContainer else Color.Transparent) {
                     Box(Modifier.sizeIn(minWidth=40.dp,minHeight=44.dp),contentAlignment=Alignment.Center) { Text(emoji,style=emojiStyle) }

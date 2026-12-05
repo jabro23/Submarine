@@ -9,4 +9,5 @@
     <string name="ocean_wallpaper_title">Встроенный AMOLED-фон</string>
     <string name="ocean_wallpaper_hint">Цвет обоев следует за палитрой оформления. Своё фото имеет приоритет.</string>
     <string name="ocean_wallpaper_off">Фон выключен</string>
+    <string name="ocean_wallpaper_invert_light">Инвертировать цвета рисунка в светлой теме</string>
 </resources>
