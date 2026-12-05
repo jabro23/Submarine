@@ -482,6 +482,7 @@ private enum class GroupSection { Chat, Info, Members }
                                 val origin=if(line.id in group.pendingLineIds) line.author else group.admin
                                 val layout=ranges?.get(index)
                                 val run=layout?.rows
+                                val joinedBubble=run?.let { JoinedBubble(group.lines[it.first].id,line.id) }
                                 val runWidth=layout?.width ?: 0
                                 val joinAbove=seamAt(index)
                                 val tightTop=joinAbove && !state.showEachMessageTime
@@ -505,7 +506,7 @@ private enum class GroupSection { Chat, Info, Members }
                                     mine -> MaterialTheme.colorScheme.secondaryContainer
                                     else -> MaterialTheme.colorScheme.surfaceContainer
                                 }
-                                val bubbleBackdrop=if(bareCircle) Modifier else Modifier.messageBackdrop(shape,joinAbove,joinBelow)
+                                val bubbleBackdrop=if(bareCircle) Modifier else Modifier.messageBackdrop(shape,joinAbove,joinBelow,joinedBubble)
                                 Surface(modifier=measure.then(bubbleBackdrop).clip(shape).flashPin(pins.highlight==line.id),shape=shape,border=if(line.id in selected) BorderStroke(1.5.dp,MaterialTheme.colorScheme.primary) else null,color=messageTint(background)) {
                                         val attachmentMessage=line.attachment?.let { file ->
                                             remember(line,origin) { line.asMessage(group) }

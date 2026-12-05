@@ -46,6 +46,7 @@ import app.submarine.core.VideoPortholeStyle
 import app.submarine.ui.HeldCircleHost
 import app.submarine.ui.CircleScrollSelection
 import app.submarine.ui.ChatMeasurements
+import app.submarine.ui.JoinedBubble
 import app.submarine.ui.MinuteRow
 import app.submarine.ui.reportCircleScrollTarget
 import app.submarine.ui.trackCircleScrollSelection
@@ -542,8 +543,10 @@ class LiquidGlassTest {
                                 bounds.set(android.graphics.Rect(p.x.toInt(),p.y.toInt(),p.x.toInt()+it.size.width,p.y.toInt()+it.size.height))
                             }) {
                                 val shape=RoundedCornerShape(topStart=8.dp,topEnd=8.dp)
-                                Box(Modifier.size(176.dp,54.dp).messageBackdrop(shape,joinBelow=joined.value))
-                                Box(Modifier.size(176.dp,54.dp).messageBackdrop(RoundedCornerShape(bottomStart=8.dp),joinAbove=joined.value))
+                                Box(Modifier.size(176.dp,54.dp).messageBackdrop(shape,joinBelow=joined.value,
+                                    joinedBubble=JoinedBubble("run","top").takeIf { joined.value }))
+                                Box(Modifier.size(176.dp,54.dp).messageBackdrop(RoundedCornerShape(bottomStart=8.dp),joinAbove=joined.value,
+                                    joinedBubble=JoinedBubble("run","bottom").takeIf { joined.value }))
                             }
                             }
                         }

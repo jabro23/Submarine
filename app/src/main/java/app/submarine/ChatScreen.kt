@@ -307,6 +307,7 @@ import java.util.Locale
                 val author=group.first().base.origin
                 val layout=ranges?.get(index)
                 val run=layout?.rows
+                val joinedBubble=run?.let { JoinedBubble(timeline[it.first].key,entry.key) }
                 val runWidth=layout?.width ?: 0
                 val mine=author==repo.identity.id
                 val commonDelivery=if(mine && run!=null) runDeliveries.getOrPut(run) {
@@ -321,7 +322,7 @@ import java.util.Locale
                     if(run==null && group.size>1) bubbleWidths[entry.key]=it.width
                 }
                 val record:((Int)->Unit)?=if(run!=null || group.size==1) { width -> bubbleWidths[entry.key]=width } else null
-                if(group.size > 1) AlbumBubble(repo,group,group.first().base.id in visibleIds,menu,open,toggle,save,selected,uploaded,deliveryState.deliveryMode,bubbleShape,measure,runWidth,record,showTimes=!tightBottom,lastTimeOnly=tightTop,highlight=pins.highlight,commonDelivery=commonDelivery ?: if(mine) slowestDelivery(group.asSequence(),repo.identity.id,uploaded) else null,joinAbove=joinAbove,joinBelow=joinBelow)
+                if(group.size > 1) AlbumBubble(repo,group,group.first().base.id in visibleIds,menu,open,toggle,save,selected,uploaded,deliveryState.deliveryMode,bubbleShape,measure,runWidth,record,showTimes=!tightBottom,lastTimeOnly=tightTop,highlight=pins.highlight,commonDelivery=commonDelivery ?: if(mine) slowestDelivery(group.asSequence(),repo.identity.id,uploaded) else null,joinAbove=joinAbove,joinBelow=joinBelow,joinedBubble=joinedBubble)
                 else {
                 val message = group.single()
                 val bareCircle=!message.deleted && message.base.attachment?.isVideoCircle==true
@@ -335,7 +336,7 @@ import java.util.Locale
                         mine -> MaterialTheme.colorScheme.secondaryContainer
                         else -> MaterialTheme.colorScheme.surfaceContainer
                     }
-                    val bubbleBackdrop=if(bareCircle) Modifier else Modifier.messageBackdrop(bubbleShape,joinAbove,joinBelow)
+                    val bubbleBackdrop=if(bareCircle) Modifier else Modifier.messageBackdrop(bubbleShape,joinAbove,joinBelow,joinedBubble)
                     Surface(shape = bubbleShape,border = if(message.base.id in selected) BorderStroke(1.5.dp,MaterialTheme.colorScheme.primary) else null,color = messageTint(background),modifier = measure.widthIn(max = 290.dp).then(bubbleBackdrop).clip(bubbleShape).flashPin(pins.highlight==message.base.id).combinedClickable(
                         interactionSource=null,indication=messageIndication,onClick = { if(selected.isNotEmpty()) toggle(message) else menu(message) },onLongClick = { toggle(message) })) {
                         val gifMessage = !message.deleted && message.base.attachment?.isGif==true

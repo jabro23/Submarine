@@ -53,10 +53,10 @@ import androidx.compose.ui.text.style.TextAlign
 }
 
 @OptIn(ExperimentalFoundationApi::class)
-@Composable fun AlbumBubble(repo: Repository, group: List<Message>, visible: Boolean, menu: (Message)->Unit, open: (Message)->Unit,select: (Message)->Unit,save: (Message)->Unit,selected: Set<String> = emptySet(),uploaded: Set<String> = emptySet(),mode:String="Галочки",shape:RoundedCornerShape=RoundedCornerShape(18.dp),modifier:Modifier=Modifier,runWidth:Int=0,naturalWidth:((Int)->Unit)?=null,showTimes:Boolean=true,lastTimeOnly:Boolean=false,highlight:String?=null,commonDelivery:String?=null,
+@Composable internal fun AlbumBubble(repo: Repository, group: List<Message>, visible: Boolean, menu: (Message)->Unit, open: (Message)->Unit,select: (Message)->Unit,save: (Message)->Unit,selected: Set<String> = emptySet(),uploaded: Set<String> = emptySet(),mode:String="Галочки",shape:RoundedCornerShape=RoundedCornerShape(18.dp),modifier:Modifier=Modifier,runWidth:Int=0,naturalWidth:((Int)->Unit)?=null,showTimes:Boolean=true,lastTimeOnly:Boolean=false,highlight:String?=null,commonDelivery:String?=null,
     mine:Boolean=group.first().base.origin==repo.identity.id,deliveryFor:((Message)->String?)?=null,reactionAction:((Message,String)->Unit)?=null,
     actorName:((String)->String)?=null,captionMessageId:String?=group.first().base.id,
-    joinAbove:Boolean=false,joinBelow:Boolean=false,header:(@Composable ()->Unit)?=null) {
+    joinAbove:Boolean=false,joinBelow:Boolean=false,joinedBubble:JoinedBubble?=null,header:(@Composable ()->Unit)?=null) {
     val scope=rememberCoroutineScope()
     val sharedTime=mode=="Расширенный"
     val formatter=remember(androidx.compose.ui.platform.LocalConfiguration.current) { java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault()) }
@@ -78,7 +78,7 @@ import androidx.compose.ui.text.style.TextAlign
         }
     },horizontalArrangement = if(mine) Arrangement.End else Arrangement.Start) {
         val forwarded=group.all { it.base.forwarded && !it.deleted }
-        Surface(shape = shape,color = messageTint(if(forwarded) forwardedBackground() else if(mine) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer),modifier = modifier.widthIn(max = 290.dp).messageBackdrop(shape,joinAbove,joinBelow)) {
+        Surface(shape = shape,color = messageTint(if(forwarded) forwardedBackground() else if(mine) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer),modifier = modifier.widthIn(max = 290.dp).messageBackdrop(shape,joinAbove,joinBelow,joinedBubble)) {
             val widthModifier=if(naturalWidth==null) Modifier else Modifier.widthIn(min=with(LocalDensity.current) {runWidth.toDp()}).wrapContentWidth(if(mine) Alignment.End else Alignment.Start).onSizeChanged {naturalWidth(it.width)}
             Column(widthModifier.padding(horizontal=10.dp,vertical=7.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if(forwarded) ForwardedLabel()

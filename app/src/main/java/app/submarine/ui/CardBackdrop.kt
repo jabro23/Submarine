@@ -29,13 +29,12 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.GraphicsContext
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -47,16 +46,15 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalGraphicsContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import app.submarine.core.GlassStyle
 import kotlin.math.roundToInt
-import kotlin.math.ceil
 
 internal class WallpaperBackdrop {
     var origin by mutableStateOf(Offset.Unspecified)
@@ -71,10 +69,34 @@ internal val LocalBlurRadius = staticCompositionLocalOf { 0f }
 internal val LocalBlurMessageBubbles = staticCompositionLocalOf { false }
 internal val LocalGlassOutline = staticCompositionLocalOf { true }
 
-internal class JoinedMessageBackdrop(val layer:GraphicsLayer) {
+internal data class JoinedBubble(val group:String,val row:String)
+
+internal class JoinedMessageGlass(val layer:GraphicsLayer) {
+    val rows=mutableStateMapOf<String,Rect>()
     var origin by mutableStateOf(Offset.Unspecified)
-    var ready by mutableStateOf(false)
-    var members by mutableStateOf(0)
+    var wallpaperBounds=Rect.Zero
+    var sourceOffset=Offset.Unspecified
+    var recordedLayers=emptyList<WallpaperLayer>()
+    var recordedOpacity=emptyList<Float>()
+    var recordedDim=Color.Unspecified
+    var recordedStyle:GlassStyle?=null
+    var recordedBlur=0f
+    var padding=0f
+}
+
+internal class JoinedMessageBackdrop(private val graphics:GraphicsContext) {
+    val groups=mutableStateMapOf<String,JoinedMessageGlass>()
+
+    fun attach(id:String):JoinedMessageGlass = groups.getOrPut(id) { JoinedMessageGlass(graphics.createGraphicsLayer()) }
+
+    fun detach(id:String,row:String) {
+        val group=groups[id] ?: return
+        group.rows.remove(row)
+        if(group.rows.isEmpty()) {
+            groups.remove(id)
+            graphics.releaseGraphicsLayer(group.layer)
+        }
+    }
 }
 
 internal val LocalJoinedMessageBackdrop=staticCompositionLocalOf<JoinedMessageBackdrop?> { null }
@@ -82,58 +104,72 @@ private const val joinedBackdropScale=.5f
 
 @Composable internal fun rememberJoinedMessageBackdrop(enabled:Boolean):JoinedMessageBackdrop? {
     if(!enabled || LocalCardBackdrop.current==null || LocalBlurRadius.current<=0f || !LocalBlurMessageBubbles.current) return null
-    val layer=rememberGraphicsLayer()
-    return remember(layer) { JoinedMessageBackdrop(layer) }
+    val graphics=LocalGraphicsContext.current
+    return remember(graphics) { JoinedMessageBackdrop(graphics) }
 }
 
 @Composable internal fun Modifier.recordJoinedMessageBackdrop(joined:JoinedMessageBackdrop?):Modifier {
     val wallpaper=LocalCardBackdrop.current
     if(joined==null || wallpaper==null) return this
     val radius=LocalBlurRadius.current.dp
-    var origin by remember(joined) { mutableStateOf(Offset.Unspecified) }
-    return onGloballyPositioned { origin=it.localToScreen(Offset.Zero) }.drawWithCache {
+    val style=LocalGlassStyle.current
+    return drawWithCache {
         val blur=radius.toPx()*joinedBackdropScale
-        val bleed=ceil(blur*2f).toInt()
-        val viewport=IntSize(ceil(size.width*joinedBackdropScale).toInt()+2*bleed,
-            ceil(size.height*joinedBackdropScale).toInt()+2*bleed)
-        joined.layer.renderEffect=BlurEffect(blur,blur,TileMode.Decal)
-        var sourceOffset=Offset.Unspecified
-        var recordedLayers=emptyList<WallpaperLayer>()
-        var recordedOpacity=emptyList<Float>()
-        var recordedDim=Color.Unspecified
         onDrawWithContent {
             val source=wallpaper.origin
-            val target=origin
             val layers=wallpaper.layers
-            if(joined.members>0 && source.isSpecified && target.isSpecified && layers.isNotEmpty() && size.width>0f && size.height>0f) {
-                val offset=source-target
+            if(joined.groups.isNotEmpty() && source.isSpecified && layers.isNotEmpty()) {
                 val dim=wallpaper.dim()
                 val opacity=layers.map { it.opacity() }
-                if(offset!=sourceOffset || layers!=recordedLayers || opacity!=recordedOpacity || dim!=recordedDim) {
-                    joined.layer.record(this,layoutDirection,viewport) {
-                        translate(bleed.toFloat(),bleed.toFloat()) {
-                            scale(joinedBackdropScale,joinedBackdropScale,Offset.Zero) {
-                                drawWallpaperSample(layers,offset,dim,size/joinedBackdropScale)
+                for(group in joined.groups.values) {
+                    val rows=group.rows.values.filter { !it.isEmpty }
+                    if(rows.isEmpty()) continue
+                    val bounds=Rect(rows.minOf { it.left },rows.minOf { it.top },rows.maxOf { it.right },rows.maxOf { it.bottom })
+                    if(bounds.width<=0f || bounds.height<=0f) continue
+                    val offset=source-bounds.topLeft
+                    val passChanged=bounds.size!=group.wallpaperBounds.size || style!=group.recordedStyle || blur!=group.recordedBlur
+                    if(passChanged || offset!=group.sourceOffset || layers!=group.recordedLayers ||
+                        opacity!=group.recordedOpacity || dim!=group.recordedDim) {
+                        val pass=panelBackdropPass(bounds.size*joinedBackdropScale,density*joinedBackdropScale,blur,style)
+                        if(passChanged) group.layer.renderEffect=pass.effect
+                        val bleed=pass.bleed.toFloat()
+                        group.layer.record(this,layoutDirection,pass.viewport) {
+                            translate(bleed,bleed) {
+                                scale(joinedBackdropScale,joinedBackdropScale,Offset.Zero) {
+                                    drawWallpaperSample(layers,offset,dim,size/joinedBackdropScale)
+                                }
                             }
                         }
+                        group.sourceOffset=offset
+                        group.recordedLayers=layers
+                        group.recordedOpacity=opacity
+                        group.recordedDim=dim
+                        group.recordedStyle=style
+                        group.recordedBlur=blur
+                        group.wallpaperBounds=bounds
+                        group.padding=bleed/joinedBackdropScale
                     }
-                    sourceOffset=offset
-                    recordedLayers=layers
-                    recordedOpacity=opacity
-                    recordedDim=dim
+                    group.origin=bounds.topLeft-Offset(group.padding,group.padding)
                 }
-                val padding=bleed/joinedBackdropScale
-                joined.origin=target-Offset(padding,padding)
-                joined.ready=true
-            } else joined.ready=false
+            }
             drawContent()
         }
     }
 }
 
-@Composable internal fun Modifier.messageBackdrop(shape:Shape,joinAbove:Boolean=false,joinBelow:Boolean=false):Modifier =
-    if(LocalBlurMessageBubbles.current) cardBackdrop(shape,null,true,joinAbove,joinBelow,
-        joined=LocalJoinedMessageBackdrop.current.takeIf { joinAbove || joinBelow }) else this
+@Composable internal fun Modifier.messageBackdrop(shape:Shape,joinAbove:Boolean=false,joinBelow:Boolean=false,
+    joinedBubble:JoinedBubble?=null):Modifier {
+    if(!LocalBlurMessageBubbles.current) return this
+    val backdrop=LocalJoinedMessageBackdrop.current
+    var group by remember(backdrop,joinedBubble) { mutableStateOf<JoinedMessageGlass?>(null) }
+    if(backdrop!=null && joinedBubble!=null) DisposableEffect(backdrop,joinedBubble) {
+        val glass=backdrop.attach(joinedBubble.group)
+        glass.rows[joinedBubble.row]=Rect.Zero
+        group=glass
+        onDispose { backdrop.detach(joinedBubble.group,joinedBubble.row) }
+    }
+    return cardBackdrop(shape,null,true,joinAbove,joinBelow,joined=group,joinedRow=joinedBubble?.row)
+}
 
 @Composable internal fun messageTint(base:Color,alpha:Float=.82f):Color =
     if(LocalBlurMessageBubbles.current) frostedTint(base,alpha) else base
@@ -159,19 +195,20 @@ internal enum class GlassPanelEdge { TOP, BOTTOM }
 
 @Composable private fun Modifier.cardBackdrop(shape:Shape,edge:GlassPanelEdge?,showShine:Boolean,
     joinAbove:Boolean=false,joinBelow:Boolean=false,scroll:ScrolledBackdrop?=LocalScrolledBackdrop.current,
-    minimumBlur:Dp=0.dp,smoothChipEdge:Boolean=false,joined:JoinedMessageBackdrop?=null):Modifier {
+    minimumBlur:Dp=0.dp,smoothChipEdge:Boolean=false,joined:JoinedMessageGlass?=null,joinedRow:String?=null):Modifier {
     val backdrop=LocalCardBackdrop.current
     if(backdrop==null && scroll==null) return this
     val style=LocalGlassStyle.current
     val radius=LocalBlurRadius.current
     val drawShine=showShine && LocalGlassOutline.current
-    if(joined!=null) DisposableEffect(joined) {
-        joined.members++
-        onDispose { joined.members-- }
-    }
     val glassLayer=if(joined!=null || (style==GlassStyle.CLASSIC && scroll==null && minimumBlur==0.dp)) null else rememberGraphicsLayer()
     var origin by remember(backdrop,scroll) { mutableStateOf(Offset.Unspecified) }
-    return onGloballyPositioned { origin=it.localToScreen(Offset.Zero) }.drawWithCache {
+    return onGloballyPositioned {
+        origin=it.localToScreen(Offset.Zero)
+        if(joined!=null && joinedRow!=null && origin.isSpecified) {
+            joined.rows[joinedRow]=Rect(origin,Size(it.size.width.toFloat(),it.size.height.toFloat()))
+        }
+    }.drawWithCache {
         val shapeOutline=shape.createOutline(size,layoutDirection,this)
         val outline=Path().apply { addOutline(shapeOutline) }
         val cornerRadius=if(smoothChipEdge) (shapeOutline as? Outline.Rounded)?.roundRect?.topLeftCornerRadius?.x else null
@@ -211,7 +248,7 @@ internal enum class GlassPanelEdge { TOP, BOTTOM }
                         translate(scrollOrigin.x-panelOrigin.x+pad,scrollOrigin.y-panelOrigin.y+pad) { drawLayer(scroll.layer) }
                     }
                 }
-                if(joined?.ready==true) {
+                if(joined!=null && joined.origin.isSpecified) {
                     val shift=joined.origin-panelOrigin
                     clipPath(outline) {
                         translate(shift.x,shift.y) {
