@@ -64,7 +64,10 @@ class IncomingCalls(private val app: SubmarineApp) {
     private var notifiedName: String? = null
     private var overlayName: String? = null
     private val windows = app.getSystemService(WindowManager::class.java)
-    fun overlayEnabled() = app.getSharedPreferences("alerts",0).getBoolean("call_overlay",false)
+    fun overlayEnabled(): Boolean {
+        val preferences=app.getSharedPreferences("alerts",0)
+        return preferences.getBoolean("call_overlay",Settings.canDrawOverlays(app) && !preferences.getBoolean("call_fullscreen",false))
+    }
     fun setOverlayEnabled(value: Boolean) = setPresentationMode("call_overlay","call_fullscreen",value)
     private fun setPresentationMode(key: String,other: String,value: Boolean) {
         app.getSharedPreferences("alerts",0).edit().putBoolean(key,value).apply { if(value) putBoolean(other,false) }.apply()

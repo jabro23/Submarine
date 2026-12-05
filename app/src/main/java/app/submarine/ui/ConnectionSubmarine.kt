@@ -25,7 +25,7 @@ import app.submarine.net.ServiceAccess
 import kotlin.math.sin
 
 /** Fixed pixel grid: animate position and light without resizing the header. */
-@Composable fun ConnectionSubmarine(access: ServiceAccess, modifier: Modifier = Modifier, detailed: Boolean = true) {
+@Composable fun ConnectionSubmarine(access: ServiceAccess, modifier: Modifier = Modifier, detailed: Boolean = true, compact: Boolean = false) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val depth = remember { Animatable(0f) }
     val light = remember { Animatable(0f) }
@@ -41,9 +41,10 @@ import kotlin.math.sin
             light.animateTo(if(access == ServiceAccess.DISK_ONLY) 1f else 0f,tween(1200))
         }
     }
-    LaunchedEffect(lifecycle) {
+    LaunchedEffect(lifecycle,compact,detailed) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            phase.animateTo(1f,infiniteRepeatable(tween(4800,easing = LinearEasing)))
+            val duration=if(compact && detailed) 24_000 else 4_800
+            phase.animateTo(1f,infiniteRepeatable(tween(duration,easing = LinearEasing)))
         }
     }
     val description = when(access) {
@@ -56,7 +57,7 @@ import kotlin.math.sin
     if (detailed) {
         val far = ImageBitmap.imageResource(R.drawable.submarine_kelp_far)
         val near = ImageBitmap.imageResource(R.drawable.submarine_kelp_near)
-        Canvas(sceneModifier) { drawDetailedSubmarine(phase.value, depth.value, light.value, far, near) }
+        Canvas(sceneModifier) { drawDetailedSubmarine(phase.value, depth.value, light.value, far, near, compact) }
         return
     }
     Canvas(sceneModifier) {

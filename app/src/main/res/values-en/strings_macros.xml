@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="macro_title">Macros · experimental</string>
+    <string name="macro_help">Import JSON for an automatic reply, a variable, or both. New macros start disabled. Messages record the value at send time. Profile and group statuses refresh for recipients during sync.</string>
+    <string name="macro_import">Import template</string>
+    <string name="macro_imported">Macro added</string>
+    <string name="macro_invalid">Import failed. Check the fields and make sure the command is unique.</string>
+    <string name="macro_template">Copy JSON example</string>
+    <string name="macro_template_copied">Example copied</string>
+    <string name="macro_enabled">Enable macro</string>
+    <string name="macro_delete">Delete macro</string>
+    <string name="macro_scope_both">Direct chats and my groups</string>
+    <string name="macro_scope_direct">Direct chats</string>
+    <string name="macro_scope_group">My groups</string>
+    <string name="macro_data_example">Copy example with Disk data</string>
+    <string name="macro_data_hint">Put a JSON file in Aqwa inside the app folder on Disk, for example radiation.json containing {"dose":0.11}. Set the interval to 0 for manual refresh or 300 seconds or more for automatic refresh. Paste the macro code into your profile status to share the number with contacts.</string>
+    <string name="macro_data_error">Could not read the number from JSON on Disk</string>
+    <string name="macro_status_code">Copy insertion code</string>
+    <string name="macro_variable_name">Variable name</string>
+    <string name="macro_variable_error">Enter a unique name using lowercase letters, digits and underscores, starting with a letter.</string>
+    <string name="macro_insert_variable">Insert variable</string>
+    <string name="macro_status_unavailable">%1$s · data unavailable</string>
+    <string name="macro_status_stale">%1$s · stale data</string>
+    <string name="macro_update_details">Data update</string>
+    <string name="macro_latest_update">Last successful update — %1$s</string>
+    <string name="macro_no_successful_update">No successful updates yet</string>
+</resources>

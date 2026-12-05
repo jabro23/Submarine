@@ -3,6 +3,11 @@ package app.submarine
 import androidx.compose.ui.res.stringResource
 import app.submarine.R.string as LocalizedStrings
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.*
@@ -46,6 +51,16 @@ import java.util.Locale
 @OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun ChatScreen(repo: Repository,chat: String,peer: Peer?,messages: List<Message>,link: LinkState?,draft: String,onDraft: (String)->Unit,quote: String,editing: Boolean,files: List<Attachment>,busy: Boolean,back: ()->Unit,cancel: ()->Unit,attach: ()->Unit,send: ()->Unit,call: ()->Unit,exportHistory: ()->Unit,clearHistory: ()->Unit,replySelection: ()->Unit,forwardSelection: ()->Unit,selected: Set<String>,toggle: (Message)->Unit,clearSelection: ()->Unit,deleteSelection: ()->Unit,editSelection: ()->Unit,menu: (Message)->Unit,open: (Message)->Unit,save: (Message)->Unit,info: ()->Unit,openGroup:(String)->Unit={},removeContact: ()->Unit = {},manualRead: Boolean = false,reportRead: ()->Unit = {},videoCall:()->Unit={},attachmentPickerOpen:Boolean=false,discardAttachment:(Attachment)->Unit={cancel()},onGif:((Attachment)->Unit)?=null,videoOverlay:@Composable ((String)->Boolean)->Unit={},preparing:Boolean=false,clearAttachments:()->Unit={files.forEach(discardAttachment)},readingVisible:Boolean=true,sendCircle:(suspend (Attachment)->Unit)?=null,cancelReply:()->Unit=cancel,sharedHistoryBackdrop:ScrolledBackdrop?=null) {
     val deliveryState by repo.state.collectAsStateWithLifecycle()
+    val typingBelow=deliveryState.internetMessages && deliveryState.typingStatusBelowComposer
+    var remoteTyping by remember(chat) { mutableStateOf(false) }
+    LaunchedEffect(chat,link?.typingUntil) {
+        val remaining=(link?.typingUntil ?: 0L)-android.os.SystemClock.elapsedRealtime()
+        remoteTyping=remaining>0 && peer!=null
+        if(remoteTyping) {
+            delay(remaining)
+            remoteTyping=false
+        }
+    }
     val uploaded by (LocalContext.current.applicationContext as SubmarineApp).disk.uploaded.collectAsStateWithLifecycle()
     val timeline = remember(messages,deliveryState.callHistory,chat) { chatTimeline(messages,deliveryState.callHistory,chat) }
     val measurements=rememberChatMeasurements(repo.identity.id,chat,deliveryState.deliveryMode,deliveryState.showEachMessageTime)
@@ -195,10 +210,10 @@ import java.util.Locale
     }
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.zIndex(1f)) {
-        Row(Modifier.fillMaxWidth().cardBackdrop(0.dp).drawScrolledBackdrop(scrolledBackdrop).background(MaterialTheme.colorScheme.surface.copy(alpha=if(deliveryState.chatWallpaper.isNotEmpty()) deliveryState.conversationPanelOpacity else 1f)).padding(8.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            IconButton(onClick = { if(!pins.back()) back() }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack,stringResource(LocalizedStrings.ui_get_back)) }; Avatar(peer?.displayName ?: "Сохранённое",peer == null,peer?.avatar.orEmpty(),actor=peer?.id,previewEnabled=true)
+        Row(Modifier.fillMaxWidth().glassConversationPanel(GlassPanelEdge.BOTTOM).drawScrolledBackdrop(scrolledBackdrop).background(MaterialTheme.colorScheme.surface.copy(alpha=if(deliveryState.conversationWallpaper.isNotEmpty()) deliveryState.conversationPanelOpacity else 1f)).padding(8.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            IconButton(onClick = { if(!pins.back()) back() }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack,stringResource(LocalizedStrings.ui_get_back)) }; Avatar(peer?.displayName ?: stringResource(LocalizedStrings.chat_list_saved_messages),peer == null,peer?.avatar.orEmpty(),actor=peer?.id,previewEnabled=true)
             Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).clickable(onClick=info).padding(horizontal=4.dp)) {
-                ChatHeaderName(peer?.displayName ?: "Сохранённое",Modifier.nickShimmer(peer?.id),color=nickColor(peer?.id))
+                ChatHeaderName(peer?.displayName ?: stringResource(LocalizedStrings.chat_list_saved_messages),Modifier.nickShimmer(peer?.id),color=nickColor(peer?.id))
                 val diskContact=peer?.diskUrl?.isNotEmpty()==true
                 val context=LocalContext.current
                 val hints=remember {context.getSharedPreferences("chat-header-hints",android.content.Context.MODE_PRIVATE)}
@@ -211,16 +226,21 @@ import java.util.Locale
                         showHint=false
                     }
                 }
+                val publishedStatus=peer?.let {
+                    val now=macroClock(deliveryState.macroProfiles[it.id]?.text?.isNotEmpty()==true)
+                    macroStatusLabel(deliveryState.peerMacroStatus(it,now))
+                }.orEmpty()
                 val subtitle=when {
-                    peer==null -> "Только на устройстве"
-                    showHint -> "через Яндекс Диск"
-                    peer.status.isNotBlank() -> peer.status
+                    peer==null -> stringResource(LocalizedStrings.device_only)
+                    showHint -> stringResource(LocalizedStrings.through_yandex_disk)
+                    publishedStatus.isNotBlank() -> publishedStatus
                     diskContact -> ""
-                    link?.connected==true -> "на связи"
-                    else -> "ожидаем соединение"
+                    link?.connected==true -> stringResource(LocalizedStrings.chat_online)
+                    else -> stringResource(LocalizedStrings.chat_waiting_connection)
                 }
-                androidx.compose.animation.Crossfade(subtitle,modifier=Modifier.animateContentSize(animationSpec=tween(240),alignment=Alignment.TopStart),label="groupOrProfileStatus") { value ->
-                    if(value.isNotEmpty()) ContactSubtitle(value)
+                androidx.compose.animation.Crossfade(subtitle to (remoteTyping && !typingBelow),modifier=Modifier.animateContentSize(animationSpec=tween(240),alignment=Alignment.TopStart),label="groupOrProfileStatus") { (value, typing) ->
+                    if(typing) DirectTypingIndicator()
+                    else if(value.isNotEmpty()) ContactSubtitle(value)
                 }
             }
             val shortcutsScroll=rememberChatShortcutScroll("${repo.identity.id}/$chat")
@@ -258,10 +278,10 @@ import java.util.Locale
         }
         PinNavigation(pins,navigationRows,scrolledBackdrop=scrolledBackdrop)
         Box(Modifier.weight(1f).fillMaxWidth()) {
-        LazyColumn(Modifier.fillMaxSize().underlapScrollPanels(scrolledBackdrop).captureScrolledBackdrop(scrolledBackdrop)
-            .revealMeasuredHistory(list).followComposer(list).scrollDecoration(list,transparentEdges=deliveryState.chatWallpaper.isNotEmpty()),
-            state=list,contentPadding=PaddingValues(horizontal=16.dp,vertical=16.dp+scrolledBackdrop.overlap)) {
-            if(timeline.isEmpty()) item { Text(stringResource(LocalizedStrings.ui_this_is_where_your_correspondence_begins),Modifier.padding(16.dp),color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        val historyOverscroll=rememberGlassHistoryOverscroll(scrolledBackdrop)
+        LazyColumn(Modifier.fillMaxSize().underlapScrollPanels(scrolledBackdrop).placeHistoryOverscroll(historyOverscroll).captureScrolledBackdrop(scrolledBackdrop)
+            .revealMeasuredHistory(list).followComposer(list).scrollDecoration(list,transparentEdges=deliveryState.conversationWallpaper.isNotEmpty()),
+            state=list,overscrollEffect=historyOverscroll,contentPadding=PaddingValues(horizontal=16.dp,vertical=16.dp+scrolledBackdrop.overlap)) {
             itemsIndexed(timeline,key = { _,entry -> entry.key }) { index,entry ->
                 val joinAbove=seamAt(index)
                 val tightTop=joinAbove && !deliveryState.showEachMessageTime
@@ -273,10 +293,7 @@ import java.util.Locale
                 val group = entry.messages
                 val author=group.first().base.origin
                 val run=ranges?.get(index)
-                val reflow=run?.all { i ->
-                    timeline[i].messages.singleOrNull()?.let { it.base.attachment==null && it.base.replyTo==null && it.base.quote.isEmpty() && !it.text.contains("://") && groupInvitationPreview(it.text)==null }==true
-                }==true
-                val runWidth=if(reflow) maxOf(run!!.minOf { bubbleWidths[timeline[it].key] ?: 0 },run.maxOf { measurements.footer[timeline[it].key] ?: 0 }) else run?.maxOf { bubbleWidths[timeline[it].key] ?: 0 } ?: 0
+                val runWidth=run?.maxOf { bubbleWidths[timeline[it].key] ?: 0 } ?: 0
                 val mine=author==repo.identity.id
                 val commonDelivery=if(mine && run!=null) runDeliveries.getOrPut(run) {
                     slowestDelivery(run.asSequence().flatMap { timeline[it].messages.asSequence() },repo.identity.id,uploaded)
@@ -307,8 +324,8 @@ import java.util.Locale
                         val gifMessage = !message.deleted && message.base.attachment?.isGif==true
                         MessageBubbleContent(
                             modifier=Modifier.padding(top=androidx.compose.animation.core.animateDpAsState(if(tightTop) 1.dp else 8.dp,tween(220),label="bubbleTop").value,bottom=androidx.compose.animation.core.animateDpAsState(if(tightBottom) 1.dp else if(gifMessage) 4.dp else 8.dp,tween(220),label="bubbleBottom").value),
-                            floatingMetadata=bareCircle,reflow=reflow,reactionsBelowMedia=!message.deleted && (message.base.attachment!=null || message.base.replyTo!=null || groupInvitationPreview(message.text)!=null || app.submarine.net.firstWebLink(message.text)!=null),showFooterTime=!tightBottom,
-                            runWidth=runWidth,naturalWidth=record,minimumWidth={ measurements.footer[entry.key]=it },
+                            floatingMetadata=bareCircle,reactionsBelowMedia=!message.deleted && (message.base.attachment!=null || message.base.replyTo!=null || groupInvitationPreview(message.text)!=null || app.submarine.net.firstWebLink(message.text)!=null),showFooterTime=!tightBottom,
+                            runWidth=runWidth,naturalWidth=record,
                             spacing=if(gifMessage) 3.dp else 4.dp,
                             mine=mine,edited=message.edited && !message.deleted,
                             timestamp=remember(message.base.timestamp,androidx.compose.ui.platform.LocalConfiguration.current) { SimpleDateFormat("HH:mm",Locale.getDefault()).format(Date(message.base.timestamp)) },
@@ -329,8 +346,8 @@ import java.util.Locale
                                         if(index >= 0) { followingLatest = false; chatScope.launch { list.animateScrollToItem(index) } }
                                     }) {
                                         Column(Modifier.padding(10.dp),verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Text(if(reference.author == repo.identity.id) "Вы" else peer?.displayName ?: "Собеседник",style = MaterialTheme.typography.labelMedium,color = MaterialTheme.colorScheme.primary)
-                                            Text(if(original?.deleted == true) "Сообщение удалено" else original?.text?.ifEmpty { reference.attachmentName } ?: reference.excerpt.ifEmpty { reference.attachmentName },maxLines = 2,overflow = TextOverflow.Ellipsis,style = MaterialTheme.typography.bodySmall)
+                                            Text(if(reference.author == repo.identity.id) "Вы" else peer?.displayName ?: stringResource(LocalizedStrings.chat_other_person),style = MaterialTheme.typography.labelMedium,color = MaterialTheme.colorScheme.primary)
+                                            Text(if(original?.deleted == true) stringResource(LocalizedStrings.ui_message_deleted) else original?.text?.ifEmpty { reference.attachmentName } ?: reference.excerpt.ifEmpty { reference.attachmentName },maxLines = 2,overflow = TextOverflow.Ellipsis,style = MaterialTheme.typography.bodySmall)
                                             if(reference.attachmentName.isNotEmpty() && original?.deleted != true) Text("📎 ${reference.attachmentName}",maxLines = 1,overflow = TextOverflow.Ellipsis,style = MaterialTheme.typography.labelSmall)
                                         }
                                     }
@@ -361,6 +378,8 @@ import java.util.Locale
             }
             item(key = "chat-bottom") { Spacer(Modifier.height(13.dp)) }
         }
+        EmptyHistoryNotice(timeline.isEmpty(),stringResource(LocalizedStrings.ui_this_is_where_your_correspondence_begins),
+            Modifier.align(Alignment.Center))
         CompositionLocalProvider(LocalScrolledBackdrop provides scrolledBackdrop) {
         var lastQueuedCount by remember(chat) { mutableIntStateOf(queuedCount) }
         SideEffect { if(queuedCount > 0) lastQueuedCount = queuedCount }
@@ -396,10 +415,10 @@ import java.util.Locale
             val chosen=remember(messages,selected) { messages.filter {it.base.id in selected} }
             val single=chosen.singleOrNull()?.takeUnless {it.deleted}
             SelectionHeaderExtension(selected.size,messages.size,if(single?.base?.origin==repo.identity.id) 3 else 2,clearSelection,deleteSelection) {
-                SelectionActionSlot(single!=null) { MessageAction("Ответить",Icons.AutoMirrored.Outlined.Reply,replySelection,enabled=single!=null) }
+                SelectionActionSlot(single!=null) { MessageAction(stringResource(LocalizedStrings.extra_answer),Icons.AutoMirrored.Outlined.Reply,replySelection,enabled=single!=null) }
                 val canForward=chosen.isNotEmpty() && chosen.none {it.deleted}
-                SelectionActionSlot(canForward) { MessageAction("Переслать",Icons.AutoMirrored.Outlined.Forward,forwardSelection,enabled=canForward && chosen.size<=20) }
-                SelectionActionSlot(single?.base?.origin==repo.identity.id && single?.base?.attachment?.isVideoCircle!=true) { MessageAction("Изменить",Icons.Outlined.EditNote,editSelection,enabled=single?.base?.origin==repo.identity.id) }
+                SelectionActionSlot(canForward) { MessageAction(stringResource(LocalizedStrings.extra_send_it_over),Icons.AutoMirrored.Outlined.Forward,forwardSelection,enabled=canForward && chosen.size<=20) }
+                SelectionActionSlot(single?.base?.origin==repo.identity.id && single?.base?.attachment?.isVideoCircle!=true) { MessageAction(stringResource(LocalizedStrings.extra_change),Icons.Outlined.EditNote,editSelection,enabled=single?.base?.origin==repo.identity.id) }
             }
             
         }
@@ -429,8 +448,17 @@ import java.util.Locale
         }
         }
         }
+        AnimatedVisibility(
+            visible=remoteTyping && typingBelow,
+            enter=fadeIn()+expandVertically(expandFrom=Alignment.Bottom),
+            exit=fadeOut()+shrinkVertically(shrinkTowards=Alignment.Bottom)
+        ) {
+            Box(Modifier.fillMaxWidth().padding(start=16.dp,end=16.dp,top=3.dp,bottom=3.dp)) {
+                DirectTypingIndicator()
+            }
+        }
         MessageComposer(chat,draft,onDraft,editing,quote,files,busy,cancel,attach,send,repo=repo,showDraftOverlay=false,onGif=onGif,discardAttachment=discardAttachment,clearAttachments=clearAttachments,attachmentPickerOpen=attachmentPickerOpen,attachmentInHeader=deliveryState.attachmentShortcut,onRecordingChanged={recordingVoice=it},sendCircle=sendCircle,cancelReply=cancelReply,
-            panelOpacity=if(deliveryState.chatWallpaper.isNotEmpty()) deliveryState.conversationPanelOpacity else 0f,
+            panelOpacity=if(deliveryState.conversationWallpaper.isNotEmpty()) deliveryState.conversationPanelOpacity else 0f,
             attachmentInside=deliveryState.attachmentInsideComposer,scrolledBackdrop=scrolledBackdrop)
     }
 }

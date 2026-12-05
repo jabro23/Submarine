@@ -91,6 +91,22 @@ class HistoryStoreTest {
         assertTrue(files.exists("history"))
     }
 
+    @Test fun emptyDatabaseIsRejectedInsteadOfSilentlyResettingHistory() = inVault { context, files ->
+        val database = File(context.filesDir, "history.sqlite")
+        database.parentFile?.mkdirs()
+        database.writeBytes(ByteArray(0))
+        assertTrue(runCatching { HistoryStore(context, files).load() }.isFailure)
+        assertTrue(database.exists())
+    }
+
+    @Test fun saveWithoutLoadCannotOverwriteAnExistingDatabase() = inVault { context, files ->
+        val state = VaultState(events = listOf(Event(chatId = "chat", origin = "self", text = "keep")))
+        HistoryStore(context, files).save(state)
+        val replacement = VaultState(events = listOf(Event(chatId = "chat", origin = "self", text = "replace")))
+        assertTrue(runCatching { HistoryStore(context, files).save(replacement) }.isFailure)
+        assertEquals(state, HistoryStore(context, files).load())
+    }
+
     private fun inVault(test: (Context, EncryptedFiles) -> Unit) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val root = java.nio.file.Files.createTempDirectory(app.cacheDir.toPath(), "history-store-").toFile()

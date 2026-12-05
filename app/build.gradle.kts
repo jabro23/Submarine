@@ -18,6 +18,7 @@ val releaseSigning = listOf(
     "SUBMARINE_RELEASE_KEY_PASSWORD"
 ).associateWith { providers.environmentVariable(it).orNull }
 val hasReleaseSigning = releaseSigning.values.any { it != null }
+val sideBySideDebug = providers.gradleProperty("sideBySideDebug").orElse("false").get().toBoolean()
 if (hasReleaseSigning) {
     check(releaseSigning.values.all { !it.isNullOrBlank() }) { "Configure all four SUBMARINE_RELEASE_* signing variables." }
     check(rootProject.file(releaseSigning.getValue("SUBMARINE_RELEASE_KEYSTORE")!!).isFile) { "Release keystore file was not found." }
@@ -47,6 +48,12 @@ android {
         }
     }
     buildTypes {
+        debug {
+            if (sideBySideDebug) {
+                applicationIdSuffix = ".debug"
+                versionNameSuffix = "-debug"
+            }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

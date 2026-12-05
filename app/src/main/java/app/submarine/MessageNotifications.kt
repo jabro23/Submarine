@@ -19,7 +19,7 @@ object MessageNotifications {
     private val posted = mutableMapOf<String,List<String>>()
     @Synchronized fun update(context: Context, repo: Repository,refresh: Boolean = false) {
         val manager = context.getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(CHANNEL,"Сообщения",NotificationManager.IMPORTANCE_HIGH))
+        manager.createNotificationChannel(NotificationChannel(CHANNEL,context.getString(R.string.chat_list_default_title),NotificationManager.IMPORTANCE_HIGH))
         if(Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context,Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val preview = AlertSettings.showMessageContent(context)
         val state = repo.state.value
@@ -38,28 +38,35 @@ object MessageNotifications {
                     (if(mutable && Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else if(mutable) 0 else PendingIntent.FLAG_IMMUTABLE)
                 return PendingIntent.getBroadcast(context,0,intent,flags)
             }
-            val reply = NotificationCompat.Action.Builder(R.drawable.ic_submarine,"Ответить",action("reply",true))
-                .addRemoteInput(RemoteInput.Builder("text").setLabel("Ответить").build()).setAllowGeneratedReplies(false).build()
+            val replyLabel=context.getString(R.string.ui_answer_2)
+            val reply = NotificationCompat.Action.Builder(R.drawable.ic_submarine,replyLabel,action("reply",true))
+                .addRemoteInput(RemoteInput.Builder("text").setLabel(replyLabel).build()).setAllowGeneratedReplies(false).build()
             fun summary(message: Message): String = buildString {
                 val invite=groupInvitationPreview(message.text)
-                if(invite!=null) append("Приглашает в группу «${invite.title}»")
+                if(invite!=null) append(context.getString(R.string.notification_group_invite,invite.title))
                 else if(message.text.isNotBlank()) append(message.text.take(1000))
                 message.base.attachment?.let { file ->
                     if(isNotEmpty()) append("\n")
-                    append(when { file.isVideoCircle -> "Видеокружок"; file.mime == "image/gif" -> "GIF"; file.mime.startsWith("image/") -> "Фото"; file.mime.startsWith("video/") -> "Видео"; else -> "Файл: ${file.name.take(180)}" })
+                    append(when {
+                        file.isVideoCircle -> context.getString(R.string.ui_video_message)
+                        file.mime=="image/gif" -> "GIF"
+                        file.mime.startsWith("image/") -> context.getString(R.string.notification_photo)
+                        file.mime.startsWith("video/") -> context.getString(R.string.notification_video)
+                        else -> context.getString(R.string.notification_file,file.name.take(180))
+                    })
                 }
-            }.ifBlank { "Сообщение" }
+            }.ifBlank { context.getString(R.string.extra_message) }
             val builder = NotificationCompat.Builder(context,AlertSettings.channel(context,false)).setSmallIcon(R.drawable.ic_notification_submarine)
-                .setContentTitle(peer.displayName).setContentText(if(preview) summary(unread.last()) else "Новых сообщений: ${unread.size}")
+                .setContentTitle(peer.displayName).setContentText(if(preview) summary(unread.last()) else context.getString(R.string.notification_new_count,unread.size))
                 .setNumber(unread.size).setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setContentIntent(PendingIntent.getActivity(context,0,open,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
                 .setAutoCancel(true)
             if(preview) {
-                val style = NotificationCompat.MessagingStyle(androidx.core.app.Person.Builder().setName(state.name.ifBlank { "Вы" }).build())
+                val style = NotificationCompat.MessagingStyle(androidx.core.app.Person.Builder().setName(state.name.ifBlank { context.getString(R.string.notification_self) }).build())
                 val sender = androidx.core.app.Person.Builder().setName(peer.displayName).setKey(peer.id).build()
                 unread.takeLast(10).forEach { style.addMessage(summary(it),it.timelineTime,sender) }
-                builder.setStyle(style).addAction(R.drawable.ic_submarine,"Прочитать",action("read",false)).addAction(reply)
+                builder.setStyle(style).addAction(R.drawable.ic_submarine,context.getString(R.string.notification_mark_read),action("read",false)).addAction(reply)
             }
             if(refresh) builder.setSilent(true)
             manager.notify(peer.id,1,builder.build()); posted[peer.id] = ids

@@ -15,20 +15,30 @@ import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 
 internal const val VK_LINK_EXPIRED = "Ссылка на звонок VK больше не действует. Создайте новый звонок в VK и замените ссылку."
+internal const val VK_MOBILE_LOGIN = "https://m.vk.com/login"
 internal class VkLinkExpired : IllegalStateException(VK_LINK_EXPIRED)
-internal class VkSessionMissing(hasCallLink:Boolean) : IllegalStateException(
-    if(hasCallLink) "Чтобы продолжить звонок, пройдите проверку «Я не робот» в VK."
-    else "Добавьте ссылку на звонок VK, затем пройдите проверку «Я не робот»."
+internal class VkSessionMissing(val hasCallLink:Boolean) : IllegalStateException(
+    if(hasCallLink) "Откройте VK и присоединитесь к звонку."
+    else "Добавьте ссылку на звонок VK и присоединитесь по ней."
 )
 internal class VkVerificationRequired(val page:String):IllegalStateException("VK запрашивает подтверждение")
+internal class VkLoginRequired(val page:String?=null):IllegalStateException("VK просит войти в аккаунт для продолжения звонка")
 internal fun trustedVkPage(value:String):Boolean=runCatching {
     val uri=java.net.URI(value)
     uri.scheme=="https" && uri.rawUserInfo==null && uri.port in listOf(-1,443) &&
         uri.host?.let { it=="vk.ru" || it=="vk.com" || it.endsWith(".vk.ru") || it.endsWith(".vk.com") }==true
 }.getOrDefault(false)
+private fun loginPage(value:String?):String? = value?.takeIf(::trustedVkPage)?.takeIf {
+    Regex("""(?i)(login|signin|auth|oauth|войти|авториз)""").containsMatchIn(it)
+}
+private fun looksLikeLoginError(value:String?):Boolean =
+    Regex("""(?i)(auth|login|signin|session|token|unauthorized|войти|авториз|сесси|логин)""").containsMatchIn(value.orEmpty())
 private val expiredInvitation = Regex("""(?:call|conference|invitation|join)[ _-]+link[ _-]+(?:has[ _-]+)?expired|(?:call|conference)[ _-]+has[ _-]+ended|срок действия ссылки на звонок ист[её]к|ссылка на звонок (?:устарела|недействительна)""",RegexOption.IGNORE_CASE)
-@Serializable private data class VkTurnRecord(val enabled: Boolean=false,val link: String="",val request: String="",val configuration: TurnConfiguration?=null,val expiredLink:Boolean=false,val sharing:Boolean=false,val shareRevision:Long=0)
-data class VkTurnStatus(val ready: Boolean=false,val enabled: Boolean=false,val link: String="",val prepared: Boolean=false,val message: String="Загружаем настройки VK TURN…",val sharing:Boolean=false,val invite:SharedVkInvite=SharedVkInvite())
+@Serializable private data class VkTurnRecord(val enabled: Boolean=false,val link: String="",val request: String="",val configuration: TurnConfiguration?=null,val expiredLink:Boolean=false,val sharing:Boolean=false,val shareRevision:Long=0,val shareWith:Set<String> = emptySet())
+data class VkTurnStatus(val ready: Boolean=false,val enabled: Boolean=false,val link: String="",val prepared: Boolean=false,val message: String="Загружаем настройки VK TURN…",val sharing:Boolean=false,val invite:SharedVkInvite=SharedVkInvite(),val shareWith:Set<String> = emptySet()) {
+    internal fun sharesOnOffer(peer: String, kind: CallSignalKind, incoming: Boolean): Boolean =
+        kind == CallSignalKind.OFFER && !incoming && sharing && peer in shareWith
+}
 class VkTurn(context: Context) {
     private val files by lazy { EncryptedFiles(context) }
     private val json=Json { ignoreUnknownKeys=true; encodeDefaults=true }
@@ -42,7 +52,7 @@ class VkTurn(context: Context) {
         if(files.exists("vk-turn")) record=json.decodeFromString<VkTurnRecord>(files.read("vk-turn").decodeToString())
         loaded=true; publish("Для исходящих звонков подготовьте VK TURN. Для входящих параметры может передать собеседник.")
     }
-    private fun publish(message: String) { mutable.value=VkTurnStatus(true,record.enabled,record.link,record.request.isNotEmpty() && record.configuration!=null,if(record.expiredLink) VK_LINK_EXPIRED else message,record.sharing,SharedVkInvite(record.shareRevision,record.link.takeIf {record.sharing && !record.expiredLink}.orEmpty())) }
+    private fun publish(message: String) { mutable.value=VkTurnStatus(true,record.enabled,record.link,record.request.isNotEmpty() && record.configuration!=null,if(record.expiredLink) VK_LINK_EXPIRED else message,record.sharing,SharedVkInvite(record.shareRevision,record.link.takeIf {record.sharing && !record.expiredLink}.orEmpty()),record.shareWith) }
     private fun markExpired() {
         record=record.copy(expiredLink=true,request="",configuration=null,shareRevision=if(record.sharing) nextShareRevision() else record.shareRevision)
         save(VK_LINK_EXPIRED)
@@ -55,7 +65,7 @@ class VkTurn(context: Context) {
     suspend fun load()=withContext(Dispatchers.IO) { mutex.withLock { loadLocked() } }
     suspend fun configure(enabled: Boolean,link: String)=withContext(Dispatchers.IO) { mutex.withLock {
         loadLocked(); require(link.isEmpty() || validVkCallLink(link)) { "Нужна ссылка https://vk.ru/call/join/…" }
-        record=if(link==record.link) record.copy(enabled=enabled) else VkTurnRecord(enabled,link,sharing=record.sharing && link.isNotEmpty(),shareRevision=if(record.sharing) nextShareRevision() else record.shareRevision)
+        record=if(link==record.link) record.copy(enabled=enabled) else VkTurnRecord(enabled,link,sharing=record.sharing && link.isNotEmpty(),shareRevision=if(record.sharing) nextShareRevision() else record.shareRevision,shareWith=record.shareWith)
         save("Настройки VK TURN сохранены")
     } }
     private fun nextShareRevision()=maxOf(System.currentTimeMillis(),record.shareRevision+1)
@@ -65,6 +75,15 @@ class VkTurn(context: Context) {
         if(enabled!=record.sharing) {
             record=record.copy(sharing=enabled,shareRevision=nextShareRevision())
             save(if(enabled) "Обмен ссылкой включён" else "Обмен ссылкой отключён")
+        }
+    } }
+    suspend fun setShareWith(contacts:Set<String>)=withContext(Dispatchers.IO) { mutex.withLock {
+        loadLocked()
+        val clean=contacts.filter { it.length in 1..128 }.toSet()
+        require(clean.size<=500)
+        if(clean!=record.shareWith) {
+            record=record.copy(shareWith=clean,shareRevision=if(record.sharing) nextShareRevision() else record.shareRevision)
+            save(if(clean.isEmpty()) "Ссылка не отправляется: доверенные контакты не выбраны" else "Доверенные контакты обновлены")
         }
     } }
     suspend fun forget()=withContext(Dispatchers.IO) { mutex.withLock { loadLocked(); record=VkTurnRecord(shareRevision=if(record.sharing) nextShareRevision() else record.shareRevision); save("Данные VK TURN удалены") } }
@@ -112,6 +131,9 @@ class VkTurn(context: Context) {
             connection.setRequestProperty("Origin","https://vk.ru")
             connection.outputStream.use { it.write(record.request.toByteArray()) }
             val status=connection.responseCode
+            if(status==401 || status==403) {
+                throw VkLoginRequired(loginPage(connection.getHeaderField("Location")))
+            }
             if(status==418) {
                 val body=connection.errorStream?.use { input ->
                     val buffer=ByteArray(16_384)
@@ -127,18 +149,28 @@ class VkTurn(context: Context) {
                 val problem=jsonBody?.optJSONObject("error") ?: jsonBody
                 val page=listOfNotNull(problem?.optString("captcha_url"),problem?.optString("redirect_uri"),connection.getHeaderField("Location"))
                     .firstOrNull { trustedVkPage(it) && !validVkCallLink(it) }.orEmpty()
+                val login=loginPage(page) ?: loginPage(connection.getHeaderField("Location"))
+                if(login!=null || looksLikeLoginError(body) && !body.contains("captcha",ignoreCase=true)) throw VkLoginRequired(login)
                 throw VkVerificationRequired(page)
             }
             check(status==200) { "VK TURN: HTTP $status. Повторите подключение в настройках." }
-            val bytes=connection.inputStream.use { input -> val out=java.io.ByteArrayOutputStream(); val buffer=ByteArray(4096); while(true) { val n=input.read(buffer); if(n<0) break; check(out.size()+n<=131072); out.write(buffer,0,n) }; out.toByteArray() }
-            val response=JSONObject(bytes.decodeToString())
+            val text=connection.inputStream.use { input -> val out=java.io.ByteArrayOutputStream(); val buffer=ByteArray(4096); while(true) { val n=input.read(buffer); if(n<0) break; check(out.size()+n<=131072); out.write(buffer,0,n) }; out.toByteArray() }.decodeToString()
+            val response=runCatching { JSONObject(text) }.getOrNull()
+            if(response==null) {
+                throw if(looksLikeLoginError(text)) VkLoginRequired(loginPage(connection.getHeaderField("Location"))) else IllegalStateException("VK TURN вернул неожиданный ответ")
+            }
             val server=response.optJSONObject("turn_server")
             if(server==null) {
                 val problem=response.optJSONObject("error") ?: response
-                val page=problem.optString("captcha_url").ifEmpty {
-                    if(problem.optInt("error_code")==14) problem.optString("redirect_uri") else ""
-                }
-                if(trustedVkPage(page)) error("VK запросил повторное подключение. Откройте настройки звонков.")
+                val captcha=problem.optString("captcha_url").takeIf(::trustedVkPage)
+                    ?: problem.optString("redirect_uri").takeIf { problem.optInt("error_code")==14 && trustedVkPage(it) }
+                if(captcha!=null) throw VkVerificationRequired(captcha)
+                val login=loginPage(problem.optString("redirect_uri"))
+                    ?: loginPage(connection.getHeaderField("Location"))
+                    ?: loginPage(problem.optString("captcha_url"))
+                val errorText=problem.optString("error_msg")+" "+response.optString("error_msg")
+                if(login!=null || looksLikeLoginError(errorText)) throw VkLoginRequired(login)
+                if(trustedVkPage(problem.optString("redirect_uri"))) error("VK запросил повторное подключение. Откройте настройки звонков.")
             }
             if(server==null && expiredInvitation.containsMatchIn(response.optString("error_msg"))) {
                 markExpired()
@@ -153,7 +185,7 @@ class VkTurn(context: Context) {
             record=record.copy(configuration=config); save("✓ Параметры VK TURN обновлены")
             return config
         } catch(e: Exception) {
-            if(e is VkLinkExpired || e is VkVerificationRequired) throw e
+            if(e is VkLinkExpired || e is VkVerificationRequired || e is VkLoginRequired) throw e
             if (!force && (e is java.net.SocketTimeoutException || e is java.net.SocketException || e is java.net.UnknownHostException)) {
                 record.configuration?.takeIf { validTurnConfiguration(it) }?.let { cached ->
                     publish("Сеть недоступна для обновления. Используем действующие параметры звонка.")

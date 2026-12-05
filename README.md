@@ -16,6 +16,18 @@ Submarine — мессенджер для Android 10 и новее. Контак
 .\gradlew.bat :app:testDebugUnitTest :app:assembleRelease
 ```
 
+Для отладочной сборки рядом с установленной версией (без замены `app.submarine`) используйте отдельный applicationId:
+
+```powershell
+.\gradlew.bat :app:assembleDebug -PsideBySideDebug=true
+```
+
+Такая сборка устанавливается как `app.submarine.debug`, подписана отладочным ключом и не может обновить release-версию. Для проверки на устройстве:
+
+```powershell
+adb install -r app\build\outputs\apk\debug\app-debug.apk
+```
+
 На Linux и macOS:
 
 ```sh

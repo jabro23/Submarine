@@ -18,8 +18,8 @@ import java.util.*
     Row(Modifier.fillMaxWidth(),horizontalArrangement = if(call.incoming) Arrangement.Start else Arrangement.End) {
         val shape=RoundedCornerShape(22.dp)
         val tint=MaterialTheme.colorScheme.surfaceContainerHigh
-        Surface(shape=shape,color=tint.copy(alpha=if(LocalCardBackdrop.current!=null) .68f else .82f),
-            modifier=Modifier.widthIn(max=300.dp).cardBackdrop(shape)) {
+        Surface(shape=shape,color=messageTint(tint.copy(alpha=.82f),alpha=.68f),
+            modifier=Modifier.widthIn(max=300.dp).messageBackdrop(shape)) {
             Row(Modifier.width(IntrinsicSize.Max).padding(start = 12.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(if(call.incoming) Icons.AutoMirrored.Outlined.CallReceived else Icons.AutoMirrored.Outlined.CallMade,null,tint = if(call.connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {

@@ -19,8 +19,8 @@ class ChatAndAppearanceTest {
     @Test fun conversationAppearanceDefaults() {
         val settings=VaultState()
         assertTrue(settings.attachmentInsideComposer)
-        assertEquals("Галочки",settings.deliveryMode)
-        assertFalse(settings.blurMessageBubbles)
+        assertEquals("Пузырьки",settings.deliveryMode)
+        assertTrue(settings.blurMessageBubbles)
     }
 
     @Test fun historySearchMatchesTextAndFileNamesInNewestFirstOrder() {

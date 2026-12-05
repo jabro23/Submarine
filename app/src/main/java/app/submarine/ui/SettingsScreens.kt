@@ -2,8 +2,6 @@ package app.submarine.ui
 
 import androidx.compose.ui.res.stringResource
 import app.submarine.R.string as LocalizedStrings
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateDpAsState
@@ -94,7 +92,7 @@ import kotlinx.coroutines.*
                         Box(Modifier.width(48.dp*shown.size).height(48.dp)) {
                             ChatShortcut.entries.filter { it in enabled }.forEach { shortcut -> key(shortcut) {
                                 val x by animateDpAsState(48.dp*shown.indexOf(shortcut),tween(200),label="Preview shortcut position")
-                                Icon(icons.getValue(shortcut),shortcut.title,Modifier.offset(x=x).size(48.dp).padding(13.dp))
+                                Icon(icons.getValue(shortcut),shortcut.settingLabel(),Modifier.offset(x=x).size(48.dp).padding(13.dp))
                             } }
                         }
                     }
@@ -107,6 +105,10 @@ import kotlinx.coroutines.*
             Box(Modifier.fillMaxWidth().heightIn(max=332.dp).shortcutOrderFade().verticalScroll(orderScroll)) {
                 Box(Modifier.fillMaxWidth().height(step*order.size-spacing+24.dp).padding(vertical=12.dp)) {
                 ChatShortcut.entries.forEach { shortcut -> key(shortcut) {
+                    val shortcutLabel=shortcut.settingLabel()
+                    val dragLabel=stringResource(LocalizedStrings.shortcut_drag,shortcutLabel)
+                    val moveUp=stringResource(LocalizedStrings.move_up)
+                    val moveDown=stringResource(LocalizedStrings.move_down)
                     val picked=dragging==shortcut
                     val index=order.indexOf(shortcut)
                     val shift by androidx.compose.animation.core.animateFloatAsState(
@@ -124,15 +126,15 @@ import kotlinx.coroutines.*
                             horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically) {
                             Icon(icons.getValue(shortcut),null,Modifier.size(20.dp),tint=MaterialTheme.colorScheme.primary)
                             Column(Modifier.weight(1f)) {
-                                Text(shortcut.title,style=MaterialTheme.typography.labelLarge,maxLines=1,
+                                Text(shortcutLabel,style=MaterialTheme.typography.labelLarge,maxLines=1,
                                     overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                                 if(shortcut !in enabled) Text(stringResource(LocalizedStrings.ui_hidden),style=MaterialTheme.typography.labelSmall)
                             }
                             Box(Modifier.size(48.dp).semantics {
-                                contentDescription="Перетащить: ${shortcut.title}"
+                                contentDescription=dragLabel
                                 customActions=buildList {
-                                    if(index>0) add(CustomAccessibilityAction("Выше") { place(shortcut,index-1) })
-                                    if(index<order.lastIndex) add(CustomAccessibilityAction("Ниже") { place(shortcut,index+1) })
+                                    if(index>0) add(CustomAccessibilityAction(moveUp) { place(shortcut,index-1) })
+                                    if(index<order.lastIndex) add(CustomAccessibilityAction(moveDown) { place(shortcut,index+1) })
                                 }
                             }.pointerInput(shortcut,stepPx) {
                                 fun finish() { dragging=null }
@@ -168,8 +170,9 @@ private fun Modifier.shortcutOrderFade() = graphicsLayer {
 }
 
 @Composable fun HelmIcon() {
-    val color = MaterialTheme.colorScheme.onPrimary
-    Canvas(Modifier.size(32.dp).semantics { contentDescription = "Настройки" }) {
+    val color = LocalContentColor.current
+    val label = stringResource(LocalizedStrings.ui_settings)
+    Canvas(Modifier.size(32.dp).semantics { contentDescription = label }) {
         val r = size.minDimension*.31f
         drawCircle(color,r,style = Stroke(2.dp.toPx()))
         drawCircle(color,3.dp.toPx())
@@ -208,7 +211,6 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
 }
 @Composable fun SettingsHome(open: (String)->Unit) {
     val scroll=rememberScrollState()
-    val context=LocalContext.current
     Column(Modifier.fillMaxSize().scrollDecoration(scroll).verticalScroll(scroll).padding(24.dp),verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text(stringResource(LocalizedStrings.ui_settings),style = MaterialTheme.typography.headlineLarge)
         Text(stringResource(LocalizedStrings.ui_your_part_of_the_ocean),color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -219,14 +221,6 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                     Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(6.dp)) { Text(title,style = MaterialTheme.typography.titleMedium); Text(subtitle,style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     Icon(Icons.Outlined.ChevronRight,null)
                 }
-            }
-        }
-        SettingsActionButton(stringResource(LocalizedStrings.app_language)) {
-            val settings=if(android.os.Build.VERSION.SDK_INT>=33) {
-                Intent(android.provider.Settings.ACTION_APP_LOCALE_SETTINGS,Uri.fromParts("package",context.packageName,null))
-            } else Intent(android.provider.Settings.ACTION_LOCALE_SETTINGS)
-            runCatching { context.startActivity(settings) }.onFailure {
-                context.startActivity(Intent(android.provider.Settings.ACTION_LOCALE_SETTINGS))
             }
         }
     }
@@ -287,11 +281,19 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
     }
 }
 
-@Composable fun GeneralSettings(repo: Repository,state: VaultState,appearance:Boolean=false) {
+@Composable fun GeneralSettings(repo: Repository,state: VaultState,appearance:Boolean=false,openMacros:()->Unit={}) {
     val context = LocalContext.current; val scope = rememberCoroutineScope(); val scroll = rememberScrollState()
     val feedback=LocalSettingsFeedback.current; var busy by remember { mutableStateOf(false) }
     var targetList by rememberSaveable { mutableStateOf(true) }
-    fun action(block: suspend ()->Unit) { scope.launch { busy = true; try { block() } catch(e: CancellationException) { throw e } catch(e: Exception) { feedback(e.message ?: "Не удалось сохранить настройку",false) } finally { busy = false } } }
+    fun action(markBusy:Boolean=true,block:suspend ()->Unit) {
+        scope.launch {
+            if(markBusy) busy=true
+            try { block() }
+            catch(e:CancellationException) { throw e }
+            catch(e:Exception) { feedback(e.message ?: "Не удалось сохранить настройку",false) }
+            finally { if(markBusy) busy=false }
+        }
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> if(uri != null) action { repo.wallpaper(targetList,uri) } }
     val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) action { repo.importFont(uri) }
@@ -301,16 +303,16 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         if(appearance) {
         SettingsHeading(stringResource(LocalizedStrings.ui_theme))
         val themeMode = if(state.themeMode == "legacy") { if(state.dark) "dark" else "light" } else state.themeMode
-        for((mode,label) in listOf("system" to "Как в системе","light" to "Светлая","dark" to "Тёмная")) {
+        for((mode,label) in listOf("system" to stringResource(LocalizedStrings.extra_system_default),"light" to stringResource(LocalizedStrings.extra_light),"dark" to stringResource(LocalizedStrings.extra_dark))) {
             RadioSetting(label,themeMode==mode) { action { repo.themeMode(mode) } }
         }
         SettingsHeading(stringResource(LocalizedStrings.ui_submarine_animation))
-        RadioSetting("Упрощённая", !state.detailedSubmarine) { action { repo.detailedSubmarine(false) } }
-        RadioSetting("Детализированная", state.detailedSubmarine) { action { repo.detailedSubmarine(true) } }
+        RadioSetting(stringResource(LocalizedStrings.extra_simplified), !state.detailedSubmarine) { action { repo.detailedSubmarine(false) } }
+        RadioSetting(stringResource(LocalizedStrings.extra_detailed), state.detailedSubmarine) { action { repo.detailedSubmarine(true) } }
         app.submarine.widget.WidgetSettingsEntry()
         SettingsHeading(stringResource(LocalizedStrings.ui_holiday_decoration))
         HolidayMode.entries.forEach { mode ->
-            RadioSetting(mode.title,state.holiday.mode==mode) { action { repo.holidayAppearance { it.copy(mode=mode) } } }
+            RadioSetting(mode.settingLabel(),state.holiday.mode==mode) { action { repo.holidayAppearance { it.copy(mode=mode) } } }
         }
         SettingsHint(stringResource(LocalizedStrings.ui_the_car_includes_registration_from_december_1))
         AnimatedVisibility(state.holiday.mode!=HolidayMode.OFF) {
@@ -330,25 +332,42 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
                 SettingsHeading(stringResource(LocalizedStrings.ui_garland))
                 GarlandStyle.entries.forEach { style ->
-                    RadioSetting(style.title,state.holiday.style==style) { action { repo.holidayAppearance { it.copy(style=style) } } }
+                    RadioSetting(style.settingLabel(),state.holiday.style==style) { action { repo.holidayAppearance { it.copy(style=style) } } }
                 }
                 SettingsHeading(stringResource(LocalizedStrings.ui_garland_regime))
                 GarlandMotion.entries.forEach { motion ->
-                    RadioSetting(motion.title,state.holiday.motion==motion) { action { repo.holidayAppearance { it.copy(motion=motion) } } }
+                    RadioSetting(motion.settingLabel(),state.holiday.motion==motion) { action { repo.holidayAppearance { it.copy(motion=motion) } } }
                 }
                 Toggle(stringResource(LocalizedStrings.ui_santa_s_cap_on_the_sub),state.holiday.hat) { hat -> action { repo.holidayAppearance { it.copy(hat=hat) } } }
             }
         }
         SettingsHeading(stringResource(LocalizedStrings.ui_interface_blurring))
         Toggle(stringResource(LocalizedStrings.ui_turn_on_the_blur),state.interfaceBlurEnabled) { enabled -> action { repo.interfaceBlurEnabled(enabled) } }
+        SettingsHint(stringResource(LocalizedStrings.ui_the_blur_works_on_screens_with_a))
         AnimatedVisibility(state.interfaceBlurEnabled) {
             Column {
-                var radius by remember(state.interfaceBlur) { mutableFloatStateOf(state.interfaceBlur) }
-                Text(stringResource(LocalizedStrings.ui_strength_of_blur_1_s, radius.toInt()),style=MaterialTheme.typography.labelLarge)
-                Slider(radius,{radius=it},onValueChangeFinished={ action { repo.interfaceBlur(radius) } },valueRange=0f..24f,
-                    steps=23)
+                val style=state.glassStyle.forDevice()
+                if(supportsLiquidGlass) {
+                    SettingsHeading(stringResource(LocalizedStrings.glass_style_title))
+                    val labels=mapOf(
+                        GlassStyle.CLASSIC to LocalizedStrings.glass_style_classic,
+                        GlassStyle.SOFT to LocalizedStrings.glass_style_soft,
+                        GlassStyle.MEDIUM to LocalizedStrings.glass_style_medium,
+                        GlassStyle.STRONG to LocalizedStrings.glass_style_strong
+                    )
+                    labels.forEach { (option,label) ->
+                        RadioSetting(stringResource(label),style==option) { action { repo.glassStyle(option) } }
+                    }
+                }
+                AnimatedVisibility(style==GlassStyle.CLASSIC || style==GlassStyle.SOFT) {
+                    Column {
+                        var radius by remember(state.interfaceBlur) { mutableFloatStateOf(state.interfaceBlur) }
+                        Text(stringResource(LocalizedStrings.ui_strength_of_blur_1_s, radius.toInt()),style=MaterialTheme.typography.labelLarge)
+                        Slider(radius,{radius=it},onValueChangeFinished={ action { repo.interfaceBlur(radius) } },
+                            valueRange=0f..24f,steps=23)
+                    }
+                }
                 Toggle(stringResource(LocalizedStrings.ui_blurring_the_background_of_message_substrates),state.blurMessageBubbles) { enabled -> action { repo.blurMessageBubbles(enabled) } }
-                SettingsHint(stringResource(LocalizedStrings.ui_the_blur_works_on_screens_with_a))
             }
         }
         SettingsHeading(stringResource(LocalizedStrings.ui_cards_on_the_chat_list))
@@ -356,7 +375,7 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         Text(stringResource(LocalizedStrings.ui_opacity_1_s, (opacity*100).toInt()))
         Slider(value=opacity,onValueChange={opacity=it},onValueChangeFinished={action { repo.chatCardOpacity(opacity) }},valueRange=.2f..1f)
         SettingsHeading(stringResource(LocalizedStrings.ui_the_shape_of_message_bubbles))
-        for((style,label) in listOf(BubbleStyle.ROUND to "Округлые",BubbleStyle.CORNER to "С уголком",BubbleStyle.GROUPED to "По автору")) {
+        for((style,label) in listOf(BubbleStyle.ROUND to stringResource(LocalizedStrings.extra_rounded),BubbleStyle.CORNER to stringResource(LocalizedStrings.extra_with_a_corner),BubbleStyle.GROUPED to stringResource(LocalizedStrings.extra_by_author))) {
             RadioSetting(label,state.bubbleStyle==style) { action { repo.bubbleStyle(style) } }
         }
         SettingsHint(stringResource(LocalizedStrings.ui_in_author_s_mode_the_adjacent_messages))
@@ -370,14 +389,20 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         Toggle(stringResource(LocalizedStrings.ui_major_reactions),state.largeReactions) { enabled -> action { repo.largeReactions(enabled) } }
         SettingsHeading(stringResource(LocalizedStrings.ui_status_of_delivery_of_messages))
         Toggle(stringResource(LocalizedStrings.ui_showing_waiting_to_be_sent),state.showPendingCount) { enabled -> action { repo.showPendingCount(enabled) } }
-        for(mode in listOf("Расширенный","Пузырьки","Галочки")) {
-            RadioSetting(mode,state.deliveryMode==mode) { action { repo.deliveryMode(mode) } }
+        for((mode,label) in listOf("Расширенный" to LocalizedStrings.delivery_text,
+            "Пузырьки" to LocalizedStrings.delivery_dots,"Галочки" to LocalizedStrings.delivery_checks)) {
+            RadioSetting(stringResource(label),state.deliveryMode==mode) { action { repo.deliveryMode(mode) } }
         }
+        SettingsHeading(stringResource(LocalizedStrings.typing_placement_title))
+        Toggle(stringResource(LocalizedStrings.typing_above_composer),state.typingStatusBelowComposer,enabled=state.internetMessages) { enabled ->
+            action { repo.typingStatusBelowComposer(enabled) }
+        }
+        if(!state.internetMessages) SettingsHint(stringResource(LocalizedStrings.typing_placement_requires_direct))
         SettingsHeading(stringResource(LocalizedStrings.ui_font_and_readability))
         var textScale by remember(state.fontScale) { mutableFloatStateOf(state.fontScale) }
         Text(stringResource(LocalizedStrings.ui_text_size_1_s, (textScale*100).toInt()),Modifier.padding(horizontal=settingsTextInset),style = MaterialTheme.typography.titleSmall)
         Slider(value = textScale,onValueChange = { textScale = it },onValueChangeFinished = { action { repo.typography(textScale,state.fontStyle,state.boldText) } },valueRange = 1f..1.6f,steps = 5)
-        for(pair in listOf("system" to "Системный","sans" to "Без засечек","serif" to "С засечками","mono" to "Моноширинный").chunked(2)) {
+        for(pair in listOf("system" to stringResource(LocalizedStrings.extra_systemic),"sans" to stringResource(LocalizedStrings.extra_no_serifs),"serif" to stringResource(LocalizedStrings.extra_with_serifs),"mono" to stringResource(LocalizedStrings.extra_mono_widthed)).chunked(2)) {
             Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 pair.forEach { (style,label) -> FilterChip(selected = state.fontStyle == style,onClick = { action { repo.typography(state.fontScale,style,state.boldText) } },modifier = Modifier.weight(1f),label = { Text(label) }) }
             }
@@ -408,24 +433,39 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         }
         SettingsHint(stringResource(LocalizedStrings.ui_each_palette_has_its_own_colors_for))
         for(list in listOf(true,false)) {
-            val key = if(list) state.listWallpaper else state.chatWallpaper
+            val customKey = if(list) state.listWallpaper else state.chatWallpaper
+            val key = if(list) state.effectiveListWallpaper else state.conversationWallpaper
+            val screen = if(list) "list" else "chat"
+            val brightness = state.conversationWallpaperBrightness(screen,customKey.isEmpty())
+            val brightnessDraft = remember(screen) { mutableStateOf<Float?>(null) }
             Surface(shape = RoundedCornerShape(20.dp),color = MaterialTheme.colorScheme.surfaceContainer) {
                 Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if(list) "Фон списка чатов" else "Фон переписки",style = MaterialTheme.typography.titleSmall)
-                    AnimatedVisibility(key.isNotEmpty()) {
-                        Box(Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(16.dp))
-                            .background(MaterialTheme.colorScheme.surface).semantics {
-                                contentDescription=if(list) "Предпросмотр фона списка чатов" else "Предпросмотр фона переписки"
-                            }) {
-                            SceneWallpaper(repo,key,brightness=state.wallpaperBrightness[if(list) "list" else "chat"] ?: .45f)
+                    Toggle(
+                        stringResource(LocalizedStrings.ocean_wallpaper_title),
+                        if(list) state.listOceanWallpaperEnabled else state.oceanWallpaperEnabled,
+                        enabled=!busy && customKey.isEmpty()
+                    ) { enabled ->
+                        action(markBusy=false) { repo.oceanWallpaperEnabled(list,enabled) }
+                    }
+                    SettingsHint(stringResource(LocalizedStrings.ocean_wallpaper_hint))
+                    Box(Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.surface).semantics {
+                            contentDescription=if(list) "Предпросмотр фона списка чатов" else "Предпросмотр фона переписки"
+                        },contentAlignment=Alignment.Center) {
+                        SceneWallpaper(rememberLoadedWallpaper(repo,key,null,""),brightness,
+                            liveBrightness={brightnessDraft.value ?: brightness},blackBase=customKey.isEmpty())
+                        androidx.compose.animation.AnimatedVisibility(key.isEmpty()) {
+                            Text(stringResource(LocalizedStrings.ocean_wallpaper_off),color=Color(0xffedf5f5),
+                                style=MaterialTheme.typography.bodyMedium)
                         }
                     }
-                    if(key.isNotEmpty()) WallpaperLightSlider("Яркость",state.wallpaperBrightness[if(list) "list" else "chat"] ?: .45f) {
-                        action { repo.wallpaperBrightness(if(list) "list" else "chat",it) }
+                    WallpaperLightSlider(stringResource(LocalizedStrings.extra_brightness),brightness,brightnessDraft,enabled=key.isNotEmpty()) {
+                        action { repo.wallpaperBrightness(screen,it) }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(enabled = !busy,onClick = { targetList = list; picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text(if(key.isEmpty()) "Выбрать фото" else "Изменить") }
-                        AnimatedVisibility(key.isNotEmpty()) { TextButton(enabled = !busy,onClick = { action { repo.wallpaper(list,null) } }) { Text(stringResource(LocalizedStrings.ui_put_it_away)) } }
+                        OutlinedButton(enabled = !busy,onClick = { targetList = list; picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text(if(customKey.isEmpty()) "Выбрать фото" else "Изменить") }
+                        AnimatedVisibility(customKey.isNotEmpty()) { TextButton(enabled = !busy,onClick = { action { repo.wallpaper(list,null) } }) { Text(stringResource(LocalizedStrings.ui_put_it_away)) } }
                     }
                 }
             }
@@ -433,7 +473,8 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         Surface(shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.surfaceContainer) {
             Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(LocalizedStrings.ui_background_groups),style=MaterialTheme.typography.titleSmall)
-                WallpaperLightSlider("Яркость",state.wallpaperBrightness["group"] ?: .45f) {
+                WallpaperLightSlider(stringResource(LocalizedStrings.extra_brightness),state.conversationWallpaperBrightness("group",state.conversationWallpaper.isOceanWallpaper),
+                    remember { mutableStateOf<Float?>(null) }) {
                     action { repo.wallpaperBrightness("group",it) }
                 }
             }
@@ -452,6 +493,10 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             setLogo={ mode,seconds -> action { repo.wordmark(mode,seconds) } },setNick={ rgb,mode,seconds -> action { repo.nickTint(rgb,mode,seconds) } },
             disable={action { repo.resetSecretAppearance(); feedback("Обычное оформление восстановлено",true) }}) } }
         } else {
+        SettingsHeading(stringResource(LocalizedStrings.rotation_title))
+        Toggle(stringResource(LocalizedStrings.rotation_auto),state.autoRotateScreen) { enabled -> action { repo.autoRotateScreen(enabled) } }
+        Toggle(stringResource(LocalizedStrings.rotation_shortcut),state.showRotationShortcut) { enabled -> action { repo.showRotationShortcut(enabled) } }
+        SettingsHint(stringResource(LocalizedStrings.rotation_hint))
         SettingsHeading(stringResource(LocalizedStrings.ui_chat_list))
         Toggle(stringResource(LocalizedStrings.ui_showing_contact_folders),state.showContactFolders) { action { repo.showContactFolders(it) } }
         Toggle(stringResource(LocalizedStrings.ui_showing_save),state.showSavedChat) { show -> action { repo.setShowSavedChat(show) } }
@@ -463,11 +508,11 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         Toggle(stringResource(LocalizedStrings.ui_the_anchoring_button_in_the_dialogues),state.pinShortcut) { enabled -> action { repo.setPinShortcut(enabled) } }
         SettingsHint(stringResource(LocalizedStrings.ui_the_buttons_lead_to_the_last_message))
         SettingsHeading(stringResource(LocalizedStrings.ui_location_of_the_paper_clip))
-        RadioSetting("Рядом с эмодзи",!state.attachmentShortcut && !state.attachmentInsideComposer) {
+        RadioSetting(stringResource(LocalizedStrings.extra_next_to_the_emoji),!state.attachmentShortcut && !state.attachmentInsideComposer) {
             action { repo.setAttachmentShortcut(false); repo.setAttachmentInsideComposer(false) }
         }
-        RadioSetting("В шапке переписки",state.attachmentShortcut) { action { repo.setAttachmentShortcut(true) } }
-        RadioSetting("Внутри поля ввода",state.attachmentInsideComposer && !state.attachmentShortcut) { action { repo.setAttachmentInsideComposer(true) } }
+        RadioSetting(stringResource(LocalizedStrings.extra_in_the_mailing_hat),state.attachmentShortcut) { action { repo.setAttachmentShortcut(true) } }
+        RadioSetting(stringResource(LocalizedStrings.extra_inside_the_input_field),state.attachmentInsideComposer && !state.attachmentShortcut) { action { repo.setAttachmentInsideComposer(true) } }
         SettingsHint(stringResource(LocalizedStrings.ui_in_groups_the_paperclip_is_in_the))
         var reorder by rememberSaveable { mutableStateOf(false) }
         OutlinedButton(onClick={reorder=true},shape=RoundedCornerShape(18.dp)) { Text(stringResource(LocalizedStrings.ui_order_of_buttons_in_the_dialogue_cap)) }
@@ -478,11 +523,11 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         SettingsHint(stringResource(LocalizedStrings.ui_adds_selection_and_message_commands_to_the))
         SettingsHeading(stringResource(LocalizedStrings.ui_audioplayer))
         val originMode=AudioNotice.supportsOrigin && state.originAudioPlayer
-        RadioSetting("Классическое управление Android",!originMode) {
+        RadioSetting(stringResource(LocalizedStrings.extra_android_media_controls),!originMode) {
             action { repo.originAudioPlayer(false); SharedAudio.refreshNotice() }
         }
         ExpandableSetting(originMode,header={
-        RadioSetting("Пространство Origin",originMode,enabled=AudioNotice.supportsOrigin) {
+        RadioSetting(stringResource(LocalizedStrings.extra_origin_space),originMode,enabled=AudioNotice.supportsOrigin) {
             action { repo.originAudioPlayer(true); SharedAudio.refreshNotice() }
         }
         SettingsHint(stringResource(LocalizedStrings.ui_for_compatible_phones_vivo_and_iqoo_with))
@@ -502,6 +547,7 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         Toggle(stringResource(LocalizedStrings.ui_automatically_include_the_following_audio_attachment),state.autoNextAudio) { action {repo.autoNextAudio(it)} }
         Toggle(stringResource(LocalizedStrings.ui_replaying),state.repeatAudio) { action {repo.repeatAudio(it)} }
         Toggle(stringResource(LocalizedStrings.ui_voice_communications),state.voiceMessages) { action {repo.voiceMessages(it)} }
+        Toggle(stringResource(LocalizedStrings.audio_playhead_toggle),state.showAudioPlayhead) { action {repo.showAudioPlayhead(it)} }
         Toggle(stringResource(LocalizedStrings.ui_video_messages),state.videoCircles) { action { repo.videoCircles(it) } }
         AnimatedVisibility(state.voiceMessages || state.videoCircles) {
             SettingsHint(stringResource(if(state.voiceMessages && state.videoCircles && context.packageManager
@@ -529,14 +575,14 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                                     .background(Brush.linearGradient(listOf(Color(0xff285069),Color(0xff142e44))))) {
                                     VideoPorthole(style,Modifier.fillMaxSize())
                                 }
-                                Text(style.title,style=MaterialTheme.typography.labelSmall)
+                                Text(style.settingLabel(),style=MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
                 }
                 Text(stringResource(LocalizedStrings.ui_video_circle_bubbles),Modifier.padding(start=settingsTextInset),style=MaterialTheme.typography.titleSmall)
                 CircleBubbles.entries.forEach { mode ->
-                    RadioSetting(mode.title, state.circleBubbles == mode) { action { repo.circleBubbles(mode) } }
+                    RadioSetting(mode.settingLabel(), state.circleBubbles == mode) { action { repo.circleBubbles(mode) } }
                 }
                 SettingsHint(stringResource(LocalizedStrings.ui_volume_controls_the_size_and_number_of))
             }
@@ -553,8 +599,8 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
 
         SettingsHeading(stringResource(LocalizedStrings.ui_warehouse))
         Text(stringResource(LocalizedStrings.ui_preserving_gifs),Modifier.padding(horizontal=settingsTextInset),style=MaterialTheme.typography.titleMedium)
-        RadioSetting("В файлах",!state.saveGifInCache) { action { repo.saveGifInCache(false) } }
-        RadioSetting("В кэш",state.saveGifInCache) { action { repo.saveGifInCache(true) } }
+        RadioSetting(stringResource(LocalizedStrings.extra_in_files),!state.saveGifInCache) { action { repo.saveGifInCache(false) } }
+        RadioSetting(stringResource(LocalizedStrings.extra_cash),state.saveGifInCache) { action { repo.saveGifInCache(true) } }
         SettingsHint(stringResource(LocalizedStrings.ui_cache_gifs_are_available_for_quick_selection))
         AttachmentCacheSettings(repo)
         SharedDiskSettings(repo)
@@ -581,6 +627,7 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             }
         }
         SettingsHint(stringResource(LocalizedStrings.ui_when_turned_on_it_records_the_technical))
+        SettingsActionButton(stringResource(LocalizedStrings.macro_title),Modifier.fillMaxWidth(),onClick=openMacros)
         Spacer(Modifier.height(24.dp))
         }
     }
@@ -610,8 +657,16 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         SettingsHeading(stringResource(LocalizedStrings.ui_activity_and_background_exchange))
         Toggle(stringResource(LocalizedStrings.ui_maintain_online_status_while_the_application_is),state.keepOnline) { enabled -> scope.launch { repo.keepOnline(enabled) } }
         SettingsHint(stringResource(LocalizedStrings.ui_once_every_three_minutes_the_contacts_receive))
+        Toggle(stringResource(LocalizedStrings.send_typing_status),state.sendTypingStatus) { enabled ->
+            scope.launch { repo.sendTypingStatus(enabled) }
+        }
+        SettingsHint(stringResource(LocalizedStrings.send_typing_status_hint))
+        Toggle(stringResource(LocalizedStrings.internet_messages_title),state.internetMessages) { enabled ->
+            scope.launch { repo.internetMessages(enabled) }
+        }
+        SettingsHint(stringResource(LocalizedStrings.internet_messages_hint))
         SettingsHeading(stringResource(LocalizedStrings.ui_intensity_of_background_exchange))
-        for((seconds,label) in listOf(2 to "Часто",15 to "До 15 секунд",60 to "До минуты")) {
+        for((seconds,label) in listOf(2 to stringResource(LocalizedStrings.extra_often),15 to stringResource(LocalizedStrings.extra_15_seconds),60 to stringResource(LocalizedStrings.extra_just_a_minute))) {
             RadioSetting(label,state.backgroundPollSeconds==seconds) { scope.launch { repo.backgroundPollSeconds(seconds) } }
         }
         SettingsHint(stringResource(LocalizedStrings.ui_during_downtime_the_spacing_gradually_increases_and))
@@ -619,33 +674,36 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
     }
 }
 
-@Composable private fun WallpaperLightSlider(label:String,value:Float,save:(Float)->Unit) {
-    var draft by remember(value) { mutableFloatStateOf(value) }
-    Text("$label · ${(draft*100).toInt()}%",style=MaterialTheme.typography.labelLarge)
-    Slider(draft,{draft=it},onValueChangeFinished={save(draft)},valueRange=.1f..1f)
+@Composable private fun WallpaperLightSlider(label:String,value:Float,draft:MutableState<Float?>,enabled:Boolean=true,save:(Float)->Unit) {
+    LaunchedEffect(value) {
+        if(draft.value==value) draft.value=null
+    }
+    val displayed=draft.value ?: value
+    Text("$label · ${(displayed*100).toInt()}%",style=MaterialTheme.typography.labelLarge)
+    Slider(displayed,{draft.value=it},onValueChangeFinished={draft.value?.let(save)},enabled=enabled,valueRange=.1f..1f)
 }
 
 @Composable internal fun BoxScope.WallpaperSystemBars(opacity:Float) {
     val tint=MaterialTheme.colorScheme.surface.copy(alpha=opacity)
     val insets=WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val nav=WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(insets).cardBackdrop(0.dp)
+    Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(insets).glassSystemBar()
         .background(tint))
-    Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(nav).cardBackdrop(0.dp)
+    Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(nav).glassSystemBar()
         .background(tint))
 }
 
 private val wallpaperFrames=object:android.util.LruCache<String,android.graphics.Bitmap>(28*1024*1024) {
     override fun sizeOf(key:String,value:android.graphics.Bitmap)=value.allocationByteCount
 }
+private val oceanWallpaperLoads=kotlinx.coroutines.sync.Mutex()
 
 internal data class LoadedWallpaper(val bitmap:android.graphics.Bitmap?)
 
-private fun CacheDrawScope.recordWallpaper(layer:GraphicsLayer,image:ImageBitmap,viewport:IntSize,effect:RenderEffect,dim:Color) {
+private fun CacheDrawScope.recordWallpaper(layer:GraphicsLayer,image:ImageBitmap,viewport:IntSize,effect:RenderEffect?) {
     layer.renderEffect=effect
     layer.record(this,layoutDirection,viewport) {
         drawWallpaper(image)
-        drawRect(dim)
     }
 }
 
@@ -658,18 +716,33 @@ private fun DrawScope.drawWallpaper(image:ImageBitmap,alpha:Float=1f) {
 }
 
 @Composable private fun rememberLoadedWallpaper(repo:Repository,key:String,groupFile:Attachment?,owner:String):LoadedWallpaper? {
-    val cacheKey=groupFile?.let { "$owner/${it.sha256}" } ?: key
+    val builtIn=groupFile==null && key.isOceanWallpaper
+    val resources=LocalContext.current.resources
+    val landscape=androidx.compose.ui.platform.LocalConfiguration.current.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    val oceanResource=if(landscape) app.submarine.R.drawable.ocean_wallpaper_landscape else app.submarine.R.drawable.ocean_wallpaper_portrait
+    val cacheKey=groupFile?.let { "$owner/${it.sha256}" } ?: if(builtIn) "$key/$oceanResource" else key
     return androidx.compose.runtime.key(repo,cacheKey) {
         val cached=remember { wallpaperFrames.get(cacheKey)?.let(::LoadedWallpaper) }
         produceState(if(cacheKey.isEmpty()) LoadedWallpaper(null) else cached,cacheKey) {
             if(value==null) {
                 for(attempt in 0..2) {
                     val bitmap=try {
-                        val bytes=if(groupFile!=null) repo.attachmentBytes(owner,groupFile) else repo.wallpaperBytes(key)
-                        withContext(Dispatchers.IO) { android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size) }
+                        withContext(Dispatchers.IO) {
+                            if(builtIn) {
+                                oceanWallpaperLoads.lock()
+                                try {
+                                    wallpaperFrames.get(cacheKey) ?: renderOceanWallpaper(resources,oceanResource,key.substringAfter('/'))
+                                        ?.also { wallpaperFrames.put(cacheKey,it) }
+                                } finally { oceanWallpaperLoads.unlock() }
+                            }
+                            else {
+                                val bytes=if(groupFile!=null) repo.attachmentBytes(owner,groupFile) else repo.wallpaperBytes(key)
+                                android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size)
+                            }
+                        }
                     } catch(e:CancellationException) { throw e } catch(_:Exception) { null }
                     if(bitmap!=null) {
-                        wallpaperFrames.put(cacheKey,bitmap)
+                        if(!builtIn) wallpaperFrames.put(cacheKey,bitmap)
                         value=LoadedWallpaper(bitmap)
                         break
                     }
@@ -692,12 +765,13 @@ private fun DrawScope.drawWallpaper(image:ImageBitmap,alpha:Float=1f) {
 }
 
 @Composable internal fun SceneWallpaper(repo:Repository,key:String,groupFile:Attachment?=null,owner:String="",brightness:Float=.45f,
-    regions:WallpaperBackdrop?=null,blurRadius:Float=LocalBlurRadius.current) {
-    SceneWallpaper(rememberLoadedWallpaper(repo,key,groupFile,owner),brightness,regions,blurRadius)
+    regions:WallpaperBackdrop?=null,blurRadius:Float=LocalBlurRadius.current,liveBrightness:(()->Float)?=null) {
+    SceneWallpaper(rememberLoadedWallpaper(repo,key,groupFile,owner),brightness,regions,blurRadius,liveBrightness,
+        blackBase=groupFile==null && key.isOceanWallpaper)
 }
 
 @Composable internal fun SceneWallpaper(loaded:LoadedWallpaper?,brightness:Float,regions:WallpaperBackdrop?=null,
-    blurRadius:Float=LocalBlurRadius.current) {
+    blurRadius:Float=LocalBlurRadius.current,liveBrightness:(()->Float)?=null,blackBase:Boolean=false) {
     val blend=remember { Animatable(1f) }
     var displayed by remember { mutableStateOf(loaded?.bitmap) }
     var previous by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
@@ -710,8 +784,11 @@ private fun DrawScope.drawWallpaper(image:ImageBitmap,alpha:Float=1f) {
             previous=null
         }
     }
-    val base=MaterialTheme.colorScheme.background
+    val base=if(blackBase) Color.Black else MaterialTheme.colorScheme.background
+    val style=LocalGlassStyle.current
     val light=androidx.compose.animation.core.animateFloatAsState(brightness,tween(300),label="Wallpaper brightness")
+    val latestBrightness=rememberUpdatedState(liveBrightness)
+    val dim:()->Color=remember(base,light) { { base.copy(alpha=1f-(latestBrightness.value?.invoke() ?: light.value)) } }
     val original=remember(displayed) { displayed?.asImageBitmap() }
     val outgoing=remember(previous) { previous?.asImageBitmap() }
     val currentLayer=rememberGraphicsLayer()
@@ -724,21 +801,23 @@ private fun DrawScope.drawWallpaper(image:ImageBitmap,alpha:Float=1f) {
             previousBackdrop.takeIf {outgoing!=null},currentBackdrop.takeIf {original!=null}
         )
     }
-    SideEffect { regions?.layers=layers }
+    SideEffect {
+        regions?.layers=layers
+        regions?.dim=dim
+    }
     val place=if(regions==null) Modifier else Modifier.onGloballyPositioned { regions.origin=it.localToScreen(Offset.Zero) }
     Box(Modifier.fillMaxSize().clipToBounds().then(place).drawWithCache {
         if(layers.isNotEmpty() && size.width>=1f && size.height>=1f) {
             val viewport=IntSize(size.width.roundToInt(),size.height.roundToInt())
-            val effect=BlurEffect(blurRadius.dp.toPx(),blurRadius.dp.toPx(),TileMode.Clamp)
-            val dim=base.copy(alpha=1f-light.value)
-            outgoing?.let { recordWallpaper(previousLayer,it,viewport,effect,dim) }
-            original?.let { recordWallpaper(currentLayer,it,viewport,effect,dim) }
+            val effect=if(style==GlassStyle.CLASSIC) BlurEffect(blurRadius.dp.toPx(),blurRadius.dp.toPx(),TileMode.Clamp) else null
+            outgoing?.let { recordWallpaper(previousLayer,it,viewport,effect) }
+            original?.let { recordWallpaper(currentLayer,it,viewport,effect) }
         }
         onDrawBehind {
             drawRect(base)
             outgoing?.let { drawWallpaper(it,outgoingOpacity()) }
             original?.let { drawWallpaper(it,blend.value) }
-            drawRect(base.copy(alpha=1f-light.value))
+            drawRect(dim())
         }
     })
 }
@@ -773,7 +852,7 @@ private val LocalActionWidth=compositionLocalOf { 48.dp }
                         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                             horizontalArrangement=Arrangement.End,verticalAlignment=Alignment.CenterVertically) {
                             actions()
-                            MessageAction("Удалить",Icons.Outlined.DeleteOutline,delete,danger=true,enabled=count>0)
+                            MessageAction(stringResource(LocalizedStrings.extra_delete),Icons.Outlined.DeleteOutline,delete,danger=true,enabled=count>0)
                         }
                         Box(Modifier.padding(start=endGap,end=4.dp).heightIn(min=48.dp).clip(RoundedCornerShape(18.dp))
                             .clickable(role=Role.Button,onClick=close)
@@ -860,7 +939,7 @@ private val LocalActionWidth=compositionLocalOf { 48.dp }
         Toggle(stringResource(LocalizedStrings.ui_check_for_updates_at_launch), settings.checkUpdatesOnLaunch) { value ->
             updateScope.launch { repo.checkUpdatesOnLaunch(value) }
         }
-        SettingsActionButton(stringResource(LocalizedStrings.ui_check_for_updates), checkUpdate)
+        SettingsActionButton(stringResource(LocalizedStrings.ui_check_for_updates), onClick=checkUpdate)
         Text(stringResource(LocalizedStrings.ui_source_of_updates_github_releases))
         SettingsActionButton("GitHub · jabro23/Submarine") {
             runCatching { uri.openUri(UPDATE_REPOSITORY) }.onFailure { feedback("Не удалось открыть GitHub", false) }
@@ -872,9 +951,23 @@ private val LocalActionWidth=compositionLocalOf { 48.dp }
         Text(stringResource(LocalizedStrings.ui_history_and_attachments_are_encrypted_on_the),style = MaterialTheme.typography.bodyMedium)
         OutlinedButton(onClick = security,modifier = Modifier.fillMaxWidth()) { Icon(Icons.Outlined.Shield,null); Spacer(Modifier.width(8.dp)); Text(stringResource(LocalizedStrings.ui_security)) }
         SettingsHeading(stringResource(LocalizedStrings.ui_development_of_the_application))
-        Text(stringResource(LocalizedStrings.ui_telegram_channel_of_the_project),style = MaterialTheme.typography.labelLarge)
-        OutlinedButton(onClick = { uri.openUri("https://t.me/submarinedev") }) { Text("@submarinedev"); Spacer(Modifier.width(8.dp)); Icon(Icons.Outlined.OpenInNew,null,Modifier.size(18.dp)) }
-        Text(stringResource(LocalizedStrings.ui_created_with_gpt_6_2_astra_and))
+        val telegramError=stringResource(LocalizedStrings.ui_open_project_telegram_error)
+        for((label,link) in listOf(
+            LocalizedStrings.ui_telegram_channel_of_the_project to "https://t.me/submarinedev",
+            LocalizedStrings.ui_project_telegram_group to "https://t.me/+ymdPGzUgqTo5ODYy"
+        )) {
+            SettingsActionButton(stringResource(label),Modifier.fillMaxWidth()) {
+                runCatching { uri.openUri(link) }.onFailure { feedback(telegramError,false) }
+            }
+        }
+        SettingsHeading(stringResource(LocalizedStrings.ui_development_ai_models))
+        Surface(shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.surfaceContainer) {
+            Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                for(model in listOf("GPT-6.2 Astra","GPT-6.2 Sol","DeepSeek V4.1 Flash")) {
+                    Text(model,style=MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
         SettingsHeading(stringResource(LocalizedStrings.ui_support_development))
         SettingsHint(stringResource(LocalizedStrings.ui_hold_the_string_to_copy_the_wallet))
         DonationAddress("BTC", "bc1qg2kp9mwuqmpslnvsctr306j2jch2n64h0665av")
@@ -914,22 +1007,22 @@ private val LocalActionWidth=compositionLocalOf { 48.dp }
 @Composable fun FeatureDetailsScreen() {
     val scroll = rememberScrollState()
     val features = listOf(
-        "Сообщения и очередь" to "Сообщения шифруются для получателя и передаются через Яндекс Диск. Неотправленные сообщения сохраняются на устройстве и отправляются после восстановления связи. Локальная история доступна без интернета.",
-        "Голосовые звонки" to "Вызов запускается кнопкой трубки в диалоге. Диск передаёт приглашение и параметры соединения, голос идёт по отдельному каналу WebRTC. Доступность звонков зависит от сети. Есть входящий и исходящий экраны, таймер разговора, задержка, индикатор качества, отключение микрофона и громкая связь. Во время ожидания звучит сонар; ответ можно ждать до 2 минут. В истории остаются входящие, исходящие и неудачные попытки с временем, результатом и длительностью разговора.",
-        "Групповой разговор" to "В разговоре нажмите плюс и выберите третий контакт. Пригласить может любой из двух собеседников. Вызов отправляет тот, кто выбрал контакт. После ответа появится список участников. В группе доступен только звук. Если завершается исходная пара звонка, групповой разговор заканчивается.",
-        "Видеозвонки вдвоём" to "Откройте личный диалог и нажмите трубку. Когда собеседник ответит, нажмите значок камеры. Собеседник увидит вас и сможет нажать «Включить камеру», чтобы вы тоже его увидели. Каждый может выключить свою камеру и продолжить разговор. Видеосвязь включена по умолчанию и настраивается в разделе «Звонки». Входящее видео сохраняет выбранный маршрут звука, если в настройках выключена автоматическая громкая связь. Коснитесь видео, чтобы скрыть кнопки. Своё изображение можно перетаскивать и масштабировать двумя пальцами.",
-        "Звонки и белые списки" to CALL_NETWORK_LIMITATION,
-        "Фото, GIF и документы" to "Кнопка скрепки открывает последние фото с групповым выбором. Кнопка «Прикрепить документ» открывает файловый выбор. Лимит одного файла — 15 МБ, до 10 вложений за отправку. Фото объединяются в альбом; текст можно отправить вместе с вложениями.",
-        "Просмотр и сохранение" to "Фото открываются на весь экран с увеличением и перемещением. Для альбома можно сохранить одно фото или все. В меню «Ещё» доступны сведения о файле и открытие другим приложением. GIF воспроизводится несколько раз и запускается снова по нажатию. Видео можно смотреть в чате, развернуть или свернуть в мини-плеер.",
-        "Ответы и пересылка" to "Удерживайте сообщение, чтобы выделить его. Панель действий позволяет ответить цитатой, переслать в другой диалог или в Сохранённое. Нажатие на цитату переносит к исходному сообщению, если оно есть в истории.",
-        "Редактирование и удаление" to "Собственное сообщение можно отредактировать. Выделенные сообщения удаляются только у вас либо у всех. Изменения передаются собеседнику через транспорт и могут появиться с задержкой. Удаление не может отменить уже сделанные копии.",
-        "Доставка и прочтение" to "Статусы различают очередь, доставку и прочтение. Настройка «Сообщать о прочтении» отключает автоматические подтверждения. При её отключении меню диалога содержит «Сообщить о прочтении» для разового подтверждения. Уже отправленные отметки не отменяются.",
-        "Уведомления" to "Содержание сообщений можно скрыть. При разрешённом предпросмотре доступны чтение и ответ из шторки. Звук и вибрация настраиваются отдельно для сообщений и звонков. Уведомления также зависят от разрешений и настроек Android.",
-        "Контакты и профиль" to "Контакты добавляются приглашением или QR-кодом. В профиле доступны имя, статус и аватар с кадрированием. Контакт удаляется через меню диалога после 15-секундного ожидания; удаление локальной переписки выбирается отдельно.",
-        "История и Сохранённое" to "Сохранённое хранит личные заметки и пересланные сообщения на этом устройстве. Меню диалога позволяет очистить историю или экспортировать её в текстовый файл с выбором места сохранения.",
-        "Оформление" to "Доступны светлая, тёмная и системная темы, шесть цветовых палитр и отдельные фотографии фона для списка чатов и переписки.",
-        "Соединение и фон" to "В разделе «Связь» доступны вход в Яндекс, подготовка и проверка папки, очередь и удаление папки с подтверждением. Состояние сети показывает результаты проверок глобальной сети и API Диска. Постоянная фоновая связь поддерживает ожидание сообщений и приглашений к звонкам с тихим уведомлением. Для выключенного экрана разрешите работу без ограничений батареи и автозапуск. Если служба выключена, остаются редкие системные проверки; своевременный звонок в этом режиме не гарантируется.",
-        "Хранение данных" to "История и вложения зашифрованы на телефоне. Кэш ускоряет повторное открытие вложений; его размер и очистка доступны в настройках. Удаление приложения удаляет локальные ключи и историю. Перед этим экспортируйте нужные переписки."
+        stringResource(LocalizedStrings.extra_messages_and_queue) to stringResource(LocalizedStrings.extra_messages_are_encrypted_for_the_recipient),
+        stringResource(LocalizedStrings.extra_voice_calls) to stringResource(LocalizedStrings.extra_the_call_is_triggered_by_the),
+        stringResource(LocalizedStrings.extra_group_conversation) to stringResource(LocalizedStrings.extra_in_a_conversation_click_plus_and),
+        stringResource(LocalizedStrings.extra_video_calls_together) to stringResource(LocalizedStrings.extra_open_a_personal_dialogue_and_press),
+        stringResource(LocalizedStrings.extra_calls_and_whitelists) to stringResource(LocalizedStrings.extra_vk_turn_may_let_calls_work),
+        stringResource(LocalizedStrings.extra_photos_gifs_and_documents) to stringResource(LocalizedStrings.extra_the_clip_button_opens_the_latest),
+        stringResource(LocalizedStrings.extra_review_and_preservation) to stringResource(LocalizedStrings.extra_photos_open_to_the_full_screen),
+        stringResource(LocalizedStrings.extra_replies_and_forwarding) to stringResource(LocalizedStrings.extra_hold_the_message_to_highlight_it),
+        stringResource(LocalizedStrings.extra_editing_and_deletion) to stringResource(LocalizedStrings.extra_your_own_message_can_be_edited),
+        stringResource(LocalizedStrings.extra_delivery_and_reading) to stringResource(LocalizedStrings.extra_statuses_distinguish_between_queue_delivery_and),
+        stringResource(LocalizedStrings.extra_notifications) to stringResource(LocalizedStrings.extra_message_content_can_be_concealed_with),
+        stringResource(LocalizedStrings.extra_contacts_and_profile) to stringResource(LocalizedStrings.extra_contacts_are_added_with_an_invitation),
+        stringResource(LocalizedStrings.extra_history_and_preserved) to stringResource(LocalizedStrings.extra_the_saved_one_stores_personal_notes),
+        stringResource(LocalizedStrings.extra_appearance) to stringResource(LocalizedStrings.extra_light_dark_and_system_themes_are),
+        stringResource(LocalizedStrings.extra_connection_and_background) to stringResource(LocalizedStrings.extra_in_the_connection_section_you_can),
+        stringResource(LocalizedStrings.extra_data_storage) to stringResource(LocalizedStrings.extra_history_and_attachments_are_encrypted_on)
     )
     Column(Modifier.fillMaxSize().scrollDecoration(scroll).verticalScroll(scroll).padding(24.dp),verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text(stringResource(LocalizedStrings.ui_details),style = MaterialTheme.typography.headlineLarge)
@@ -945,32 +1038,32 @@ private val LocalActionWidth=compositionLocalOf { 48.dp }
     }
 }
 
-const val CALL_NETWORK_LIMITATION = "С VK TURN можно звонить даже «под водой», когда в мобильной сети действуют белые списки. Для этого обоим телефонам нужен доступ к Яндекс Диску и серверам VK TURN. Включите VK TURN на обоих телефонах в разделе «Звонки»."
 @Composable fun CallNetworkNotice() {
     Surface(shape = RoundedCornerShape(20.dp),color = MaterialTheme.colorScheme.surfaceContainer) {
         Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(LocalizedStrings.ui_calling_connection),style = MaterialTheme.typography.titleSmall,color = MaterialTheme.colorScheme.primary)
-            Text(CALL_NETWORK_LIMITATION,style = MaterialTheme.typography.bodySmall)
+            Text(stringResource(LocalizedStrings.extra_vk_turn_may_let_calls_work),style = MaterialTheme.typography.bodySmall)
         }
     }
 }
-@Composable fun SecurityScreen() {
+@Composable fun SecurityScreen(repo: Repository) {
     val uri = androidx.compose.ui.platform.LocalUriHandler.current
     val scroll = rememberScrollState()
     val sections = listOf(
-        "Сообщения и файлы" to "Телефон шифрует сообщения и обычные вложения до отправки на Диск. Исключение — «Большой файл через Диск». Его можно открыть по ссылке без ключа.",
-        "Проверка контакта" to "Откройте «Информацию о контакте» и сверьте отпечаток ключа с собеседником лично или по знакомому номеру. Имя и фото легко скопировать.",
-        "Что видит Яндекс" to "Яндексу видны аккаунт, IP-адрес, время и объём передачи. Оператору видно подключение к сервису. Ссылку на папку отправляйте только собеседнику.",
-        "Голос и видео" to "Звонок шифруется между телефонами. При прямом соединении собеседнику может быть виден ваш IP-адрес. Если включён VK TURN, сервер VK пересылает звонок и видит адреса, время и объём трафика. Ключей от разговора у него нет.",
-        "Защита телефона" to "Submarine хранит историю и ключи в зашифрованном виде. Пароль или отпечаток закрывает вход в приложение. На взломанном телефоне переписку всё равно могут прочитать.",
-        "Перенос профиля" to "Файл переноса содержит контакты и ключи. Храните пароль отдельно: с файлом и паролем можно писать от вашего имени. Историю, группы и вход в Яндекс этот файл не переносит.",
-        "Старая переписка" to "Если кто-то получит ваш секретный ключ и скачанные ранее сообщения, он сможет их расшифровать.",
-        "Копии вне приложения" to "Текст может быть виден в уведомлениях. Экспорт чата, сохранённые вложения и записи звонков доступны как обычные файлы. Участник может сохранить разговор в Music/Submarine.",
-        "Удаление сообщений" to "«Удалить у всех» отправляет команду на телефон собеседника. Снимки экрана и сохранённые копии остаются. Зашифрованные файлы могут остаться на Диске. Папку можно удалить в разделе «Связь».",
-        "Проверка безопасности" to "У этой версии Submarine нет подтверждённого независимого аудита безопасности."
+        stringResource(LocalizedStrings.extra_messages_and_files) to stringResource(LocalizedStrings.extra_the_phone_encrypts_messages_and_normal),
+        stringResource(LocalizedStrings.extra_contact_check) to stringResource(LocalizedStrings.extra_open_contact_information_and_check_the),
+        stringResource(LocalizedStrings.extra_what_yandex_sees) to stringResource(LocalizedStrings.extra_yandex_can_see_the_account_the),
+        stringResource(LocalizedStrings.extra_voice_and_video) to stringResource(LocalizedStrings.extra_the_call_is_encrypted_between_the),
+        stringResource(LocalizedStrings.extra_phone_protection) to stringResource(LocalizedStrings.extra_submarine_stores_its_history_and_keys),
+        stringResource(LocalizedStrings.extra_profile_transfer) to stringResource(LocalizedStrings.extra_the_transfer_file_contains_contacts_and),
+        stringResource(LocalizedStrings.extra_old_correspondence) to stringResource(LocalizedStrings.extra_if_someone_receives_your_private_key),
+        stringResource(LocalizedStrings.extra_off_app_copies) to stringResource(LocalizedStrings.extra_text_can_be_seen_in_notifications),
+        stringResource(LocalizedStrings.extra_deletion_of_communications) to stringResource(LocalizedStrings.extra_delete_from_everyone_sends_a_command),
+        stringResource(LocalizedStrings.extra_security_checks) to stringResource(LocalizedStrings.extra_this_version_of_submarine_does_not)
     )
     Column(Modifier.fillMaxSize().scrollDecoration(scroll).verticalScroll(scroll).padding(24.dp),verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text(stringResource(LocalizedStrings.ui_security),style = MaterialTheme.typography.headlineLarge)
+        AttachmentCacheSettings(repo)
 
         sections.forEachIndexed { index,(title,body) -> Surface(shape = RoundedCornerShape(22.dp),color = MaterialTheme.colorScheme.surfaceContainer) {
             Column(Modifier.fillMaxWidth().padding(20.dp),verticalArrangement = Arrangement.spacedBy(10.dp)) {

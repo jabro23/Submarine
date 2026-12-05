@@ -15,16 +15,19 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import java.time.OffsetDateTime
 import java.util.concurrent.CopyOnWriteArrayList
 
 private const val LIVE_PROFILE="00000000-0000-0000-0000-000000000000.bin"
+internal const val MACRO_VALUES_FILE="macro-values.bin"
 
 internal fun historyPacketTime(name:String,modified:String,cutoff:Long):Long? {
-    if(cutoff<=0 || name.startsWith("call-") || name.startsWith("ack-") || name.startsWith("00000000-")) return null
+    if(cutoff<=0 || name==MACRO_VALUES_FILE || name==INTERNET_SIGNAL_FILE || name.startsWith("call-") || name.startsWith("ack-") || name.startsWith("00000000-")) return null
     val time=runCatching { OffsetDateTime.parse(modified).toInstant().toEpochMilli() }.getOrNull()
     return time?.takeIf { it in 1..cutoff }
 }
@@ -46,8 +49,9 @@ internal fun currentCloudProfileFiles(names:List<String>,modified:Map<String,Str
     return setOfNotNull(snapshot,LIVE_PROFILE.takeIf { it in names && !liveSuperseded })
 }
 
-@Serializable private data class CloudPayload(val packet: Packet? = null,val ack: String? = null)
-@Serializable private data class CloudProgress(val uploaded: Set<String> = emptySet(),val received: Set<String> = emptySet(),val pendingAcks: Map<String,String> = emptyMap())
+@Serializable private data class CloudPayload(val packet: Packet? = null,val ack: String? = null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val internet:InternetSignal?=null)
+@Serializable private data class CloudProgress(val uploaded: Set<String> = emptySet(),val received: Set<String> = emptySet(),val pendingAcks: Map<String,String> = emptyMap(),val purgedAttachments:Set<String> = emptySet())
 
 /** Each account writes only app:/submarine-*; readers receive ciphertext through public links. */
 class DiskTransport(private val context: Context,private val repo: Repository,private val direct: DirectTransport) {
@@ -56,8 +60,21 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
     private val files = EncryptedFiles(context)
     private val mutex = Mutex()
     private val receiveMutex = Mutex()
+    private val quotaMutex = Mutex()
+    private val macroMutex = Mutex()
+    private val macroAttemptAt = mutableMapOf<String,Long>()
+    private val diskQuota=MutableStateFlow(DiskQuotaStatus())
+    val quotaStatus=diskQuota.asStateFlow()
     private val progressLock = Any()
     private val scope = CoroutineScope(SupervisorJob()+Dispatchers.IO)
+    private val internetSignals=java.util.concurrent.ConcurrentHashMap<String,InternetSignal>()
+    private val internetRetryAt=mutableMapOf<String,Long>()
+    private val internet=InternetMessages(context,repo,announce={ peer,signal ->
+        internetSignals[peer]=signal
+        wake.trySend(Unit)
+    },online=direct::internetLink)
+    internal fun focusInternetChat(peer:String?) { internet.focus(peer) }
+    internal fun noteInternetTyping(peer:String,active:Boolean) { internet.typing(peer,active) }
     private var job: Job? = null
     @Volatile private var progress: CloudProgress? = null
     private val signalQueue = CopyOnWriteArrayList<Pair<String,CallSignal>>()
@@ -73,6 +90,8 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
     private val profileRetryAt = java.util.concurrent.ConcurrentHashMap<String,Long>()
     private val liveProfileModified=mutableMapOf<String,String>()
     private val profileReadAt = mutableMapOf<String,Long>()
+    private val macroRead=mutableMapOf<String,Pair<String,Long>>()
+    private val macroUploaded=java.util.concurrent.ConcurrentHashMap<String,MacroPublication>()
     private val knownRoots = mutableSetOf<String>()
     private val attachmentRetry = java.util.concurrent.ConcurrentHashMap<String,Long>()
     private val attachmentJobs = java.util.concurrent.ConcurrentHashMap<String,Job>()
@@ -226,7 +245,7 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
         profileJobs.values.toList().forEach { it.cancelAndJoin() }; profileJobs.clear()
         attachmentJobs.values.toList().forEach { it.cancelAndJoin() }; attachmentJobs.clear()
         api.remove(path)
-        knownRoots.clear(); sentOnline.clear(); liveProfileModified.clear(); profileReadAt.clear(); attachmentRetry.clear()
+        knownRoots.clear(); sentOnline.clear(); liveProfileModified.clear(); profileReadAt.clear(); macroRead.clear(); macroUploaded.clear(); attachmentRetry.clear()
         repo.configureDisk("","")
         profileUploaded.clear(); tintUploaded.clear(); signalQueue.clear(); retryAfter.clear(); failures.clear()
         updateProgress { CloudProgress() }
@@ -238,6 +257,10 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
         tintUploaded.remove(id)
         sentOnline.remove(id)
         liveProfileModified.remove(id)
+        macroRead.keys.removeAll { it.startsWith("$id:") }
+        macroUploaded.remove(id)
+        internetSignals.remove(id)
+        internetRetryAt.remove(id)
         profileUploaded.remove(id)
         attachmentJobs.filterKeys { it.startsWith(id+":") }.values.forEach { it.cancelAndJoin() }
         signalQueue.removeIf { it.first == id }
@@ -256,6 +279,37 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
         if(job?.isActive == true) return
         job = scope.launch {
             coroutineScope {
+                launch {
+                    while(isActive) {
+                        refreshDiskQuota()
+                        delay(15*60*1000L)
+                    }
+                }
+                launch {
+                    while(isActive) {
+                        refreshScheduledMacros()
+                        delay(30_000)
+                    }
+                }
+                launch {
+                    repo.state.map { it.internetMessages }.distinctUntilChanged().collectLatest { enabled ->
+                        if(!enabled) {
+                            internetSignals.clear()
+                            internet.stop()
+                        } else coroutineScope {
+                            launch {
+                                app.submarine.BackgroundConnection.visibleState.collect { visible ->
+                                    internet.visibilityChanged(visible)
+                                    if(visible) wake.trySend(Unit)
+                                }
+                            }
+                            while(isActive) {
+                                internet.tick(progress?.uploaded.orEmpty())
+                                delay(1_000)
+                            }
+                        }
+                    }
+                }
                 val receiver = launch {
                     combine(app.submarine.BackgroundConnection.visibleState,repo.state.map { it.backgroundPollSeconds }.distinctUntilChanged()) { visible, seconds ->
                         if(visible || seconds<=2) 1500L else seconds.coerceAtMost(60)*1000L
@@ -274,7 +328,9 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
                     repo.state.distinctUntilChanged { old,new ->
                         old.outbox==new.outbox && old.name==new.name && old.status==new.status && old.avatar==new.avatar &&
                             old.statusActivity[repo.identity.id]==new.statusActivity[repo.identity.id] &&
-                            old.nickTints[repo.identity.id]==new.nickTints[repo.identity.id]
+                            old.nickTints[repo.identity.id]==new.nickTints[repo.identity.id] &&
+                            old.macroDefinitionsChangedAt==new.macroDefinitionsChangedAt &&
+                            old.macroSourceValues==new.macroSourceValues && old.macroReceived==new.macroReceived
                     }.collect { wake.trySend(Unit) }
                 }
                 try { while(isActive) {
@@ -287,6 +343,8 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
     @Synchronized fun stop() {
         job?.cancel()
         job = null
+        internet.stop()
+        internetSignals.clear()
         profileJobs.values.forEach { it.cancel() }
         attachmentJobs.values.forEach { it.cancel() }
     }
@@ -306,6 +364,110 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
         files.write("cloud-progress",codec.encodeToString(next).toByteArray()); progress = next; uploaded.value = next.uploaded
     }
     suspend fun syncOnce() { sendOnce(); receiveOnce() }
+
+    internal suspend fun refreshMacro(key:String) = macroMutex.withLock {
+        val macro=repo.state.value.chatMacros.firstOrNull { it.enabled && it.key==key }
+        val source=requireNotNull(macro?.definition?.source)
+        refreshMacroFile(source.file)
+        repo.publishMacroNumbers()
+    }
+
+    private suspend fun refreshScheduledMacros() = macroMutex.withLock {
+        try {
+            val files=repo.state.value.chatMacros.filter { it.enabled }.mapNotNull { it.definition.source }.groupBy { it.file }
+            macroAttemptAt.keys.retainAll(files.keys)
+            if(files.isEmpty()) return@withLock
+            if(account.isSignedIn()) for((file,sources) in files) {
+                val interval=sources.map { it.refreshSeconds }.filter { it>0 }.minOrNull() ?: continue
+                val elapsed=android.os.SystemClock.elapsedRealtime()-(macroAttemptAt[file] ?: Long.MIN_VALUE/2)
+                if(elapsed<interval*1000L) continue
+                try { refreshMacroFile(file) }
+                catch(e:CancellationException) { throw e }
+                catch(e:Exception) { app.submarine.Diagnostics.warning { "macro source unavailable: ${e.javaClass.simpleName}" } }
+            }
+            repo.publishMacroNumbers()
+        } catch(e:CancellationException) { throw e }
+        catch(e:Exception) { app.submarine.Diagnostics.warning { "macro refresh failed: ${e.javaClass.simpleName}" } }
+    }
+
+    private suspend fun refreshMacroFile(file:String) {
+        val fields=repo.state.value.chatMacros.filter { it.enabled }.mapNotNull { it.definition.source }
+            .filter { it.file==file }.mapTo(linkedSetOf()) { it.field }
+        if(fields.isEmpty()) return
+        macroAttemptAt[file]=android.os.SystemClock.elapsedRealtime()
+        val values=try { api.macroFields(file,fields) }
+        catch(e:CancellationException) { throw e }
+        catch(e:Exception) {
+            repo.updateMacroFile(file,emptyMap(),System.currentTimeMillis())
+            throw e
+        }
+        repo.updateMacroFile(file,values,System.currentTimeMillis())
+        check(values.isNotEmpty())
+    }
+    internal suspend fun checkAppDiskUsage():DiskAppUsage = api.appUsage()
+
+    suspend fun refreshDiskQuota(manualCleanup:Boolean=false) = quotaMutex.withLock {
+        diskQuota.value=diskQuota.value.copy(loading=true,error=false)
+        var cleaning=false
+        try {
+            if(!account.isSignedIn()) {
+                diskQuota.value=DiskQuotaStatus()
+                return@withLock
+            }
+            suspend fun readQuota():DiskQuota? = try { api.quota() } catch(e:DiskHttpException) {
+                if(e.status!=403) throw e
+                null
+            }
+            val before=readQuota()
+            val full=diskQuota.value.knownFull && before==null
+            diskQuota.value=diskQuota.value.copy(quota=before,knownFull=full,cleanupFailed=false,
+                needsQuotaPermission=before==null,error=before==null)
+            val critical=full || before?.level in setOf(DiskQuotaLevel.CRITICAL,DiskQuotaLevel.FULL)
+            if(manualCleanup || (critical && repo.state.value.cleanDiskCopiesAtQuota)) {
+                cleaning=true
+                val removed=cleanDeliveredDiskCopies()
+                val after=if(removed>0 && before!=null) readQuota() else before
+                diskQuota.value=DiskQuotaStatus(quota=after,cleanupChecked=true,removed=removed,loading=true,
+                    needsQuotaPermission=after==null,error=after==null,knownFull=full && removed==0)
+                if(removed>0) wake.trySend(Unit)
+            }
+        } catch(e: CancellationException) {
+            throw e
+        } catch(_: Exception) {
+            diskQuota.value=diskQuota.value.copy(error=true,cleanupFailed=cleaning)
+        } finally {
+            diskQuota.value=diskQuota.value.copy(loading=false)
+        }
+    }
+
+    private suspend fun cleanDeliveredDiskCopies():Int = mutex.withLock {
+        val state=repo.state.value
+        val owner=repo.identity.id
+        val prefix="app:/submarine-"
+        if(!state.diskPath.startsWith(prefix) || !validId(state.diskPath.removePrefix(prefix))) return@withLock 0
+        loadProgress()
+        val peers=state.peers.mapTo(hashSetOf()) { it.id }
+        val now=System.currentTimeMillis()
+        val candidates=state.events.asSequence().filter { it.chatId in peers && it.id !in progress!!.purgedAttachments }
+            .filter { eligibleDiskAttachmentCopy(it,owner,state.delivered,state.outbox,now) }
+            .sortedBy { it.timestamp }.take(12).toList()
+        var removed=0
+        for(event in candidates) {
+            if(removed>=4) break
+            if(!repo.hasIntactVaultAttachment(owner,requireNotNull(event.attachment))) continue
+            val path="${state.diskPath}/${pair(owner,event.chatId)}/${event.id}.bin"
+            val exists=try {
+                val file=api.api("GET","/resources",mapOf("path" to path,"fields" to "type,size"))
+                file.optString("type")=="file" && file.optLong("size")>0
+            } catch(e:DiskHttpException) {
+                if(e.status!=404) throw e
+                false
+            }
+            if(exists) { api.remove(path); removed++ }
+            updateProgress { it.copy(purgedAttachments=(it.purgedAttachments+event.id).toList().takeLast(20_000).toSet()) }
+        }
+        removed
+    }
     private suspend fun sendOnce() = mutex.withLock { withContext(Dispatchers.IO) {
         if(!repo.ready.value || repo.state.value.diskUrl.isEmpty() || api.rateLimitRemainingMillis() > 0) return@withContext
         try {
@@ -344,7 +506,7 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
     private suspend fun upload(peer: Peer,name: String,payload: CloudPayload) {
         val root = repo.state.value.diskPath+"/"+pair(repo.identity.id,peer.id)
         val compressed = java.io.ByteArrayOutputStream().also { output -> java.util.zip.DeflaterOutputStream(output).use { it.write(codec.encodeToString(payload).toByteArray()) } }.toByteArray()
-        if(name==LIVE_PROFILE) {
+        if(name==LIVE_PROFILE || name==MACRO_VALUES_FILE || name==INTERNET_SIGNAL_FILE) {
             api.upload("$root/$name",repo.cloudCrypto.encrypt(peer,compressed))
             return
         }
@@ -358,6 +520,11 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
             files.delete(cacheKey)
             app.submarine.Diagnostics.info { "upload ok bytes=${envelope.size} ms=${android.os.SystemClock.elapsedRealtime()-started}" }
         } catch(e: Exception) {
+            if(e is DiskHttpException && e.status==507) {
+                val wasFull=diskQuota.value.knownFull
+                diskQuota.value=diskQuota.value.copy(knownFull=true)
+                if(!wasFull) scope.launch { refreshDiskQuota() }
+            }
             app.submarine.Diagnostics.warning { "upload failed bytes=${envelope.size} ms=${android.os.SystemClock.elapsedRealtime()-started} type=${e.javaClass.simpleName} detail=${safeError(e)}" }
             throw e
         }
@@ -366,6 +533,24 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
         val timestamps=mutableMapOf<String,String>()
         api.list(peer.diskUrl,"/"+pair(peer.id,repo.identity.id)) { name,time -> timestamps[name]=time }
         return timestamps
+    }
+
+    /**
+     * History restore used to fetch one packet per HTTP round trip. Downloading a small
+     * batch concurrently keeps the UI responsive and makes restoring a long conversation
+     * noticeably faster while still decrypting and persisting packets in timestamp order.
+     */
+    private suspend fun prefetchHistory(peer:Peer,remote:String,names:List<String>):Map<String,ByteArray> = coroutineScope {
+        val gate=Semaphore(4)
+        names.map { name ->
+            async(Dispatchers.IO) {
+                gate.withPermit {
+                    try { name to api.download(peer.diskUrl,"$remote/$name") }
+                    catch(e: CancellationException) { throw e }
+                    catch(_: Exception) { null }
+                }
+            }
+        }.awaitAll().filterNotNull().toMap()
     }
 
     private suspend fun receivePeer(peer:Peer,inventory:Map<String,String>?=null,stored:(Boolean)->Unit={}) {
@@ -397,22 +582,38 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
             .take(if(historyOnly) 8 else 4).map { it.key }.toList()
         val pendingNames = names.filter {
             val marker = peer.id+":"+it
+            if(it==MACRO_VALUES_FILE || it==INTERNET_SIGNAL_FILE) {
+                if(it==INTERNET_SIGNAL_FILE && (!state.internetMessages || !app.submarine.BackgroundConnection.visible)) return@filter false
+                val revision=timestamps[it].orEmpty()
+                val last=macroRead[marker]
+                return@filter (last==null || if(revision.isEmpty()) last.second<=android.os.SystemClock.elapsedRealtime() else last.first!=revision) &&
+                    (packetRetryAfter[marker] ?: 0L)<=android.os.SystemClock.elapsedRealtime()
+            }
             it !in historic && (!it.startsWith("00000000-") || it in currentProfiles) &&
             (it!=LIVE_PROFILE || modified.isEmpty() || liveProfileModified[peer.id]!=modified) &&
             (it.startsWith("00000000-0000-0000-0000-000000000000.") || marker !in progress!!.received) &&
                 (packetRetryAfter[marker] ?: 0L) <= android.os.SystemClock.elapsedRealtime()
-        }.sortedBy { when { it.startsWith("call-0-") -> 0; it.startsWith("call-") -> 1; it.startsWith("00000000-") -> 3; else -> 2 } }.take(16)
-        for(name in if(historyOnly) historicalBatch else pendingNames+historicalBatch) {
+        }.sortedBy { when { it.startsWith("call-0-") -> 0; it.startsWith("call-") -> 1; it==INTERNET_SIGNAL_FILE -> 2; it==MACRO_VALUES_FILE -> 4; it.startsWith("00000000-") -> 5; else -> 3 } }.take(16)
+        val batch=if(historyOnly) historicalBatch else pendingNames+historicalBatch
+        val prefetched=if(historyOnly && batch.isNotEmpty()) prefetchHistory(peer,remote,batch) else emptyMap()
+        for(name in batch) {
             try {
                 val marker = peer.id+":"+name
                 val profile = name.startsWith("00000000-")
-                if(!profile && marker in progress!!.received) continue
+                if(!profile && name!=MACRO_VALUES_FILE && name!=INTERNET_SIGNAL_FILE && marker in progress!!.received) continue
                 if(name==LIVE_PROFILE && modified.isEmpty() && (profileReadAt[peer.id] ?: 0L) > android.os.SystemClock.elapsedRealtime()) continue
-                val bytes = api.download(peer.diskUrl,"$remote/$name")
+                val bytes = prefetched[name] ?: if(historyOnly) error("Пакет истории не загружен") else api.download(peer.diskUrl,"$remote/$name")
                 val compressed = repo.cloudCrypto.decrypt(peer,bytes)
                 val plain = java.io.ByteArrayOutputStream()
                 java.util.zip.InflaterInputStream(java.io.ByteArrayInputStream(compressed)).use { input -> val buffer = ByteArray(16384); while(true) { val n = input.read(buffer); if(n < 0) break; require(plain.size()+n <= MAX_FRAME); plain.write(buffer,0,n) } }
                 val payload = transportCodec.decodeFromString<CloudPayload>(plain.toString("UTF-8"))
+                if(name==INTERNET_SIGNAL_FILE) {
+                    if(!internet.accept(peer.id,requireNotNull(payload.internet))) continue
+                    macroRead[marker]=timestamps[name].orEmpty() to (android.os.SystemClock.elapsedRealtime()+60_000)
+                    packetFailures.remove(marker)
+                    packetRetryAfter.remove(marker)
+                    continue
+                }
                 require(payload.ack != null || payload.packet != null)
                 require(payload.packet == null || payload.packet.version == 1)
                 var restoredMessage=false
@@ -441,19 +642,21 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
                 packetRetryAfter.remove(marker)
                 if(name==LIVE_PROFILE) liveProfileModified[peer.id]=modified
                 if(name==LIVE_PROFILE) profileReadAt[peer.id] = android.os.SystemClock.elapsedRealtime()+60_000
-                if(!name.startsWith("00000000-0000-0000-0000-000000000000.")) updateProgress { it.copy(received = it.received+marker) }
+                if(name==MACRO_VALUES_FILE) macroRead[marker]=timestamps[name].orEmpty() to (android.os.SystemClock.elapsedRealtime()+60_000)
+                else if(!name.startsWith("00000000-0000-0000-0000-000000000000.")) updateProgress { it.copy(received = it.received+marker) }
                 if(name in historic) stored(restoredMessage)
             } catch(e: CancellationException) { throw e } catch(e: Exception) { app.submarine.Diagnostics.warning { "packet read failed type=${e.javaClass.simpleName} detail=${safeError(e)}" }; val key=peer.id+":"+name; val attempt=((packetFailures[key] ?: 0)+1).coerceAtMost(6); packetFailures[key]=attempt; packetRetryAfter[key] = android.os.SystemClock.elapsedRealtime()+(1000L shl attempt); status.value = "Один из пакетов ещё не подтверждён; остальные сообщения продолжают обрабатываться" }
         }
     }
     private suspend fun syncPeer(peer: Peer) {
         val own = repo.state.value
+        val publishedStatus=own.publishedStatus()
         val root = own.diskPath+"/"+pair(repo.identity.id,peer.id)
         if(root !in knownRoots) { api.mkdir(root); knownRoots.add(root) }
         signalQueue.removeIf { !validCallSignal(it.second) }
         for(entry in signalQueue.filter { it.first == peer.id }.take(4)) {
             val priority = when(entry.second.kind) { CallSignalKind.OFFER,CallSignalKind.ANSWER -> 0; CallSignalKind.ICE -> 1; else -> 2 }
-            upload(peer,"call-$priority-${entry.second.id}.bin",CloudPayload(packet = Packet(name = own.name,status = own.status,call = entry.second,data=entry.second.sharedInvite?.wireData())))
+            upload(peer,"call-$priority-${entry.second.id}.bin",CloudPayload(packet = Packet(name = own.name,status = publishedStatus,call = entry.second,data=entry.second.sharedInvite?.wireData())))
             app.submarine.Diagnostics.info { "call sent kind=${entry.second.kind} ageMs=${System.currentTimeMillis()-entry.second.createdAt}" }
             signalQueue.remove(entry)
         }
@@ -468,11 +671,25 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
         }
         for(event in own.events.filter { it.chatId == peer.id && it.id in own.outbox && it.id !in progress!!.uploaded }.filter { it.attachment == null && (attachmentRetry[it.id] ?: 0L) <= android.os.SystemClock.elapsedRealtime() }.take(2)) {
             if(signalQueue.any { it.first == peer.id }) { wake.trySend(Unit); break }
+            if(event.id !in repo.state.value.outbox || (own.internetMessages && internet.dispatch(peer.id,event))) continue
             try {
             val data = event.attachment?.let { Base64.encodeToString(repo.attachmentBytes(repo.identity.id,it),Base64.NO_WRAP) }
-            upload(peer,"${event.id}.bin",CloudPayload(packet = Packet(name = own.name,status = own.status,event = event,data = data)))
+            upload(peer,"${event.id}.bin",CloudPayload(packet = Packet(name = own.name,status = publishedStatus,event = event,data = data)))
             updateProgress { it.copy(uploaded = it.uploaded+event.id) }
             } catch(e: CancellationException) { throw e } catch(e: Exception) { sendErrors[event.id]=safeError(e); attachmentRetry[event.id] = android.os.SystemClock.elapsedRealtime()+5_000; knownRoots.remove(root); status.value = "Вложение или пакет ждёт доступа к файловым серверам Диска" }
+        }
+        internetSignals[peer.id]?.let { signal ->
+            if(!own.internetMessages || !signal.valid()) internetSignals.remove(peer.id,signal)
+            else if((internetRetryAt[peer.id] ?: 0L)<=android.os.SystemClock.elapsedRealtime()) try {
+                upload(peer,INTERNET_SIGNAL_FILE,CloudPayload(internet=signal))
+                app.submarine.Diagnostics.info { "direct messages: sent ${if(signal.offer) "offer" else "answer"} via Disk" }
+                internetSignals.remove(peer.id,signal)
+                internetRetryAt.remove(peer.id)
+            } catch(e:CancellationException) { throw e }
+            catch(e:Exception) {
+                app.submarine.Diagnostics.warning { "direct messages: signaling upload failed (${(e as? DiskHttpException)?.status ?: e.javaClass.simpleName})" }
+                internetRetryAt[peer.id]=android.os.SystemClock.elapsedRealtime()+15_000
+            }
         }
         // Receive messages/call offers before attempting a potentially blocked large upload.
         if(signalQueue.none { it.first==peer.id } && attachmentJobs.count { it.key.startsWith(peer.id+":") && it.value.isActive } < 2) own.events.firstOrNull {
@@ -483,7 +700,7 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
             val worker=scope.launch(start=CoroutineStart.LAZY) {
                 try {
                     val data = Base64.encodeToString(repo.attachmentBytes(repo.identity.id,event.attachment!!),Base64.NO_WRAP)
-                    upload(peer,"${event.id}.bin",CloudPayload(packet = Packet(name = own.name,status = own.status,event = event,data = data)))
+                    upload(peer,"${event.id}.bin",CloudPayload(packet = Packet(name = own.name,status = publishedStatus,event = event,data = data)))
                     if(event.id in repo.state.value.outbox) updateProgress { it.copy(uploaded = it.uploaded+event.id) }
                     sendErrors.remove(event.id); attachmentRetry.remove(event.id); wake.trySend(Unit)
                 } catch(e: CancellationException) { throw e }
@@ -496,27 +713,35 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
         val statusTime=own.statusActivity[repo.identity.id]?.toString()
         val pulse=repo.onlineAt
         val needsPulse=own.keepOnline && pulse>(sentOnline[peer.id] ?: 0L) && System.currentTimeMillis()-pulse in 0L..180_000L
-        val profileKey = digest("${own.name}\n${own.status}\n${own.avatar}${statusTime?.let { "\n$it" }.orEmpty()}".toByteArray())
+        val persistentStatus=own.renderLegacyStatus(own.status).renderMacros(emptyMap()).text.take(80)
+        val profileKey = digest("${own.name}\n${persistentStatus}\n${own.avatar}${statusTime?.let { "\n$it" }.orEmpty()}".toByteArray())
+        val macroPublication=own.macroPublication(peer.id,repo.identity.id)
+        val needsMacros=macroPublication!=null && macroUploaded[peer.id]!=macroPublication
         val tint=own.nickTints[repo.identity.id]
         val needsTint=tint!=null && tintUploaded[peer.id]!=tint.revision
-        if((profileUploaded[peer.id] != profileKey || needsTint || needsPulse) && profileJobs[peer.id]?.isActive != true && (profileRetryAt[peer.id] ?: 0L) <= android.os.SystemClock.elapsedRealtime()) {
+        if((profileUploaded[peer.id] != profileKey || needsTint || needsPulse || needsMacros) && profileJobs[peer.id]?.isActive != true && (profileRetryAt[peer.id] ?: 0L) <= android.os.SystemClock.elapsedRealtime()) {
             profileJobs[peer.id] = scope.launch {
                 profileLocks.getOrPut(peer.id) { Mutex() }.withLock {
                     try {
                         if(profileUploaded[peer.id]!=profileKey) {
                             val name="00000000-${profileKey.take(4)}-${profileKey.substring(4,8)}-${profileKey.substring(8,12)}-${profileKey.substring(12,24)}.bin"
-                            upload(peer,name,CloudPayload(packet = Packet(name = own.name,status = own.status,avatar = own.avatar,data=statusTime)))
+                            upload(peer,name,CloudPayload(packet = Packet(name = own.name,status = publishedStatus,avatar = own.avatar,data=statusTime)))
                             profileUploaded[peer.id]=profileKey
                         }
                         if(needsTint && tint!=null) {
                             val data=tint.profileData(null)
                             val id=java.util.UUID.nameUUIDFromBytes("nick/${repo.identity.id}/$data".toByteArray())
-                            upload(peer,"$id.bin",CloudPayload(packet=Packet(name=own.name,status=own.status,data=data)))
+                            upload(peer,"$id.bin",CloudPayload(packet=Packet(name=own.name,status=publishedStatus,data=data)))
                             tintUploaded[peer.id]=tint.revision
                         }
                         if(needsPulse && repo.state.value.keepOnline) {
-                            upload(peer,LIVE_PROFILE,CloudPayload(packet=Packet(name=own.name,status=own.status,avatar=own.avatar,data=maxOf(pulse,statusTime?.toLongOrNull() ?: 0L).toString())))
+                            upload(peer,LIVE_PROFILE,CloudPayload(packet=Packet(name=own.name,status=publishedStatus,avatar=own.avatar,data=maxOf(pulse,statusTime?.toLongOrNull() ?: 0L).toString())))
                             sentOnline[peer.id]=pulse
+                        }
+                        if(needsMacros && macroPublication!=null) {
+                            upload(peer,MACRO_VALUES_FILE,CloudPayload(packet=Packet(name=own.name,status=publishedStatus,
+                                data=MACRO_PUBLICATION_PACKET,macros=macroPublication)))
+                            macroUploaded[peer.id]=macroPublication
                         }
                         profileRetryAt.remove(peer.id)
                     } catch(e: CancellationException) { throw e }

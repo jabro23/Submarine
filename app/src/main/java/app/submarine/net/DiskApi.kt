@@ -59,6 +59,43 @@ class DiskApi(private val account: YandexAccount) {
     internal fun rateLimitRemainingMillis(): Long =
         (rateLimitedUntil.get() - SystemClock.elapsedRealtime()).coerceAtLeast(0)
 
+    suspend fun quota():DiskQuota {
+        val data=api("GET","",mapOf("fields" to "total_space,used_space"))
+        val total=data.getLong("total_space")
+        val used=data.getLong("used_space")
+        require(total>0 && used>=0)
+        return DiskQuota(total,used)
+    }
+
+    internal suspend fun appUsage():DiskAppUsage = countDiskAppUsage { path,offset ->
+        val embedded=try {
+            api("GET","/resources",mapOf(
+                "path" to path,"limit" to "200","offset" to offset.toString(),"sort" to "name",
+                "fields" to "_embedded.total,_embedded.items.name,_embedded.items.type,_embedded.items.size"
+            )).getJSONObject("_embedded")
+        } catch(e:DiskHttpException) {
+            if(e.status==404 && path!="app:/") return@countDiskAppUsage DiskUsagePage(emptyList(),0)
+            throw e
+        }
+        val items=embedded.getJSONArray("items")
+        DiskUsagePage(List(items.length()) { index ->
+            val item=items.getJSONObject(index)
+            DiskUsageEntry(item.getString("name"),item.getString("type")=="dir",
+                item.optLong("size",-1).takeIf { it>=0 })
+        },embedded.getInt("total"))
+    }
+
+    internal suspend fun macroFields(file:String,fields:Set<String>):Map<String,String> {
+        require(file.matches(Regex("[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}\\.json")))
+        val path="app:/Aqwa/$file"
+        val href=api("GET","/resources/download",mapOf("path" to path)).getString("href")
+        val json=JSONObject(transfer(href,null,16_384).toString(Charsets.UTF_8))
+        return fields.mapNotNull { field ->
+            val number=(json.opt(field) as? Number)?.toString() ?: return@mapNotNull null
+            (field to number).takeIf { app.submarine.core.validMacroNumber(number) }
+        }.toMap()
+    }
+
     private fun checkRateLimit() {
         if (rateLimitRemainingMillis() > 0) throw rateLimitError()
     }
@@ -209,7 +246,13 @@ class DiskApi(private val account: YandexAccount) {
             val items = response.getJSONObject("_embedded").getJSONArray("items")
             for(i in 0 until items.length()) {
                 val item = items.getJSONObject(i); val name = item.optString("name")
-                if((item.optString("type") == "file" || (item.optString("type") == "dir" && name.endsWith(".meta"))) && name.matches(Regex("(?:ack-|call-[012]-|call-)?[a-f0-9-]{36}\\.(bin|meta)")) && item.optLong("size") <= app.submarine.core.MAX_ENVELOPE) { result.add(name); onFile(name,item.optString("modified")) }
+                val controlFile=name==MACRO_VALUES_FILE || name==INTERNET_SIGNAL_FILE
+                if((item.optString("type") == "file" || (item.optString("type") == "dir" && name.endsWith(".meta"))) && (controlFile || name.matches(Regex("(?:ack-|call-[012]-|call-)?[a-f0-9-]{36}\\.(bin|meta)"))) && item.optLong("size") <= app.submarine.core.MAX_ENVELOPE) {
+                    result.add(name)
+                    val modified=item.optString("modified")
+                    val checksum=if(controlFile) item.optString("md5") else ""
+                    onFile(name,if(checksum.isEmpty()) modified else "$modified/$checksum")
+                }
             }
             if(items.length() < 100) return result
             offset += items.length()
@@ -222,7 +265,7 @@ class DiskApi(private val account: YandexAccount) {
         val href = api("GET","/public/resources/download",mapOf("public_key" to publicUrl,"path" to path),false).getString("href")
         return transfer(href,null)
     }
-    private suspend fun transfer(href: String,bytes: ByteArray?): ByteArray = withContext(Dispatchers.IO) {
+    private suspend fun transfer(href: String,bytes: ByteArray?,downloadLimit:Int=app.submarine.core.MAX_ENVELOPE): ByteArray = withContext(Dispatchers.IO) {
         var address = href
         repeat(4) {
             val url = URL(address)
@@ -234,8 +277,8 @@ class DiskApi(private val account: YandexAccount) {
                 val code = connection.responseCode
                 if(bytes == null && code in listOf(301,302,303,307,308)) { address = URL(url,connection.getHeaderField("Location") ?: error("Нет адреса загрузки")).toString() }
                 else {
-                    check(code in 200..299) { "Не удалось передать файл: HTTP $code" }
-                    return@withContext connection.inputStream.use { bounded(it,if(bytes == null) app.submarine.core.MAX_ENVELOPE else 65536) }
+                    if(code !in 200..299) throw DiskHttpException(code,"Не удалось передать файл: HTTP $code")
+                    return@withContext connection.inputStream.use { bounded(it,if(bytes == null) downloadLimit else 65536) }
                 }
             } finally { connection.disconnect() }
         }

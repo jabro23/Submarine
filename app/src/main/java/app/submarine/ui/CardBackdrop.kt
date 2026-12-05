@@ -16,14 +16,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -31,11 +35,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import app.submarine.core.GlassStyle
 import kotlin.math.roundToInt
 
 internal class WallpaperBackdrop {
     var origin by mutableStateOf(Offset.Unspecified)
     var layers by mutableStateOf(emptyList<WallpaperLayer>())
+    var dim by mutableStateOf<()->Color>({ Color.Transparent })
 }
 
 internal data class WallpaperLayer(val graphics:GraphicsLayer,val opacity:()->Float)
@@ -45,40 +51,105 @@ internal val LocalBlurRadius = staticCompositionLocalOf { 0f }
 internal val LocalBlurMessageBubbles = staticCompositionLocalOf { false }
 
 @Composable internal fun Modifier.messageBackdrop(corners:Dp):Modifier =
-    if(LocalBlurMessageBubbles.current) cardBackdrop(corners) else this
+    messageBackdrop(RoundedCornerShape(corners))
 
-@Composable internal fun messageTint(base:Color):Color =
-    if(LocalBlurMessageBubbles.current) frostedTint(base,.82f) else base
+@Composable internal fun Modifier.messageBackdrop(shape:Shape):Modifier =
+    if(LocalBlurMessageBubbles.current) cardBackdrop(shape) else this
+
+@Composable internal fun messageTint(base:Color,alpha:Float=.82f):Color =
+    if(LocalBlurMessageBubbles.current) frostedTint(base,alpha) else base
 
 @Composable internal fun Modifier.cardBackdrop(corners:Dp=22.dp):Modifier =
     cardBackdrop(RoundedCornerShape(corners))
 
 @Composable internal fun Modifier.cardBackdrop(shape:Shape):Modifier {
+    return cardBackdrop(shape,null,true)
+}
+
+internal enum class GlassPanelEdge { TOP, BOTTOM }
+
+@Composable internal fun Modifier.glassConversationPanel(edge:GlassPanelEdge):Modifier =
+    cardBackdrop(androidx.compose.ui.graphics.RectangleShape,edge,true)
+
+@Composable internal fun Modifier.glassSystemBar():Modifier =
+    cardBackdrop(androidx.compose.ui.graphics.RectangleShape,null,false)
+
+@Composable private fun Modifier.cardBackdrop(shape:Shape,edge:GlassPanelEdge?,showShine:Boolean):Modifier {
     val backdrop=LocalCardBackdrop.current ?: return this
+    val style=LocalGlassStyle.current
+    val radius=LocalBlurRadius.current
+    val glassLayer=if(style==GlassStyle.CLASSIC) null else rememberGraphicsLayer()
     var origin by remember(backdrop) { mutableStateOf(Offset.Unspecified) }
     return onGloballyPositioned { origin=it.localToScreen(Offset.Zero) }.drawWithCache {
         val outline=Path().apply { addOutline(shape.createOutline(size,layoutDirection,this@drawWithCache)) }
+        val pass=glassLayer?.let {
+            panelBackdropPass(size,density,radius.dp.toPx(),style).also { pass -> it.renderEffect=pass.effect }
+        }
+        val shine=pass?.takeIf { showShine }?.let {
+            val shineOpacity=when(style) {
+                GlassStyle.CLASSIC -> 0f
+                GlassStyle.SOFT -> .22f
+                GlassStyle.MEDIUM -> .34f
+                GlassStyle.STRONG -> .46f
+            }
+            Brush.linearGradient(listOf(Color.White.copy(alpha=shineOpacity),Color.Transparent,
+                Color.White.copy(alpha=shineOpacity*.38f)),end=Offset(size.width,size.height))
+        }
         onDrawWithContent {
             val wallpaperOrigin=backdrop.origin
             val panelOrigin=origin
             val layers=backdrop.layers
-            if(wallpaperOrigin.isSpecified && panelOrigin.isSpecified && layers.isNotEmpty()) {
-                clipPath(outline) {
-                    translate(wallpaperOrigin.x-panelOrigin.x,wallpaperOrigin.y-panelOrigin.y) {
-                        for(layer in layers) {
-                            layer.graphics.alpha=layer.opacity()
-                            drawLayer(layer.graphics)
-                        }
+            val canDraw=wallpaperOrigin.isSpecified && panelOrigin.isSpecified && layers.isNotEmpty() &&
+                size.width>0f && size.height>0f
+            if(canDraw) {
+                val offset=wallpaperOrigin-panelOrigin
+                val dim=backdrop.dim()
+                if(glassLayer!=null && pass!=null) {
+                    val pad=pass.bleed.toFloat()
+                    glassLayer.record(this,layoutDirection,pass.viewport) {
+                        drawWallpaperSample(layers,offset+Offset(pad,pad),dim)
                     }
+                    clipPath(outline) { translate(-pad,-pad) { drawLayer(glassLayer) } }
+                } else clipPath(outline) {
+                    drawWallpaperSample(layers,offset,dim)
                 }
             }
             drawContent()
+            if(canDraw && shine!=null) {
+                if(edge==null) clipPath(outline) { drawPath(outline,shine,style=Stroke(1.3.dp.toPx())) }
+                else {
+                    val thickness=1.dp.toPx()
+                    val y=if(edge==GlassPanelEdge.TOP) thickness/2 else size.height-thickness/2
+                    drawLine(shine,Offset(0f,y),Offset(size.width,y),strokeWidth=thickness)
+                }
+            }
         }
     }.drawScrolledBackdrop(LocalScrolledBackdrop.current,shape)
 }
 
-@Composable internal fun frostedTint(base:Color,alpha:Float=.64f):Color =
-    if(LocalBlurRadius.current>0f) base.copy(alpha=minOf(base.alpha,alpha)) else base
+private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Offset,dim:Color) {
+    var coverage=0f
+    translate(offset.x,offset.y) {
+        for(layer in layers) {
+            val opacity=layer.opacity()
+            layer.graphics.alpha=opacity
+            drawLayer(layer.graphics)
+            coverage+=(1f-coverage)*opacity
+        }
+    }
+    if(dim.alpha>0f && coverage>0f) drawRect(dim.copy(alpha=dim.alpha*coverage))
+}
+
+@Composable internal fun frostedTint(base:Color,alpha:Float=.64f):Color {
+    if(LocalBlurRadius.current<=0f) return base
+    val maxAlpha=when(LocalGlassStyle.current) {
+        GlassStyle.CLASSIC -> 1f
+        GlassStyle.SOFT -> .76f
+        GlassStyle.MEDIUM -> .65f
+        GlassStyle.STRONG -> .56f
+    }
+    return base.copy(alpha=minOf(base.alpha,alpha,maxAlpha))
+}
 
 @Composable internal fun FrostedDropdownMenu(expanded:Boolean,onDismissRequest:()->Unit,
     shape:RoundedCornerShape=RoundedCornerShape(20.dp),content:@Composable ColumnScope.()->Unit) {

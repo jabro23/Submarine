@@ -63,4 +63,19 @@ class CloudCryptoTest {
             val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }; aliases.forEach { store.deleteEntry(it) }
         }
     }
+
+    @Test fun signedDirectInvitationRejectsSubstitutionAndTampering() {
+        val alias = "submarine-direct-test-${newId()}"
+        try {
+            val identity = Identity(alias)
+            val invitation = signedDirectInvitation(identity, "Сосед", listOf("192.168.1.7"))
+            assertEquals(1, invitation.version)
+            assertTrue(verifyDirectInvitation(invitation))
+            assertFalse(verifyDirectInvitation(invitation.copy(name = "Подмена")))
+            assertFalse(verifyDirectInvitation(invitation.copy(hosts = listOf("192.168.1.8"))))
+            assertFalse(verifyDirectInvitation(invitation.copy(signature = "")))
+        } finally {
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(alias) }
+        }
+    }
 }

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="macro_title">Макросы · экспериментально</string>
+    <string name="macro_help">Импортируйте JSON для автоответа, переменной или обоих сценариев. Новые макросы выключены. Значения в сообщениях фиксируются при отправке. Статусы профиля и группы обновляются у получателей при обмене данными.</string>
+    <string name="macro_import">Импортировать шаблон</string>
+    <string name="macro_imported">Макрос добавлен</string>
+    <string name="macro_invalid">Не удалось импортировать. Проверьте поля и уникальность команды.</string>
+    <string name="macro_template">Скопировать пример JSON</string>
+    <string name="macro_template_copied">Пример скопирован</string>
+    <string name="macro_enabled">Включить макрос</string>
+    <string name="macro_delete">Удалить макрос</string>
+    <string name="macro_scope_both">Личные чаты и мои группы</string>
+    <string name="macro_scope_direct">Личные чаты</string>
+    <string name="macro_scope_group">Мои группы</string>
+    <string name="macro_data_example">Скопировать пример с данными Диска</string>
+    <string name="macro_data_hint">Положите JSON в папку Aqwa внутри папки приложения на Диске, например radiation.json со значением {"dose":0.11}. Интервал 0 означает ручное обновление, от 300 секунд — автоматическое. Вставьте код макроса в статус профиля, чтобы делиться числом с контактами.</string>
+    <string name="macro_data_error">Не удалось прочитать число из JSON на Диске</string>
+    <string name="macro_status_code">Скопировать код для вставки</string>
+    <string name="macro_variable_name">Имя переменной</string>
+    <string name="macro_variable_error">Введите уникальное имя: латинские буквы, цифры и подчёркивания, начиная с буквы.</string>
+    <string name="macro_insert_variable">Вставить переменную</string>
+    <string name="macro_status_unavailable">%1$s · данные недоступны</string>
+    <string name="macro_status_stale">%1$s · данные устарели</string>
+    <string name="macro_update_details">Обновление данных</string>
+    <string name="macro_latest_update">Последнее успешное обновление — %1$s</string>
+    <string name="macro_no_successful_update">Успешных обновлений пока нет</string>
+</resources>

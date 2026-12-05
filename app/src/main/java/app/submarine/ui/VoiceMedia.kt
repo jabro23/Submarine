@@ -43,12 +43,16 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.submarine.core.Attachment
 import app.submarine.data.Repository
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import java.io.File
 
 @Composable internal fun AudioAttachment(repo:Repository,author:String,file:Attachment,onDiscard:(()->Unit)?=null,modifier:Modifier=Modifier)=key(author,file.id) {
     val context=LocalContext.current.applicationContext
     val chat=LocalAudioChat.current
     val active=SharedAudio.author==author && SharedAudio.fileId==file.id
+    val showPlayhead by remember(repo) { repo.state.map { it.showAudioPlayhead }.distinctUntilChanged() }
+        .collectAsState(initial=repo.state.value.showAudioPlayhead)
     val playing=active && SharedAudio.playing
     val ready=active && SharedAudio.ready
     val duration=if(ready) SharedAudio.duration else 0
@@ -110,6 +114,7 @@ import java.io.File
                                 androidx.compose.ui.geometry.Offset(x,size.height/2+half+.01f),
                                 strokeWidth=stroke,cap=androidx.compose.ui.graphics.StrokeCap.Round)
                         }
+                        if(showPlayhead && total>0) drawAudioPlayhead(progress,ink)
                     }
                 val clear=androidx.compose.ui.graphics.Color.Transparent
                 Slider(modifier=Modifier.height(if(compactVoice) 36.dp else 48.dp),

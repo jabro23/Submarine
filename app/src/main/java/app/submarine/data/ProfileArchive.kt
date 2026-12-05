@@ -15,8 +15,22 @@ import kotlinx.serialization.encodeToString
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val xWing:ByteArray?=null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
-    val exportedAt:Long=0L
+    val exportedAt:Long=0L,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val groups:List<ProfileGroup> = emptyList()
 )
+
+@Serializable internal data class ProfileGroup(
+    val id:String,val admin:String,val title:String,val members:Set<String>,val pending:Set<String>,
+    val invited:Boolean,val version:Long,val status:String,val statusVersion:Long,val memberNames:Map<String,String>
+) {
+    constructor(group:SubGroup):this(group.id,group.admin,group.title,group.members,group.pending,
+        group.invited,group.version,group.status,group.statusVersion,
+        group.memberNames.filter { (id,name) -> id in group.members && name.length in 1..32 })
+
+    fun restore()=SubGroup(id,admin,title,members,pending,invited,version=version,
+        status=status,statusVersion=statusVersion,memberNames=memberNames)
+}
 
 internal object ProfileArchive {
     // Version 1 fixes both the KDF cost and authenticated header format.

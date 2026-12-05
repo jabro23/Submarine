@@ -33,29 +33,29 @@ import kotlinx.coroutines.delay
 
 private data class QueueData(val type: String, val content: String)
 
-private fun describe(event: Event, groups: Map<String, String>): QueueData {
-    val reference = "Сообщение № " + event.messageId.take(8)
+private fun describe(context: android.content.Context, event: Event, groups: Map<String, String>): QueueData {
+    val reference = context.getString(LocalizedStrings.extra_communication_no) + event.messageId.take(8)
     val file = event.attachment?.name
     return when (event.kind) {
-        Kind.MESSAGE -> QueueData(if (file == null) "Сообщение" else "Вложение",
+        Kind.MESSAGE -> QueueData(if (file == null) context.getString(LocalizedStrings.extra_message) else context.getString(LocalizedStrings.extra_attachment),
             listOfNotNull(file, event.text.takeIf { it.isNotBlank() }).joinToString(" · ").ifBlank { reference })
-        Kind.EDIT -> QueueData("Правка сообщения", event.text.ifBlank { reference })
-        Kind.DELETE -> QueueData("Удаление сообщения", reference)
-        Kind.READ -> QueueData("Отметка о прочтении", reference)
-        Kind.REACTION -> QueueData("Реакция", listOf(event.reactionSelection(), reference).filter { it.isNotBlank() }.joinToString(" · "))
+        Kind.EDIT -> QueueData(context.getString(LocalizedStrings.extra_correction_of_the_communication), event.text.ifBlank { reference })
+        Kind.DELETE -> QueueData(context.getString(LocalizedStrings.extra_deletion_of_the_message), reference)
+        Kind.READ -> QueueData(context.getString(LocalizedStrings.extra_reading_mark), reference)
+        Kind.REACTION -> QueueData(context.getString(LocalizedStrings.extra_reaction), listOf(event.reactionSelection(), reference).filter { it.isNotBlank() }.joinToString(" · "))
         Kind.GROUP -> {
             val wire = runCatching { codec.decodeFromString(GroupWire.serializer(), event.text) }.getOrNull()
             val type = when (wire?.op) {
-                "directPin", "pinState", "pin" -> "Закрепление сообщения"
-                "invite" -> "Приглашение в группу"
-                "line", "say" -> "Сообщение группы"
-                "mark", "react" -> "Реакция в группе"
-                "editLine" -> "Правка сообщения группы"
-                "removeLine" -> "Удаление сообщения группы"
-                "roster", "join", "leave", "kick" -> "Состав группы"
-                "wallpaper" -> "Фон группы"
-                "status" -> "Статус группы"
-                else -> "Обновление группы"
+                "directPin", "pinState", "pin" -> context.getString(LocalizedStrings.extra_consolidation_of_the_message)
+                "invite" -> context.getString(LocalizedStrings.extra_group_invitation)
+                "line", "say" -> context.getString(LocalizedStrings.extra_communication_by_the_team)
+                "mark", "react" -> context.getString(LocalizedStrings.extra_reaction_in_the_group)
+                "editLine" -> context.getString(LocalizedStrings.extra_correction_of_the_team_s_communication)
+                "removeLine" -> context.getString(LocalizedStrings.extra_deletion_of_the_team_s_communication)
+                "roster", "join", "leave", "kick" -> context.getString(LocalizedStrings.extra_composition_of_the_group)
+                "wallpaper" -> context.getString(LocalizedStrings.extra_the_background_of_the_group)
+                "status" -> context.getString(LocalizedStrings.extra_group_status)
+                else -> context.getString(LocalizedStrings.extra_renewal_of_the_team)
             }
             val content = when (wire?.op) {
                 "say", "editLine", "invite", "status" -> wire.value
@@ -71,6 +71,7 @@ private fun describe(event: Event, groups: Map<String, String>): QueueData {
 @Composable
 internal fun ExchangeDetails(state: VaultState, pending: List<Event>, uploaded: Set<String>, disk: DiskTransport,
                             onClose: () -> Unit, onRetry: (String) -> Unit, onCancel: (String) -> Unit) {
+    val context=androidx.compose.ui.platform.LocalContext.current
     var service by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     val snapshot by produceState(disk.queueSnapshot(), disk) {
@@ -78,12 +79,12 @@ internal fun ExchangeDetails(state: VaultState, pending: List<Event>, uploaded: 
     }
     val contacts = remember(state.peers) { state.peers.associate { it.id to it.displayName } }
     val groups = remember(state.groups) { state.groups.associate { it.id to it.title } }
-    fun recipient(id: String) = contacts[id] ?: "Контакт · " + id.take(8)
+    fun recipient(id: String) = contacts[id] ?: context.getString(LocalizedStrings.extra_contact) + id.take(8)
     fun stage(event: Event) = when {
-        event.id in uploaded -> "На Диске · ждёт подтверждения"
-        event.chatId + ":" + event.id in snapshot.attachments -> "Идёт передача вложения"
-        event.id in snapshot.errors -> "Ошибка отправки"
-        else -> "Ожидает отправки"
+        event.id in uploaded -> context.getString(LocalizedStrings.extra_on_the_disk_awaiting_confirmation)
+        event.chatId + ":" + event.id in snapshot.attachments -> context.getString(LocalizedStrings.extra_the_attachment_is_being_transferred)
+        event.id in snapshot.errors -> context.getString(LocalizedStrings.extra_sending_error)
+        else -> context.getString(LocalizedStrings.extra_waiting_to_be_shipped)
     }
     FrostedAlertDialog(onDismissRequest = onClose, title = { Text(stringResource(LocalizedStrings.ui_exchange_details)) }, text = {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.65f)) {
@@ -117,7 +118,7 @@ internal fun ExchangeDetails(state: VaultState, pending: List<Event>, uploaded: 
                         LazyColumn {
                             if (pending.isEmpty()) item { Text(stringResource(LocalizedStrings.ui_no_data_awaiting_delivery)) }
                             items(pending, key = { it.id }) { event ->
-                                val data = remember(event, groups) { describe(event, groups) }
+                                val data = remember(event, groups) { describe(context, event, groups) }
                                 Column(Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(MaterialTheme.shapes.medium)
                                     .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                                     .clickable { selected = event.id }.padding(12.dp)) {
@@ -135,10 +136,10 @@ internal fun ExchangeDetails(state: VaultState, pending: List<Event>, uploaded: 
                 }
             }
         }
-    }, confirmButton = { SettingsActionButton(stringResource(LocalizedStrings.ui_close), onClose) })
+    }, confirmButton = { SettingsActionButton(stringResource(LocalizedStrings.ui_close), onClick=onClose) })
     val event = selected?.let { id -> pending.find { it.id == id } }
     if (event != null) {
-        val data = remember(event, groups) { describe(event, groups) }
+        val data = remember(event, groups) { describe(context, event, groups) }
         FrostedAlertDialog(onDismissRequest = { selected = null }, title = { Text(data.type) }, text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(recipient(event.chatId), style = MaterialTheme.typography.titleSmall)
@@ -158,7 +159,7 @@ internal fun ExchangeDetails(state: VaultState, pending: List<Event>, uploaded: 
 
 @Composable
 private fun ExchangeTabs(service: Boolean, select: (Boolean) -> Unit) {
-    val labels = remember { listOf("Данные", "Служебные") }
+    val labels = listOf(stringResource(LocalizedStrings.extra_data), stringResource(LocalizedStrings.extra_control))
     val style = MaterialTheme.typography.labelLarge
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current

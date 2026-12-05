@@ -6,6 +6,7 @@ import app.submarine.net.DirectTransport
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import java.io.File
 
 class SubmarineApp : Application() {
@@ -39,6 +40,17 @@ class SubmarineApp : Application() {
             disk.restoreStatus()
             DiskSyncJob.schedule(this@SubmarineApp)
             repository.state.collect { MessageNotifications.update(this@SubmarineApp,repository) }
+        }
+        CoroutineScope(SupervisorJob()+Dispatchers.IO).launch {
+            repository.ready.first { it }
+            val policy=repository.state.value
+            try { repository.attachmentCache.prune(policy.attachmentCacheRetentionHours,policy.cacheDecryptedAttachments) }
+            catch(e: CancellationException) { throw e }
+            catch(_: Exception) { Diagnostics.warning { "attachment cache cleanup failed" } }
+            repository.state.map { it.attachmentCacheRetentionHours }.distinctUntilChanged().collect { hours ->
+                try { AttachmentCacheJob.schedule(this@SubmarineApp,hours) }
+                catch(_: Exception) { Diagnostics.warning { "attachment cache schedule failed" } }
+            }
         }
     }
 }

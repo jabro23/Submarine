@@ -60,7 +60,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
     var fullScreenAllowed by remember { mutableStateOf(Build.VERSION.SDK_INT < 34 || context.getSystemService(android.app.NotificationManager::class.java).canUseFullScreenIntent()) }
     var overlayEnabled by remember { mutableStateOf(calls.overlayEnabled()) }
     DisposableEffect(lifecycle) {
-        val observer=LifecycleEventObserver { _,event -> if(event==Lifecycle.Event.ON_RESUME) { overlays = Settings.canDrawOverlays(context); fullScreenAllowed = Build.VERSION.SDK_INT < 34 || context.getSystemService(android.app.NotificationManager::class.java).canUseFullScreenIntent() } }
+        val observer=LifecycleEventObserver { _,event -> if(event==Lifecycle.Event.ON_RESUME) {
+            overlays = Settings.canDrawOverlays(context)
+            overlayEnabled = calls.overlayEnabled()
+            fullScreenAllowed = Build.VERSION.SDK_INT < 34 || context.getSystemService(android.app.NotificationManager::class.java).canUseFullScreenIntent()
+        } }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }

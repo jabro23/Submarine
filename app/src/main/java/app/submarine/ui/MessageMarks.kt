@@ -305,12 +305,10 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
     mode:String,
     mine:Boolean=delivery!=null,
     edited:Boolean=false,
-    reflow:Boolean=false,
     reactionsBelowMedia:Boolean=false,
     showFooterTime:Boolean=true,
     runWidth:Int=0,
     naturalWidth:((Int)->Unit)?=null,
-    minimumWidth:((Int)->Unit)?=null,
     saveGif:(()->Unit)?=null,
     floatingMetadata:Boolean=false,
     reactions:(@Composable ()->Unit)?=null,
@@ -377,8 +375,8 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
     }) { children,constraints ->
         val padding=8.dp.roundToPx()
         val inner=constraints.copy(minWidth=0,minHeight=0,maxWidth=(constraints.maxWidth-padding*2).coerceAtLeast(0))
-        val target=if(reflow && runWidth>0) (runWidth-padding*2).coerceIn(0,inner.maxWidth) else inner.maxWidth
-        val content=children[0].measure(inner.copy(maxWidth=target))
+        // A joined run can widen the painted bubble, but cannot change the measured text.
+        val content=children[0].measure(inner)
         val clock=children[1].measure(inner)
         val edit=if(edited) children[2].measure(inner) else null
         val gap=4.dp.roundToPx()
@@ -386,7 +384,6 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
         val editWidth=edit?.let { it.width+gap } ?: 0
         val stackedEdit=editWidth+clock.width>inner.maxWidth
         val footerWidth=if(stackedEdit) maxOf(editWidth-gap,clock.width) else editWidth+clock.width
-        minimumWidth?.invoke((padding*2+footerWidth).coerceIn(constraints.minWidth,constraints.maxWidth))
         val bodyWidth=maxOf(content.width,footerWidth,(constraints.minWidth-2*padding).coerceAtLeast(0))
         val actionLimit=when {
             reactionsBelowMedia -> bodyWidth
@@ -396,8 +393,7 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
         val action=if(saveGif!=null || reactions!=null) children.last().measure(inner.copy(maxWidth=minOf(inner.maxWidth,actionLimit))) else null
         val reactionRowWidth=action?.let { it.width+if(inline) gap+clock.width else 0 } ?: 0
         val measured=(padding*2+maxOf(content.width,footerWidth,reactionRowWidth)).coerceIn(constraints.minWidth,constraints.maxWidth)
-        if(reflow) naturalWidth?.invoke(maxOf(measured,padding*2+children[0].maxIntrinsicWidth(inner.maxHeight).coerceAtMost(inner.maxWidth)).coerceAtMost(constraints.maxWidth))
-        else naturalWidth?.invoke(measured)
+        naturalWidth?.invoke(measured)
         val width=maxOf(measured,runWidth.coerceAtMost(constraints.maxWidth))
         val top=content.height+if(showTime) spacing.roundToPx() else 0
         val reactionGap=if(inline && reactions!=null) 9.dp.roundToPx() else 0

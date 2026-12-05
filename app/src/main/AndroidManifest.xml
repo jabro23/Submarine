@@ -23,7 +23,8 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <application android:name=".SubmarineApp" android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/data_extraction_rules" android:label="Submarine" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:theme="@style/Theme.Submarine" android:localeConfig="@xml/locales" android:supportsRtl="true" android:usesCleartextTraffic="false">
-        <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
+        <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -32,13 +33,14 @@
                 <data android:scheme="submarine" android:host="invite" android:pathPrefix="/" />
             </intent-filter>
         </activity>
-        <receiver android:name=".widget.ConnectionWidget" android:exported="false" android:label="Submarine · связь">
+        <receiver android:name=".widget.ConnectionWidget" android:exported="false" android:label="@string/widget_title">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/connection_widget"/>
         </receiver>
         <service android:name=".widget.ConnectionWidgetJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE"/>
         <activity android:name=".widget.WidgetSettings" android:exported="false" />
         <activity android:name=".SubmarineQrActivity" android:exported="false" android:screenOrientation="portrait" android:theme="@style/Theme.Submarine" />
+        <activity android:name=".ui.VkAuthActivity" android:exported="false" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|keyboardHidden" />
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.files" android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
         </provider>
@@ -49,6 +51,7 @@
         <activity android:name=".ui.OriginPlayerActivity" android:exported="false" android:excludeFromRecents="true"
             android:taskAffinity="app.submarine.player" android:theme="@android:style/Theme.Material.Dialog.NoActionBar" />
         <service android:name=".DiskSyncJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service android:name=".AttachmentCacheJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".CallService" android:exported="false" android:foregroundServiceType="microphone" />
         <receiver android:name=".ui.AudioNotice" android:exported="false" />
         <receiver android:name=".CallActionReceiver" android:exported="false" />

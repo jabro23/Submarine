@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rotation_title">Поворот экрана</string>
+    <string name="rotation_auto">Автоповорот экрана</string>
+    <string name="rotation_shortcut">Плавающая кнопка автоповорота</string>
+    <string name="rotation_hint">Автоповорот меняет ориентацию Submarine при повороте устройства. Плавающая кнопка включает и выключает этот режим.</string>
+    <string name="rotation_turn_off">Выключить автоповорот</string>
+    <string name="rotation_turn_on">Включить автоповорот</string>
+    <string name="ocean_wallpaper_title">Встроенный AMOLED-фон</string>
+    <string name="ocean_wallpaper_hint">Цвет обоев следует за палитрой оформления. Своё фото имеет приоритет.</string>
+    <string name="ocean_wallpaper_off">Фон выключен</string>
+</resources>

@@ -6,12 +6,18 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.newId
 import app.submarine.data.Repository
 import app.submarine.ui.AboutScreen
+import app.submarine.ui.EmptyHistoryNotice
+import app.submarine.ui.LoadedWallpaper
 import app.submarine.ui.SceneWallpaper
 import app.submarine.ui.SettingsFeedbackHost
 import kotlinx.coroutines.runBlocking
@@ -20,6 +26,63 @@ import org.junit.Test
 import java.io.File
 
 class SecretAppearanceTest {
+    @Test fun emptyHistoryHintIsCenteredAndLeavesWhenContentArrives() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val empty=androidx.compose.runtime.mutableStateOf(true)
+        val hint="Здесь начнётся ваша переписка"
+        fun find(node:AccessibilityNodeInfo?):AccessibilityNodeInfo? {
+            if(node==null || node.text?.toString()==hint) return node
+            for(i in 0 until node.childCount) find(node.getChild(i))?.let { return it }
+            return null
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                MaterialTheme {
+                    Box(Modifier.fillMaxSize()) {
+                        EmptyHistoryNotice(empty.value,hint,Modifier.align(Alignment.Center))
+                    }
+                }
+            } }
+            val bounds=(1..30).firstNotNullOfOrNull {
+                SystemClock.sleep(50)
+                find(ins.uiAutomation.rootInActiveWindow)?.let { node -> Rect().also(node::getBoundsInScreen) }
+            } ?: error("Empty history hint was not shown")
+            val window=Rect().also(ins.uiAutomation.rootInActiveWindow::getBoundsInScreen)
+            assertTrue(kotlin.math.abs(bounds.centerX()-window.centerX())<4)
+            scenario.onActivity { empty.value=false }
+            assertTrue((1..20).any { SystemClock.sleep(50); find(ins.uiAutomation.rootInActiveWindow)==null })
+        }
+    }
+
+    @Test fun changingWallpaperBrightnessKeepsTheImageVisible() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val image=android.graphics.Bitmap.createBitmap(24,24,android.graphics.Bitmap.Config.ARGB_8888)
+            .apply { eraseColor(android.graphics.Color.WHITE) }
+        val brightness=androidx.compose.runtime.mutableFloatStateOf(.2f)
+        fun sample():Int {
+            val frame=ins.uiAutomation.takeScreenshot()
+            return try { android.graphics.Color.red(frame.getPixel(frame.width/2,frame.height/2)) }
+            finally { frame.recycle() }
+        }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent {
+                    MaterialTheme(colorScheme=androidx.compose.material3.darkColorScheme(background=androidx.compose.ui.graphics.Color.Black)) {
+                        SceneWallpaper(LoadedWallpaper(image),brightness=.45f,liveBrightness={brightness.floatValue})
+                    }
+                } }
+                assertTrue((1..30).any { SystemClock.sleep(30); sample() in 45..57 })
+                scenario.onActivity { brightness.floatValue=.8f }
+                assertTrue((1..30).any {
+                    SystemClock.sleep(24)
+                    val channel=sample()
+                    assertTrue("Wallpaper flashed during the brightness change",channel in 45..210)
+                    channel in 198..210
+                })
+            }
+        } finally { image.recycle() }
+    }
+
     @Test fun customWallpaperFadesWhenReplacedOrHidden() = runBlocking<Unit> {
         val ins=InstrumentationRegistry.getInstrumentation()
         val app=ins.targetContext

@@ -7,7 +7,9 @@ import android.graphics.ImageDecoder
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.util.LruCache
+import android.util.AtomicFile
 import app.submarine.core.Attachment
+import app.submarine.core.MAX_ATTACHMENT
 import app.submarine.net.digest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -17,7 +19,12 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 
-/** Disposable previews only. Original attachments remain in the encrypted message vault. */
+internal val attachmentCacheRetentionOptions = listOf(1,24,168,720,0)
+private const val ORIGINAL_CACHE_LIMIT = 128L * 1024 * 1024
+private const val ORIGINAL_CACHE_FILES = 1024
+private const val MILLIS_PER_HOUR = 60 * 60 * 1000L
+
+/** Disposable copies and previews. Original attachments remain in the encrypted message vault. */
 class AttachmentCache(context: Context) {
     private val contextResources=context.resources
     private val playedGifs=context.getSharedPreferences("gif-first-play",Context.MODE_PRIVATE)
@@ -31,6 +38,92 @@ class AttachmentCache(context: Context) {
     private val disk = File(root,"vault")
     private val files = EncryptedFiles(object : ContextWrapper(context) { override fun getFilesDir() = root })
     private val mutex = Mutex()
+    private val originals = File(root,"originals")
+    private val originalsLock = Mutex()
+
+    internal suspend fun original(
+        author: String, file: Attachment, retentionHours: ()->Int, cacheEnabled: ()->Boolean, decrypt: ()->ByteArray
+    ): ByteArray = originalsLock.withLock {
+        if(!cacheEnabled()) return@withLock decrypt()
+        val name = digest("$author:${file.id}:${file.sha256}".toByteArray()) + ".bin"
+        val copy = File(originals,name)
+        val storage = AtomicFile(copy)
+        val now = System.currentTimeMillis()
+        val hours = retentionHours()
+        val cached = if(copy.isFile && !expired(copy,hours,now)) runCatching {
+            storage.openRead().use {
+                if(file.size !in 1..MAX_ATTACHMENT || it.channel.size()!=file.size.toLong()) null
+                else ByteArray(file.size).also { bytes -> java.io.DataInputStream(it).readFully(bytes) }
+                    .takeIf { bytes -> digest(bytes)==file.sha256 }
+            }
+        }.getOrNull() else null
+        if(cached!=null) return@withLock cached
+        storage.delete()
+        val bytes = decrypt()
+        if(cacheEnabled()) runCatching {
+            originals.mkdirs()
+            val output = storage.startWrite()
+            try {
+                output.write(bytes)
+                storage.finishWrite(output)
+            } catch(e: Exception) {
+                storage.failWrite(output)
+                throw e
+            }
+            trimOriginals()
+        }
+        bytes
+    }
+
+    private fun trimOriginals() {
+        val entries=originals.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".bin") }
+        var size=entries.sumOf { it.length() }
+        var count=entries.size
+        if(size<=ORIGINAL_CACHE_LIMIT && count<=ORIGINAL_CACHE_FILES) return
+        for(entry in entries.sortedBy { it.lastModified() }) {
+            if(size<=ORIGINAL_CACHE_LIMIT && count<=ORIGINAL_CACHE_FILES) break
+            val length=entry.length()
+            if(entry.delete()) {
+                size-=length
+                count--
+            }
+        }
+    }
+
+    private fun expired(file: File,hours: Int,now: Long): Boolean =
+        hours>0 && file.lastModified()<=now-hours*MILLIS_PER_HOUR
+
+    private fun clearOriginalsLocked() {
+        originals.listFiles().orEmpty().filter { it.isFile }.forEach {
+            check(it.delete() || !it.exists()) { "Не удалось удалить копию вложения" }
+        }
+    }
+
+    internal suspend fun clearOriginals() = withContext(Dispatchers.IO) {
+        originalsLock.withLock { clearOriginalsLocked() }
+    }
+
+    internal suspend fun prune(hours: Int, plaintextEnabled: Boolean) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            waveLock.withLock {
+                val now=System.currentTimeMillis()
+                if(hours>0) {
+                    val files=disk.listFiles().orEmpty().filter {
+                        it.isFile && !it.name.startsWith("file-gif-") && expired(it,hours,now)
+                    }
+                    if(files.isNotEmpty()) {
+                        files.forEach { it.delete() }
+                        waves.evictAll(); memory.evictAll(); animatedBytes.evictAll(); previewBytes=null
+                    }
+                }
+                originalsLock.withLock {
+                    if(!plaintextEnabled) clearOriginalsLocked()
+                    else if(hours>0) originals.listFiles().orEmpty().filter { it.isFile && expired(it,hours,now) }
+                        .forEach { it.delete() }
+                }
+            }
+        }
+    }
     private data class Entry(val state: Drawable.ConstantState,val bytes: Int)
     private val memory = object : LruCache<String,Entry>(32 * 1024 * 1024) {
         override fun sizeOf(key: String,value: Entry) = value.bytes
@@ -124,11 +217,14 @@ class AttachmentCache(context: Context) {
     suspend fun gifBytes(hash:String)=withContext(Dispatchers.IO) { mutex.withLock { files.read(gifKey(hash)) } }
     suspend fun removeGif(hash:String)=withContext(Dispatchers.IO) { mutex.withLock { files.delete(gifKey(hash)) } }
     suspend fun sizes(): Pair<Long,Long> = withContext(Dispatchers.IO) { mutex.withLock {
-        (disk.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L) to (memory.size().toLong() + animatedBytes.size())
+        val originalBytes=originalsLock.withLock { originals.listFiles().orEmpty().filter { it.isFile }.sumOf { it.length() } }
+        (disk.listFiles().orEmpty().filter { it.isFile }.sumOf { it.length() } + originalBytes) to
+            (memory.size().toLong() + animatedBytes.size())
     } }
     suspend fun clear(keepGifs:Boolean=false) = withContext(Dispatchers.IO) { mutex.withLock {
         waveLock.withLock {
         waves.evictAll(); memory.evictAll(); animatedBytes.evictAll(); previewBytes=null
+        originalsLock.withLock { clearOriginalsLocked() }
         disk.listFiles()?.filter { it.isFile && (!keepGifs || !it.name.startsWith("file-gif-")) }?.forEach { check(it.delete()) { "Не удалось очистить кэш" } }
         }
     } }

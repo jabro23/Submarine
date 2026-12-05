@@ -27,13 +27,17 @@ internal class HistoryStore(context: Context, private val files: EncryptedFiles)
     private var dataKey: SecretKey? = null
 
     fun load(): VaultState? {
-        val saved = if (path.exists()) open().use { database ->
+        val existed = path.exists()
+        val saved = if (existed) open().use { database ->
             database.transaction { readState(database) }
         } else null
         if (saved != null) {
             last = saved
             if (files.exists(LEGACY)) files.delete(LEGACY)
             return saved
+        }
+        if (existed && !files.exists(LEGACY)) {
+            error("Файл истории пуст или повреждён; автоматический сброс отключён")
         }
         if (!files.exists(LEGACY)) return null
         val legacy = codec.decodeFromString<VaultState>(files.read(LEGACY).toString(Charsets.UTF_8))
@@ -43,8 +47,12 @@ internal class HistoryStore(context: Context, private val files: EncryptedFiles)
 
     fun save(state: VaultState) {
         val previous = last
+        val existed = path.exists()
         open().use { database ->
             database.transaction {
+                if (previous == null && existed && readState(database) != null) {
+                    error("История не загружена; запись поверх существующей базы запрещена")
+                }
                 if (previous == null) database.delete(TABLE, null, null)
                 val metadata = metadata(state)
                 if (previous == null || metadata != metadata(previous)) {

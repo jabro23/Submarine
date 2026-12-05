@@ -19,7 +19,6 @@ internal class BubbleWidths {
 internal class ChatMeasurements {
     val natural=BubbleWidths()
     val displayed=BubbleWidths()
-    val footer=BubbleWidths()
 }
 
 private data class MeasurementKey(val profile:String,val chat:String,val width:Int,val density:Float,

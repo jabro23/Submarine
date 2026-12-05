@@ -19,6 +19,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import app.submarine.net.YandexAuthorization
 import app.submarine.net.YandexAccount
 import kotlinx.coroutines.CancellationException
@@ -42,6 +44,10 @@ import kotlinx.coroutines.launch
     var resultSuccess by rememberSaveable { mutableStateOf(false) }
     var resultText by rememberSaveable { mutableStateOf("") }
     var signedIn by remember { mutableStateOf(false) }
+    var authorizationRevision by remember { mutableIntStateOf(0) }
+    var settingQuotaAccess by rememberSaveable { mutableStateOf(false) }
+    val quotaCodeField=remember { BringIntoViewRequester() }
+    val canEnterCode=!signedIn || settingQuotaAccess
     var checkingAccount by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     fun updateCode(value: String) {
@@ -72,6 +78,7 @@ import kotlinx.coroutines.launch
         TextButton(enabled = deleteCountdown == 0 && !busy,onClick = { deleteDialog = false; action("Папка удалена") { status = disk.deletePrepared() } }) { Text(if(deleteCountdown > 0) "Удалить через $deleteCountdown с" else context.getString(LocalizedStrings.ui_delete_the_folder)) }
     },dismissButton = { TextButton(onClick = { deleteDialog = false }) { Text(stringResource(LocalizedStrings.ui_cancellation)) } })
     LaunchedEffect(account) { try { signedIn = account.isSignedIn() } catch(e: CancellationException) { throw e } catch(_: Exception) { status = context.getString(LocalizedStrings.yandex_saved_sign_in_failed) } finally { checkingAccount = false }; if(status == context.getString(LocalizedStrings.ui_checking_yandex_sign_in)) try { status = account.status() } catch(e: CancellationException) { throw e } catch(_: Exception) { status = context.getString(LocalizedStrings.yandex_saved_sign_in_failed) } }
+    LaunchedEffect(settingQuotaAccess) { if(settingQuotaAccess) quotaCodeField.bringIntoView() }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(18.dp),verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(stringResource(LocalizedStrings.ui_yandex_disk),Modifier.padding(horizontal=settingsTextInset),style = MaterialTheme.typography.titleLarge)
@@ -87,21 +94,23 @@ import kotlinx.coroutines.launch
                 status = context.getString(LocalizedStrings.ui_allow_access_on_the_yandex_page_then)
             } }) { Text(stringResource(LocalizedStrings.ui_sign_in_with_yandex)) }
             OutlinedTextField(code,::updateCode,
-                label = { Text(stringResource(LocalizedStrings.ui_yandex_verification_code)) },singleLine = true,enabled = !busy && !checkingAccount && !signedIn,
+                label = { Text(stringResource(LocalizedStrings.ui_yandex_verification_code)) },singleLine = true,enabled = !busy && !checkingAccount && canEnterCode,
                 isError = codeError != null,keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                visualTransformation = PasswordVisualTransformation(),modifier = Modifier.fillMaxWidth(),
+                visualTransformation = PasswordVisualTransformation(),modifier = Modifier.fillMaxWidth().bringIntoViewRequester(quotaCodeField),
                 supportingText = { Text(codeError ?: stringResource(LocalizedStrings.yandex_code_length,code.length)) })
-            TextButton(enabled = !busy && !checkingAccount && !signedIn,onClick = {
+            TextButton(enabled = !busy && !checkingAccount && canEnterCode,onClick = {
                 // Read only on an explicit tap; do not observe or log the clipboard.
                 val clip = context.getSystemService(ClipboardManager::class.java).primaryClip
                 val text = if(clip != null && clip.itemCount > 0) clip.getItemAt(0).text else null
                 if(text.isNullOrBlank()) codeError = context.getString(LocalizedStrings.yandex_code_missing)
                 else updateCode(text.toString())
             }) { Text(stringResource(LocalizedStrings.ui_paste_verification_code)) }
-            Button(enabled = !busy && !checkingAccount && !signedIn && code.isNotEmpty() && codeError == null,onClick = { action(signIn = true) {
+            Button(enabled = !busy && !checkingAccount && canEnterCode && code.isNotEmpty() && codeError == null,onClick = { action(signIn = true) {
                 val submitted = code; code = ""
                 account.complete(submitted)
+                authorizationRevision++
                 signedIn = true
+                settingQuotaAccess=false
                 status = if(prepared) {
                     try {
                         disk.checkPrepared()
@@ -112,6 +121,11 @@ import kotlinx.coroutines.launch
                     }
                 } else context.getString(LocalizedStrings.ui_signed_in_select_set_up_yandex_disk)
             } }) { Text(stringResource(LocalizedStrings.ui_confirm_sign_in)) }
+            if(settingQuotaAccess) FilledTonalButton(enabled=!busy,onClick={
+                settingQuotaAccess=false
+                code=""
+                codeError=null
+            }) { Text(stringResource(LocalizedStrings.ui_cancellation)) }
             Text(if(busy) stringResource(LocalizedStrings.yandex_request_running) else status,style = MaterialTheme.typography.bodySmall)
             SettingsHint(stringResource(LocalizedStrings.ui_a_separate_submarine_folder_with_encrypted_data))
             OutlinedButton(enabled = signedIn && !busy && !prepared,onClick = { action("Обмен через Диск") { status = disk.prepare() } }) { Text(if(prepared) context.getString(LocalizedStrings.ui_yandex_disk_exchange_is_ready) else context.getString(LocalizedStrings.ui_set_up_yandex_disk_exchange)) }
@@ -119,7 +133,7 @@ import kotlinx.coroutines.launch
             SettingsHint(stringResource(LocalizedStrings.ui_verification_is_necessary_after_preparation_checks_access))
             FilledTonalButton(colors=ButtonDefaults.filledTonalButtonColors(containerColor=MaterialTheme.colorScheme.errorContainer,contentColor=MaterialTheme.colorScheme.onErrorContainer),enabled = signedIn && !busy && repositoryState.diskPath.isNotEmpty(),onClick = { deleteCountdown = 15; deleteDialog = true }) { Text(stringResource(LocalizedStrings.ui_remove_submarine_folder_from_disk)) }
             if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            FilledTonalButton(enabled = !busy && signedIn,onClick = { action("Вход удалён с телефона") { account.disconnect(); signedIn = false; code = ""; status = "Вход удалён с телефона. Отозвать разрешение можно в настройках Яндекс ID. Файлы на Диске не удалены." } }) { Text(stringResource(LocalizedStrings.ui_sign_out_on_this_device)) }
+            FilledTonalButton(enabled = !busy && signedIn,onClick = { action("Вход удалён с телефона") { account.disconnect(); signedIn = false; settingQuotaAccess=false; code = ""; status = "Вход удалён с телефона. Отозвать разрешение можно в настройках Яндекс ID. Файлы на Диске не удалены." } }) { Text(stringResource(LocalizedStrings.ui_sign_out_on_this_device)) }
             ExpandableSetting(expanded,spacing=10.dp,header={
                 FilledTonalButton(onClick = { expanded = !expanded }) { Text(stringResource(LocalizedStrings.ui_setup_help)) }
             }) {
@@ -129,4 +143,12 @@ import kotlinx.coroutines.launch
             }
         }
     }
+    if(signedIn) DiskQuotaSettings(disk,repository,authorizationRevision,requestAccess=if(busy || settingQuotaAccess) null else ({
+        action(context.getString(LocalizedStrings.disk_quota_allow_info),notify=false) {
+            val url=account.beginDiskStorageInfo()
+            context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url)))
+            settingQuotaAccess=true
+            status=context.getString(LocalizedStrings.ui_allow_access_on_the_yandex_page_then)
+        }
+    }))
 }

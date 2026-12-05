@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="disk_quota_title">Yandex Disk storage</string>
+    <string name="disk_quota_used">%1$s used of %2$s</string>
+    <string name="disk_quota_free">%1$s available</string>
+    <string name="disk_quota_near">Yandex Disk is almost full</string>
+    <string name="disk_quota_full">Yandex Disk is full. Disk uploads are stalled until space is available.</string>
+    <string name="disk_quota_no_copies">Storage is still low. There may be no eligible copies left. Review your personal files on Yandex Disk.</string>
+    <string name="disk_quota_clean_title">Remove old cloud copies when storage is low</string>
+    <string name="disk_quota_clean_hint">This removes cloud packets for attachments you sent over 30 days ago that were delivered and are still stored on this phone. Those packets can no longer be restored from Disk.</string>
+    <string name="disk_quota_phone_hint">Clear the phone cache separately in Security settings.</string>
+    <string name="disk_quota_check">Refresh</string>
+    <string name="disk_quota_clean">Remove cloud copies</string>
+    <string name="disk_quota_open">Open Yandex Disk</string>
+    <string name="disk_quota_view">View storage</string>
+    <string name="disk_quota_error">Could not check Disk storage</string>
+    <string name="disk_quota_cleanup_error">Could not finish removing cloud copies</string>
+    <string name="disk_quota_removed">Cloud copies removed in this pass: %1$d</string>
+    <string name="disk_quota_none">No eligible cloud copies found</string>
+    <string name="disk_quota_allow_info">Allow storage usage access</string>
+    <string name="disk_quota_scope_hint">Viewing storage requires a separate permission. If you see invalid_scope, the Submarine owner must add cloud_api:disk.info to the existing app in the Yandex OAuth console. Request access again and use the new code.</string>
+    <string name="disk_quota_app_title">Submarine files on Disk</string>
+    <string name="disk_quota_app_partial">At least %1$s</string>
+    <string name="disk_quota_app_error">Could not calculate Submarine file usage</string>
+    <string name="disk_quota_app_stale">Showing usage from the previous check</string>
+    <string name="disk_quota_app_hint">Includes exchange folders and files shared by link through Submarine.</string>
+</resources>

@@ -2,6 +2,7 @@ package app.submarine.ui
 
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -13,17 +14,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
+import app.submarine.R.string as Strings
+import app.submarine.net.YandexAccount
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 internal val LocalSettingsFeedback = staticCompositionLocalOf<(String,Boolean)->Unit> { { _,_ -> } }
-private class Notice(val text:String,val success:Boolean)
+internal val LocalSettingsActionFeedback = staticCompositionLocalOf<(String,String,()->Unit)->Unit> { { _,_,_ -> } }
+private class Notice(val text:String,val success:Boolean,val actionLabel:String?=null,val action:(()->Unit)?=null)
 
-@Composable internal fun SettingsFeedbackHost(lowerNotice:Boolean=false,content:@Composable ()->Unit) {
+@Composable internal fun SettingsFeedbackHost(lowerNotice:Boolean=false,noticeModifier:Modifier=Modifier,content:@Composable ()->Unit) {
+    val scope=rememberCoroutineScope()
+    val exitDuration=180
     var notice by remember { mutableStateOf<Notice?>(null) }
     var visible by remember { mutableStateOf(false) }
     val show = remember { { text:String,success:Boolean -> notice=Notice(text,success); visible=true } }
+    val showAction = remember { { text:String,label:String,action:()->Unit ->
+        notice=Notice(text,false,label,action)
+        visible=true
+    } }
     val accessibility=LocalAccessibilityManager.current
     LaunchedEffect(notice) {
         val current=notice ?: return@LaunchedEffect
@@ -32,22 +46,54 @@ private class Notice(val text:String,val success:Boolean)
         visible=false
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        CompositionLocalProvider(LocalSettingsFeedback provides show) { content() }
-        AnimatedVisibility(visible,Modifier.align(Alignment.TopCenter).offset(y=if(lowerNotice) maxHeight*.17f else 0.dp).padding(horizontal=16.dp,vertical=8.dp),
+        CompositionLocalProvider(LocalSettingsFeedback provides show,LocalSettingsActionFeedback provides showAction) { content() }
+        AnimatedVisibility(visible,Modifier.align(Alignment.TopCenter).then(noticeModifier).offset(y=if(lowerNotice) maxHeight*.17f else 0.dp).padding(horizontal=16.dp,vertical=8.dp),
             enter=fadeIn(tween(180))+slideInVertically(tween(220)) { -it/4 },
-            exit=fadeOut(tween(180))+slideOutVertically(tween(180)) { -it/4 }) {
+            exit=fadeOut(tween(exitDuration))+slideOutVertically(tween(exitDuration)) { -it/4 }) {
             notice?.let { item ->
-                Surface(onClick={visible=false},modifier=Modifier.cardBackdrop(18.dp),shape=RoundedCornerShape(18.dp),shadowElevation=6.dp,
+                Surface(modifier=Modifier.cardBackdrop(18.dp).then(if(item.action==null) Modifier.clickable { visible=false } else Modifier),
+                    shape=RoundedCornerShape(18.dp),shadowElevation=6.dp,
                     color=frostedTint(if(item.success) Color(0xff174b37) else MaterialTheme.colorScheme.errorContainer),
                     contentColor=if(item.success) Color.White else MaterialTheme.colorScheme.onErrorContainer) {
                     Row(Modifier.semantics {liveRegion=LiveRegionMode.Polite}.padding(horizontal=16.dp,vertical=12.dp),
                         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                         Icon(if(item.success) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline,null,
                             tint=if(item.success) Color(0xff80e5a8) else MaterialTheme.colorScheme.error)
-                        Text(item.text,style=MaterialTheme.typography.bodyMedium)
+                        if(item.actionLabel!=null && item.action!=null) {
+                            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                                Text(item.text,style=MaterialTheme.typography.bodyMedium)
+                                FilledTonalButton(
+                                    onClick={
+                                        visible=false
+                                        scope.launch { delay(exitDuration.toLong()); item.action.invoke() }
+                                    },
+                                    enabled=visible,
+                                    shape=RoundedCornerShape(14.dp),
+                                    modifier=Modifier.align(Alignment.End)
+                                ) { Text(item.actionLabel) }
+                            }
+                        } else Text(item.text,style=MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable internal fun rememberDiskSignInReminder(openSignIn: (() -> Unit)?): () -> Unit {
+    val context=LocalContext.current
+    val account=remember(context) { YandexAccount(context) }
+    val scope=rememberCoroutineScope()
+    val notice=LocalSettingsActionFeedback.current
+    val message=stringResource(Strings.disk_sign_in_missing_notice)
+    val actionLabel=stringResource(Strings.disk_sign_in_open_action)
+    val open by rememberUpdatedState(openSignIn)
+    return {
+        if(open!=null) scope.launch {
+            val signedIn=try { account.isSignedIn() }
+            catch(e: CancellationException) { throw e }
+            catch(_: Exception) { false }
+            if(!signedIn) open?.let { notice(message,actionLabel,it) }
         }
     }
 }

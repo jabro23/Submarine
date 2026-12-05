@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.webrtc.*
 
 enum class CallPhase { PERMISSION, OUTGOING, INCOMING, CONNECTING, ACTIVE, ENDED }
-data class CallState(val id: String,val peer: String,val phase: CallPhase,val incoming: Boolean = false,val connectedAt: Long = 0,val rttMs: Long? = null,val muted: Boolean = false,val speaker: Boolean = false,val detail: String = "",val startedAt: Long = System.currentTimeMillis(),val recording:Boolean=false,val canInvite:Boolean=false,val inviting:Boolean=false,val member:RoomMember?=null,val videoAvailable:Boolean=false,val localVideo:Boolean=false,val remoteVideo:Boolean=false,val frontCamera:Boolean=true,val conferenceInvite:Boolean=false,val videoRequest:Boolean=false,val turnFailure:Boolean=false,val verificationPage:String?=null,val awaitingVk:Boolean=false,val needsVkSetup:Boolean=false,val authorizationAttempt:String?=null,val automaticVkAttempted:Boolean=false)
+data class CallState(val id: String,val peer: String,val phase: CallPhase,val incoming: Boolean = false,val connectedAt: Long = 0,val rttMs: Long? = null,val muted: Boolean = false,val speaker: Boolean = false,val detail: String = "",val startedAt: Long = System.currentTimeMillis(),val recording:Boolean=false,val canInvite:Boolean=false,val inviting:Boolean=false,val member:RoomMember?=null,val videoAvailable:Boolean=false,val localVideo:Boolean=false,val remoteVideo:Boolean=false,val frontCamera:Boolean=true,val conferenceInvite:Boolean=false,val videoRequest:Boolean=false,val turnFailure:Boolean=false,val verificationPage:String?=null,val awaitingVk:Boolean=false,val needsVkSetup:Boolean=false,val needsVkLogin:Boolean=false,val authorizationAttempt:String?=null,val automaticVkAttempted:Boolean=false)
 
 /** Audio never starts before an explicit user action and RECORD_AUDIO grant. */
 class CallController(private val context: Context,private val repo: Repository,private val transport: DirectTransport,
@@ -110,7 +110,7 @@ class CallController(private val context: Context,private val repo: Repository,p
         continuePendingCall(call,direct)
     }
     private fun continuePendingCall(call:CallState,direct:Boolean,configuration:TurnConfiguration?=null) {
-        mutable.value=call.copy(awaitingVk=false,needsVkSetup=false,authorizationAttempt=null,verificationPage=null,detail="Подготавливаем соединение")
+        mutable.value=call.copy(awaitingVk=false,needsVkSetup=false,needsVkLogin=false,authorizationAttempt=null,verificationPage=null,detail="Подготавливаем соединение")
         prepareCall(direct,configuration)
     }
     fun microphoneGranted() = prepareCall(false)
@@ -135,11 +135,22 @@ class CallController(private val context: Context,private val repo: Repository,p
                         pauseForVk(s,if(page==null) "VK запросил проверку, но не передал ссылку на неё. Можно открыть приглашение VK вручную." else "Ожидаем подтверждения VK",page,needsSetup=page==null)
                     }
                     return@launch
+                } catch(e: VkLoginRequired) {
+                    if(mutable.value?.id==s.id && mutable.value?.phase==CallPhase.PERMISSION) {
+                        val callLink=turnStore.state.value.link.takeIf(::validVkCallLink) ?: receivedVkLink(s)
+                        val page=callLink ?: e.page?.takeIf(::trustedVkPage)
+                        pauseForVk(s,"VK просит войти в аккаунт, чтобы продолжить звонок. Откройте страницу VK, войдите и повторите звонок.",
+                            page,needsSetup=callLink==null,needsLogin=true)
+                    }
+                    return@launch
                 } catch(e: Exception) {
                     if(mutable.value?.id == s.id && mutable.value?.phase == CallPhase.PERMISSION) {
                         val detail=when(e) {
                             is VkLinkExpired -> VK_LINK_EXPIRED
-                            is VkSessionMissing -> e.message.orEmpty()
+                            is VkSessionMissing -> context.getString(
+                                if(e.hasCallLink) app.submarine.R.string.vk_join_to_continue
+                                else app.submarine.R.string.vk_add_link_to_continue
+                            )
                             else -> "Не удалось подготовить VK TURN для звонка."
                         }
                         if(s.incoming) finish(detail,true,turnFailure=true) else pauseForVk(s,detail,null,needsSetup=e is VkSessionMissing || e is VkLinkExpired)
@@ -165,19 +176,20 @@ class CallController(private val context: Context,private val repo: Repository,p
             state.acceptVkInvites && validVkCallLink(it) && it != turnStore.state.value.link
         }
     }
-    private fun pauseForVk(call:CallState,detail:String,page:String?,needsSetup:Boolean=false) {
+    private fun pauseForVk(call:CallState,detail:String,page:String?,needsSetup:Boolean=false,needsLogin:Boolean=false) {
         preparing=null
         waitingTone.stop()
         proximity.stop()
         releaseAudioRoute()
         val status = turnStore.state.value
-        val candidate = page ?: status.link.takeIf {
-            status.enabled && status.message != VK_LINK_EXPIRED && validVkCallLink(it)
-        } ?: receivedVkLink(call)
-        val automatic = status.enabled && !call.automaticVkAttempted && candidate != null
+        val callPage = status.link.takeIf { status.enabled && status.message != VK_LINK_EXPIRED && validVkCallLink(it) }
+            ?: receivedVkLink(call)
+        val candidate = if(needsLogin) callPage ?: page else page ?: callPage
+        val automatic = !needsLogin && status.enabled && !call.automaticVkAttempted && candidate != null
         mutable.value=call.copy(
             awaitingVk=true,
             needsVkSetup=needsSetup || candidate==null,
+            needsVkLogin=needsLogin,
             verificationPage=candidate,
             authorizationAttempt=if(automatic) newId() else null,
             automaticVkAttempted=call.automaticVkAttempted || automatic,
@@ -288,7 +300,8 @@ class CallController(private val context: Context,private val repo: Repository,p
         },{ control?.send(it)==true },{ peer,signal ->
             runCatching {
                 if(signal.kind==CallSignalKind.END) transport.discardCall(peer,signal.callId)
-                transport.signal(peer,signal.copy(turn=activeTurn.takeIf { signal.kind==CallSignalKind.OFFER }))
+                val shareTurn = turnStore.state.value.sharesOnOffer(peer,signal.kind,call.incoming)
+                transport.signal(peer,signal.copy(turn=activeTurn.takeIf { shareTurn }))
             }.isSuccess
         },{ member,pending ->
             if(member!=null || pending) {
@@ -327,8 +340,10 @@ class CallController(private val context: Context,private val repo: Repository,p
     }
     private fun send(kind: CallSignalKind,body: String = "",mid: String = "",line: Int = 0) {
         val s = mutable.value ?: return
-        val invite=turnStore.state.value.invite.takeIf { kind==CallSignalKind.OFFER && !s.incoming && it.revision>0 }
-        runCatching { transport.signal(s.peer,CallSignal(callId = s.id,kind = kind,body = body,mid = mid,line = line,turn=activeTurn.takeIf { kind==CallSignalKind.OFFER },sharedInvite=invite)) }
+        val turnStatus = turnStore.state.value
+        val shareVk = turnStatus.sharesOnOffer(s.peer,kind,s.incoming)
+        val invite = turnStatus.invite.takeIf { shareVk && it.revision>0 }
+        runCatching { transport.signal(s.peer,CallSignal(callId = s.id,kind = kind,body = body,mid = mid,line = line,turn=activeTurn.takeIf { shareVk },sharedInvite=invite)) }
             .onFailure { error ->
                 app.submarine.Diagnostics.warning { "rtc enqueue failed kind=$kind type=${error.javaClass.simpleName} at=${error.stackTrace.firstOrNull()}" }
                 if(kind == CallSignalKind.OFFER || kind == CallSignalKind.ANSWER) finish("Не удалось передать сигнал вызова",true)
@@ -551,7 +566,7 @@ class CallController(private val context: Context,private val repo: Repository,p
             s.incoming && reason == "Нет ответа или недоступен канал связи" -> "Пропущенный входящий вызов"
             else -> reason
         }
-        mutable.value = s.copy(phase = CallPhase.ENDED,detail = result,turnFailure=turnFailure,verificationPage=null,authorizationAttempt=null,awaitingVk=false,needsVkSetup=false)
+        mutable.value = s.copy(phase = CallPhase.ENDED,detail = result,turnFailure=turnFailure,verificationPage=null,authorizationAttempt=null,awaitingVk=false,needsVkSetup=false,needsVkLogin=false)
         dismissJob?.cancel()
         dismissJob = if(turnFailure) null else scope.launch {
             delay(3350)

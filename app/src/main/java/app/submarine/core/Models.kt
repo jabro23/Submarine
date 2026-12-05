@@ -67,6 +67,7 @@ fun orderedShortcuts(saved:List<String>):List<ChatShortcut> =
 )
 @Serializable data class CallLog(val id: String,val peer: String,val incoming: Boolean,val timestamp: Long,val durationSeconds: Long,val result: String,val connected: Boolean = durationSeconds > 0)
 @Serializable enum class BubbleStyle { ROUND, CORNER, GROUPED }
+@Serializable enum class GlassStyle { CLASSIC, SOFT, MEDIUM, STRONG }
 @Serializable enum class WordmarkMode { PLAIN, GRADIENT, SOLID }
 @Serializable data class NickTint(val rgb:Int=-1,val revision:Long=0,val mode:WordmarkMode=WordmarkMode.PLAIN,val seconds:Int=8)
 internal fun NickTint.profileData(statusTime:Long?)=if(mode==WordmarkMode.PLAIN) "tint1/$revision/$rgb/${statusTime ?: 0L}"
@@ -95,7 +96,7 @@ internal fun parseNickTint(data:String?):NickTint? {
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val lastVideoMode:Boolean=false,
     val chatPins:Map<String,Map<String,PinMark>> = emptyMap(),
     val callsEnabled:Boolean=true,
-    val videoShortcut:Boolean=true,val answerWithCamera:Boolean=false,val voiceMessages:Boolean=true,val voiceStartVibration:Boolean=true,val showSavedChat:Boolean=true, val chatOrder:List<String> = emptyList(), val saveGifInCache:Boolean=false, val callRecordingEnabled:Boolean=false, val incomingVideoSpeaker:Boolean=false, val experimentalVideo:Boolean=true, val profileComplete:Boolean=true, val alignMessageTextRight:Boolean=false, val showActivity:Boolean=true, val groups: List<SubGroup> = emptyList(), val showPendingCount:Boolean=false, val keepOnline:Boolean=true, val backgroundPollSeconds:Int=2, val deliveryMode:String="Галочки", val name: String = "Искатель", val status: String = "На своей волне 🌊", val dark: Boolean = true, val themeMode: String = "legacy",
+    val videoShortcut:Boolean=true,val answerWithCamera:Boolean=false,val voiceMessages:Boolean=true,val voiceStartVibration:Boolean=true,val showSavedChat:Boolean=true, val chatOrder:List<String> = emptyList(), val saveGifInCache:Boolean=false, val callRecordingEnabled:Boolean=false, val incomingVideoSpeaker:Boolean=false, val experimentalVideo:Boolean=true, val profileComplete:Boolean=true, val alignMessageTextRight:Boolean=false, val showActivity:Boolean=true, val groups: List<SubGroup> = emptyList(), val showPendingCount:Boolean=false, val keepOnline:Boolean=true, val backgroundPollSeconds:Int=2, val deliveryMode:String="Пузырьки", val name: String = "Искатель", val status: String = "На своей волне 🌊", val dark: Boolean = true, val themeMode: String = "legacy",
     val fontScale: Float = 1f, val fontStyle: String = "system", val boldText: Boolean = false,
     val checkUpdatesOnLaunch: Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
@@ -114,12 +115,13 @@ internal fun parseNickTint(data:String?):NickTint? {
     val interfaceBlurEnabled: Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val interfaceBlur: Float = 8f,
+    val glassStyle: GlassStyle = GlassStyle.STRONG,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val contactIntroductions: Map<String, ContactIntroduction> = emptyMap(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val attachmentInsideComposer: Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
-    val blurMessageBubbles: Boolean = false,
+    val blurMessageBubbles: Boolean = true,
     val customFontStyle: String = "", val customFontName: String = "",
     val peers: List<Peer> = emptyList(), val events: List<Event> = emptyList(),
     val outbox: List<String> = emptyList(), val delivered: Set<String> = emptySet(),
@@ -151,6 +153,30 @@ internal fun parseNickTint(data:String?):NickTint? {
     val shortcutOrder:List<String> = emptyList(),
     val chatFavorites:Map<String,List<String>> = emptyMap(),
     val statusActivity:Map<String,Long> = emptyMap(),
+    val sendTypingStatus:Boolean = true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val typingStatusBelowComposer:Boolean = false,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val internetMessages:Boolean = true,
+    val cacheDecryptedAttachments:Boolean = true,
+    val attachmentCacheRetentionHours:Int = 168,
+    val cleanDiskCopiesAtQuota:Boolean = true,
+    val chatMacros:List<InstalledChatMacro> = emptyList(),
+    val macroSourceValues:Map<String,MacroValue> = emptyMap(),
+    val macroReceived:Map<String,Map<String,MacroValue>> = emptyMap(),
+    val macroProfiles:Map<String,MacroProfileTemplate> = emptyMap(),
+    val macroProfileRevision:Long = 0,
+    val macroDefinitionsChangedAt:Long = 0,
+    val lastMacroReplyAt:Long = 0,
+    val lastMacroStatusAt:Long = 0,
+    val showAudioPlayhead:Boolean = true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    @kotlinx.serialization.SerialName("telemostEnabled")
+    private val retiredMeetingOption:Boolean = true,
+    val autoRotateScreen:Boolean = false,
+    val showRotationShortcut:Boolean = false,
+    val oceanWallpaperEnabled:Boolean = true,
+    val listOceanWallpaperEnabled:Boolean = true,
     val chatCardOpacity:Float=.70f,
     val bubbleStyle:BubbleStyle = BubbleStyle.GROUPED,
     val mergeMinuteMessages:Boolean=true,
@@ -165,6 +191,15 @@ internal fun parseNickTint(data:String?):NickTint? {
     val sharedFileDays:Int = 0,
     val sharedFileFolder:String = ""
 )
+internal const val OCEAN_WALLPAPER="builtin-ocean"
+internal val String.isOceanWallpaper get()=startsWith("$OCEAN_WALLPAPER/")
+internal val VaultState.conversationWallpaper get() =
+    chatWallpaper.ifEmpty { if(oceanWallpaperEnabled) "$OCEAN_WALLPAPER/$themePalette" else "" }
+internal val VaultState.effectiveListWallpaper get() =
+    listWallpaper.ifEmpty { if(listOceanWallpaperEnabled) "$OCEAN_WALLPAPER/$themePalette" else "" }
+internal fun VaultState.conversationWallpaperBrightness(screen:String,builtIn:Boolean) =
+    wallpaperBrightness[screen] ?: if(builtIn) .80f else .45f
+
 internal const val CONVERSATION_PANEL_OPACITY="conversation-panels"
 internal val VaultState.conversationPanelOpacity:Float
     get() = (wallpaperPanelOpacity[CONVERSATION_PANEL_OPACITY] ?: wallpaperPanelOpacity["chat-top"]
@@ -173,9 +208,11 @@ internal val VaultState.conversationPanelOpacity:Float
 
 @Serializable data class Invitation(val version: Int = 1, val fingerprint: String, val name: String, val hosts: List<String>, val port: Int = DEFAULT_PORT, val diskUrl: String = "", val signingKey: String = "", val encryptionKey: String = "", val signature: String = "")
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
-@Serializable data class Packet(val version: Int = 1, val name: String, val status: String, val typing: Boolean = false, val event: Event? = null, val data: String? = null, @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val avatar: String? = null, @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val call: CallSignal? = null)
+@Serializable data class Packet(val version: Int = 1, val name: String, val status: String, val typing: Boolean = false, val event: Event? = null, val data: String? = null, @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val avatar: String? = null, @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val call: CallSignal? = null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val macros:MacroPublication?=null)
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
-@Serializable data class Reply(val version: Int = 1, val ack: String? = null, val name: String, val status: String, val typing: Boolean = false, @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val avatar: String = "", @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val callAck: String? = null)
+@Serializable data class Reply(val version: Int = 1, val ack: String? = null, val name: String, val status: String, val typing: Boolean = false, @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val avatar: String = "", @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val callAck: String? = null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val macros:MacroPublication?=null)
 data class Message(val base: Event, val text: String, val edited: Boolean, val deleted: Boolean, val delivered: Boolean, val read: Boolean,
     val reactions: Map<String,String> = emptyMap(),private val localTimelineTime:Long? = null,
     val textEdited:Boolean=edited,val attachmentEdited:Boolean=false) {

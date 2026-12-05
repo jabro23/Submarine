@@ -70,3 +70,20 @@ fun verifyCloudInvitation(invitation: Invitation): Boolean = runCatching {
         (invitation.version!=3 || PostQuantumCloud.importPublic(unb64(invitation.encryptionKey))!=null) &&
         verify(invitation.signingKey,invitation.fingerprint,invitationBytes(invitation),unb64(invitation.signature))
 }.getOrDefault(false)
+
+/**
+ * Direct LAN invitations are authenticated as well. Version 1 remains the wire version for
+ * compatibility with older clients; older clients ignore the extra signature and keep their
+ * previous trust-on-first-use behavior.
+ */
+fun signedDirectInvitation(identity: Identity, name: String, hosts: List<String>, port: Int = DEFAULT_PORT): Invitation {
+    val value = Invitation(version = 1, fingerprint = identity.id, name = name, hosts = hosts, port = port,
+        signingKey = b64(identity.publicKeyBytes))
+    return value.copy(signature = b64(identity.sign(invitationBytes(value))))
+}
+
+internal fun verifyDirectInvitation(invitation: Invitation): Boolean = runCatching {
+    invitation.version == 1 && invitation.signingKey.length in 1..2048 && invitation.signature.length in 1..3072 &&
+        invitation.hosts.size <= 16 && invitation.port in 1..65535 &&
+        verify(invitation.signingKey, invitation.fingerprint, invitationBytes(invitation), unb64(invitation.signature))
+}.getOrDefault(false)

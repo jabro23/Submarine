@@ -59,13 +59,18 @@ internal fun releaseTagVersion(tag:String):String? {
     return version.takeIf { releaseVersionCode(it)!=null }
 }
 
-private val releaseVersionPattern=Regex("""0\.([12])\.([1-9]\d*)""")
+private val releaseVersionPattern=Regex("""0\.([1-9]\d*)\.([1-9]\d*)""")
 
 internal fun releaseVersionCode(version:String):Int? {
     val match=releaseVersionPattern.matchEntire(version) ?: return null
-    val patch=match.groupValues[2].toIntOrNull() ?: return null
-    val offset=if(match.groupValues[1]=="2") BuildConfig.VERSION_0_2_BASE else 0
-    return (offset.toLong()+patch).takeIf { it<=Int.MAX_VALUE }?.toInt()
+    val series=(match.groupValues[1].toIntOrNull()?.toLong() ?: return null)
+    val patch=(match.groupValues[2].toIntOrNull()?.toLong() ?: return null)
+    val offset=when(series) {
+        1L -> 0L
+        2L -> BuildConfig.VERSION_0_2_BASE.toLong()
+        else -> BuildConfig.VERSION_0_2_BASE.toLong()+(series-2L)*1000L
+    }
+    return (offset+patch).takeIf { it<=Int.MAX_VALUE }?.toInt()
 }
 
 private data class Release(val version: String, val code: Int, val url: String, val size: Long, val digest: String, val notes: String)
@@ -177,8 +182,8 @@ private suspend fun download(context: Context, release: Release, progress: suspe
         val pm = context.packageManager
         val archive = pm.getPackageArchiveInfo(file.path, PackageManager.GET_SIGNING_CERTIFICATES)
         val installed = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-        require(archive != null && archive.packageName == context.packageName && archive.longVersionCode == release.code.toLong()
-            && archive.longVersionCode > installed.longVersionCode) { "Версия или пакет APK не совпадает" }
+        require(archive != null && archive.packageName == context.packageName &&
+            archive.versionName == release.version && archive.longVersionCode > installed.longVersionCode) { "Версия или пакет APK не совпадает" }
         val signers = installed.signingInfo?.apkContentsSigners?.toSet().orEmpty()
         require(signers.isNotEmpty() && signers == archive.signingInfo?.apkContentsSigners?.toSet()) { "Подпись APK не совпадает" }
         file
@@ -287,5 +292,5 @@ internal fun UpdatePrompt(automatic: Boolean, manualRequest: Int) {
         } }, confirmButton = { if (!busy) SettingsActionButton(stringResource(LocalizedStrings.ui_update)) {
             if (context.packageManager.canRequestPackageInstalls()) install()
             else runCatching { permission.launch(updatePermissionIntent(context)) }.onFailure { error = "Не удалось открыть настройки установки" }
-        } }, dismissButton = { if (!busy) SettingsActionButton(stringResource(LocalizedStrings.ui_skip), ::skip) })
+        } }, dismissButton = { if (!busy) SettingsActionButton(stringResource(LocalizedStrings.ui_skip), onClick=::skip) })
 }

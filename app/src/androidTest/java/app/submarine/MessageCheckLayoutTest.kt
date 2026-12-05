@@ -28,6 +28,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MessageCheckLayoutTest {
+    @Test fun changingTheJoinedBubbleWidthDoesNotReflowTheMessage() {
+        val runWidth=androidx.compose.runtime.mutableIntStateOf(0)
+        val measurements=java.util.concurrent.LinkedBlockingQueue<Int>()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                androidx.compose.foundation.layout.Box(Modifier.widthIn(max=270.dp)) {
+                    MessageBubbleContent(Modifier,4.dp,"22:14",null,"Галочки",runWidth=runWidth.intValue) {
+                        Text("К концу дня тоже сухость почувствовал",onTextLayout={measurements.offer(it.lineCount)})
+                    }
+                }
+            } } }
+            val initial=checkNotNull(measurements.poll(5,java.util.concurrent.TimeUnit.SECONDS))
+            scenario.onActivity { runWidth.intValue=95 }
+            Thread.sleep(350)
+            assertTrue(measurements.all { it==initial })
+        }
+    }
+
     @OptIn(androidx.compose.ui.InternalComposeUiApi::class)
     @Test fun localAlbumStatusesFitUnderEachPhotoAtLargeFontSize() = kotlinx.coroutines.runBlocking<Unit> {
         val ins=InstrumentationRegistry.getInstrumentation()

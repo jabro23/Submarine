@@ -83,10 +83,10 @@ internal object WidgetState {
                     lightCard:Boolean=prefs(c).getBoolean("lightCard-$id",false),refreshing:Boolean=false):RemoteViews {
         val p=prefs(c)
         val (label,color)=when(if(refreshing) ServiceAccess.CHECKING else access) {
-            ServiceAccess.GOOGLE -> "Интернет доступен" to 0xff56c98b.toInt()
-            ServiceAccess.DISK_ONLY -> "Только Диск" to 0xffffb347.toInt()
-            ServiceAccess.UNREACHABLE -> "Нет доступа" to 0xffef6b73.toInt()
-            ServiceAccess.CHECKING -> "Проверка связи" to 0xffa4b1b8.toInt()
+            ServiceAccess.GOOGLE -> c.getString(R.string.widget_internet) to 0xff56c98b.toInt()
+            ServiceAccess.DISK_ONLY -> c.getString(R.string.widget_disk_only) to 0xffffb347.toInt()
+            ServiceAccess.UNREACHABLE -> c.getString(R.string.widget_no_access) to 0xffef6b73.toInt()
+            ServiceAccess.CHECKING -> c.getString(R.string.widget_checking) to 0xffa4b1b8.toInt()
         }
         val flags=PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         val refresh=PendingIntent.getBroadcast(c,2,Intent(c,ConnectionWidget::class.java).setAction("submarine.widget.REFRESH"),flags)
@@ -104,7 +104,7 @@ internal object WidgetState {
             views.setTextColor(R.id.network_label,Color.parseColor(if(lightCard) "#102930" else "#FFFFFF"))
             views.setTextColor(R.id.network_time,Color.parseColor(if(lightCard) "#365660" else "#B9C9CF"))
             views.setTextViewText(R.id.network_label,label)
-            views.setTextViewText(R.id.network_time,if(time==0L) "Submarine" else "Проверено "+android.text.format.DateFormat.getTimeFormat(c).format(java.util.Date(time)))
+            views.setTextViewText(R.id.network_time,if(time==0L) "Submarine" else c.getString(R.string.widget_checked_at,android.text.format.DateFormat.getTimeFormat(c).format(java.util.Date(time))))
             views.setInt(R.id.widget_back,"setImageAlpha",255*(100-p.getInt("transparency",10))/100)
             views.setOnClickPendingIntent(R.id.widget_root,action ?: launch)
             views.setViewVisibility(R.id.widget_controls,if(style==0) View.VISIBLE else View.GONE)
@@ -113,7 +113,7 @@ internal object WidgetState {
             views.setOnClickPendingIntent(R.id.widget_refresh_large,refresh)
             views.setOnClickPendingIntent(R.id.widget_settings,settings)
         }
-        val hint=when(tap) { "refresh" -> "Обновить статус"; "open" -> "Открыть приложение"; else -> "Настройки виджета" }
+        val hint=when(tap) { "refresh" -> c.getString(R.string.widget_refresh_status); "open" -> c.getString(R.string.widget_launch); else -> c.getString(R.string.widget_open_settings) }
         views.setViewVisibility(R.id.widget_refreshing,if(refreshing) View.VISIBLE else View.GONE)
         views.setContentDescription(R.id.widget_scene,"$label. $hint")
         views.setOnClickPendingIntent(R.id.widget_scene,action ?: settings)

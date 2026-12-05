@@ -18,14 +18,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.translate
@@ -36,9 +34,7 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.flow.first
-import kotlin.math.roundToInt
 
 internal class ScrolledBackdrop(val layer:GraphicsLayer) {
     var origin by mutableStateOf(Offset.Unspecified)
@@ -51,7 +47,7 @@ internal val LocalScrolledBackdrop=staticCompositionLocalOf<ScrolledBackdrop?> {
     return remember(layer) { ScrolledBackdrop(layer) }
 }
 
-internal val ScrolledBackdrop?.overlap get()=if(this==null) 0.dp else 28.dp
+internal val ScrolledBackdrop?.overlap get()=if(this==null) 0.dp else 52.dp
 
 /** Give each edge room behind its panel while preserving the visible viewport height. */
 internal fun Modifier.underlapScrollPanels(backdrop:ScrolledBackdrop?,bottom:Boolean=true):Modifier {
@@ -78,20 +74,21 @@ internal fun Modifier.captureScrolledBackdrop(backdrop:ScrolledBackdrop?):Modifi
     if(backdrop==null) return this
     val layer=rememberGraphicsLayer()
     val strength=LocalBlurRadius.current.coerceAtMost(7f)
+    val style=LocalGlassStyle.current
     var origin by remember(backdrop) { mutableStateOf(Offset.Unspecified) }
     return onGloballyPositioned { origin=it.localToScreen(Offset.Zero) }.drawWithCache {
-        val radius=strength.dp.toPx()
-        layer.renderEffect=BlurEffect(radius,radius,TileMode.Decal)
-        val viewport=IntSize(size.width.roundToInt(),size.height.roundToInt())
+        val pass=panelBackdropPass(size,density,strength.dp.toPx(),style)
+        layer.renderEffect=pass.effect
+        val bleed=pass.bleed.toFloat()
         val outline=Path().apply { addOutline(shape.createOutline(size,layoutDirection,this@drawWithCache)) }
         onDrawWithContent {
             val source=backdrop.origin
             val panel=origin
-            if(source.isSpecified && panel.isSpecified && viewport.width>0 && viewport.height>0) {
-                layer.record(this,layoutDirection,viewport) {
-                    translate(source.x-panel.x,source.y-panel.y) { drawLayer(backdrop.layer) }
+            if(source.isSpecified && panel.isSpecified && size.width>0f && size.height>0f) {
+                layer.record(this,layoutDirection,pass.viewport) {
+                    translate(source.x-panel.x+bleed,source.y-panel.y+bleed) { drawLayer(backdrop.layer) }
                 }
-                clipPath(outline) { drawLayer(layer) }
+                clipPath(outline) { translate(-bleed,-bleed) { drawLayer(layer) } }
             }
             drawContent()
         }
@@ -202,8 +199,9 @@ private fun Modifier.scrollDecoration(transparentEdges: Boolean = false,position
     val fade = minOf(22.dp.toPx(),size.height/4)
     val edge=if(transparentEdges) Color.Black else surface
     val clear=edge.copy(alpha=0f)
-    val top=Brush.verticalGradient(listOf(edge,clear),0f,fade)
-    val bottom=Brush.verticalGradient(listOf(clear,edge),size.height-fade,size.height)
+    val coveredEdge=if(transparentEdges) .44f else 0f
+    val top=Brush.verticalGradient(0f to edge,coveredEdge to edge,1f to clear,startY=0f,endY=fade)
+    val bottom=Brush.verticalGradient(0f to clear,1f-coveredEdge to edge,1f to edge,startY=size.height-fade,endY=size.height)
     val blend=if(transparentEdges) BlendMode.DstOut else BlendMode.SrcOver
     onDrawWithContent {
     drawContent()

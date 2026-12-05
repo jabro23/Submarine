@@ -16,6 +16,42 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 
 class AttachmentCacheTest {
+    @Test fun decryptedCopiesSurviveReopeningAndExpireWithoutDeletingTheVault() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = File(app.cacheDir,"original-cache-test-${newId()}").apply { mkdirs() }
+        val context = object : ContextWrapper(app) {
+            override fun getCacheDir() = File(root,"cache").apply { mkdirs() }
+            override fun getFilesDir() = File(root,"files").apply { mkdirs() }
+        }
+        try {
+            val bytes="attachment fixture".toByteArray()
+            val file=Attachment(newId(),"fixture.txt","text/plain",bytes.size,digest(bytes))
+            val vault=EncryptedFiles(context)
+            vault.write("file-fixture",bytes)
+            var reads=0
+            fun decrypt():ByteArray { reads++; return vault.read("file-fixture") }
+            var cache=AttachmentCache(context)
+            assertArrayEquals(bytes,cache.original("author",file,{24},{true},::decrypt))
+            cache=AttachmentCache(context)
+            assertArrayEquals(bytes,cache.original("author",file,{24},{true},::decrypt))
+            assertEquals(1,reads)
+            val copies=File(context.cacheDir,"attachment-previews/originals")
+            assertTrue(copies.listFiles()!!.single().setLastModified(System.currentTimeMillis()-7_200_000))
+            cache.prune(1,true)
+            assertEquals(0L,cache.sizes().first)
+            assertArrayEquals(bytes,cache.original("author",file,{24},{false},::decrypt))
+            assertEquals(2,reads)
+            assertEquals(0L,cache.sizes().first)
+            cache.original("author",file,{24},{true},::decrypt)
+            cache.clear(keepGifs=true)
+            assertEquals(0L,cache.sizes().first)
+            assertArrayEquals(bytes,vault.read("file-fixture"))
+        } finally {
+            check(root.canonicalFile.parentFile == app.cacheDir.canonicalFile)
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun previewsSurviveRecreationAndClearPreservesOriginal() = runBlocking {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val root = File(app.cacheDir,"preview-test-${newId()}").apply { mkdirs() }

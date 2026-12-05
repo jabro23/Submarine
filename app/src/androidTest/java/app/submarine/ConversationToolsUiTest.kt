@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -29,14 +30,18 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.zIndex
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.ui.HistorySearchRow
+import app.submarine.ui.AboutScreen
 import app.submarine.ui.MessageHistorySearch
 import app.submarine.ui.MessageMenuDialog
 import app.submarine.ui.SavedGifThumbnail
@@ -66,6 +71,90 @@ import java.util.concurrent.atomic.AtomicReference
 
 class ConversationToolsUiTest {
     private val instrumentation=InstrumentationRegistry.getInstrumentation()
+
+    @Test fun typingIndicatorCanMoveFromHeaderToAboveComposer() {
+        val context=instrumentation.targetContext
+        val root=java.io.File(context.cacheDir,"typing-placement-${newId()}").apply { mkdirs() }
+        val sandbox=object:ContextWrapper(context) { override fun getFilesDir()=root }
+        val repo=Repository(sandbox,app.submarine.net.Identity("typing-placement"))
+        val peer=Peer(id=newId(),name="Typing test",host="")
+        try {
+            runBlocking { repo.load() }
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                val label=context.getString(R.string.status_typing)
+                val link=app.submarine.net.LinkState(typingUntil=android.os.SystemClock.elapsedRealtime()+60_000)
+                scenario.onActivity { activity -> activity.setContent {
+                    MaterialTheme {
+                        ChatScreen(repo=repo,chat=peer.id,peer=peer,messages=emptyList(),link=link,
+                            draft="",onDraft={},quote="",editing=false,files=emptyList(),busy=false,
+                            back={},cancel={},attach={},send={},call={},exportHistory={},clearHistory={},
+                            replySelection={},forwardSelection={},selected=emptySet(),toggle={},clearSelection={},
+                            deleteSelection={},editSelection={},menu={},open={},save={},info={})
+                    }
+                } }
+                fun labelBounds(at:(Rect)->Boolean={true}):Rect = Rect().also(checkNotNull(await {
+                    it.isVisibleToUser && it.text?.toString()==label && at(Rect().also(it::getBoundsInScreen))
+                })::getBoundsInScreen)
+                val header=labelBounds()
+                runBlocking { repo.typingStatusBelowComposer(true) }
+                val lower=labelBounds { it.top>header.bottom }
+                val composer=Rect().also(checkNotNull(await { it.isEditable })::getBoundsInScreen)
+                assertTrue(lower.top>header.bottom)
+                assertTrue(lower.bottom<=composer.top)
+                assertTrue(lower.left<composer.centerX())
+                runBlocking { repo.internetMessages(false) }
+                assertTrue(labelBounds { it.bottom<lower.top }.bottom<lower.top)
+            }
+        } finally {
+            check(root.canonicalFile.parentFile==context.cacheDir.canonicalFile)
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun projectTelegramButtonsShareADesignAndOpenTheirOwnLinks() {
+        val opened=AtomicReference<String>()
+        val handler=object:UriHandler {
+            override fun openUri(uri:String) { opened.set(uri) }
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var channelText:String
+            lateinit var groupText:String
+            scenario.onActivity { activity ->
+                channelText=activity.getString(R.string.ui_telegram_channel_of_the_project)
+                groupText=activity.getString(R.string.ui_project_telegram_group)
+                activity.setContent { MaterialTheme {
+                CompositionLocalProvider(LocalUriHandler provides handler,LocalDensity provides Density(1f)) {
+                    Box(Modifier.fillMaxSize().systemBarsPadding()) {
+                        AboutScreen((activity.application as SubmarineApp).repository,{},{},{})
+                    }
+                }
+            } } }
+            fun button(label:String):AccessibilityNodeInfo? {
+                val renderedLabel=find { it.isVisibleToUser && it.text?.toString()==label } ?: return null
+                return generateSequence(renderedLabel) { it.parent }.firstOrNull { it.isClickable }
+            }
+            repeat(8) {
+                val channel=button(channelText)
+                val group=button(groupText)
+                if(channel!=null && group!=null) {
+                    val channelBounds=Rect().also(channel::getBoundsInScreen)
+                    val groupBounds=Rect().also(group::getBoundsInScreen)
+                    assertEquals(channelBounds.left,groupBounds.left)
+                    assertEquals(channelBounds.right,groupBounds.right)
+                    assertTrue(channel.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                    instrumentation.waitForIdleSync()
+                    assertEquals("https://t.me/submarinedev",opened.get())
+                    assertTrue(group.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                    instrumentation.waitForIdleSync()
+                    assertEquals("https://t.me/+ymdPGzUgqTo5ODYy",opened.get())
+                    return@use
+                }
+                find { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                Thread.sleep(350)
+            }
+            fail("Both Telegram buttons must be visible and clickable")
+        }
+    }
 
     @Test fun quickMenuSamplesTheRecordedConversation() {
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT>=31)
@@ -198,6 +287,7 @@ class ConversationToolsUiTest {
                 CompositionLocalProvider(LocalCardBackdrop provides WallpaperBackdrop(),LocalBlurRadius provides 6f) {
                     val backdrop=rememberScrolledBackdrop()
                     val scroll=rememberLazyListState(4)
+                    Box(Modifier.fillMaxSize().systemBarsPadding()) {
                     Column(Modifier.fillMaxSize().background(Color.Black).onGloballyPositioned {
                         val position=it.localToScreen(Offset.Zero)
                         frame.set(Rect(position.x.toInt(),position.y.toInt(),position.x.toInt()+it.size.width,position.y.toInt()+it.size.height))
@@ -211,6 +301,7 @@ class ConversationToolsUiTest {
                         }
                         Box(panel.drawScrolledBackdrop(backdrop))
                     }
+                    }
                 }
             } } }
             instrumentation.waitForIdleSync()
@@ -221,10 +312,14 @@ class ConversationToolsUiTest {
                 val bounds=frame.get() ?: return@repeat
                 val screenshot=instrumentation.uiAutomation.takeScreenshot()
                 try {
-                    fun red(y:Int)=android.graphics.Color.red(screenshot.getPixel(bounds.left+bounds.width()/4,y))
+                    fun red(y:Int):Int {
+                        val color=screenshot.getPixel(bounds.left+bounds.width()/4,y)
+                        return android.graphics.Color.red(color)-android.graphics.Color.green(color)
+                    }
                     if(red(bounds.top+pixels(54))>45 && red(bounds.bottom-pixels(54))>45) {
-                        assertTrue(red(bounds.top+pixels(14))<15)
-                        assertTrue(red(bounds.bottom-pixels(14))<15)
+                        val topEdge=red(bounds.top+pixels(14))
+                        val bottomEdge=red(bounds.bottom-pixels(14))
+                        assertTrue("Outer edges should have faded out: top=$topEdge, bottom=$bottomEdge",topEdge<15 && bottomEdge<15)
                         return@use
                     }
                 } finally { screenshot.recycle() }

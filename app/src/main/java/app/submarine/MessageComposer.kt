@@ -91,10 +91,11 @@ import kotlinx.coroutines.*
         var recording by remember(chat) {mutableStateOf(false)}
         val recordingFraction by androidx.compose.animation.core.animateFloatAsState(if(recording) 1f else 0f,tween(180),label="recordingControls")
         val voice=files.firstOrNull { it.mime=="audio/x-submarine-voice" }
+        val recordingSettings=repo?.state?.collectAsState()?.value
         if(showReplyOverlay) CompositionLocalProvider(LocalScrolledBackdrop provides scrolledBackdrop) {
             ReplyDraftOverlay(quote,visible=quote.isNotEmpty() && !editing,cancel=cancelReply)
         }
-        BoxWithConstraints(Modifier.fillMaxWidth().zIndex(if(scrolledBackdrop==null) 0f else 1f).cardBackdrop(0.dp).drawScrolledBackdrop(scrolledBackdrop)
+        BoxWithConstraints(Modifier.fillMaxWidth().zIndex(if(scrolledBackdrop==null) 0f else 1f).glassConversationPanel(GlassPanelEdge.TOP).drawScrolledBackdrop(scrolledBackdrop)
             .background(MaterialTheme.colorScheme.surface.copy(alpha=panelOpacity)).padding(8.dp)) {
             val density=androidx.compose.ui.platform.LocalDensity.current
             val measurer=androidx.compose.ui.text.rememberTextMeasurer()
@@ -108,7 +109,8 @@ import kotlinx.coroutines.*
                 attach()
             }
             // Always test the original horizontal layout, so widening the field cannot immediately undo stacking.
-            val baseline=with(density) {(maxWidth-if(separateAttachment) 182.dp else 134.dp).roundToPx().coerceAtLeast(1)}
+            val variablesWidth=if(recordingSettings?.localMacroValues().isNullOrEmpty()) 0.dp else 42.dp
+            val baseline=with(density) {(maxWidth-variablesWidth-(if(separateAttachment) 182.dp else 134.dp)).roundToPx().coerceAtLeast(1)}
             val stacked=remember(draft,baseline,textStyle,measurer,separateAttachment) {
                 separateAttachment && draft.isNotEmpty() && measurer.measure(draft,textStyle,maxLines=3,
                     constraints=androidx.compose.ui.unit.Constraints(maxWidth=baseline)).lineCount>=3
@@ -138,6 +140,15 @@ import kotlinx.coroutines.*
                 }
             }) { Icon(if(emojiOpen) Icons.Outlined.Keyboard else Icons.Outlined.SentimentSatisfied,if(emojiOpen) stringResource(LocalizedStrings.ui_open_the_keyboard) else stringResource(LocalizedStrings.ui_choose_an_emoji)) }
                 }
+                MacroVariablePicker(recordingSettings,enabled=!busy && !recording,compact=true) { token ->
+                    val start=editorValue.selection.min
+                    val end=editorValue.selection.max
+                    val updated=editorValue.text.replaceRange(start,end,token)
+                    if(updated.length<=limit) {
+                        editorValue=androidx.compose.ui.text.input.TextFieldValue(updated,androidx.compose.ui.text.TextRange(start+token.length))
+                        onDraft(updated)
+                    }
+                }
                 Box(Modifier.weight(1f)) {
                     OutlinedTextField(editorValue,{ if(it.text.length<=limit) {editorValue=it;onDraft(it.text)} },
                         placeholder={Text(stringResource(LocalizedStrings.ui_message),style=textStyle,maxLines=1,overflow=TextOverflow.Ellipsis)},
@@ -154,7 +165,6 @@ import kotlinx.coroutines.*
                         }
                     }
                 }
-                val recordingSettings=repo?.state?.collectAsState()?.value
                 val allowVoice=recordingSettings?.voiceMessages==true
                 val allowCircle=recordingSettings?.videoCircles==true && LocalContext.current.packageManager
                     .hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY)

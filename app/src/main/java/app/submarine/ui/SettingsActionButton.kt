@@ -15,11 +15,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun SettingsActionButton(label: String, onClick: () -> Unit) {
+internal fun SettingsActionButton(label: String, modifier:Modifier=Modifier, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.96f else 1f, tween(110), label = "Нажатие")
     Button(onClick = onClick, interactionSource = interaction, shape = RoundedCornerShape(16.dp),
         colors=ButtonDefaults.buttonColors(containerColor=frostedTint(MaterialTheme.colorScheme.primary,.9f)),
-        modifier = Modifier.cardBackdrop(16.dp).graphicsLayer { scaleX = scale; scaleY = scale }) { Text(label) }
+        modifier = modifier.cardBackdrop(16.dp).graphicsLayer { scaleX = scale; scaleY = scale }) { Text(label) }
 }

@@ -11,6 +11,7 @@ class UpdateAssetTest {
         assertEquals("0.1.398",releaseTagVersion("v.0.1.398"))
         assertEquals("0.1.404",releaseTagVersion("v0.1.404"))
         assertEquals("0.2.1",releaseTagVersion("v0.2.1"))
+        assertEquals("0.3.1",releaseTagVersion("v0.3.1"))
         assertNull(releaseTagVersion("v0.2.0"))
         assertNull(releaseTagVersion("v0.1.404/extra"))
         assertNull(releaseTagVersion("v0.1.2147483648"))
@@ -20,7 +21,9 @@ class UpdateAssetTest {
         assertEquals(404,releaseVersionCode("0.1.404"))
         assertEquals(408,releaseVersionCode("0.2.1"))
         assertEquals(409,releaseVersionCode("0.2.2"))
+        assertEquals(1408,releaseVersionCode("0.3.1"))
         assertNull(releaseVersionCode("0.2.2147483647"))
+        assertNull(releaseVersionCode("0.0.1"))
     }
 
     @Test fun prefersDeviceAbiThenUniversalAndRejectsAnUnrelatedApk() {

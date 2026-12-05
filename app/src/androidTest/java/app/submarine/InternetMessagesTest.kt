@@ -1,0 +1,96 @@
+package app.submarine
+
+import android.content.ContextWrapper
+import androidx.test.platform.app.InstrumentationRegistry
+import app.submarine.core.Packet
+import app.submarine.core.messages
+import app.submarine.core.newId
+import app.submarine.data.Repository
+import app.submarine.net.Identity
+import app.submarine.net.InternetMessages
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+import java.security.KeyStore
+
+class InternetMessagesTest {
+    @Test fun encryptedDirectDeliveryAndCloudReplayUseTheSameEvent()=runBlocking<Unit> {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val testId=newId()
+        val root=File(context.cacheDir,"internet-messages-$testId").apply { mkdirs() }
+        val before=BackgroundConnection.visible
+        val aliasA="internet-messages-a-$testId"
+        val aliasB="internet-messages-b-$testId"
+        suspend fun client(label:String,alias:String):Repository {
+            val directory=File(root,label).apply { mkdirs() }
+            val sandbox=object:ContextWrapper(context) { override fun getFilesDir()=directory }
+            return Repository(sandbox,Identity(alias)).also {
+                it.load()
+                it.profile(label,"")
+                it.configureDisk("app:/submarine-${newId()}","https://disk.yandex.ru/d/test-$label")
+                it.internetMessages(true)
+            }
+        }
+        val alice=client("Alice",aliasA)
+        val bob=client("Bob",aliasB)
+        alice.addPeer(alice.parseInvitation(bob.invitation()),"")
+        bob.addPeer(bob.parseInvitation(alice.invitation()),"")
+        val aliceLink=MutableStateFlow<Boolean?>(null)
+        val bobLink=MutableStateFlow<Boolean?>(null)
+        lateinit var one:InternetMessages
+        lateinit var two:InternetMessages
+        one=InternetMessages(context,alice,{ _,signal -> launch { two.accept(alice.identity.id,signal) } },online={ _,typing -> aliceLink.value=typing })
+        two=InternetMessages(context,bob,{ _,signal -> launch { one.accept(bob.identity.id,signal) } },online={ _,typing -> bobLink.value=typing })
+        try {
+            BackgroundConnection.visible=true
+            one.focus(bob.identity.id).join()
+            withTimeout(25_000) {
+                aliceLink.first { it!=null }
+                bobLink.first { it!=null }
+            }
+            one.typing(bob.identity.id,true).join()
+            withTimeout(5_000) { bobLink.first { it==true } }
+            one.typing(bob.identity.id,false).join()
+            withTimeout(5_000) { bobLink.first { it==false } }
+            BackgroundConnection.visible=false
+            one.visibilityChanged(false)
+            one.tick(emptySet())
+            assertNotNull("A brief pause should preserve the open channel",aliceLink.value)
+            BackgroundConnection.visible=true
+            one.visibilityChanged(true)
+            one.typing(bob.identity.id,true).join()
+            withTimeout(5_000) { bobLink.first { it==true } }
+            one.typing(bob.identity.id,false).join()
+            withTimeout(5_000) { bobLink.first { it==false } }
+            alice.send(bob.identity.id,"Direct message on both routes")
+            val original=alice.state.value.events.single()
+            assertTrue(one.dispatch(bob.identity.id,original))
+            withTimeout(5_000) { alice.state.first { original.id in it.delivered } }
+            assertEquals(original.id,bob.receive(alice.identity.id,Packet(name="Alice",status="",event=original)))
+            assertEquals(listOf("Direct message on both routes"),messages(bob.state.value,alice.identity.id,bob.identity.id).map { it.text })
+            one.stop().join()
+            alice.send(bob.identity.id,"Eligible for Disk after disconnect")
+            BackgroundConnection.visible=false
+            assertFalse(one.dispatch(bob.identity.id,alice.state.value.events.last()))
+            BackgroundConnection.visible=true
+            one.visibilityChanged(true)
+            withTimeout(25_000) { aliceLink.first { it!=null } }
+            one.typing(bob.identity.id,true).join()
+            withTimeout(5_000) { bobLink.first { it==true } }
+        } finally {
+            one.stop().join()
+            two.stop().join()
+            BackgroundConnection.visible=before
+            delay(50)
+            check(root.canonicalFile.parentFile==context.cacheDir.canonicalFile)
+            root.deleteRecursively()
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(aliasA); deleteEntry(aliasB) }
+        }
+    }
+}

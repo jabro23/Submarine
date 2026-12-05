@@ -92,7 +92,7 @@ private class CallTexture(context:Context,egl:EglBase.Context,private val frames
                     dy=(dy+pan.y).coerceIn(-64*density,limitY-64*density)
                 } }) { Feed(media,media.preview,call.frontCamera,Modifier.fillMaxSize()) }
         }
-        AnimatedVisibility(controls,Modifier.align(Alignment.TopEnd).padding(12.dp),enter=fadeIn()+slideInHorizontally(),exit=fadeOut()) {
+          AnimatedVisibility(controls,Modifier.align(Alignment.TopCenter).padding(12.dp),enter=fadeIn()+slideInVertically { -it/3 },exit=fadeOut()) {
             VideoPingBadge(call.id,call.rttMs,pingModifier)
         }
         val cameraHint=remember(call.id) { MutableTransitionState(false) }
