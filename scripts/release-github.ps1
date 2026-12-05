@@ -53,12 +53,12 @@ if (!(Test-Path -LiteralPath $manifest -PathType Leaf)) {
 $manifestLines = Get-Content -LiteralPath $manifest
 if ($manifestLines[0] -cne "# Git commit $commit") { throw 'The source bundle does not match the checked-out commit.' }
 $expectedNames = @('universal','arm64-v8a','armeabi-v7a','x86_64','x86' | ForEach-Object { "submarine-$version-$_.apk" })
-$expectedNames += "submarine-$version-source.zip"
+$expectedNames += "submarine-$version-source.zip","submarine-$version-macros.zip"
 $checks = @{}
 foreach ($line in $manifestLines) {
     if ($line -match '^([0-9a-f]{64})  ([a-z0-9._-]+)$') { $checks.Add($Matches[2],$Matches[1]) }
 }
-if ($checks.Count -ne $expectedNames.Count) { throw 'The manifest must cover five APKs and one source ZIP.' }
+if ($checks.Count -ne $expectedNames.Count) { throw 'The manifest must cover five APKs, the source ZIP, and the macro ZIP.' }
 $assets = foreach ($name in $expectedNames) {
     $file = Join-Path $releaseDir $name
     if (!(Test-Path -LiteralPath $file -PathType Leaf) -or

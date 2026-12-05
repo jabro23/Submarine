@@ -46,7 +46,7 @@ import app.submarine.data.Repository
 import kotlinx.coroutines.*
 import java.io.File
 
-@Composable internal fun AudioAttachment(repo:Repository,author:String,file:Attachment,onDiscard:(()->Unit)?=null,modifier:Modifier=Modifier)=key(author,file.id) {
+@Composable internal fun AudioAttachment(repo:Repository,author:String,file:Attachment,onDiscard:(()->Unit)?=null,modifier:Modifier=Modifier,prepareWaveform:Boolean=true)=key(author,file.id) {
     val context=LocalContext.current.applicationContext
     val chat=LocalAudioChat.current
     val active=SharedAudio.author==author && SharedAudio.fileId==file.id
@@ -59,9 +59,13 @@ import java.io.File
     val error=active && SharedAudio.failed
     if(onDiscard!=null) DisposableEffect(author,file.id) { onDispose { if(SharedAudio.author==author && SharedAudio.fileId==file.id) SharedAudio.close() } }
     val initialWave=remember(repo,file.sha256) {repo.attachmentCache.peekWaveform(file.sha256)?.let(VoiceWaveform::unpack)}
-    val waveform by produceState<VoiceWaveform?>(initialWave,repo,author,file.sha256) {
+    val mediaWork=LocalHistoryMediaWork.current
+    val waveform by produceState<VoiceWaveform?>(initialWave,repo,author,file.sha256,prepareWaveform) {
+        if(!prepareWaveform || value!=null) return@produceState
         try {
-            value=VoiceWaveform.load(file.sha256,repo.attachmentCache) { repo.attachmentBytes(author,file) }
+            value=VoiceWaveform.load(file.sha256,repo.attachmentCache,awaitIdle={ mediaWork?.awaitIdle() }) {
+                repo.attachmentBytes(author,file)
+            }
         } catch(e:CancellationException){throw e} catch(_:Exception){ /* Keep the seekable baseline. */ }
     }
     val total=if(duration>0) duration else waveform?.durationMs ?: 0
@@ -210,7 +214,10 @@ private enum class RecordGesture { Tap, Switch, Cancel }
             try {
                 seconds=0
                 recordingChange(true)
-                if(capturingVideo) videoRecordingChange(true)
+                if(capturingVideo) {
+                    SharedAudio.videoCapture(true)
+                    videoRecordingChange(true)
+                }
                 suspend fun waitUntilRelease(stop:CompletableDeferred<Boolean>,limit:Int,recorder:MediaRecorder?=null,peaks:MutableList<Pair<Int,Int>>?=null):Boolean {
                     started=SystemClock.elapsedRealtime()
                     if(repo.state.value.voiceStartVibration) view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
@@ -295,7 +302,10 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                 videoStop=null
                 started=0
                 recordingChange(false)
-                if(capturingVideo) videoRecordingChange(false)
+                if(capturingVideo) {
+                    SharedAudio.videoCapture(false)
+                    videoRecordingChange(false)
+                }
                 file.delete()
             }
         }

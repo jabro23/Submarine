@@ -1,0 +1,9 @@
+{
+  "name": "Обновление данных",
+  "description": "Включите /radtime и /wtime. Их переменные используются вместе в одном ответе. Собственный файл для /updated не нужен.",
+  "command": "/updated",
+  "reply": "Радиация · {{rad_updated}}\nПогода · {{weather_updated}}",
+  "direct": true,
+  "groups": false,
+  "cooldownSeconds": 60
+}

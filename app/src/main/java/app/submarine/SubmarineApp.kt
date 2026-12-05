@@ -43,6 +43,7 @@ class SubmarineApp : Application() {
         }
         CoroutineScope(SupervisorJob()+Dispatchers.IO).launch {
             repository.ready.first { it }
+            if(repository.state.value.cacheDecryptedAttachments) delay(5_000)
             val policy=repository.state.value
             try { repository.attachmentCache.prune(policy.attachmentCacheRetentionHours,policy.cacheDecryptedAttachments) }
             catch(e: CancellationException) { throw e }

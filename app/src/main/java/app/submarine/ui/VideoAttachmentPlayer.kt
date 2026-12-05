@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -59,15 +60,17 @@ import app.submarine.data.Repository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
+private val videoToolBackground=Color(0xFF19282D)
+
 @Composable private fun VideoTools(forward:(()->Unit)?,save:()->Unit,external:()->Unit,rotate:()->Unit,resize:()->Unit,close:()->Unit) {
     var expanded by remember { mutableStateOf(false) }
     val mint=Color(0xFFA3EEE4)
     val panel=RoundedCornerShape(22.dp)
     Column(Modifier.padding(start=8.dp,end=8.dp,top=8.dp,bottom=62.dp),horizontalAlignment=Alignment.End) {
-        Surface(modifier=Modifier.cardBackdrop(22.dp),shape=panel,color=frostedTint(Color(0xEE19282D),.76f),border=BorderStroke(1.dp,Color.White.copy(alpha=.16f))) {
+        Surface(shape=panel,color=videoToolBackground,border=BorderStroke(1.dp,Color.White.copy(alpha=.16f))) {
             Row(verticalAlignment=Alignment.CenterVertically) {
                 IconButton(onClick={expanded=!expanded}) {
-                    Icon(if(expanded) Icons.Rounded.ExpandLess else Icons.Rounded.Tune,
+                    Icon(if(expanded) Icons.Rounded.ExpandLess else Icons.Rounded.MoreHoriz,
                         if(expanded) stringResource(LocalizedStrings.ui_roll_up_the_tools) else stringResource(LocalizedStrings.ui_video_tools),tint=mint)
                 }
                 IconButton(onClick=resize) { Icon(Icons.Rounded.CloseFullscreen,stringResource(LocalizedStrings.ui_change_player_size),tint=Color.White) }
@@ -75,7 +78,7 @@ import kotlinx.coroutines.delay
             }
         }
         AnimatedVisibility(expanded,enter=expandVertically(expandFrom=Alignment.Top)+fadeIn(),exit=shrinkVertically(shrinkTowards=Alignment.Top)+fadeOut()) {
-            Surface(modifier=Modifier.padding(top=6.dp).cardBackdrop(22.dp),shape=panel,color=frostedTint(Color(0xF41A282E),.76f),border=BorderStroke(1.dp,Color.White.copy(alpha=.14f))) {
+            Surface(modifier=Modifier.padding(top=6.dp),shape=panel,color=videoToolBackground,border=BorderStroke(1.dp,Color.White.copy(alpha=.14f))) {
                 Column(Modifier.verticalScroll(rememberScrollState()).padding(4.dp)) {
                     if(forward!=null) VideoToolAction("Переслать видео",Icons.Rounded.Send,forward)
                     VideoToolAction("Сохранить видео",Icons.Rounded.FileDownload,save)
@@ -145,24 +148,36 @@ import kotlinx.coroutines.delay
     var aspect by remember { mutableFloatStateOf(16f/9) }
     var position by remember { mutableIntStateOf(0) }
     var duration by remember { mutableIntStateOf(0) }
+    fun beginPlayback() {
+        SharedAudio.videoPlayback(player,true)
+        try {
+            player.start()
+            playing=true
+        } catch(_:IllegalStateException) {
+            SharedAudio.videoPlayback(player,false)
+            failed=true
+        }
+    }
+    fun endPlayback() {
+        playing=false
+        SharedAudio.videoPlayback(player,false)
+    }
     DisposableEffect(player,lifecycle) {
         player.setOnPreparedListener {
             ready=true
             duration=it.duration.coerceAtLeast(0)
             if(circle && activeNow && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                SharedAudio.close()
-                it.start()
-                playing=true
+                beginPlayback()
             }
         }
         player.setOnVideoSizeChangedListener { _,w,h -> if(w>0 && h>0) aspect=w.toFloat()/h }
-        player.setOnCompletionListener { playing=false; position=duration; controls=true }
-        player.setOnErrorListener { _,_,_ -> failed=true; ready=false; playing=false; true }
+        player.setOnCompletionListener { endPlayback(); position=duration; controls=true }
+        player.setOnErrorListener { _,_,_ -> failed=true; ready=false; endPlayback(); true }
         val observer=LifecycleEventObserver { _,event ->
-            if(event==Lifecycle.Event.ON_PAUSE && ready && playing) { player.pause(); playing=false }
+            if(event==Lifecycle.Event.ON_PAUSE && ready && playing) { player.pause(); endPlayback() }
         }
         lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer); player.release() }
+        onDispose { lifecycle.removeObserver(observer); SharedAudio.videoPlayback(player,false); player.release() }
     }
     LaunchedEffect(player) {
         try {
@@ -177,7 +192,7 @@ import kotlinx.coroutines.delay
             catch (_: Exception) { /* Videos without an audio track stay quiet. */ }
         }
     }
-    LaunchedEffect(active) { if(!active && ready && playing) { player.pause(); playing=false } }
+    LaunchedEffect(active) { if(!active && ready && playing) { player.pause(); endPlayback() } }
     val reactiveBubbles=bubbles==app.submarine.core.CircleBubbles.AUDIO
     LaunchedEffect(playing) {
         while(playing) { position=player.currentPosition; delay(200L) }
@@ -210,12 +225,11 @@ import kotlinx.coroutines.delay
         if(playing) {
             position=player.currentPosition
             player.pause()
+            endPlayback()
         } else {
             if(position>=duration && duration>0) { position=0; player.seekTo(0) }
-            SharedAudio.close()
-            player.start()
+            beginPlayback()
         }
-        playing=!playing
     }
     fun seek(value:Int) {
         position=value.coerceIn(0,duration)
@@ -227,7 +241,9 @@ import kotlinx.coroutines.delay
     val density=androidx.compose.ui.platform.LocalDensity.current
     val audio=obstacles?.audioBounds?.takeIf { SharedAudio.fileId!=null }
     val audioAtTop=audio!=null && audio.center.y<(obstacles?.viewport?.center?.y ?: 0f)
-    val lowerBanner=listOfNotNull(obstacles?.draft,obstacles?.reply,obstacles?.edit?.takeUnless { obstacles.editAtTop },obstacles?.scrollBounds,audio?.takeUnless {audioAtTop}).minByOrNull { it.top }
+    val composerBanners=listOfNotNull(obstacles?.draft,obstacles?.reply,obstacles?.edit?.takeUnless { obstacles.editAtTop })
+    val lowerBanner=listOfNotNull(composerBanners.minByOrNull { it.top } ?: obstacles?.scrollBounds,
+        audio?.takeUnless {audioAtTop}).minByOrNull { it.top }
     var overlayBottom by remember { mutableFloatStateOf(0f) }
     val topLimit=maxOf(obstacles?.viewport?.top ?: 0f,listOfNotNull(obstacles?.edit?.takeIf { obstacles.editAtTop },obstacles?.queueBounds,
         obstacles?.selectionBounds,audio?.takeIf {audioAtTop}).maxOfOrNull { it.bottom } ?: 0f)
@@ -253,9 +269,9 @@ import kotlinx.coroutines.delay
         val reveal=remember { Animatable(.92f) }
         LaunchedEffect(Unit) { reveal.animateTo(1f,tween(200)) }
         BoxWithConstraints((if(mini) Modifier.padding(end=8.dp,bottom=compactBottom).width(244.dp).height(compactHeight) else Modifier.fillMaxSize())
-            .graphicsLayer { scaleX=reveal.value; scaleY=reveal.value; alpha=opacity }
-            .then(if(mini) Modifier.shadow(8.dp,RoundedCornerShape(18.dp)).border(1.dp,MaterialTheme.colorScheme.primary.copy(alpha=.42f),RoundedCornerShape(18.dp)) else Modifier)
-            .clip(RoundedCornerShape(if(mini) 18.dp else 0.dp)).background(if(circle) Color.Transparent else Color.Black)
+            .graphicsLayer { scaleX=reveal.value; scaleY=reveal.value }
+            .then(if(mini) Modifier.shadow(8.dp,RoundedCornerShape(18.dp)).border(1.dp,MaterialTheme.colorScheme.primary.copy(alpha=.42f*opacity),RoundedCornerShape(18.dp)) else Modifier)
+            .clip(RoundedCornerShape(if(mini) 18.dp else 0.dp))
             .then(if(circle) Modifier else Modifier.clickable { controls=!controls }),
             contentAlignment=Alignment.Center) {
             val turn=rotated && !mini
@@ -265,15 +281,19 @@ import kotlinx.coroutines.delay
             val videoWidth=if(circle) maxOf(circleSide,circleSide*aspect) else minOf(width,height*aspect)
 
             val angle by animateFloatAsState(if(turn) 90f else 0f,label="videoRotation")
-            Box(Modifier.requiredSize(width,height).graphicsLayer { rotationZ=angle },contentAlignment=Alignment.Center) {
+            Box(Modifier.requiredSize(width,height).graphicsLayer { rotationZ=angle; alpha=opacity }
+                .background(if(circle) Color.Transparent else Color.Black),contentAlignment=Alignment.Center) {
             Box(if(circle) Modifier.size(circleSide).onGloballyPositioned {
                 val origin=it.localToScreen(Offset.Zero)
                 val end=it.localToScreen(Offset(it.size.width.toFloat(),it.size.height.toFloat()))
                 if(origin.isSpecified && end.isSpecified) circleBounds=Rect(origin,end)
-            }.clip(androidx.compose.foundation.shape.CircleShape).background(Color.Black)
+            }
+                .clip(CircleShape)
                 .semantics { contentDescription=if(playing) "Пауза" else "Воспроизвести видеокружок" }
                 .clickable(enabled=ready,onClick=::togglePlayback)
                 else Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
+            Box(Modifier.matchParentSize().then(if(circle) Modifier.background(Color.Black) else Modifier),
+                contentAlignment=Alignment.Center) {
             AndroidView(factory={ context ->
                 TextureView(context).apply {
                     surfaceTextureListener=object:TextureView.SurfaceTextureListener {
@@ -296,13 +316,30 @@ import kotlinx.coroutines.delay
             if(circle && firstFrameCover>0f) {
                 Box(Modifier.matchParentSize().background(Color.Black.copy(alpha=firstFrameCover)))
             }
+            }
             if(porthole!=null) {
                 VideoPorthole(porthole,Modifier.fillMaxSize())
                 if(ready) CirclePlaybackProgress(position,duration,playing,porthole.rimFraction,Modifier.fillMaxSize(),::seek)
             }
-            }
             if(!ready && !failed) CircularProgressIndicator()
             if(failed) TextButton(onClick=external) { Text(stringResource(LocalizedStrings.ui_open_in_another_player)) }
+            androidx.compose.animation.AnimatedVisibility(controls && !circle,modifier=Modifier.align(Alignment.TopEnd),enter=fadeIn(),exit=fadeOut()) {
+                if(mini) Row(Modifier.padding(6.dp).background(videoToolBackground,RoundedCornerShape(28.dp))) {
+                    IconButton(onClick=resizePlayer) { Icon(Icons.Rounded.Fullscreen,stringResource(LocalizedStrings.ui_change_player_size),tint=Color.White) }
+                    IconButton(onClick=closePlayer) { Icon(Icons.Rounded.Close,stringResource(LocalizedStrings.ui_close_the_video),tint=Color.White) }
+                } else VideoTools(forward,save,external,{ rotated=!rotated },resizePlayer,closePlayer)
+            }
+            androidx.compose.animation.AnimatedVisibility(controls && ready && !circle,
+                modifier=Modifier.align(Alignment.BottomCenter),enter=fadeIn(),exit=fadeOut()) {
+                Row(Modifier.padding(horizontal=10.dp,vertical=6.dp).fillMaxWidth().background(videoToolBackground,RoundedCornerShape(28.dp)).padding(start=2.dp,end=14.dp),verticalAlignment=Alignment.CenterVertically) {
+                    IconButton(onClick=::togglePlayback) {
+                        Icon(if(playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            if(playing) stringResource(LocalizedStrings.ui_pause) else stringResource(LocalizedStrings.ui_reproduce),tint=Color.White)
+                    }
+                    VideoSeekBar(position,duration,Modifier.weight(1f),::seek)
+                }
+            }
+            }
             if(circle && porthole!=null) {
                 val buttonSize=if(minOf(width,height)<210.dp) 34.dp else 42.dp
                 val distance=(circleSide/2+buttonSize/2+8.dp)*.7071f
@@ -310,27 +347,10 @@ import kotlinx.coroutines.delay
                     modifier=Modifier.align(Alignment.Center).offset(x=distance,y=-distance),
                     enter=fadeIn(tween(160))+scaleIn(initialScale=.8f),exit=fadeOut(tween(150))+scaleOut(targetScale=.8f)) {
                     FilledTonalIconButton(onClick=closePlayer,
-                        modifier=Modifier.size(buttonSize).cardBackdrop(androidx.compose.foundation.shape.CircleShape)
-                            .border(1.dp,Color.White.copy(alpha=.24f),androidx.compose.foundation.shape.CircleShape),
-                        colors=IconButtonDefaults.filledTonalIconButtonColors(containerColor=frostedTint(Color(0xF01F2932)),contentColor=Color.White)) {
+                        modifier=Modifier.size(buttonSize).border(1.dp,Color.White.copy(alpha=.24f),CircleShape),
+                        colors=IconButtonDefaults.filledTonalIconButtonColors(containerColor=videoToolBackground,contentColor=Color.White)) {
                         Icon(Icons.Rounded.Close,stringResource(LocalizedStrings.ui_close_the_video_circle),Modifier.size(20.dp))
                     }
-                }
-            }
-            androidx.compose.animation.AnimatedVisibility(controls && !circle,modifier=Modifier.align(Alignment.TopEnd),enter=fadeIn(),exit=fadeOut()) {
-                if(mini) Row(Modifier.padding(6.dp).cardBackdrop(28.dp).background(frostedTint(Color(0xDB242730),.72f),RoundedCornerShape(28.dp))) {
-                    IconButton(onClick=resizePlayer) { Icon(Icons.Rounded.Fullscreen,stringResource(LocalizedStrings.ui_change_player_size),tint=Color.White) }
-                    IconButton(onClick=closePlayer) { Icon(Icons.Rounded.Close,stringResource(LocalizedStrings.ui_close_the_video),tint=Color.White) }
-                } else VideoTools(forward,save,external,{ rotated=!rotated },resizePlayer,closePlayer)
-            }
-            androidx.compose.animation.AnimatedVisibility(controls && ready && !circle,
-                modifier=Modifier.align(Alignment.BottomCenter),enter=fadeIn(),exit=fadeOut()) {
-                Row(Modifier.padding(horizontal=10.dp,vertical=6.dp).fillMaxWidth().cardBackdrop(28.dp).background(frostedTint(Color(0xDB242730),.72f),RoundedCornerShape(28.dp)).padding(start=2.dp,end=14.dp),verticalAlignment=Alignment.CenterVertically) {
-                    IconButton(onClick=::togglePlayback) {
-                        Icon(if(playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            if(playing) stringResource(LocalizedStrings.ui_pause) else stringResource(LocalizedStrings.ui_reproduce),tint=Color.White)
-                    }
-                    VideoSeekBar(position,duration,Modifier.weight(1f),::seek)
                 }
             }
             }

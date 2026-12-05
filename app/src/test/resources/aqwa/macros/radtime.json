@@ -1,0 +1,15 @@
+{
+  "name": "Обновление радиации",
+  "description": "Источник app:/radiation.json, поле updated. Автообновление раз в 15 минут. Ручное обновление доступно отдельно.",
+  "command": "/radtime",
+  "reply": "Радиация · {{rad_updated}}",
+  "direct": true,
+  "groups": false,
+  "cooldownSeconds": 60,
+  "variable": "rad_updated",
+  "source": {
+    "file": "radiation.json",
+    "field": "updated",
+    "refreshSeconds": 300
+  }
+}

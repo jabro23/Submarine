@@ -84,7 +84,7 @@ import app.submarine.core.newId
         }
         val shape=RoundedCornerShape(24.dp)
         Surface(modifier=Modifier.align(Alignment.CenterEnd).onSizeChanged { optionsWidth=it.width }
-            .clip(shape).cardBackdrop(shape).drawScrolledBackdrop(scrolledBackdrop.takeUnless { compact }),
+            .clip(shape).cardBackdrop(shape,scrolledBackdrop.takeUnless { compact }),
             shape=shape,color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
             Row(verticalAlignment=Alignment.CenterVertically) {
                 AnimatedVisibility(expanded,enter=expandHorizontally(tween(190),expandFrom=Alignment.End)+fadeIn(),

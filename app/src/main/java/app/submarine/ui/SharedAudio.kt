@@ -15,6 +15,11 @@ internal object SharedAudio {
     private var player:MediaPlayer?=null
     private var seekInFlight=false
     private var queuedSeek:Int?=null
+    private var videoCapture=false
+    private var videoOwner:Any?=null
+    var videoPlaying by mutableStateOf(false)
+        private set
+    private val videoBlocksAudio get()=videoCapture || videoPlaying
     var author by mutableStateOf("")
         private set
     var fileId by mutableStateOf<String?>(null)
@@ -45,6 +50,7 @@ internal object SharedAudio {
     }
     fun refreshNotice(){ if(fileId!=null) notifyPlayer() }
     fun skip(direction:Int){
+        if(videoBlocksAudio) return
         val next=index+direction
         val track=tracks.getOrNull(next) ?: return
         repository?.let { start(it,track.first,track.second,next) }
@@ -79,7 +85,8 @@ internal object SharedAudio {
     fun toggle(){
         val current=player ?: return
         if(!ready)return
-        if(playing){current.pause();playing=false;ticker?.cancel();notifyPlayer();return}
+        if(playing){pause(current);return}
+        if(videoBlocksAudio)return
         current.start();playing=true;notifyPlayer()
         ticker=scope.launch { while(isActive && playing){
             if(!seekInFlight) {
@@ -89,7 +96,29 @@ internal object SharedAudio {
             delay(200)
         } }
     }
+    fun videoCapture(active:Boolean) {
+        videoCapture=active
+        if(active && ready && playing) player?.let(::pause)
+    }
+    fun videoPlayback(owner:Any,active:Boolean) {
+        if(active) {
+            videoOwner=owner
+            videoPlaying=true
+            if(ready && playing) player?.let(::pause)
+        } else if(videoOwner===owner) {
+            videoOwner=null
+            videoPlaying=false
+        }
+    }
+    private fun pause(current:MediaPlayer) {
+        current.pause()
+        if(!seekInFlight) position=current.currentPosition
+        playing=false
+        ticker?.cancel()
+        notifyPlayer()
+    }
     fun play(app:android.content.Context,repo:Repository,owner:String,file:Attachment,chat:String?){
+        if(videoBlocksAudio)return
         if(author==owner && fileId==file.id && !failed){toggle();return}
         val state=repo.state.value
         val group=state.groups.find { it.id==chat }
@@ -117,7 +146,13 @@ internal object SharedAudio {
                     queuedSeek=null
                     if(next!=null) seek(next) else { position=completed.currentPosition;notifyPlayer() }
                 }
-                current.setOnPreparedListener { if(player===it){duration=it.duration.coerceAtLeast(1);ready=true;toggle()} }
+                current.setOnPreparedListener {
+                    if(player===it) {
+                        duration=it.duration.coerceAtLeast(1)
+                        ready=true
+                        if(videoBlocksAudio) notifyPlayer() else toggle()
+                    }
+                }
                 current.setOnCompletionListener { completed ->
                     if (player !== completed) return@setOnCompletionListener
                     playing = false

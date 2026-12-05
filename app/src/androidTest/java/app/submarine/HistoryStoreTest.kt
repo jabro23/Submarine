@@ -75,6 +75,31 @@ class HistoryStoreTest {
         assertEquals(state, HistoryStore(context, files).load())
     }
 
+    @Test fun evictingFirstGroupLineDoesNotRewriteSurvivingCiphertext() = inVault { context, files ->
+        val lines=List(2000) { GroupLine("line-$it","peer","Peer","Row $it",it.toLong()) }
+        val group=SubGroup("group","self","Divers",setOf("self","peer"),lines=lines)
+        val state=VaultState(groups=listOf(group))
+        val store=HistoryStore(context,files)
+        fun ciphertext(id:String):ByteArray? {
+            val prefix="group-${app.submarine.net.digest(group.id.toByteArray())}"
+            val name="$prefix-line-${app.submarine.net.digest(id.toByteArray())}"
+            return SQLiteDatabase.openDatabase(File(context.filesDir,"history.sqlite").path,null,SQLiteDatabase.OPEN_READONLY).use { db ->
+                db.rawQuery("SELECT body FROM history_records WHERE name = ? AND part = 0",arrayOf(name)).use {
+                    if(it.moveToFirst()) it.getBlob(0) else null
+                }
+            }
+        }
+        store.save(state)
+        val retained=lines[1000]
+        val before=checkNotNull(ciphertext(retained.id))
+        val added=GroupLine("new","peer","Peer","New row",2000)
+        val updated=state.copy(groups=listOf(group.copy(lines=lines.drop(1)+added)))
+        store.save(updated)
+        assertNull(ciphertext(lines.first().id))
+        assertArrayEquals(before,ciphertext(retained.id))
+        assertEquals(updated,HistoryStore(context,files).load())
+    }
+
     @Test fun damagedLegacyIsNotReplacedByAnEmptyHistory() = inVault { context, files ->
         files.write("history", "invalid JSON".toByteArray())
         assertTrue(runCatching { HistoryStore(context, files).load() }.isFailure)

@@ -33,7 +33,7 @@ import app.submarine.data.Repository
     var info by remember(message.base.id) { mutableStateOf(false) }
     var controls by remember { mutableStateOf(true) }
     val image = file.mime.startsWith("image/")
-    MediaDialog(close) { dismiss ->
+    MediaDialogWithAction(close) { active,dismiss ->
         val view=androidx.compose.ui.platform.LocalView.current
         val window=(view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
         if(image && window!=null) {
@@ -53,9 +53,9 @@ import app.submarine.data.Repository
                 controller.systemBarsBehavior=WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 onDispose { controller.show(WindowInsetsCompat.Type.systemBars()) }
             }
-            LaunchedEffect(window,controls) {
+            LaunchedEffect(window,controls,active) {
                 val controller=WindowCompat.getInsetsController(window,view)
-                if(controls) controller.show(WindowInsetsCompat.Type.systemBars()) else controller.hide(WindowInsetsCompat.Type.systemBars())
+                if(controls || !active) controller.show(WindowInsetsCompat.Type.systemBars()) else controller.hide(WindowInsetsCompat.Type.systemBars())
             }
         }
         Surface(Modifier.fillMaxSize(),color=if(image) Color.Black else MaterialTheme.colorScheme.background,
@@ -82,7 +82,7 @@ import app.submarine.data.Repository
                     val inset=if(image) Modifier.background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=.52f),Color.Transparent)))
                         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top+WindowInsetsSides.Horizontal)) else Modifier
                     Row(Modifier.fillMaxWidth().then(inset).padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
-                        IconButton(onClick=dismiss) { Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_close_the_view)) }
+                        IconButton(onClick={dismiss(null)}) { Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_close_the_view)) }
                         Column(Modifier.weight(1f)) {
                             Text(if(image) stringResource(LocalizedStrings.ui_view_image_1_s, position) else file.name,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleMedium)
                             if(!image) Text(stringResource(LocalizedStrings.ui_1_s_kb, file.size / 1024),style=MaterialTheme.typography.labelMedium)

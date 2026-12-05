@@ -9,6 +9,8 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.test.core.app.ActivityScenario
@@ -20,12 +22,58 @@ import app.submarine.ui.EmptyHistoryNotice
 import app.submarine.ui.LoadedWallpaper
 import app.submarine.ui.SceneWallpaper
 import app.submarine.ui.SettingsFeedbackHost
+import app.submarine.ui.rememberWallpaperEntryReady
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 
 class SecretAppearanceTest {
+    @Test fun wallpaperEntryWaitsForFirstFrameAndFallsBackIfUnavailable() {
+        val destination=mutableStateOf("contacts")
+        val loaded=mutableStateOf<LoadedWallpaper?>(null)
+        val screen=java.util.concurrent.atomic.AtomicReference<Pair<String,Boolean>>()
+        val transitions=java.util.concurrent.ConcurrentLinkedQueue<Pair<String,Boolean>>()
+        val picture=android.graphics.Bitmap.createBitmap(24,24,android.graphics.Bitmap.Config.ARGB_8888)
+            .apply { eraseColor(android.graphics.Color.RED) }
+        fun await(expected:Pair<String,Boolean>) {
+            val deadline=SystemClock.elapsedRealtime()+2_000
+            while(screen.get()!=expected && SystemClock.elapsedRealtime()<deadline) SystemClock.sleep(20)
+            assertEquals(expected,screen.get())
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                MaterialTheme {
+                    val id=destination.value
+                    val firstFrame=loaded.value
+                    val visible=rememberWallpaperEntryReady(id,true,firstFrame!=null)
+                    SideEffect {
+                        val stage=id to visible
+                        screen.set(stage)
+                        transitions.add(stage)
+                    }
+                    if(visible) SceneWallpaper(firstFrame,brightness=1f)
+                }
+            } }
+            await("contacts" to false)
+            scenario.onActivity { loaded.value=LoadedWallpaper(picture) }
+            await("contacts" to true)
+            val ins=InstrumentationRegistry.getInstrumentation()
+            assertTrue((1..12).any {
+                SystemClock.sleep(25)
+                val frame=ins.uiAutomation.takeScreenshot()
+                try { frame.getPixel(frame.width/2,frame.height/2)==android.graphics.Color.RED }
+                finally { frame.recycle() }
+            })
+            scenario.onActivity { loaded.value=null }
+            ins.waitForIdleSync()
+            assertEquals("contacts" to true,screen.get())
+            scenario.onActivity { destination.value="group" }
+            await("group" to true)
+            assertTrue(transitions.contains("group" to false))
+        }
+    }
+
     @Test fun emptyHistoryHintIsCenteredAndLeavesWhenContentArrives() {
         val ins=InstrumentationRegistry.getInstrumentation()
         val empty=androidx.compose.runtime.mutableStateOf(true)

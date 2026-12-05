@@ -10,25 +10,89 @@ import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.media.MediaMetadata
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.layout.offset
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.absoluteOffset
 import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import app.submarine.R
 import app.submarine.core.Attachment
 import app.submarine.core.OriginCaption
 
 internal val LocalAudioChat=compositionLocalOf<String?> { null }
+
+internal class AudioMiniPlayerTravel {
+    var lastPosition:Offset?=null
+}
+internal val LocalAudioMiniPlayerTravel=compositionLocalOf<AudioMiniPlayerTravel?> { null }
+
+internal class AudioMiniPlayerOverlay(initial:AudioMiniPlayerAnchor?=null) {
+    var anchor by mutableStateOf(initial)
+    var size by mutableStateOf(IntSize.Zero)
+}
+internal data class AudioMiniPlayerAnchor(
+    val screenPosition:Offset,
+    val wallpaper:WallpaperBackdrop?,
+    val scroll:ScrolledBackdrop?,
+    val blur:Float
+)
+internal val LocalAudioMiniPlayerOverlay=compositionLocalOf<AudioMiniPlayerOverlay?> { null }
+
+@Composable private fun AudioMiniPlayerTarget(overlay:AudioMiniPlayerOverlay,position:Offset) {
+    val wallpaper=LocalCardBackdrop.current
+    val scroll=LocalScrolledBackdrop.current
+    val blur=LocalBlurRadius.current
+    SideEffect {
+        if(position.isSpecified) overlay.anchor=AudioMiniPlayerAnchor(position,wallpaper,scroll,blur)
+    }
+}
+
+@Composable internal fun AudioMiniPlayerHomeAnchor(overlay:AudioMiniPlayerOverlay,modifier:Modifier=Modifier) {
+    if(SharedAudio.fileId==null) return
+    var position by remember { mutableStateOf(Offset.Unspecified) }
+    val density=androidx.compose.ui.platform.LocalDensity.current
+    val size=overlay.size
+    val width=if(size.width>0) with(density) { size.width.toDp() } else 192.dp
+    val height=if(size.height>0) with(density) { size.height.toDp() } else 48.dp
+    Spacer(modifier.size(width,height).onGloballyPositioned { position=it.localToScreen(Offset.Zero) })
+    AudioMiniPlayerTarget(overlay,position)
+}
+
+@Composable internal fun AudioMiniPlayerLayer(overlay:AudioMiniPlayerOverlay) {
+    val anchor=overlay.anchor ?: return
+    val obstacles=LocalPlayerObstacles.current
+    DisposableEffect(obstacles) { onDispose { obstacles?.audioBounds=null } }
+    CompositionLocalProvider(LocalCardBackdrop provides anchor.wallpaper,LocalScrolledBackdrop provides anchor.scroll,LocalBlurRadius provides anchor.blur) {
+        AudioMiniPlayer(screenDestination=anchor.screenPosition) {
+            if(it.size.width>0 && it.size.height>0) {
+                overlay.size=it.size
+                obstacles?.audioBounds=it.boundsInWindow()
+            }
+        }
+    }
+}
 
 internal class PlayerObstacles {
     var edit by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
@@ -45,37 +109,78 @@ internal class PlayerObstacles {
 }
 internal val LocalPlayerObstacles=compositionLocalOf<PlayerObstacles?> { null }
 
-@Composable internal fun ChatAudioMiniPlayer(atIncomingEnd:Boolean,lastBubble:androidx.compose.ui.geometry.Rect?=null) {
+@Composable internal fun ChatAudioMiniPlayer(atIncomingEnd:Boolean,lastBubble:androidx.compose.ui.geometry.Rect?=null,visible:Boolean=true) {
     var area by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
-    var playerSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    var areaOrigin by remember { mutableStateOf(Offset.Unspecified) }
+    var localPlayerSize by remember { mutableStateOf(IntSize.Zero) }
+    val layer=LocalAudioMiniPlayerOverlay.current
+    val playerSize=layer?.size ?: localPlayerSize
     val obstacles=LocalPlayerObstacles.current
     val density=androidx.compose.ui.platform.LocalDensity.current
     SideEffect { obstacles?.lastMessage=lastBubble }
     val gap=with(density) { 6.dp.toPx() }
+    val playerHeight=playerSize.height.takeIf { it>0 } ?: with(density) { 48.dp.roundToPx() }
     val topLimit=listOfNotNull(obstacles?.edit?.takeIf { obstacles.editAtTop },obstacles?.selectionBounds)
         .maxOfOrNull { it.bottom+gap } ?: area.top
     val lowerObstacles=listOfNotNull(obstacles?.edit?.takeUnless { obstacles.editAtTop },obstacles?.draft,obstacles?.reply)
     val bottomLimit=lowerObstacles.minOfOrNull { it.top-gap } ?: area.bottom
-    val resting=androidx.compose.ui.geometry.Rect(area.left,minOf(area.bottom,bottomLimit)-playerSize.height,area.left+playerSize.width,minOf(area.bottom,bottomLimit))
+    val resting=androidx.compose.ui.geometry.Rect(area.left,minOf(area.bottom,bottomLimit)-playerHeight,area.left+playerSize.width,minOf(area.bottom,bottomLimit))
     val targetTop=if(atIncomingEnd || lastBubble?.overlaps(resting)==true) topLimit else resting.top
-    val playerTop by androidx.compose.animation.core.animateFloatAsState(
-        targetValue=targetTop.coerceIn(area.top,maxOf(area.top,area.bottom-playerSize.height)),
-        animationSpec=androidx.compose.animation.core.tween(260),label="Положение мини-плеера"
-    )
-    androidx.compose.foundation.layout.Box(
-        Modifier.fillMaxSize().padding(start=12.dp,top=8.dp,bottom=8.dp).onGloballyPositioned { area=it.boundsInWindow(); obstacles?.viewport=area },
+    val playerTop=targetTop.coerceIn(area.top,maxOf(area.top,area.bottom-playerHeight))
+    Box(
+        Modifier.fillMaxSize().padding(start=12.dp,top=8.dp,bottom=8.dp).onGloballyPositioned {
+            area=it.boundsInWindow()
+            areaOrigin=it.localToScreen(Offset.Zero)
+            obstacles?.viewport=area
+        },
         contentAlignment=androidx.compose.ui.Alignment.TopStart
-    ) { AudioMiniPlayer(Modifier.offset { androidx.compose.ui.unit.IntOffset(0,(playerTop-area.top).roundToInt()) }.onGloballyPositioned { playerSize=it.size; obstacles?.audioBounds=if(it.size.width>0 && it.size.height>0) it.boundsInWindow() else null }) }
+    ) {
+        if(visible) {
+            if(layer!=null) {
+                if(areaOrigin.isSpecified) AudioMiniPlayerTarget(layer,areaOrigin+Offset(0f,playerTop-area.top))
+            }
+            else AudioMiniPlayer(verticalOffset=playerTop-area.top) {
+                localPlayerSize=it.size
+                obstacles?.audioBounds=if(it.size.width>0 && it.size.height>0) it.boundsInWindow() else null
+            }
+        }
+    }
 }
 
-@Composable internal fun AudioMiniPlayer(modifier:Modifier=Modifier) {
-    AnimatedVisibility(SharedAudio.fileId!=null,modifier) {
-        Surface(modifier=Modifier.cardBackdrop(24.dp),shape=CircleShape,color=frostedTint(MaterialTheme.colorScheme.floatingSurface),contentColor=MaterialTheme.colorScheme.onSurface,shadowElevation=6.dp) { Row {
-            IconButton(onClick={SharedAudio.skip(-1)},enabled=SharedAudio.hasPrevious){Icon(Icons.Outlined.SkipPrevious,stringResource(LocalizedStrings.ui_previous_audio))}
-            IconButton(onClick=SharedAudio::toggle,enabled=SharedAudio.ready){Icon(if(SharedAudio.playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,if(SharedAudio.playing) stringResource(LocalizedStrings.ui_pause) else stringResource(LocalizedStrings.ui_reproduce))}
-            IconButton(onClick={SharedAudio.skip(1)},enabled=SharedAudio.hasNext){Icon(Icons.Outlined.SkipNext,stringResource(LocalizedStrings.ui_the_next_audio))}
-            IconButton(onClick=SharedAudio::close){Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_close_the_player))}
-        } }
+@Composable internal fun AudioMiniPlayer(modifier:Modifier=Modifier,verticalOffset:Float=0f,
+    screenDestination:Offset?=null,onPositioned:((LayoutCoordinates)->Unit)?=null
+) {
+    val travel=LocalAudioMiniPlayerTravel.current
+    val visible=SharedAudio.fileId!=null
+    var anchor by remember { mutableStateOf(Offset.Unspecified) }
+    val previous=remember { travel?.lastPosition }
+    val position=remember { Animatable(previous ?: Offset.Zero,Offset.VectorConverter) }
+    var positioned by remember { mutableStateOf(previous!=null) }
+    val target=screenDestination ?: if(anchor.isSpecified) anchor+Offset(0f,verticalOffset) else Offset.Unspecified
+    LaunchedEffect(visible,target) {
+        if(!visible || !target.isSpecified) return@LaunchedEffect
+        if(!positioned || (travel!=null && travel.lastPosition==null)) {
+            position.snapTo(target)
+            travel?.lastPosition=target
+            positioned=true
+        } else position.animateTo(target,tween(260)) { travel?.lastPosition=value }
+    }
+    val tint=frostedTint(MaterialTheme.colorScheme.floatingSurface)
+    val tintAlpha by animateFloatAsState(tint.alpha,tween(220),label="Audio player background opacity")
+    Box(modifier.onGloballyPositioned { anchor=it.localToScreen(Offset.Zero) }) {
+        AnimatedVisibility(visible,Modifier.absoluteOffset {
+            val offset=if(positioned && anchor.isSpecified) position.value-anchor else Offset(0f,verticalOffset)
+            IntOffset(offset.x.roundToInt(),offset.y.roundToInt())
+        }.graphicsLayer {
+            alpha=if(positioned && anchor.isSpecified) 1f else 0f
+        }.then(if(onPositioned==null) Modifier else Modifier.onGloballyPositioned(onPositioned))) {
+            Surface(modifier=Modifier.cardBackdrop(24.dp),shape=CircleShape,color=tint.copy(alpha=tintAlpha),contentColor=MaterialTheme.colorScheme.onSurface,shadowElevation=6.dp) { Row {
+                IconButton(onClick={SharedAudio.skip(-1)},enabled=SharedAudio.hasPrevious && !SharedAudio.videoPlaying){Icon(Icons.Outlined.SkipPrevious,stringResource(LocalizedStrings.ui_previous_audio))}
+                IconButton(onClick=SharedAudio::toggle,enabled=SharedAudio.ready && !SharedAudio.videoPlaying){Icon(if(SharedAudio.playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,if(SharedAudio.playing) stringResource(LocalizedStrings.ui_pause) else stringResource(LocalizedStrings.ui_reproduce))}
+                IconButton(onClick={SharedAudio.skip(1)},enabled=SharedAudio.hasNext && !SharedAudio.videoPlaying){Icon(Icons.Outlined.SkipNext,stringResource(LocalizedStrings.ui_the_next_audio))}
+                IconButton(onClick=SharedAudio::close){Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_close_the_player))}
+            } }
+        }
     }
 }
 

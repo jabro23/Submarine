@@ -52,10 +52,10 @@ class DirectDeviceTest {
             macroFile.writeText("""{"name":"Device test","variable":"reading","source":{"file":"device-test.json","field":"reading"}}""")
             repo.importChatMacro(android.net.Uri.fromFile(macroFile))
             repo.enableChatMacro(repo.state.value.chatMacros.single().key,true)
-            repo.updateMacroFile("device-test.json",mapOf("reading" to "42"),System.currentTimeMillis())
+            repo.updateMacroFile("device-test.json",setOf("reading"),mapOf("reading" to "42"),System.currentTimeMillis())
             repo.profile("Direct device test","Value {{reading}}")
             repo.send(invite.fingerprint,"Direct device test $localTag {{reading}}")
-            repo.updateMacroFile("device-test.json",mapOf("reading" to "43"),System.currentTimeMillis())
+            repo.updateMacroFile("device-test.json",setOf("reading"),mapOf("reading" to "43"),System.currentTimeMillis())
             direct.start()
             val result=withTimeoutOrNull(45_000) {
                 repo.state.first { state ->

@@ -1,0 +1,9 @@
+{
+  "name": "Проверка связи",
+  "description": "Проверка связи с автоответом без внешних данных.",
+  "command": "/ping",
+  "reply": "На связи",
+  "direct": true,
+  "groups": false,
+  "cooldownSeconds": 60
+}

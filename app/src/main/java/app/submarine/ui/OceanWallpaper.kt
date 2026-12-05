@@ -26,15 +26,15 @@ private val oceanRamps=mapOf(
 )
 
 /** Use the same portrait and landscape masks with colors suited to each theme. */
-internal fun renderOceanWallpaper(resources:Resources,maskResource:Int,palette:String,light:Boolean=false,invertLight:Boolean=false):Bitmap? {
+internal fun renderOceanWallpaper(resources:Resources,maskResource:Int,palette:String,light:Boolean=false,invertPattern:Boolean=false):Bitmap? {
     val mask=BitmapFactory.decodeResource(resources,maskResource) ?: return null
     try {
         val wallpaper=Bitmap.createBitmap(mask.width,mask.height,Bitmap.Config.ARGB_8888)
         val canvas=Canvas(wallpaper)
         val ramp=oceanRamps[palette] ?: oceanRamps.getValue("ocean")
         val colors=when {
+            invertPattern -> IntArray(ramp.size) { ramp[it] xor 0x00ffffff }
             !light -> ramp
-            invertLight -> IntArray(ramp.size) { ramp[it] xor 0x00ffffff }
             else -> {
                 val accent=(themePalettes.find { it.id==palette } ?: themePalettes.first()).day.toArgb()
                 floatArrayOf(.46f,.64f,.58f,.39f).map { ColorUtils.blendARGB(Color.WHITE,accent,it) }.toIntArray()

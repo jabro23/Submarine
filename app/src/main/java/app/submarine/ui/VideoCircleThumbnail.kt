@@ -3,9 +3,11 @@ package app.submarine.ui
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -16,10 +18,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -33,48 +39,94 @@ import app.submarine.core.Attachment
 import app.submarine.data.AudioBytes
 import app.submarine.data.CIRCLE_PREVIEW_FPS
 import app.submarine.data.CIRCLE_PREVIEW_FRAME_SIZE
+import app.submarine.data.CirclePreviewFrame
 import app.submarine.data.Repository
-import app.submarine.data.decodeCirclePreview
+import app.submarine.data.cachedMediaWorker
+import app.submarine.data.mediaPreviewWorker
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private val circleFrames = object : android.util.LruCache<String, Bitmap>(4 * 1024 * 1024) {
     override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
 }
-private val thumbnailDecoder=Dispatchers.IO.limitedParallelism(1)
-private val thumbnailPosterDecoder=Dispatchers.IO.limitedParallelism(1)
 internal val LocalPauseAttachmentAnimations=compositionLocalOf { false }
+internal class CircleScrollSelection {
+    var item by mutableStateOf<String?>(null)
+}
+internal val LocalCircleScrollSelection=compositionLocalOf<CircleScrollSelection?> { null }
+
+internal fun Modifier.circleScrollTarget(selection:CircleScrollSelection?,item:String?):Modifier {
+    if(selection==null || item==null) return this
+    return pointerInput(selection,item) {
+        awaitEachGesture {
+            val down=awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
+            val center=Offset(size.width/2f,size.height/2f)
+            if((down.position-center).getDistance()>minOf(size.width,size.height)/2f) return@awaitEachGesture
+            while(true) {
+                val change=awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id==down.id } ?: break
+                if(!change.pressed) break
+                val movement=change.position-down.position
+                if(maxOf(abs(movement.x),abs(movement.y))>viewConfiguration.touchSlop) {
+                    if(abs(movement.y)>abs(movement.x)) selection.item=item
+                    break
+                }
+            }
+        }
+    }
+}
 
 /** Prefer a new tail circle at the end of the chat and an unobstructed central circle in history. */
-@Composable internal fun rememberCircleAutoplay(list:LazyListState,circleIds:Set<String>,tailCircle:String?,paused:Boolean):String? {
+@Composable internal fun rememberCircleAutoplay(list:LazyListState,circleIds:Set<String>,tailCircle:String?,paused:Boolean,
+    selection:CircleScrollSelection?=null
+):String? {
     val ids by rememberUpdatedState(circleIds)
     val tail by rememberUpdatedState(tailCircle)
     var playing by remember(list) { mutableStateOf<String?>(null) }
-    LaunchedEffect(list,paused) {
+    LaunchedEffect(list,paused,selection) {
         if(paused) {
             playing=null
+            selection?.item=null
             return@LaunchedEffect
         }
         snapshotFlow {
-            if(list.isScrollInProgress || ids.isEmpty()) null else {
+            val requested=selection?.item
+            if(ids.isEmpty()) null to requested else {
                 val info=list.layoutInfo
-                val center=(info.viewportStartOffset+info.viewportEndOffset)/2
+                val start=info.viewportStartOffset
+                val end=info.viewportEndOffset
+                val height=(end-start).coerceAtLeast(1)
+                val center=start+height/2
                 val circles=info.visibleItemsInfo.filter { item -> (item.key as? String)?.let(ids::contains)==true }
-                val newest=circles.firstOrNull { it.key==tail }
-                newest?.key as? String ?: circles.asSequence().filter { item ->
-                    val visible=minOf(info.viewportEndOffset,item.offset+item.size)-maxOf(info.viewportStartOffset,item.offset)
-                    visible*2>=minOf(item.size,info.viewportEndOffset-info.viewportStartOffset)
-                }.minByOrNull { abs(it.offset+it.size/2-center) }?.key as? String
+                fun exposure(offset:Int,size:Int) = (minOf(end,offset+size)-maxOf(start,offset))
+                    .coerceAtLeast(0).toFloat()/minOf(size,height).coerceAtLeast(1)
+                fun distance(offset:Int,size:Int)=abs(offset+size/2-center)
+                val current=circles.firstOrNull { it.key==playing && exposure(it.offset,it.size)>=.35f }
+                val closest=circles.asSequence().filter { exposure(it.offset,it.size)>=.55f }
+                    .minByOrNull { distance(it.offset,it.size) }
+                val touched=circles.firstOrNull { it.key==requested && exposure(it.offset,it.size)>0f }
+                val preferred=circles.firstOrNull { it.key==tail && exposure(it.offset,it.size)>0f }
+                val candidate=when {
+                    touched!=null -> touched
+                    preferred!=null -> preferred
+                    current!=null && (closest==null || closest==current ||
+                        distance(current.offset,current.size)-distance(closest.offset,closest.size)<height*.14f) -> current
+                    list.isScrollInProgress && playing==null -> null
+                    else -> closest
+                }
+                (candidate?.key as? String) to requested.takeIf { touched==null }
             }
-        }.collectLatest { candidate ->
-            playing=null
-            if(candidate!=null) {
-                delay(if(candidate==tail) 45 else 140)
+        }.collectLatest { (candidate,expired) ->
+            if(expired!=null && selection?.item==expired) selection.item=null
+            if(candidate==null) playing=null
+            else if(candidate!=playing) {
+                if(candidate!=selection?.item) delay(if(candidate==tail) 45 else if(list.isScrollInProgress) 120 else 75)
                 playing=candidate
             }
         }
@@ -91,16 +143,14 @@ internal val LocalPauseAttachmentAnimations=compositionLocalOf { false }
     val settings=repo.state.collectAsState()
     val porthole by remember(settings) { derivedStateOf { settings.value.videoPorthole } }
     val bubblesEnabled by remember(settings) { derivedStateOf { settings.value.circleBubbles!=app.submarine.core.CircleBubbles.OFF } }
-    val openPlayer=LocalPlayerObstacles.current?.videoOpen == true
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
-    val animate=visible && !scrolling && !openPlayer && !LocalPauseAttachmentAnimations.current &&
+    val animate=visible && !SharedAudio.videoPlaying && LocalHistoryMediaReady.current && !LocalPauseAttachmentAnimations.current &&
         lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     val playing=animate && autoplay
+    val mediaWork=LocalHistoryMediaWork.current
     var completed by remember(repo,author,file) { mutableStateOf(false) }
     var frameIndex by remember(repo,author,file) { mutableIntStateOf(0) }
-    var sequence by remember(repo,author,file) { mutableStateOf(emptyList<Bitmap>()) }
-    var previewReady by remember(repo,author,file) { mutableStateOf(false) }
-    var lastFrame by remember(repo,author,file) { mutableStateOf<Bitmap?>(null) }
+    var lastFrame by remember(repo,author,file) { mutableStateOf<CirclePreviewFrame?>(null) }
     LaunchedEffect(visible) {
         if(!visible) {
             completed=false
@@ -108,41 +158,61 @@ internal val LocalPauseAttachmentAnimations=compositionLocalOf { false }
             lastFrame=null
         }
     }
-    LaunchedEffect(repo,author,file,playing,completed) {
-        if(!playing || completed) {
-            sequence=emptyList()
-            return@LaunchedEffect
-        }
-        previewReady=false
-        try {
-            val show:suspend (List<Bitmap>)->Unit={ frames -> withContext(Dispatchers.Main.immediate) {
-                sequence=frames
-                previewReady=frames.isNotEmpty()
-            } }
-            sequence=withContext(thumbnailDecoder) {
-                val progress:suspend (List<Bitmap>)->Unit={ frames ->
-                        withContext(Dispatchers.Main.immediate) { if(frames.size>sequence.size) sequence=frames }
-                }
-                repo.attachmentCache.loadCircleFrames(file.sha256,onProgress=progress,onReady=show) {
-                    decodeCirclePreview(repo.attachmentBytes(author,file),progress)
+    LaunchedEffect(repo,author,file,playing,mediaWork) {
+        if(!playing || completed) return@LaunchedEffect
+        coroutineScope {
+            val firstFrame=frameIndex
+            val pages=Channel<List<CirclePreviewFrame>>(capacity=2)
+            val producer=launch(cachedMediaWorker) {
+                try {
+                    repo.attachmentCache.streamCirclePreview(file.sha256,firstFrame,{ mediaWork?.awaitIdle() },
+                        { repo.attachmentBytes(author,file) }) { pages.send(it) }
+                } catch(e:CancellationException) {
+                    throw e
+                } catch(_:Exception) {
+                    // Devices without a thumbnail decoder can still open the original video.
+                } finally {
+                    pages.close()
                 }
             }
-            previewReady=sequence.isNotEmpty()
-        } catch(e:CancellationException) { throw e }
-        catch(_:Exception) { /* Devices without a thumbnail decoder can still open the original video. */ }
+            try {
+                val frameNanos=1_000_000_000L/CIRCLE_PREVIEW_FPS
+                var nextAt=0L
+                for(page in pages) {
+                    var index=0
+                    while(index<page.size) withFrameNanos { tick ->
+                        if(nextAt==0L || tick-nextAt>frameNanos*2) nextAt=tick
+                        if(tick>=nextAt) {
+                            lastFrame=page[index++]
+                            frameIndex++
+                            nextAt+=frameNanos
+                        }
+                    }
+                }
+                completed=true
+            } finally {
+                pages.cancel()
+                producer.cancel()
+            }
+        }
     }
-    val cachedPoster=remember(repo,file.sha256) {
-        circleFrames.get(file.sha256) ?: repo.attachmentCache.peekCircleFrames(file.sha256)?.firstOrNull()
-    }
-    val frame by produceState(cachedPoster,author,file,animate,playing) {
-        if (!animate || playing || value != null || lastFrame!=null) return@produceState
+    val atlasPoster=remember(repo,file.sha256) { repo.attachmentCache.peekCircleFrames(file.sha256)?.firstOrNull() }
+    val cachedPoster=remember(file.sha256) { circleFrames.get(file.sha256) }
+    val canDecodePoster=animate && (!playing || completed)
+    val frame by produceState(cachedPoster,author,file,canDecodePoster) {
+        if (!canDecodePoster || value != null || lastFrame!=null || atlasPoster!=null) return@produceState
         try {
-            delay(180)
-            value = withContext(thumbnailPosterDecoder) {
-                val bytes=repo.attachmentBytes(author,file)
-                MediaMetadataRetriever().use { retriever ->
-                    retriever.setDataSource(AudioBytes(bytes))
-                    retriever.getScaledFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC,CIRCLE_PREVIEW_FRAME_SIZE,CIRCLE_PREVIEW_FRAME_SIZE)
+            value = withContext(cachedMediaWorker) {
+                repo.attachmentCache.loadCirclePoster(file.sha256) {
+                    if(mediaWork==null && scrolling) return@loadCirclePoster null
+                    mediaWork?.awaitIdle()
+                    withContext(mediaPreviewWorker) {
+                        val bytes=repo.attachmentBytes(author,file)
+                        MediaMetadataRetriever().use { retriever ->
+                            retriever.setDataSource(AudioBytes(bytes))
+                            retriever.getScaledFrameAtTime(0L,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,CIRCLE_PREVIEW_FRAME_SIZE,CIRCLE_PREVIEW_FRAME_SIZE)
+                        }
+                    }
                 }
             }?.also { circleFrames.put(file.sha256, it) }
         } catch (e: CancellationException) {
@@ -153,38 +223,42 @@ internal val LocalPauseAttachmentAnimations=compositionLocalOf { false }
     }
     val reveal=remember(file.sha256) { Animatable(0f) }
     LaunchedEffect(visible,file.sha256) { if(visible) reveal.animateTo(1f,tween(230)) }
-    LaunchedEffect(playing,completed,sequence.isNotEmpty()) {
-        if(playing && !completed && sequence.isNotEmpty()) {
-            var displayedAt=withFrameNanos { it }
-            val frameNanos=1_000_000_000L/CIRCLE_PREVIEW_FPS
-            while(isActive && !completed) withFrameNanos { tick ->
-                val available=sequence
-                val steps=(tick-displayedAt)/frameNanos
-                if(steps>0 && available.isNotEmpty()) {
-                    if(frameIndex+steps>=available.size && previewReady) {
-                        lastFrame=available.last()
-                        completed=true
-                    } else {
-                        val next=(frameIndex+steps).coerceAtMost(available.lastIndex.toLong()).toInt()
-                        displayedAt=if(next==frameIndex) tick else displayedAt+(next-frameIndex)*frameNanos
-                        frameIndex=next
-                        lastFrame=available[next]
-                    }
-                }
-            }
+    val focusScale=remember(file.sha256) { Animatable(1f) }
+    val hasPlaybackFrames by remember(repo,author,file) { derivedStateOf { lastFrame!=null } }
+    val focused=playing && !completed && hasPlaybackFrames
+    LaunchedEffect(focused,file.sha256) {
+        if(focused) {
+            focusScale.animateTo(.98f,tween(85))
+            focusScale.animateTo(1.035f,tween(180))
+        } else {
+            focusScale.animateTo(1f,tween(150))
         }
     }
-    val image=sequence.getOrNull(frameIndex) ?: lastFrame ?: frame
+    val hasImage by remember(repo,author,file) { derivedStateOf { lastFrame!=null || frame!=null || atlasPoster!=null } }
     Box(modifier.size(176.dp).graphicsLayer {
-        alpha=reveal.value; scaleX=.91f+.09f*reveal.value; scaleY=scaleX
+        alpha=reveal.value
+        scaleX=(.91f+.09f*reveal.value)*focusScale.value
+        scaleY=scaleX
     }.videoCircleBubbles(playing && !completed && bubbleVisits!=null && bubblesEnabled,id=messageId,visits=bubbleVisits)
-        .clip(CircleShape).semantics { contentDescription="Видеокружок" }.background(MaterialTheme.colorScheme.surfaceContainerHighest)
+        .clip(CircleShape)
+        .circleScrollTarget(LocalCircleScrollSelection.current,messageId)
+        .semantics { contentDescription="Видеокружок" }
         .combinedClickable(onClickLabel = "Воспроизвести видеокружок", onLongClick = onLongPress, onClick = open),
         contentAlignment = Alignment.Center) {
-        val stillAlpha by animateFloatAsState(if(image!=null) 1f else 0f,tween(220),label="Video thumbnail")
-        image?.let { Image(remember(it) { it.asImageBitmap() },null,Modifier.fillMaxSize().graphicsLayer { alpha=stillAlpha },contentScale=ContentScale.Crop) }
+        val stillAlpha by animateFloatAsState(if(hasImage) 1f else 0f,tween(220),label="Video thumbnail")
+        // Consuming the frame during drawing leaves the porthole and message layout out of playback invalidations.
+        Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.surfaceContainerHighest)) {
+            Canvas(Modifier.fillMaxSize().graphicsLayer { alpha=stillAlpha }) {
+                val prepared=lastFrame ?: atlasPoster
+                val image=prepared?.image ?: frame?.asImageBitmap() ?: return@Canvas
+                val side=prepared?.size ?: minOf(image.width,image.height)
+                drawImage(image,
+                    srcOffset=IntOffset(prepared?.x ?: (image.width-side)/2,prepared?.y ?: (image.height-side)/2),
+                    srcSize=IntSize(side,side),dstSize=IntSize(size.width.roundToInt(),size.height.roundToInt()))
+            }
+        }
         VideoPorthole(porthole,Modifier.fillMaxSize())
-        androidx.compose.animation.AnimatedVisibility(image==null && playing,enter=androidx.compose.animation.fadeIn(),exit=androidx.compose.animation.fadeOut()) {
+        androidx.compose.animation.AnimatedVisibility(!hasImage && playing,enter=androidx.compose.animation.fadeIn(),exit=androidx.compose.animation.fadeOut()) {
             CircularProgressIndicator(Modifier.size(29.dp),strokeWidth=2.dp)
         }
     }

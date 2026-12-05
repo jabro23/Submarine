@@ -4,19 +4,25 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Build
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.OverscrollEffect
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,6 +32,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -35,6 +42,8 @@ import app.submarine.core.VIDEO_CIRCLE_MIME
 import app.submarine.core.newId
 import app.submarine.core.VideoPortholeStyle
 import app.submarine.ui.HeldCircleHost
+import app.submarine.ui.CircleScrollSelection
+import app.submarine.ui.circleScrollTarget
 import app.submarine.ui.LoadedWallpaper
 import app.submarine.ui.LocalBlurRadius
 import app.submarine.ui.LocalCardBackdrop
@@ -42,6 +51,7 @@ import app.submarine.ui.LocalGlassStyle
 import app.submarine.ui.LocalGlassOutline
 import app.submarine.ui.LocalBlurMessageBubbles
 import app.submarine.ui.LocalScrolledBackdrop
+import app.submarine.ui.MessageBubbleContent
 import app.submarine.ui.SceneWallpaper
 import app.submarine.ui.WallpaperBackdrop
 import app.submarine.ui.VideoCircleControls
@@ -58,12 +68,115 @@ import app.submarine.ui.rememberBackdropOverscroll
 import app.submarine.ui.rememberCircleAutoplay
 import app.submarine.ui.rememberScrolledBackdrop
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import kotlinx.coroutines.runBlocking
 import java.io.File
 
 class LiquidGlassTest {
+    @Test fun verticalSwipeGivesPriorityToTheCircleUnderTheFinger() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val playing=java.util.concurrent.atomic.AtomicReference<String?>()
+        val second=java.util.concurrent.atomic.AtomicReference<Offset>()
+        val taps=java.util.concurrent.atomic.AtomicInteger()
+        val height=java.util.concurrent.atomic.AtomicInteger()
+        val selection=CircleScrollSelection()
+        fun await(expected:String) {
+            val until=SystemClock.elapsedRealtime()+3_000
+            while(playing.get()!=expected && SystemClock.elapsedRealtime()<until) SystemClock.sleep(25)
+            assertEquals(expected,playing.get())
+        }
+        fun gesture(drag:Boolean) {
+            val point=checkNotNull(second.get())
+            val down=SystemClock.uptimeMillis()
+            fun send(action:Int,dy:Float) {
+                val event=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,point.x,point.y+dy,0)
+                try {
+                    event.source=InputDevice.SOURCE_TOUCHSCREEN
+                    assertTrue(ins.uiAutomation.injectInputEvent(event,true))
+                } finally { event.recycle() }
+            }
+            send(MotionEvent.ACTION_DOWN,0f)
+            val dy=if(drag) -height.get()*.15f else 0f
+            if(drag) for(step in 1..4) {
+                SystemClock.sleep(40)
+                send(MotionEvent.ACTION_MOVE,dy*step/4)
+            }
+            SystemClock.sleep(80)
+            send(MotionEvent.ACTION_UP,dy)
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                val list=rememberLazyListState()
+                val active=rememberCircleAutoplay(list,setOf("first","second"),null,false,selection)
+                SideEffect { playing.set(active) }
+                Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
+                    LazyColumn(Modifier.size(200.dp,280.dp),state=list) {
+                        items(3,key={ listOf("first","second","other")[it] }) { index ->
+                            val id=listOf("first","second","other")[index]
+                            Box(Modifier.size(150.dp).circleScrollTarget(selection,id)
+                                .clickable { taps.incrementAndGet() }.onGloballyPositioned {
+                                    if(index==1) {
+                                        second.set(it.localToScreen(Offset(it.size.width/2f,it.size.height/2f)))
+                                        height.set(it.size.height)
+                                    }
+                                })
+                        }
+                    }
+                }
+            } }
+            await("first")
+            gesture(drag=false)
+            ins.waitForIdleSync()
+            assertEquals(1,taps.get())
+            assertEquals(null,selection.item)
+            await("first")
+            gesture(drag=true)
+            await("second")
+            assertEquals("second",selection.item)
+            assertEquals(1,taps.get())
+        }
+    }
+
+    @Test fun smallScrollKeepsThePlayingCircleUntilAnotherTakesOver() {
+        val scrollBy=mutableStateOf(0)
+        val playing=java.util.concurrent.atomic.AtomicReference<String?>()
+        val smallScrollStates=java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val ins=InstrumentationRegistry.getInstrumentation()
+        fun await(expected:String) {
+            val until=SystemClock.elapsedRealtime()+3_000
+            while(playing.get()!=expected && SystemClock.elapsedRealtime()<until) SystemClock.sleep(30)
+            org.junit.Assert.assertEquals(expected,playing.get())
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                val list=rememberLazyListState()
+                val active=rememberCircleAutoplay(list,setOf("first","second","third"),null,false)
+                val scrollDp=scrollBy.value
+                val pixels=with(LocalDensity.current) { scrollDp.dp.toPx() }
+                SideEffect {
+                    playing.set(active)
+                    if(scrollDp==24) smallScrollStates.add(active.orEmpty())
+                }
+                LaunchedEffect(scrollDp) {
+                    if(scrollDp!=0) list.animateScrollBy(pixels)
+                }
+                LazyColumn(Modifier.size(200.dp,280.dp),state=list) {
+                    items(3,key={ listOf("first","second","third")[it] }) { Box(Modifier.size(200.dp,205.dp)) }
+                }
+            } }
+            await("first")
+            scenario.onActivity { scrollBy.value=24 }
+            SystemClock.sleep(550)
+            ins.waitForIdleSync()
+            assertTrue(smallScrollStates.isNotEmpty() && smallScrollStates.all { it=="first" })
+            scenario.onActivity { scrollBy.value=200 }
+            await("second")
+        }
+    }
+
     @Test fun newTailCircleTakesPriorityAndRecordingStopsIt() {
         val tail=mutableStateOf(false)
         val recording=mutableStateOf(false)
@@ -94,7 +207,7 @@ class LiquidGlassTest {
         }
     }
 
-    @Test fun cachedCircleFramesStopAdvancingDuringScroll() {
+    @Test fun cachedCircleFramesContinueDuringScrollAndPauseForRecording() {
         val ins=InstrumentationRegistry.getInstrumentation()
         val context=ins.targetContext
         val root=File(context.cacheDir,"circle-scroll-${newId()}").apply { mkdirs() }
@@ -107,48 +220,150 @@ class LiquidGlassTest {
         val scrolling=mutableStateOf(false)
         val recording=mutableStateOf(false)
         val visible=mutableStateOf(true)
+        val mediaReady=mutableStateOf(false)
         val point=java.util.concurrent.atomic.AtomicReference(Offset.Zero)
-        val samples=listOf(Color.RED,Color.BLUE).map { color ->
+        val samples=listOf(Color.RED,Color.BLUE,Color.GREEN).map { color ->
             Bitmap.createBitmap(160,160,Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
         }
-        val frames=List(48) { samples[it/24] }
-        fun sample():Int {
+        val frames=List(72) { samples[it/24] }
+        fun sample(xDp:Float=0f,yDp:Float=0f):Int {
             val screen=ins.uiAutomation.takeScreenshot()
             val p=point.get()
-            return try { screen.getPixel(p.x.toInt(),p.y.toInt()) } finally { screen.recycle() }
+            val density=context.resources.displayMetrics.density
+            return try { screen.getPixel((p.x+xDp*density).toInt(),(p.y+yDp*density).toInt()) }
+            finally { screen.recycle() }
         }
         try {
             runBlocking { repo.load(); repo.attachmentCache.loadCircleFrames(hash) { frames } }
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { activity -> activity.setContent {
                     MaterialTheme {
-                        CompositionLocalProvider(app.submarine.ui.LocalPauseAttachmentAnimations provides recording.value) {
-                        Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
-                            VideoCircleThumbnail(repo,repo.identity.id,file,Modifier.onGloballyPositioned {
-                                point.set(it.localToScreen(Offset(it.size.width/2f,it.size.height/2f)))
-                            },visible=visible.value,onLongPress=null,open={},messageId=null,bubbleVisits=null,scrolling=scrolling.value)
-                        }
+                        CompositionLocalProvider(app.submarine.ui.LocalPauseAttachmentAnimations provides recording.value,
+                            app.submarine.ui.LocalHistoryMediaReady provides mediaReady.value) {
+                            Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black),contentAlignment=Alignment.Center) {
+                                MessageBubbleContent(Modifier.padding(vertical=8.dp),spacing=4.dp,
+                                    timestamp="12:00",delivery=null,mode="Галочки",floatingMetadata=true) {
+                                    VideoCircleThumbnail(repo,repo.identity.id,file,Modifier.onGloballyPositioned {
+                                        point.set(it.localToScreen(Offset(it.size.width/2f,it.size.height/2f)))
+                                    },visible=visible.value,onLongPress=null,open={},messageId=null,bubbleVisits=null,scrolling=scrolling.value)
+                                }
+                            }
                         }
                     }
                 } }
+                SystemClock.sleep(1300)
+                assertTrue("The cached poster remains visible during the transition",Color.red(sample())>220)
+                val touchStart=SystemClock.uptimeMillis()
+                val center=point.get()
+                val density=context.resources.displayMetrics.density
+                fun press(action:Int) {
+                    val event=android.view.MotionEvent.obtain(touchStart,SystemClock.uptimeMillis(),action,
+                        center.x+58f*density,center.y+54f*density,0)
+                    try { ins.sendPointerSync(event) } finally { event.recycle() }
+                }
+                val corner=sample(76f,76f)
+                val inside=sample(58f,54f)
+                press(android.view.MotionEvent.ACTION_DOWN)
+                try {
+                    SystemClock.sleep(250)
+                    assertEquals("Press feedback stays inside the porthole",corner,sample(76f,76f))
+                    assertNotEquals("A press still highlights the porthole",inside,sample(58f,54f))
+                } finally {
+                    press(android.view.MotionEvent.ACTION_CANCEL)
+                }
+                scenario.onActivity { mediaReady.value=true }
                 SystemClock.sleep(450)
                 assertTrue(Color.red(sample())>220)
+                assertTrue("The expanded rim remains visible on the left",Color.green(sample(-90f,0f))>35)
+                assertTrue("The expanded rim remains visible on the right",Color.green(sample(90f,0f))>35)
+                assertTrue("The expanded rim remains visible above",Color.green(sample(0f,-90f))>35)
                 scenario.onActivity { scrolling.value=true }
-                SystemClock.sleep(950)
-                assertTrue(Color.red(sample())>220)
+                SystemClock.sleep(750)
+                assertTrue(Color.blue(sample())>220)
                 scenario.onActivity { scrolling.value=false; recording.value=true }
-                SystemClock.sleep(950)
-                assertTrue(Color.red(sample())>220)
+                SystemClock.sleep(1300)
+                assertTrue(Color.blue(sample())>220)
                 scenario.onActivity { recording.value=false }
                 SystemClock.sleep(2400)
-                assertTrue(Color.blue(sample())>220)
+                assertTrue(Color.green(sample())>220)
                 SystemClock.sleep(650)
-                assertTrue(Color.blue(sample())>220)
+                assertTrue(Color.green(sample())>220)
                 scenario.onActivity { visible.value=false }
                 SystemClock.sleep(120)
                 scenario.onActivity { visible.value=true }
                 SystemClock.sleep(450)
                 assertTrue(Color.red(sample())>220)
+            }
+        } finally {
+            check(root.canonicalFile.parentFile==context.cacheDir.canonicalFile)
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun expandedCircleClipsPressFeedbackAndKeepsCloseButtonReachable() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val context=ins.targetContext
+        val root=kotlin.io.path.createTempDirectory(context.cacheDir.toPath(),"circle-press-").toFile()
+        val local=object:android.content.ContextWrapper(context) {
+            override fun getFilesDir()=root
+            override fun getCacheDir()=root
+        }
+        val repo=app.submarine.data.Repository(local)
+        val bytes=ins.context.assets.open("circle-preview-24fps.mp4").use { it.readBytes() }
+        val file=Attachment(newId(),"circle.mp4",VIDEO_CIRCLE_MIME,bytes.size,app.submarine.net.digest(bytes))
+        val owner=repo.identity.id
+        val event=app.submarine.core.Event(chatId=owner,origin=owner,attachment=file)
+        val message=app.submarine.core.Message(event,"",false,false,true,false)
+        val closed=java.util.concurrent.atomic.AtomicBoolean(false)
+        fun find(node:android.view.accessibility.AccessibilityNodeInfo?,label:String):android.view.accessibility.AccessibilityNodeInfo? {
+            if(node==null || node.contentDescription?.toString()==label) return node
+            for(index in 0 until node.childCount) find(node.getChild(index),label)?.let { return it }
+            return null
+        }
+        fun awaitLabel(label:String)=checkNotNull((1..25).firstNotNullOfOrNull {
+            SystemClock.sleep(80)
+            if(Build.VERSION.SDK_INT>=33) ins.uiAutomation.clearCache()
+            find(ins.uiAutomation.rootInActiveWindow,label)
+        },{label})
+        try {
+            app.submarine.data.EncryptedFiles(local).write("file-$owner-${file.id}",bytes)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent {
+                    MaterialTheme {
+                        Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black)) {
+                            app.submarine.ui.VideoAttachmentPlayer(repo,message,{closed.set(true)},{},{})
+                        }
+                    }
+                } }
+                val bounds=android.graphics.Rect().also(awaitLabel("Пауза")::getBoundsInScreen)
+                val x=bounds.exactCenterX()-bounds.width()*.30f
+                val y=bounds.exactCenterY()+bounds.height()*.30f
+                val cornerX=(bounds.exactCenterX()-bounds.width()*.43f).toInt()
+                val cornerY=(bounds.exactCenterY()+bounds.height()*.43f).toInt()
+                fun corner():Int {
+                    val screen=ins.uiAutomation.takeScreenshot()
+                    return try { screen.getPixel(cornerX,cornerY) } finally { screen.recycle() }
+                }
+                val before=corner()
+                val started=SystemClock.uptimeMillis()
+                fun press(action:Int) {
+                    val touch=android.view.MotionEvent.obtain(started,SystemClock.uptimeMillis(),action,x,y,0)
+                    try { ins.sendPointerSync(touch) } finally { touch.recycle() }
+                }
+                press(android.view.MotionEvent.ACTION_DOWN)
+                try {
+                    SystemClock.sleep(250)
+                    assertEquals(before,corner())
+                } finally {
+                    press(android.view.MotionEvent.ACTION_UP)
+                }
+                awaitLabel("Воспроизвести видеокружок")
+                val closeLabel=context.getString(R.string.ui_close_the_video_circle)
+                var button=awaitLabel(closeLabel)
+                while(!button.isClickable) button=checkNotNull(button.parent)
+                assertTrue(button.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
+                SystemClock.sleep(400)
+                assertTrue(closed.get())
             }
         } finally {
             check(root.canonicalFile.parentFile==context.cacheDir.canonicalFile)

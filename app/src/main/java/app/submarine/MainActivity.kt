@@ -144,7 +144,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class,ExperimentalLayoutApi::class)
 @Composable private fun Submarine(repo: Repository, transport: DirectTransport,requestedChat: String?,requestedInvitation:String?,invitationHandled:()->Unit,handledChat: () -> Unit) {
     val state by repo.state.collectAsStateWithLifecycle()
     var updateRequest by remember { mutableIntStateOf(0) }
@@ -192,13 +192,17 @@ class MainActivity : ComponentActivity() {
     var saveCurrent by remember { mutableStateOf<Message?>(null) }
     var exportAlbum by remember { mutableStateOf<List<Message>>(emptyList()) }
     var editHost by remember { mutableStateOf<Peer?>(null) }
-    var quote by remember { mutableStateOf("") }
-    var replyReference by remember { mutableStateOf<ReplyReference?>(null) }
-    var editing by remember { mutableStateOf<Message?>(null) }
+    val profileId=repo.identity.id
+    val recentChatHistories=remember(repo,profileId) { RecentChatHistories() }
+    val chatComposers=remember(repo,profileId) { mutableMapOf<String,ChatComposeState>() }
+    val groupComposers=remember(repo,profileId) { mutableMapOf<String,GroupComposeState>() }
+    val composer=remember(repo,profileId,chat) { chat?.let { chatComposers.getOrPut(it,::ChatComposeState) } ?: ChatComposeState() }
+    var replyReference by composer.reply
+    val quote=replyReference?.let { it.excerpt.ifBlank { it.attachmentName } }.orEmpty()
+    val editing by composer.edit
     val normalDraft=rememberChatDraft(repo,chat)
-    val editDraft=remember(chat) { mutableStateOf("") }
-    var draft by (if(editing==null) normalDraft else editDraft)
-    var selectedFiles by remember(chat) { mutableStateOf<List<Attachment>>(emptyList()) }
+    var draft by (if(editing==null) normalDraft else composer.editText)
+    var selectedFiles by (if(editing==null) composer.files else composer.editFiles)
     var attachmentSheet by remember { mutableStateOf(false) }
     var pickingChat by rememberSaveable { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -206,7 +210,7 @@ class MainActivity : ComponentActivity() {
     var deletingPeer by remember { mutableStateOf<Peer?>(null) }
     var clearChat by remember { mutableStateOf<String?>(null) }
     fun action(block: suspend () -> Unit) { scope.launch { try { block() } catch(e: CancellationException) { throw e } catch(e: Exception) { snack.showSnackbar(e.message ?: "Не удалось выполнить действие") } } }
-    fun openChat(id: String) { chat = id; quote = ""; replyReference = null; editing = null; selectedFiles = emptyList() }
+    fun openChat(id: String) { chat = id }
     fun openChatList() { chat = null }
     val internetDisk=transport.disk
     LaunchedEffect(chat,state.internetMessages,internetDisk) { internetDisk?.focusInternetChat(chat.takeIf { state.internetMessages }) }
@@ -340,7 +344,10 @@ class MainActivity : ComponentActivity() {
     }
     BackHandler(chat != null || dive || forwarding != null || tab != "chats") { if(forwarding != null) cancelForward() else if(dive) dive = false else if(chat != null) chat = null else tab = parentSettings(tab) }
     val dark = resolvedDark(state)
-    val activity=remember(state.showActivity,state.events,state.callHistory,state.groups,state.statusActivity) { if(state.showActivity) activityTimes(state) else null }
+    val contactHistories=rememberContactHistorySummaries(state,if(ready) repo.identity.id else "",ready)
+    val activity by produceState<Map<String,Long>?>(null,state.showActivity,state.events,state.callHistory,state.groups,state.statusActivity) {
+        value=if(state.showActivity) withContext(Dispatchers.Default) { activityTimes(state) } else null
+    }
     val chatVideo:@Composable (String,(String)->Boolean,Boolean)->Unit = { id,visible,leaving ->
         val current=media?.takeIf { it.base.chatId==id && it.base.attachment?.mime?.startsWith("video/")==true }
         var previous by remember(id) { mutableStateOf<Message?>(null) }
@@ -356,6 +363,10 @@ class MainActivity : ComponentActivity() {
         }
     }
     val playerObstacles=remember(chat,groupPage) { PlayerObstacles() }
+    val audioPlayerTravel=remember { AudioMiniPlayerTravel() }
+    val audioPlayerOverlay=remember { AudioMiniPlayerOverlay() }
+    val hasAudioPlayer=SharedAudio.fileId!=null
+    LaunchedEffect(hasAudioPlayer) { if(!hasAudioPlayer) audioPlayerTravel.lastPosition=null }
     val blurStrength=state.activeInterfaceBlur()
     val conversationWallpaper=state.conversationWallpaper
     val listWallpaperKey=state.effectiveListWallpaper
@@ -364,10 +375,11 @@ class MainActivity : ComponentActivity() {
     val listBackdrop=remember { WallpaperBackdrop() }
     val chatBackdrop=remember { WallpaperBackdrop() }
     val activeBackdrop=(if(chat!=null) chatBackdrop else listBackdrop).takeIf {blurRadius>0f}
-    CompositionLocalProvider(LocalPlayerObstacles provides playerObstacles,LocalNickTints provides state.nickTints,LocalAudioChat provides (groupPage ?: chat),LocalActivityTimes provides activity,LocalMessageTextRight provides false,LocalLargeReactions provides state.largeReactions,
+    CompositionLocalProvider(LocalPlayerObstacles provides playerObstacles,LocalAudioMiniPlayerTravel provides audioPlayerTravel,LocalAudioMiniPlayerOverlay provides audioPlayerOverlay,
+        LocalNickTints provides state.nickTints,LocalAudioChat provides (groupPage ?: chat),LocalActivityTimes provides activity,LocalMessageTextRight provides false,LocalLargeReactions provides state.largeReactions,
         LocalBlurRadius provides blurRadius,LocalCardBackdrop provides activeBackdrop,LocalBlurMessageBubbles provides state.blurMessageBubbles,
         LocalGlassStyle provides state.glassStyle.forDevice(),LocalGlassOutline provides state.glassOutline,
-        LocalOceanWallpaperInverse provides state.invertLightOceanWallpaper) {
+        LocalOceanWallpaperInverse provides (if(dark) state.invertDarkOceanWallpaper else state.invertLightOceanWallpaper)) {
     SubmarineTheme(dark,state.themePalette,state.fontScale,state.fontStyle,state.boldText) {
         HeldCircleHost {
         if (ready) UpdatePrompt(state.checkUpdatesOnLaunch, updateRequest)
@@ -387,17 +399,39 @@ class MainActivity : ComponentActivity() {
         DisposableEffect(repo) { onDispose { SharedAudio.close() } }
         LaunchedEffect(callState?.id) { if(callState!=null) { SharedAudio.close(); if(media?.base?.attachment?.mime?.startsWith("video/")==true) media=null } }
         val menuHistoryBackdrop=if(chat!=null) key(chat) { rememberScrolledBackdrop() } else null
+        val listWallpaper=rememberLoadedWallpaper(repo,if(ready) listWallpaperKey else "")
+        var warmConversationWallpaper by remember(repo,profileId) { mutableStateOf(false) }
+        val chatWallpaper=if(conversationWallpaper==listWallpaperKey) listWallpaper else
+            rememberLoadedWallpaper(repo,if(ready && (chat!=null || groupPage!=null || warmConversationWallpaper)) conversationWallpaper else "")
+        val requestedHistory=chat?.let { rememberPreparedChatHistory(state,it,repo.identity.id,recentChatHistories) }
+        val canEnterApp=ready && state.profileComplete && !offerQuickSetup && !dive && failure==null
+        val firstWallpaperReady=if(chat!=null) chatWallpaper!=null && requestedHistory!=null
+            else tab!="chats" || (listWallpaper!=null && contactHistories.value!=null)
+        val appWallpaperReady=rememberWallpaperEntryReady(repo,canEnterApp,firstWallpaperReady)
+        val chatWallpaperReady=rememberWallpaperEntryReady(chat,canEnterApp && chat!=null,chatWallpaper!=null)
+        var previousShownChat by remember(repo,profileId) { mutableStateOf<String?>(null) }
+        val shownChat=when {
+            chat==null -> null
+            chatWallpaperReady && requestedHistory!=null -> chat
+            else -> previousShownChat
+        }
+        SideEffect { previousShownChat=shownChat }
+        var showedLoading by remember(repo) { mutableStateOf(false) }
+        SideEffect { if(!dive && !ready) showedLoading=true }
         val entryScreen = when {
-            dive && failure == null -> "intro"
+            dive && failure==null -> "intro"
             !ready -> "loading"
             !state.profileComplete -> "profile"
             offerQuickSetup -> "setupOffer"
+            canEnterApp && !appWallpaperReady -> if(showedLoading) "loading" else "intro"
             else -> "app"
         }
         AnimatedContent(entryScreen,transitionSpec={
             (fadeIn(tween(240))+slideInHorizontally(tween(300)) { it/10 }) togetherWith
                 (fadeOut(tween(180))+slideOutHorizontally(tween(300)) { -it/12 })
         },label="App entry") entry@{ screen ->
+        val entrySettled=transition.currentState==androidx.compose.animation.EnterExitState.Visible &&
+            transition.targetState==androidx.compose.animation.EnterExitState.Visible
         when(screen) {
             "intro" -> { DiveScreen(state.detailedSubmarine) { dive = false }; return@entry }
             "loading" -> {
@@ -417,6 +451,9 @@ class MainActivity : ComponentActivity() {
                 return@entry
             }
         }
+        LaunchedEffect(entrySettled) {
+            if(entrySettled) warmConversationWallpaper=true
+        }
         if(offerRestoredConnection) {
             RestoredConnectionOffer { openSetup ->
                 if(openSetup) tab="quick"
@@ -431,10 +468,8 @@ class MainActivity : ComponentActivity() {
         }
         val remindDiskSignIn=rememberDiskSignInReminder(::openDiskSignIn)
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        PreloadConversationWallpaper(repo,conversationWallpaper)
-        val listWallpaper=rememberListWallpaper(repo,listWallpaperKey)
         val listContentBackdrop=rememberScrolledBackdrop(listWallpaperKey.isNotEmpty() && blurStrength>0f)
-        AnimatedContent(targetState = chat, modifier = Modifier.fillMaxSize(),
+        AnimatedContent(targetState = shownChat, modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.TopStart,
             transitionSpec = {
                 val forward = targetState != null
@@ -443,24 +478,28 @@ class MainActivity : ComponentActivity() {
                     (fadeOut(tween(1,delayMillis=259)) + slideOutHorizontally(tween(260)) { -direction * it / 12 }))
                     .apply { targetContentZIndex=1f }.using(null)
             }, label = "dialogTransition") { screenId ->
+        val dialogSettled=entrySettled && transition.currentState==androidx.compose.animation.EnterExitState.Visible &&
+            transition.targetState==androidx.compose.animation.EnterExitState.Visible
         val screenHasWallpaper=if(screenId!=null) conversationWallpaper.isNotEmpty() else tab=="chats" && listWallpaperKey.isNotEmpty()
         val screenRadius=if(screenHasWallpaper) blurStrength else 0f
         val sceneBackdrop=(if(screenId!=null) chatBackdrop else listBackdrop).takeIf {screenRadius>0f}
-        CompositionLocalProvider(LocalCardBackdrop provides sceneBackdrop,LocalBlurRadius provides screenRadius) {
+        CompositionLocalProvider(LocalCardBackdrop provides sceneBackdrop,LocalBlurRadius provides screenRadius,LocalHistoryMediaReady provides dialogSettled) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         if(screenId!=null && conversationWallpaper.isNotEmpty()) {
-            SceneWallpaper(repo,conversationWallpaper,brightness=state.conversationWallpaperBrightness("chat",conversationWallpaper.isOceanWallpaper),regions=sceneBackdrop)
+            SceneWallpaper(chatWallpaper,brightness=state.conversationWallpaperBrightness("chat",conversationWallpaper.isOceanWallpaper),
+                regions=sceneBackdrop,oceanBase=conversationWallpaper.isOceanWallpaper)
             WallpaperSystemBars(state.conversationPanelOpacity)
         }
-        Scaffold(modifier = Modifier.fillMaxSize(),containerColor = Color.Transparent,contentColor = MaterialTheme.colorScheme.onBackground, snackbarHost = { SnackbarHost(snack) { data -> Snackbar(snackbarData=data,modifier=Modifier.padding(horizontal=16.dp,vertical=8.dp),shape=RoundedCornerShape(20.dp),containerColor=MaterialTheme.colorScheme.secondaryContainer,contentColor=MaterialTheme.colorScheme.onSecondaryContainer) } },floatingActionButton = {
+        val screenInsets=if(screenId!=null) WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
+            else ScaffoldDefaults.contentWindowInsets
+        Scaffold(modifier = Modifier.fillMaxSize(),containerColor = Color.Transparent,contentColor = MaterialTheme.colorScheme.onBackground,
+            contentWindowInsets=screenInsets, snackbarHost = { SnackbarHost(snack) { data -> Snackbar(snackbarData=data,modifier=Modifier.padding(horizontal=16.dp,vertical=8.dp),shape=RoundedCornerShape(20.dp),containerColor=MaterialTheme.colorScheme.secondaryContainer,contentColor=MaterialTheme.colorScheme.onSecondaryContainer) } },floatingActionButton = {
             val showHelm = screenId == null && tab == "chats" && forwarding == null
             val disk=(context.applicationContext as SubmarineApp).disk
             val restoreProgress by disk.historyRestoreProgress.collectAsStateWithLifecycle()
             val showHistory = screenId==null && groupPage==null && forwarding==null
             val reserveHistory = showHistory && (restoreProgress?.running==true || state.diskHistoryPending.isNotEmpty())
-            val playerInset by androidx.compose.animation.core.animateDpAsState(
-                if(showHelm || reserveHistory) 72.dp else 0.dp, tween(320), label="playerAboveHelm"
-            )
+            val playerInset=if(showHelm || reserveHistory) 72.dp else 0.dp
             Box(contentAlignment=Alignment.BottomEnd) {
                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically,
                     modifier=Modifier.animateContentSize(animationSpec=tween(220))) {
@@ -475,18 +514,25 @@ class MainActivity : ComponentActivity() {
                             LocalScrolledBackdrop provides listContentBackdrop
                         ) {
                             val glass=helmRadius>0f
+                            val glassTint=androidx.compose.ui.graphics.lerp(
+                                MaterialTheme.colorScheme.surfaceContainerHigh,MaterialTheme.colorScheme.primary,.22f
+                            )
                             FloatingActionButton(
                                 onClick={ tab="settings" },
                                 modifier=Modifier.size(56.dp).cardBackdrop(24.dp),
                                 shape=RoundedCornerShape(24.dp),
-                                containerColor=if(glass) frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh,.38f) else MaterialTheme.colorScheme.primary,
+                                containerColor=if(glass) frostedTint(glassTint,.38f) else MaterialTheme.colorScheme.primary,
                                 contentColor=if(glass) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onPrimary,
                                 elevation=if(glass) FloatingActionButtonDefaults.elevation(0.dp,0.dp,0.dp,0.dp) else FloatingActionButtonDefaults.elevation()
                             ) { HelmIcon() }
                         }
                     }
                 }
-                if(screenId==null && groupPage==null) AudioMiniPlayer(Modifier.padding(bottom=playerInset))
+                if(screenId==null && shownChat==null && groupPage==null) {
+                    CompositionLocalProvider(LocalScrolledBackdrop provides listContentBackdrop.takeIf { screenRadius>0f }) {
+                        AudioMiniPlayerHomeAnchor(audioPlayerOverlay,Modifier.padding(bottom=playerInset))
+                    }
+                }
             }
         }) { padding ->
             AnimatedContent(targetState = tab, modifier = Modifier.fillMaxSize(),
@@ -521,7 +567,14 @@ class MainActivity : ComponentActivity() {
                     val isCurrentChat=screenChat==chat
                     val chat = screenChat
                     val peer = state.peers.find { it.id == chat }
-                    val items = remember(state.events,state.hiddenMessages,state.delivered,state.localTimelineTimes,chat) { messages(state,chat!!,repo.identity.id) }
+                    var displayedHistory by remember(screenChat) { mutableStateOf<PreparedChatHistory?>(null) }
+                    val history=if(isCurrentChat) requestedHistory ?: displayedHistory else displayedHistory
+                    SideEffect { if(isCurrentChat && requestedHistory!=null) displayedHistory=requestedHistory }
+                    if(history!=null) {
+                    val items=history.messages
+                    LaunchedEffect(isCurrentChat,editing,items) {
+                        if(isCurrentChat && editing?.let { edit -> items.none { it.base.id==edit.base.id && !it.deleted } }==true) composer.cancelEdit()
+                    }
                     DisposableEffect(isCurrentChat, peer?.id) {
                         onDispose { if (isCurrentChat) peer?.id?.let { transport.noteTyping(it, false) } }
                     }
@@ -532,7 +585,8 @@ class MainActivity : ComponentActivity() {
                         draft = value
                     },quote,editing != null,selectedFiles,busy,
                         back = { openChatList() },videoOverlay={ visible -> chatVideo(screenChat,visible,false) },
-                        sharedHistoryBackdrop=menuHistoryBackdrop.takeIf { isCurrentChat },
+                        sharedHistoryBackdrop=menuHistoryBackdrop.takeIf { isCurrentChat },preparedTimeline=history.timeline,
+                        showAudioPlayer=screenChat==shownChat && groupPage==null,
                         readingVisible=isCurrentChat && groupPage==null && media==null && callState==null && messageMenu==null && !attachmentSheet && editHost==null && confirmDelete==null,
                         preparing=preparing && oversized==null,clearAttachments={selectedFiles=emptyList()},discardAttachment={ voice -> selectedFiles=selectedFiles.filterNot { it.id==voice.id } },
                         sendCircle={ file ->
@@ -540,22 +594,39 @@ class MainActivity : ComponentActivity() {
                             repo.send(chat!!,"",attachment=file)
                         },
                         onGif={ selectedFiles=if(editing!=null) listOf(it) else (selectedFiles+it).take(10) },
-                        cancel = { quote = ""; replyReference = null; editing = null; selectedFiles = emptyList(); draft = "" },
-                        cancelReply={quote="";replyReference=null},
+                        cancel = {
+                            if(editing!=null) composer.cancelEdit()
+                            else { replyReference=null; selectedFiles=emptyList(); draft="" }
+                        },
+                        cancelReply={replyReference=null},
                         attach = { attachmentSheet = true },attachmentPickerOpen=attachmentSheet,
-                        send = { if(!busy && (draft.isNotBlank() || selectedFiles.isNotEmpty())) action {
-                            if(peer!=null) remindDiskSignIn()
-                            peer?.id?.let { transport.noteTyping(it, false) }
-                            busy = true
-                            preparing=selectedFiles.isNotEmpty()
-                            try { val currentChat = chat ?: return@action; if(editing != null) repo.edit(editing!!,draft,selectedFiles.singleOrNull()) else if(selectedFiles.isNotEmpty()) repo.sendAlbum(currentChat,draft,quote,selectedFiles,replyReference) else repo.send(currentChat,draft,quote,replyTo = replyReference)
-                                draft = ""; quote = ""; replyReference = null; editing = null; selectedFiles = emptyList()
-                            } finally { busy = false; preparing=false }
-                        } },
-                        videoCall={chat?.let {calls.start(it,true)}},call = { chat?.let {calls.start(it)} }, exportHistory = { exportChat = chat; historySaver.launch("Submarine-${java.time.LocalDate.now()}.txt") }, clearHistory = { clearChat = chat }, replySelection = { items.singleOrNull { it.base.id in selectedMessages }?.let { message -> quote = message.text.ifBlank { message.base.attachment?.name.orEmpty() }; replyReference = ReplyReference(message.base.messageId,message.base.origin,message.text.take(500),message.base.attachment?.name.orEmpty()); editing = null; selectedMessages = emptySet() } }, forwardSelection = { items.filter { it.base.id in selectedMessages }.takeIf { it.size in 1..20 && it.none { m->m.deleted } }?.let(::beginForward) }, selected = selectedMessages, toggle = { message -> selectedMessages = if(message.base.id in selectedMessages) selectedMessages - message.base.id else selectedMessages + message.base.id }, clearSelection = { selectedMessages = emptySet() }, deleteSelection = { confirmDelete = items.filter { it.base.id in selectedMessages } }, editSelection = { items.singleOrNull { it.base.id in selectedMessages }?.let { editing = it; selectedFiles=listOfNotNull(it.base.attachment); editDraft.value = it.text; quote = ""; replyReference = null; selectedMessages = emptySet() } }, menu = { if(!it.deleted || state.extraQuickActions) messageMenu = it }, open = { media = it }, save = ::requestSave, info = { if(peer != null) editHost = peer },openGroup={groupPage=it},removeContact = { deletingPeer = peer },manualRead = peer != null && !state.sendReadReceipts,reportRead = { action { repo.reportRead(chat); snack.showSnackbar("Подтверждения прочтения добавлены в очередь") } })
+                        send = {
+                            if(isCurrentChat && !busy && (draft.isNotBlank() || selectedFiles.isNotEmpty())) {
+                                val outgoing=draft
+                                val attachments=selectedFiles
+                                val edit=editing
+                                val reply=replyReference
+                                busy=true
+                                preparing=attachments.isNotEmpty()
+                                action {
+                                    if(peer!=null) remindDiskSignIn()
+                                    peer?.id?.let { transport.noteTyping(it,false) }
+                                    try {
+                                        when {
+                                            edit!=null -> repo.edit(edit,outgoing,attachments.singleOrNull())
+                                            attachments.isNotEmpty() -> repo.sendAlbum(chat,outgoing,quote,attachments,reply)
+                                            else -> repo.send(chat,outgoing,quote,replyTo=reply)
+                                        }
+                                        draft=""; replyReference=null; composer.cancelEdit(); selectedFiles=emptyList()
+                                    } finally { busy=false; preparing=false }
+                                }
+                            }
+                        },
+                        videoCall={chat?.let {calls.start(it,true)}},call = { chat?.let {calls.start(it)} }, exportHistory = { exportChat = chat; historySaver.launch("Submarine-${java.time.LocalDate.now()}.txt") }, clearHistory = { clearChat = chat }, replySelection = { items.singleOrNull { it.base.id in selectedMessages }?.let { message -> composer.startReply(message); selectedMessages = emptySet() } }, forwardSelection = { items.filter { it.base.id in selectedMessages }.takeIf { it.size in 1..20 && it.none { m->m.deleted } }?.let(::beginForward) }, selected = selectedMessages, toggle = { message -> selectedMessages = if(message.base.id in selectedMessages) selectedMessages - message.base.id else selectedMessages + message.base.id }, clearSelection = { selectedMessages = emptySet() }, deleteSelection = { confirmDelete = items.filter { it.base.id in selectedMessages } }, editSelection = { items.singleOrNull { it.base.id in selectedMessages }?.let { composer.startEdit(it); selectedMessages = emptySet() } }, menu = { if(!it.deleted || state.extraQuickActions) messageMenu = it }, open = { media = it }, save = ::requestSave, info = { if(peer != null) editHost = peer },openGroup={groupPage=it},removeContact = { deletingPeer = peer },manualRead = peer != null && !state.sendReadReceipts,reportRead = { action { repo.reportRead(chat); snack.showSnackbar("Подтверждения прочтения добавлены в очередь") } })
+                    }
                 } else when(destination.first) {
                     "chats" -> {
-                        ChatsScreen(repo,state,links,serviceAccess,networkStatus,onChat = ::chooseRecipient,forwarding = forwarding,forwardingBusy = forwardingBusy,cancelForward = ::cancelForward,add = { folder -> addingToFolder=folder; if(folder==null) addChoice=true else invite=true },openGroup={groupPage=it},dive = { dive = true },network = { tab = "network" },listContentBackdrop=listContentBackdrop)
+                        ChatsScreen(repo,state,links,serviceAccess,networkStatus,onChat = ::chooseRecipient,forwarding = forwarding,forwardingBusy = forwardingBusy,cancelForward = ::cancelForward,add = { folder -> addingToFolder=folder; if(folder==null) addChoice=true else invite=true },openGroup={groupPage=it},dive = { dive = true },network = { tab = "network" },listContentBackdrop=listContentBackdrop,contactHistories=contactHistories)
                     }
                     "network" -> NetworkScreen(repo,transport,state,links,add = { invite = true },edit = { editHost = it },dive = { dive = true })
                     "settings" -> SettingsHome { tab = it }
@@ -578,6 +649,7 @@ class MainActivity : ComponentActivity() {
         }
         }
         }
+        if(groupPage==null) AudioMiniPlayerLayer(audioPlayerOverlay)
         }
         }
         deletingPeer?.let { peer -> DeleteContactDialog(peer.displayName,onDismiss = { deletingPeer = null },onDelete = { history -> action { (context.applicationContext as SubmarineApp).disk.removeContact(peer.id,history); context.getSystemService(android.app.NotificationManager::class.java).cancel(peer.id,1); if(callState?.peer == peer.id) calls.end(); deletingPeer = null; editHost = null; chat = null; tab = "chats"; snack.showSnackbar("Контакт удалён") } }) }
@@ -586,7 +658,7 @@ class MainActivity : ComponentActivity() {
         })
         if(attachmentSheet) RecentPhotoSheet(busy = busy,onLarge={publicChat=chat; attachmentSheet=false; publicWarning=true},onDismiss = { attachmentSheet = false },onSelect = { pickingChat = chat; importSelection(it) },onDocuments = { pickingChat = chat; picker.launch(arrayOf("*/*")) },onSystemPicker = { pickingChat = chat; photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) })
         if(addChoice) AddConversationSheet({addChoice=false},{addChoice=false; invite=true},{addChoice=false; groupPage=""})
-        groupPage?.let { GroupPage(repo,state,it.ifEmpty { null },open={media=it},save=::requestSave,forward=::beginForward,shareLarge=::shareLarge,chooseLarge={ publicChat=it; publicWarning=true },videoOverlay=chatVideo,openDiskSignIn=::openDiskSignIn) { groupPage=null } }
+        groupPage?.let { GroupPage(repo,state,it.ifEmpty { null },open={media=it},save=::requestSave,forward=::beginForward,shareLarge=::shareLarge,chooseLarge={ publicChat=it; publicWarning=true },videoOverlay=chatVideo,openDiskSignIn=::openDiskSignIn,sharedWallpaper={chatWallpaper},composer=groupComposers.getOrPut(it,::GroupComposeState)) { groupPage=null } }
         Box(Modifier.fillMaxSize().safeDrawingPadding().padding(end=8.dp),contentAlignment=Alignment.CenterEnd) {
             FloatingControlVisibility(state.showRotationShortcut && groupPage!="") {
                 RotationShortcut(state.autoRotateScreen) { action { repo.autoRotateScreen(!state.autoRotateScreen) } }
@@ -645,18 +717,18 @@ class MainActivity : ComponentActivity() {
                 if(!message.deleted && message.base.attachment?.canSaveFromQuickMenu()==true)
                     QuickCommand(if(message.base.attachment.isGif) "Скачать GIF" else "Сохранить",Icons.Outlined.SaveAlt) { messageMenu=null;requestSave(message) }
                 if(state.extraQuickActions) {
-                    QuickCommand(stringResource(LocalizedStrings.ui_answer_2),Icons.AutoMirrored.Outlined.Reply) { quote = message.text.ifBlank { message.base.attachment?.name.orEmpty() }; replyReference = ReplyReference(message.base.messageId,message.base.origin,message.text.take(500),message.base.attachment?.name.orEmpty()); editing = null; messageMenu = null }
+                    QuickCommand(stringResource(LocalizedStrings.ui_answer_2),Icons.AutoMirrored.Outlined.Reply) { composer.startReply(message); messageMenu = null }
                     QuickCommand(stringResource(LocalizedStrings.ui_select),Icons.Outlined.CheckCircle) { selectedMessages = setOf(message.base.id); messageMenu = null }
                     QuickCommand(stringResource(LocalizedStrings.ui_delete_2),Icons.Outlined.DeleteOutline,danger=true) { confirmDelete = listOf(message); messageMenu = null }
                     QuickCommand(stringResource(LocalizedStrings.ui_forward),Icons.AutoMirrored.Outlined.Forward) { beginForward(listOf(message)); messageMenu = null }
                     if(message.base.origin == repo.identity.id && !message.deleted && message.base.attachment?.isVideoCircle!=true) {
-                        QuickCommand(stringResource(LocalizedStrings.ui_edit),Icons.Outlined.Edit) { editing = message; selectedFiles=listOfNotNull(message.base.attachment); editDraft.value = message.text; quote = ""; replyReference = null; messageMenu = null }
+                        QuickCommand(stringResource(LocalizedStrings.ui_edit),Icons.Outlined.Edit) { composer.startEdit(message); messageMenu = null }
                         
                     }
                 }
             }
         }
-        clearChat?.let { id -> FrostedAlertDialog(onDismissRequest = { clearChat = null },title = { Text(stringResource(LocalizedStrings.ui_clear_the_story)) },text = { Text(stringResource(LocalizedStrings.ui_all_of_the_messages_in_this_dialog)) },confirmButton = { TextButton(onClick = { action { repo.clearHistory(id); clearChat = null; selectedMessages = emptySet(); editing = null; quote = ""; replyReference = null; draft = "" } }) { Text(stringResource(LocalizedStrings.ui_clean_your_own_house)) } },dismissButton = { TextButton(onClick = { clearChat = null }) { Text(stringResource(LocalizedStrings.ui_cancellation)) } }) }
+        clearChat?.let { id -> FrostedAlertDialog(onDismissRequest = { clearChat = null },title = { Text(stringResource(LocalizedStrings.ui_clear_the_story)) },text = { Text(stringResource(LocalizedStrings.ui_all_of_the_messages_in_this_dialog)) },confirmButton = { TextButton(onClick = { action { repo.clearHistory(id); clearChat = null; selectedMessages = emptySet(); composer.cancelEdit(); replyReference = null; normalDraft.value = "" } }) { Text(stringResource(LocalizedStrings.ui_clean_your_own_house)) } },dismissButton = { TextButton(onClick = { clearChat = null }) { Text(stringResource(LocalizedStrings.ui_cancellation)) } }) }
         confirmDelete?.let { chosen -> FrostedAlertDialog(onDismissRequest = { confirmDelete = null },title = { Text(stringResource(LocalizedStrings.ui_delete_messages_1_s, chosen.size)) },text = { Column {
             Text(stringResource(LocalizedStrings.ui_deleting_itself_hides_messages_only_on_this))
             DialogAction(stringResource(LocalizedStrings.extra_it_s_mine),Icons.Outlined.DeleteOutline) { action { repo.deleteMessages(chosen,false); confirmDelete = null; selectedMessages = emptySet() } }
@@ -693,22 +765,32 @@ class MainActivity : ComponentActivity() {
 @Composable private fun Caption(text:String,color:Color=MaterialTheme.colorScheme.onSurfaceVariant) {
     Text(text,color=color,fontSize=10.sp,letterSpacing=2.sp)
 }
-private val avatarImages=object:android.util.LruCache<String,android.graphics.Bitmap>(3*1024*1024) {
-    override fun sizeOf(key:String,value:android.graphics.Bitmap)=value.allocationByteCount
+private val avatarImages=object:android.util.LruCache<Pair<String,Int>,android.graphics.Bitmap>(3*1024*1024) {
+    override fun sizeOf(key:Pair<String,Int>,value:android.graphics.Bitmap)=value.allocationByteCount
+}
+private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
+
+@Composable private fun rememberAvatarImage(photo:String,maxDimension:Int,load:Boolean=true) = key(photo,maxDimension) {
+    val cacheKey=remember(photo,maxDimension) { photo to maxDimension }
+    produceState(avatarImages.get(cacheKey)?.asImageBitmap(),load) {
+        if(load && value==null && photo.length in 1..65_536) value=withContext(avatarDecoder) {
+            (avatarImages.get(cacheKey) ?: runCatching {
+                app.submarine.net.smallLinkBitmap(android.util.Base64.decode(photo,android.util.Base64.NO_WRAP),maxDimension)
+            }.getOrNull()?.also { avatarImages.put(cacheKey,it) })?.asImageBitmap()
+        }
+    }.value
 }
 
 @Composable internal fun Avatar(name: String,saved: Boolean = false,photo: String = "",size: androidx.compose.ui.unit.Dp = 50.dp, actor:String?=null,previewEnabled:Boolean=false) {
     var expanded by remember(photo) { mutableStateOf(false) }
-    val image=key(photo) { produceState(avatarImages.get(photo)?.asImageBitmap(),photo) {
-        if(value==null && photo.length in 1..65_536) value=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            (avatarImages.get(photo) ?: runCatching { app.submarine.net.smallLinkBitmap(android.util.Base64.decode(photo,android.util.Base64.NO_WRAP), maxDimension=512) }.getOrNull()?.also { avatarImages.put(photo,it) })?.asImageBitmap()
-        }
-    }.value }
+    val thumbnailSize=with(androidx.compose.ui.platform.LocalDensity.current) { size.roundToPx() }
+    val image=rememberAvatarImage(photo,if(thumbnailSize<=192) 192 else 384,!saved)
     if(expanded && image!=null) androidx.compose.ui.window.Dialog(onDismissRequest={expanded=false}) {
+        val fullImage=rememberAvatarImage(photo,512) ?: image
         val scale = remember { androidx.compose.animation.core.Animatable(.88f) }
         LaunchedEffect(Unit) { scale.animateTo(1f,tween(200)) }
         Box(Modifier.graphicsLayer { scaleX=scale.value; scaleY=scale.value }.clip(RoundedCornerShape(24.dp))) {
-            Image(androidx.compose.ui.graphics.painter.BitmapPainter(image,filterQuality=androidx.compose.ui.graphics.FilterQuality.High),name,Modifier.fillMaxWidth().aspectRatio(image.width.toFloat()/image.height),contentScale=androidx.compose.ui.layout.ContentScale.Fit)
+            Image(androidx.compose.ui.graphics.painter.BitmapPainter(fullImage,filterQuality=androidx.compose.ui.graphics.FilterQuality.High),name,Modifier.fillMaxWidth().aspectRatio(fullImage.width.toFloat()/fullImage.height),contentScale=androidx.compose.ui.layout.ContentScale.Fit)
             IconButton(onClick={expanded=false},modifier=Modifier.align(Alignment.TopEnd).padding(2.dp)) {
                 Box(Modifier.size(28.dp).background(Color.Black.copy(alpha=.52f),androidx.compose.foundation.shape.CircleShape),contentAlignment=Alignment.Center) {
                     Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_close_the_avatar),Modifier.size(16.dp),tint=Color.White)
@@ -726,13 +808,13 @@ private val avatarImages=object:android.util.LruCache<String,android.graphics.Bi
     }
 }
 @OptIn(ExperimentalFoundationApi::class)
-@Composable private fun ChatsScreen(repo: Repository,state: VaultState,links: Map<String,LinkState>,serviceAccess: ServiceAccess,networkStatus: app.submarine.net.NetworkStatus,onChat: (String)->Unit,forwarding: List<Message>?,forwardingBusy: Boolean,cancelForward: ()->Unit,add: (String?)->Unit,openGroup:(String)->Unit,dive: ()->Unit,network: ()->Unit,listContentBackdrop:ScrolledBackdrop?) {
+@Composable private fun ChatsScreen(repo: Repository,state: VaultState,links: Map<String,LinkState>,serviceAccess: ServiceAccess,networkStatus: app.submarine.net.NetworkStatus,onChat: (String)->Unit,forwarding: List<Message>?,forwardingBusy: Boolean,cancelForward: ()->Unit,add: (String?)->Unit,openGroup:(String)->Unit,dive: ()->Unit,network: ()->Unit,listContentBackdrop:ScrolledBackdrop?,contactHistories:androidx.compose.runtime.State<Map<String,ContactHistorySummary>?>) {
     val orderScope=rememberCoroutineScope()
     var ordering by remember { mutableStateOf(false) }
     var ordered by remember { mutableStateOf(emptyList<String>()) }
     val groups=remember(state.groups) { state.groups.filterNot { it.closed }.associateBy { "group-"+it.id } }
     val contacts=remember(state.peers) { state.peers.associateBy { it.id } }
-    val eventsByChat=remember(state.events) { state.events.groupBy { it.chatId } }
+
     val lastCalls=remember(state.callHistory) { state.callHistory.groupBy { it.peer }.mapValues { (_,calls) -> calls.maxBy { it.timestamp } } }
     val available=remember(groups,contacts,forwarding) {
         val groupKeys=when {
@@ -810,8 +892,8 @@ private val avatarImages=object:android.util.LruCache<String,android.graphics.Bi
                 enter=fadeIn()+androidx.compose.animation.expandVertically(expandFrom=Alignment.Top),
                 exit=fadeOut()+androidx.compose.animation.shrinkVertically(shrinkTowards=Alignment.Top)) {
             val shape=RoundedCornerShape(24.dp)
-            Surface(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=5.dp).clip(shape).cardBackdrop(shape)
-                .drawScrolledBackdrop(forwardingGlass),color=frostedTint(MaterialTheme.colorScheme.floatingSurface),shape=shape,shadowElevation=6.dp) {
+            Surface(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=5.dp).clip(shape).cardBackdrop(shape,forwardingGlass),
+                color=frostedTint(MaterialTheme.colorScheme.floatingSurface),shape=shape) {
                 Column(Modifier.fillMaxWidth().padding(20.dp),verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.AutoMirrored.Outlined.Forward,null)
@@ -879,7 +961,7 @@ private val avatarImages=object:android.util.LruCache<String,android.graphics.Bi
             }
             }
         }
-        if(state.showSavedChat && (!showFolders || currentFolder==null)) item { ChatRow(stringResource(LocalizedStrings.chat_list_saved_messages),remember(eventsByChat,state.hiddenMessages) { messages(state,repo.identity.id,repo.identity.id,eventsByChat[repo.identity.id].orEmpty()).lastOrNull() }?.let { if(it.deleted) "Сообщение удалено" else chatPreview(it.text,it.base.attachment) } ?: stringResource(LocalizedStrings.chat_list_saved_preview),true,false,opacity=state.chatCardOpacity) { onChat(repo.identity.id) } }
+        if(state.showSavedChat && (!showFolders || currentFolder==null)) item { ChatRow(stringResource(LocalizedStrings.chat_list_saved_messages),contactHistories.value?.get(repo.identity.id)?.last?.let { if(it.deleted) "Сообщение удалено" else chatPreview(it.text,it.base.attachment) } ?: stringResource(LocalizedStrings.chat_list_saved_preview),true,false,opacity=state.chatCardOpacity) { onChat(repo.identity.id) } }
         if(forwarding==null && currentFolder==null) item(key="empty-contact-list") {
             EmptyHistoryNotice(keys.isEmpty(),stringResource(LocalizedStrings.chat_list_empty_contacts),
                 Modifier.padding(vertical=12.dp))
@@ -890,9 +972,9 @@ private val avatarImages=object:android.util.LruCache<String,android.graphics.Bi
             Row(Modifier.fillMaxWidth().animateItem(),verticalAlignment=Alignment.CenterVertically) { Box(Modifier.weight(1f)) {
                 if(group!=null) ChatRow(group.title,if(group.invited) "Приглашение в группу · "+group.title else group.lines.lastOrNull {it.id !in group.hiddenLines}?.let { chatPreview(it.text,it.attachment,incoming=it.author!=repo.identity.id) } ?: "Групповой чат",false,false,photo=rememberGroupAvatar(repo,group),unread=group.contactRequests.keys.count { it in group.members && it !in contacts },opacity=state.chatCardOpacity,eventPreview=group.invited || group.lines.lastOrNull { it.id !in group.hiddenLines }?.text?.let(::groupInvitationPreview)!=null) { if(!ordering && !forwardingBusy) { if(forwarding!=null) onChat(group.id) else openGroup(group.id) } }
                 else if(peer!=null) {
-                    val history=remember(eventsByChat[peer.id],state.hiddenMessages,state.localTimelineTimes,peer.id) { messages(state,peer.id,repo.identity.id,eventsByChat[peer.id].orEmpty()) }
-                    val unread=remember(history,state.seen) { history.count { it.base.origin==peer.id && !it.deleted && it.base.id !in state.seen } }
-                    val last=history.lastOrNull()
+                    val history=contactHistories.value?.get(peer.id)
+                    val unread=history?.unread ?: 0
+                    val last=history?.last
                     val lastCall=lastCalls[peer.id]
             val peerStatus=macroStatusLabel(state.peerMacroStatus(peer,macroClock(state.macroProfiles[peer.id]?.text?.isNotEmpty()==true)))
             ChatRow(peer.displayName + remember(peerStatus) { statusEmoji(peerStatus) },if(lastCall != null && lastCall.timestamp > (last?.timelineTime ?: 0)) callDescription(lastCall) else last?.let { if(it.deleted) "Сообщение удалено" else chatPreview(it.text,it.base.attachment,incoming=it.base.origin!=repo.identity.id) } ?: peerStatus.ifBlank { stringResource(LocalizedStrings.chat_list_empty_preview) },false,links[peer.id]?.connected == true,unread,peer.avatar,peer.id,opacity=state.chatCardOpacity,eventPreview=(lastCall!=null && lastCall.timestamp>(last?.timelineTime ?: 0)) || last?.text?.let(::groupInvitationPreview)!=null) { if(!ordering) onChat(peer.id) }

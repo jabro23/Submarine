@@ -5,56 +5,73 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.media.MediaMetadataRetriever
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-/** Read consecutive frame batches while keeping only the small preview bitmaps. */
-internal suspend fun decodeCirclePreview(bytes:ByteArray,onFrames:suspend (List<Bitmap>)->Unit):List<Bitmap> {
-    val frames=ArrayList<Bitmap>(CIRCLE_PREVIEW_FPS*CIRCLE_PREVIEW_MAX_SECONDS)
-    val retriever=MediaMetadataRetriever()
-    try {
-        retriever.setDataSource(AudioBytes(bytes))
-        val duration=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-            ?.toLongOrNull()?.takeIf { it>0 } ?: return emptyList()
-        val frameCount=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)
-            ?.toIntOrNull()?.takeIf { it>0 } ?: return emptyList()
-        val width=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
-            ?.toIntOrNull()?.takeIf { it in 1..1920 } ?: return emptyList()
-        val height=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
-            ?.toIntOrNull()?.takeIf { it in 1..1920 } ?: return emptyList()
-        val maxFrames=((duration.coerceAtMost(CIRCLE_PREVIEW_MAX_SECONDS*1000L)*CIRCLE_PREVIEW_FPS+999)/1000).toInt()
-        val batchSize=(4*1024*1024/(width*height*2)).coerceIn(1,16)
-        val params=MediaMetadataRetriever.BitmapParams().apply { preferredConfig=Bitmap.Config.RGB_565 }
-        val paint=Paint(Paint.FILTER_BITMAP_FLAG)
-        fun sourceIndex(previewIndex:Int)=(previewIndex*1000L*frameCount/(duration*CIRCLE_PREVIEW_FPS))
-            .coerceIn(0L,frameCount-1L).toInt()
+internal class CirclePreviewDecoder(bytes:ByteArray):AutoCloseable {
+    private val retriever=MediaMetadataRetriever()
+    private val duration:Long
+    private val sourceFrames:Int
+    private val batchSize:Int
+    val frameCount:Int
+    private val params=MediaMetadataRetriever.BitmapParams().apply { preferredConfig=Bitmap.Config.RGB_565 }
+    private val paint=Paint(Paint.FILTER_BITMAP_FLAG)
 
-        while(frames.size<maxFrames) {
+    init {
+        try {
+            retriever.setDataSource(AudioBytes(bytes))
+            fun metadata(key:Int)=requireNotNull(retriever.extractMetadata(key)?.toLongOrNull())
+            duration=metadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+            sourceFrames=metadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT).toInt()
+            val width=metadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+            val height=metadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+            require(duration>0 && sourceFrames>0 && width in 1..1920 && height in 1..1920)
+            batchSize=(4*1024*1024/(width*height*2)).toInt().coerceIn(1,6)
+            frameCount=kotlin.math.ceil(duration.toDouble()*CIRCLE_PREVIEW_FPS/1000).toInt()
+        } catch(e:Exception) {
+            retriever.release()
+            throw e
+        }
+    }
+
+    private fun sourceIndex(previewIndex:Int)=(previewIndex.toDouble()*1000*sourceFrames/(duration.toDouble()*CIRCLE_PREVIEW_FPS))
+        .toInt().coerceIn(0,sourceFrames-1)
+
+    suspend fun read(start:Int,count:Int,awaitIdle:suspend ()->Unit):List<Bitmap> {
+        val result=ArrayList<Bitmap>(count)
+        val end=start+minOf(count,frameCount-start)
+        while(start+result.size<end) {
             currentCoroutineContext().ensureActive()
-            val first=sourceIndex(frames.size)
-            val requested=if(frames.isEmpty()) 1 else minOf(batchSize,frameCount-first)
+            awaitIdle()
+            val first=sourceIndex(start+result.size)
+            val requested=minOf(batchSize,sourceIndex(end-1)-first+1)
             val batch=retriever.getFramesAtIndex(first,requested,params)
-            if(batch.isEmpty()) break
+            check(batch.isNotEmpty())
             try {
-                var lastIndex=-1
-                while(frames.size<maxFrames) {
-                    val index=sourceIndex(frames.size)-first
+                var previous=-1
+                while(start+result.size<end) {
+                    val index=sourceIndex(start+result.size)-first
                     if(index !in batch.indices) break
-                    if(index==lastIndex) frames.add(frames.last())
-                    else {
-                        currentCoroutineContext().ensureActive()
-                        frames.add(batch[index].squarePreview(paint))
-                        lastIndex=index
-                    }
+                    result.add(if(index==previous) result.last() else batch[index].squarePreview(paint))
+                    previous=index
                 }
             } finally { batch.forEach(Bitmap::recycle) }
-            onFrames(frames.toList())
         }
-    } catch(e:CancellationException) { throw e }
-    catch(_:Exception) { /* A device that cannot decode the preview can still show the poster. */ }
-    finally { retriever.release() }
-    return frames
+        return result
+    }
+
+    override fun close() { retriever.release() }
+}
+
+internal suspend fun decodeCirclePreview(bytes:ByteArray,awaitIdle:suspend ()->Unit={},
+    onFrames:suspend (List<Bitmap>)->Unit):List<Bitmap> = CirclePreviewDecoder(bytes).use { decoder ->
+    val frames=ArrayList<Bitmap>()
+    while(frames.size<decoder.frameCount) {
+        val count=if(frames.isEmpty()) 1 else CIRCLE_PREVIEW_PAGE_FRAMES
+        frames.addAll(decoder.read(frames.size,count,awaitIdle))
+        onFrames(frames.toList())
+    }
+    frames
 }
 
 private fun Bitmap.squarePreview(paint:Paint):Bitmap {

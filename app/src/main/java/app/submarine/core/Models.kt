@@ -165,6 +165,11 @@ internal fun parseNickTint(data:String?):NickTint? {
     val attachmentCacheRetentionHours:Int = 168,
     val cleanDiskCopiesAtQuota:Boolean = true,
     val chatMacros:List<InstalledChatMacro> = emptyList(),
+    val showComposerMacros:Boolean = true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val autoMacroEmoji:Boolean = false,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val autoMacroUnits:Boolean = false,
     val macroSourceValues:Map<String,MacroValue> = emptyMap(),
     val macroReceived:Map<String,Map<String,MacroValue>> = emptyMap(),
     val macroProfiles:Map<String,MacroProfileTemplate> = emptyMap(),
@@ -181,6 +186,7 @@ internal fun parseNickTint(data:String?):NickTint? {
     val oceanWallpaperEnabled:Boolean = true,
     val listOceanWallpaperEnabled:Boolean = true,
     val invertLightOceanWallpaper:Boolean = false,
+    val invertDarkOceanWallpaper:Boolean = false,
     val chatCardOpacity:Float=.70f,
     val bubbleStyle:BubbleStyle = BubbleStyle.GROUPED,
     val mergeMinuteMessages:Boolean=true,

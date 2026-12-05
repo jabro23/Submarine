@@ -120,7 +120,7 @@ private val LocalMenuAction=staticCompositionLocalOf<((()->Unit)->Unit)?> { null
         val surface=MaterialTheme.colorScheme.surfaceContainer
         val contrast=if(surface.luminance()<.5f) Color.Black else Color.White
         val tint=if(LocalCardBackdrop.current!=null) lerp(surface,contrast,.18f).copy(alpha=.80f) else surface
-        Surface(modifier=Modifier.cardBackdrop(shape).drawScrolledBackdrop(historyBackdrop,shape,minimumBlur=10.dp),
+        Surface(modifier=Modifier.cardBackdrop(shape,historyBackdrop,minimumBlur=10.dp),
             shape=shape,color=tint) {
             Column(Modifier.widthIn(max=320.dp).verticalScroll(rememberScrollState()).padding(12.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
@@ -320,7 +320,9 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
     body:@Composable ColumnScope.()->Unit
 ) {
     if(floatingMetadata) {
-        Column(modifier.padding(horizontal=4.dp).animateContentSize(tween(225)),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+        // Keep the padding inside the animated clip so the focused porthole can grow into it.
+        Column(Modifier.animateContentSize(tween(225)).then(modifier).padding(horizontal=4.dp),
+            verticalArrangement=Arrangement.spacedBy(4.dp)) {
             Column(verticalArrangement=Arrangement.spacedBy(spacing),content=body)
             FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp),verticalArrangement=Arrangement.spacedBy(4.dp),
                 modifier=Modifier.align(if(mine) Alignment.End else Alignment.Start)) {

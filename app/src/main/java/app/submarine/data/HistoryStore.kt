@@ -24,6 +24,7 @@ import javax.crypto.spec.SecretKeySpec
 internal class HistoryStore(context: Context, private val files: EncryptedFiles) {
     private val path = File(context.filesDir, "history.sqlite")
     private var last: VaultState? = null
+    private var stableGroups = emptySet<String>()
     private var dataKey: SecretKey? = null
 
     fun load(): VaultState? {
@@ -47,6 +48,10 @@ internal class HistoryStore(context: Context, private val files: EncryptedFiles)
 
     fun save(state: VaultState) {
         val previous = last
+        val previousGroups = previous?.groups.orEmpty().associateBy { it.id }
+        val nextStableGroups = state.groups.filter { group ->
+            group.id in stableGroups || previousGroups[group.id]?.lines !== group.lines
+        }.mapTo(mutableSetOf()) { it.id }
         val existed = path.exists()
         open().use { database ->
             database.transaction {
@@ -54,22 +59,28 @@ internal class HistoryStore(context: Context, private val files: EncryptedFiles)
                     error("История не загружена; запись поверх существующей базы запрещена")
                 }
                 if (previous == null) database.delete(TABLE, null, null)
-                val metadata = metadata(state)
-                if (previous == null || metadata != metadata(previous)) {
+                val metadata = metadata(state,nextStableGroups)
+                if (previous == null || metadata != metadata(previous,stableGroups)) {
                     writeRecord(database, META, codec.encodeToString(metadata).toByteArray())
                 }
                 saveList(database, EVENTS, previous?.events.orEmpty(), state.events, eventBatch)
-                val previousGroups = previous?.groups.orEmpty().associateBy { it.id }
                 for (group in state.groups) {
-                    saveList(database, groupKey(group.id), previousGroups[group.id]?.lines.orEmpty(), group.lines, lineBatch)
+                    val old = previousGroups[group.id]?.lines.orEmpty()
+                    if(group.id in nextStableGroups && old !== group.lines) {
+                        val alreadyStable = group.id in stableGroups
+                        saveGroupLines(database,groupKey(group.id),if(alreadyStable) old else emptyList(),group.lines)
+                        if(!alreadyStable) saveList(database,groupKey(group.id),old,emptyList(),lineBatch)
+                    }
                 }
                 val groupIds = state.groups.mapTo(mutableSetOf()) { it.id }
                 for (id in previousGroups.keys - groupIds) {
-                    saveList(database, groupKey(id), previousGroups.getValue(id).lines, emptyList(), lineBatch)
+                    if(id in stableGroups) saveGroupLines(database,groupKey(id),previousGroups.getValue(id).lines,emptyList())
+                    else saveList(database, groupKey(id), previousGroups.getValue(id).lines, emptyList(), lineBatch)
                 }
             }
         }
         last = state
+        stableGroups = nextStableGroups
         if (files.exists(LEGACY)) files.delete(LEGACY)
     }
 
@@ -83,22 +94,83 @@ internal class HistoryStore(context: Context, private val files: EncryptedFiles)
         }
         val metadata = codec.decodeFromString<Metadata>(encoded)
         require(metadata.state.events.isEmpty() && metadata.state.groups.all { it.lines.isEmpty() })
-        return metadata.state.copy(
+        val saved = metadata.state.copy(
             events = loadList(database, EVENTS, metadata.eventCount, eventBatch),
             groups = metadata.state.groups.map { group ->
-                group.copy(lines = loadList(database, groupKey(group.id), metadata.lineCounts.getValue(group.id), lineBatch))
+                val count = metadata.lineCounts.getValue(group.id)
+                val order = metadata.groupLineOrder[group.id]
+                group.copy(lines = if(order==null) loadList(database, groupKey(group.id), count, lineBatch)
+                    else {
+                        check(order.size==count && order.toSet().size==count)
+                        loadGroupLines(database,groupKey(group.id),order)
+                    })
             }
         )
+        stableGroups = metadata.groupLineOrder.keys
+        return saved
+    }
+
+    private fun groupLineKey(prefix:String,id:String)="$prefix-line-${digest(id.toByteArray())}"
+
+    private fun saveGroupLines(database:SQLiteDatabase,prefix:String,previous:List<GroupLine>,next:List<GroupLine>) {
+        val old = previous.associateBy { it.id }.toMutableMap()
+        for(line in next) {
+            if(old.remove(line.id)!=line) writeRecord(database,groupLineKey(prefix,line.id),codec.encodeToString(line).toByteArray())
+        }
+        for(id in old.keys) deleteRecord(database,groupLineKey(prefix,id))
+    }
+
+    private fun loadGroupLines(database:SQLiteDatabase,prefix:String,order:List<String>):List<GroupLine> {
+        if(order.isEmpty()) return emptyList()
+        val lines=HashMap<String,GroupLine>(order.size)
+        scanRecords(database,"$prefix-line-*") { name,record ->
+            val line=codec.decodeFromString<GroupLine>(record)
+            check(name==groupLineKey(prefix,line.id) && lines.put(line.id,line)==null)
+        }
+        check(lines.size==order.size)
+        return order.map { id -> lines.getValue(id) }
+    }
+
+    private fun scanRecords(database:SQLiteDatabase,pattern:String,consume:(String,String)->Unit) {
+        val key=historyKey(create=false)
+        database.query(TABLE,arrayOf("name","part","body"),"name GLOB ?",arrayOf(pattern),null,null,"name, part").use { cursor ->
+            val output=ByteArrayOutputStream()
+            var name=""
+            var part=0
+            fun finish() {
+                if(name.isEmpty()) return
+                consume(name,output.toString(Charsets.UTF_8.name()))
+            }
+            while(cursor.moveToNext()) {
+                val next=cursor.getString(0)
+                if(next!=name) {
+                    finish()
+                    output.reset()
+                    name=next
+                    part=0
+                }
+                check(cursor.getInt(1)==part) { "Повреждена запись истории" }
+                output.write(files.decrypt("history-db-$name-$part",cursor.getBlob(2),PART_SIZE,key))
+                part++
+            }
+            finish()
+        }
     }
 
     private fun <T> loadList(database: SQLiteDatabase, prefix: String, size: Int, batch: ListSerializerType<T>): List<T> {
         require(size >= 0)
-        return buildList {
-            for (offset in 0 until size step BATCH_SIZE) {
-                val record = checkNotNull(readRecord(database, "$prefix-${offset / BATCH_SIZE}"))
-                val items = codec.decodeFromString(batch, record)
-                check(items.size == minOf(BATCH_SIZE, size - offset))
-                addAll(items)
+        if(size==0) return emptyList()
+        val pages=MutableList<List<T>?>((size-1)/BATCH_SIZE+1) { null }
+        scanRecords(database,"$prefix-[0-9]*") { name,record ->
+            val index=name.removePrefix("$prefix-").toInt()
+            check(index in pages.indices && pages[index]==null)
+            val items=codec.decodeFromString(batch,record)
+            check(items.size==minOf(BATCH_SIZE,size-index*BATCH_SIZE))
+            pages[index]=items
+        }
+        return buildList(size) {
+            for(page in pages) {
+                addAll(checkNotNull(page))
             }
         }
     }
@@ -201,16 +273,18 @@ internal class HistoryStore(context: Context, private val files: EncryptedFiles)
         }
     }
 
-    private fun metadata(state: VaultState) = Metadata(
+    private fun metadata(state: VaultState, stable:Set<String>) = Metadata(
         state.copy(events = emptyList(), groups = state.groups.map { it.copy(lines = emptyList()) }),
         state.events.size,
-        state.groups.associate { it.id to it.lines.size }
+        state.groups.associate { it.id to it.lines.size },
+        state.groups.filter { it.id in stable }.associate { it.id to it.lines.map(GroupLine::id) }
     )
 
     private fun groupKey(id: String) = "group-${digest(id.toByteArray())}"
 
     @Serializable
-    private data class Metadata(val state: VaultState, val eventCount: Int, val lineCounts: Map<String, Int>)
+    private data class Metadata(val state: VaultState, val eventCount: Int, val lineCounts: Map<String, Int>,
+        val groupLineOrder:Map<String,List<String>> = emptyMap())
 
     private companion object {
         const val TABLE = "history_records"

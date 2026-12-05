@@ -72,11 +72,12 @@ internal class VoiceWaveform(val durationMs:Int) {
                 }
             }
         }
-        suspend fun load(key:String,cache:AttachmentCache?=null,bytes:suspend ()->ByteArray):VoiceWaveform {
+        suspend fun load(key:String,cache:AttachmentCache?=null,awaitIdle:suspend ()->Unit={},bytes:suspend ()->ByteArray):VoiceWaveform {
+            awaitIdle()
             cache?.readWaveform(key)?.let(::unpack)?.let {return it}
             val source=bytes()
-            val wave=embedded(source) ?: withContext(decoder) {
-                decode(source) { COLUMNS }.let { (duration,levels) ->
+            val wave=embedded(source) ?: withContext(mediaPreviewWorker) {
+                decode(source,awaitIdle) { COLUMNS }.let { (duration,levels) ->
                     val peak=levels.max().coerceAtLeast(.025f)
                     VoiceWaveform((duration/1000).toInt()).apply {
                         for(i in levels.indices) this.levels[i]=sqrt(levels[i]/peak)
@@ -92,7 +93,7 @@ internal class VoiceWaveform(val durationMs:Int) {
             VideoAudioEnvelope(duration,levels)
         }
 
-        private suspend fun decode(bytes:ByteArray,columns:(Long)->Int):Pair<Long,FloatArray> {
+        private suspend fun decode(bytes:ByteArray,awaitIdle:suspend ()->Unit={},columns:(Long)->Int):Pair<Long,FloatArray> {
             val extractor=MediaExtractor()
             try {
                 extractor.setDataSource(AudioBytes(bytes))
@@ -114,9 +115,12 @@ internal class VoiceWaveform(val durationMs:Int) {
                     val energy=DoubleArray(windowCount)
                     val counts=IntArray(windowCount)
                     val info=MediaCodec.BufferInfo()
-                    val deadline=SystemClock.elapsedRealtime()+(duration/4000).coerceIn(15_000L,120_000L)
+                    var deadline=SystemClock.elapsedRealtime()+(duration/4000).coerceIn(15_000L,120_000L)
                     while(SystemClock.elapsedRealtime()<deadline) {
                         currentCoroutineContext().ensureActive()
+                        val beforeWait=SystemClock.elapsedRealtime()
+                        awaitIdle()
+                        deadline+=SystemClock.elapsedRealtime()-beforeWait
                         if(!ended) {
                             val input=codec.dequeueInputBuffer(5000)
                             if(input>=0) {

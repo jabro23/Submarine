@@ -1,0 +1,15 @@
+{
+  "name": "Ветер",
+  "description": "Источник app:/weather.json, поле wind. Автообновление раз в 15 минут. Ручное обновление доступно отдельно.",
+  "variable": "wind",
+  "command": "/wind",
+  "reply": "Ветер · {{wind}} м/с",
+  "direct": true,
+  "groups": false,
+  "cooldownSeconds": 60,
+  "source": {
+    "file": "weather.json",
+    "field": "wind",
+    "refreshSeconds": 600
+  }
+}

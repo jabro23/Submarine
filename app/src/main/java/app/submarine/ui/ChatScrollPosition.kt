@@ -10,8 +10,53 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal data class ChatScrollPosition(val list: LazyListState, val openedAtEnd: Boolean)
+
+private const val HISTORY_WINDOW_SIZE=96
+
+internal class HistoryWindow(initial:Int) {
+    var first by mutableIntStateOf(initial)
+        private set
+
+    fun prepend(list:LazyListState) {
+        val next=(first-HISTORY_WINDOW_SIZE).coerceAtLeast(0)
+        if(next==first) return
+        val index=list.firstVisibleItemIndex+first-next
+        val offset=list.firstVisibleItemScrollOffset
+        first=next
+        list.requestScrollToItem(index,offset)
+    }
+
+    suspend fun jump(list:LazyListState,index:Int,size:Int) {
+        val start=first.coerceAtMost((size-1).coerceAtLeast(0))
+        if(index<start) {
+            first=(index-HISTORY_WINDOW_SIZE/2).coerceAtLeast(0)
+            withTimeoutOrNull(500) { snapshotFlow { list.layoutInfo.totalItemsCount }.first { it>=size-first } }
+            list.scrollToItem(index-first)
+        } else list.animateScrollToItem(index-start)
+    }
+}
+
+@Composable internal fun rememberHistoryWindow(id:String,keys:List<String>):HistoryWindow {
+    val context=LocalContext.current
+    return remember(id) {
+        val anchor=context.getSharedPreferences("chat-scroll",Context.MODE_PRIVATE).getString("$id.key",null)
+        val index=if(anchor==null) -1 else keys.indexOf(anchor)
+        HistoryWindow(minOf((keys.size-HISTORY_WINDOW_SIZE).coerceAtLeast(0),
+            if(index<0) keys.size else (index-HISTORY_WINDOW_SIZE/2).coerceAtLeast(0)))
+    }
+}
+
+@Composable internal fun LoadOlderHistory(window:HistoryWindow,list:LazyListState) {
+    LaunchedEffect(window,list) {
+        snapshotFlow { window.first>0 && list.layoutInfo.totalItemsCount>0 &&
+            !list.isScrollInProgress && list.firstVisibleItemIndex<=12 }.collect { atBeginning ->
+            if(atBeginning) window.prepend(list)
+        }
+    }
+}
 
 @Composable internal fun rememberChatScrollPosition(id: String, keys: List<String>): ChatScrollPosition = key(id) {
     val context = LocalContext.current

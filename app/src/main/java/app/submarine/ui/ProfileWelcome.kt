@@ -179,7 +179,8 @@ import kotlinx.coroutines.launch
                 if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
             }
-        },confirmButton={TextButton(enabled=!busy && password.isNotEmpty() && (importing || password.length>=10 && password==confirm),onClick={
+        },confirmButton={Button(shape=RoundedCornerShape(16.dp),
+            enabled=!busy && password.isNotEmpty() && (importing || password.length>=10 && password==confirm),onClick={
             val key=password.toCharArray()
             busy=true;error=""
             scope.launch {

@@ -1,0 +1,72 @@
+package app.submarine.ui
+
+import android.util.LruCache
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import app.submarine.core.ChatTimelineEntry
+import app.submarine.core.Message
+import app.submarine.core.VaultState
+import app.submarine.core.chatTimeline
+import app.submarine.core.messages
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import java.lang.ref.WeakReference
+
+internal val LocalHistoryMediaReady=compositionLocalOf { true }
+private val historyWorker=Dispatchers.Default.limitedParallelism(1)
+private val contactsWorker=Dispatchers.Default.limitedParallelism(1)
+
+internal data class ContactHistorySummary(val last:Message?,val unread:Int)
+internal data class PreparedChatHistory(val messages:List<Message>,val timeline:List<ChatTimelineEntry>)
+
+internal class RecentChatHistories {
+    private data class Entry(val input:List<WeakReference<Any>>,val history:PreparedChatHistory)
+    private val entries=object:LruCache<String,Entry>(3200) {
+        override fun sizeOf(key:String,value:Entry)=value.history.messages.size.coerceAtLeast(64)
+    }
+
+    private fun sources(state:VaultState)=listOf(state.events,state.hiddenMessages,state.delivered,state.localTimelineTimes,state.callHistory)
+
+    fun get(chat:String,state:VaultState):PreparedChatHistory? {
+        val entry=entries.get(chat) ?: return null
+        val current=sources(state)
+        return entry.history.takeIf { entry.input.indices.all { entry.input[it].get()===current[it] } }
+    }
+
+    fun put(chat:String,state:VaultState,history:PreparedChatHistory) {
+        entries.put(chat,Entry(sources(state).map { WeakReference<Any>(it) },history))
+    }
+}
+
+@Composable internal fun rememberContactHistorySummaries(state:VaultState,self:String,ready:Boolean) =
+    key(self) {
+        produceState<Map<String,ContactHistorySummary>?>(null,ready,state.events,state.hiddenMessages,
+            state.localTimelineTimes,state.seen) {
+            if(!ready) return@produceState
+            value=withContext(contactsWorker) {
+                state.events.groupBy { it.chatId }.mapValues { (id,events) ->
+                    ensureActive()
+                    val history=messages(state,id,self,events)
+                    ContactHistorySummary(history.lastOrNull(),history.count {
+                        it.base.origin==id && !it.deleted && it.base.id !in state.seen
+                    })
+                }
+            }
+        }
+    }
+
+@Composable internal fun rememberPreparedChatHistory(state:VaultState,chat:String,self:String,recent:RecentChatHistories) =
+    key(chat,self) {
+        val initial=remember(recent) { recent.get(chat,state) }
+        produceState(initial,state.events,state.hiddenMessages,state.delivered,
+            state.localTimelineTimes,state.callHistory) {
+            value=recent.get(chat,state) ?: withContext(historyWorker) {
+                val items=messages(state,chat,self)
+                PreparedChatHistory(items,chatTimeline(items,state.callHistory,chat))
+            }.also { recent.put(chat,state,it) }
+        }.value
+    }

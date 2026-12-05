@@ -4,6 +4,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.MutableIntState
+import androidx.compose.runtime.structuralEqualityPolicy
 import app.submarine.core.minuteJoins
 import app.submarine.core.minuteRanges
 
@@ -39,7 +40,7 @@ internal fun rememberChatMeasurements(profile:String,chat:String,deliveryMode:St
 internal class MinuteLayoutIndex<T>(private val rows:List<T>,private val author:(T)->String?,
     private val time:(T)->Long,private val forwarded:(T)->Boolean,private val width:(T)->Int) {
     private val starts=IntArray(rows.size)
-    private val cached=HashMap<Int,State<Array<IntRange?>>>()
+    private val cached=HashMap<Int,State<List<IntRange?>>>()
     init {
         var start=0
         for(i in rows.indices) {
@@ -53,7 +54,7 @@ internal class MinuteLayoutIndex<T>(private val rows:List<T>,private val author:
             var end=start+1
             while(end<rows.size && starts[end]==start) end++
             val minute=rows.subList(start,end)
-            derivedStateOf {
+            derivedStateOf(structuralEqualityPolicy()) {
                 val local=minuteJoins(minute,author,time,forwarded,width).minuteRanges()
                 var indexInMinute=0
                 while(indexInMinute<local.size) {
@@ -64,7 +65,7 @@ internal class MinuteLayoutIndex<T>(private val rows:List<T>,private val author:
                         indexInMinute=run.last+1
                     }
                 }
-                local
+                local.asList()
             }
         }
         return ranges.value[index-start]

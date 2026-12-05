@@ -35,8 +35,11 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     // Keep an immediately visible value while the single writer commits edits in order.
     private val draftValues=mutableMapOf<String,String>()
     private val draftWriter=java.util.concurrent.Executors.newSingleThreadExecutor()
-    @Synchronized fun draft(key:String):String=draftValues.getOrPut(key) {
-        if(files.exists(key)) files.read(key).toString(Charsets.UTF_8) else ""
+    @Synchronized internal fun cachedDraft(key:String):String?=draftValues[key]
+    internal suspend fun draft(key:String):String=withContext(Dispatchers.IO) {
+        cachedDraft(key)?.let { return@withContext it }
+        val restored=if(files.exists(key)) files.read(key).toString(Charsets.UTF_8) else ""
+        synchronized(this@Repository) { draftValues.getOrPut(key) { restored } }
     }
     @Synchronized fun saveDraft(key:String,text:String) {
         if(draftValues[key]==text) return
@@ -78,6 +81,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                 contactVkInvites=if(current.acceptVkInvites) current.contactVkInvites else emptyMap(),
                 diskHistoryCutoff=cutoff)
             if(migrated!=current) history.save(migrated)
+            runCatching { attachmentCache.warmPreviewDimensions() }
             mutable.value=migrated
             ready.value=true
         } }
@@ -104,7 +108,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         it.copy(attachmentCacheRetentionHours=hours)
     }
     suspend fun cleanDiskCopiesAtQuota(enabled:Boolean) = change { it.copy(cleanDiskCopiesAtQuota=enabled) }
-    suspend fun importChatMacro(uri:Uri) {
+    suspend fun importChatMacro(uri:Uri):String {
         val macro=withContext(Dispatchers.IO) {
             val bytes=context.contentResolver.openInputStream(uri)?.use { input ->
                 val output=java.io.ByteArrayOutputStream()
@@ -112,20 +116,21 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                 while(true) {
                     val count=input.read(buffer)
                     if(count<0) break
-                    require(output.size()+count<=8192)
+                    macroRequire(output.size()+count<=8192,MacroProblem.LIMIT)
                     output.write(buffer,0,count)
                 }
                 output.toByteArray()
-            } ?: error("No macro file")
-            kotlinx.serialization.json.Json.decodeFromString<ChatMacro>(bytes.decodeToString()).also { it.validate() }
+            } ?: throw MacroFailure(MacroProblem.INVALID_JSON)
+            parseMacroDefinition(bytes.decodeToString())
         }
+        val entry=InstalledChatMacro(macro,id=newId())
         change { state ->
-            require(state.chatMacros.size<20 && state.chatMacros.none {
-                macro.command.isNotEmpty() && it.definition.command==macro.command ||
-                    macro.variable!=null && it.definition.variable==macro.variable
-            })
-            state.copy(chatMacros=state.chatMacros+InstalledChatMacro(macro,id=newId()))
+            macroRequire(state.chatMacros.none { macro.command.isNotEmpty() && it.definition.command==macro.command },MacroProblem.DUPLICATE_COMMAND)
+            macroRequire(state.chatMacros.none { macro.variable!=null && it.definition.variable==macro.variable },MacroProblem.DUPLICATE_VARIABLE)
+            macroRequire(state.chatMacros.size<20,MacroProblem.LIMIT)
+            state.copy(chatMacros=state.chatMacros+entry)
         }
+        return entry.key
     }
     suspend fun enableChatMacro(key:String,enabled:Boolean)=change { state ->
         state.copy(chatMacros=state.chatMacros.map { if(it.key==key) it.copy(enabled=enabled) else it },
@@ -139,32 +144,35 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     }
 
     suspend fun setMacroVariable(key:String,variable:String?)=change { state ->
-        require(variable==null || state.chatMacros.none { it.key!=key && it.definition.variable==variable })
+        macroRequire(variable==null || state.chatMacros.none { it.key!=key && it.definition.variable==variable },MacroProblem.DUPLICATE_VARIABLE)
         val macros=state.chatMacros.map {
             if(it.key!=key) it else it.copy(definition=it.definition.copy(variable=variable).also(ChatMacro::validate))
         }
         state.copy(chatMacros=macros,macroDefinitionsChangedAt=System.currentTimeMillis())
     }
 
-    internal suspend fun updateMacroFile(file:String,fields:Map<String,String>,now:Long)=change { state ->
+    internal suspend fun updateMacroFile(file:String,requested:Set<String>,fields:Map<String,String>,now:Long)=change { state ->
         val values=state.macroSourceValues.toMutableMap()
         val macros=state.chatMacros.map { entry ->
             val source=entry.definition.source
-            if(!entry.enabled || source==null || source.file!=file) return@map entry
-            val number=fields[source.field]
+            if(source==null || source.file!=file || source.field !in requested) return@map entry
+            val value=fields[source.field]
             val prior=values[source.cacheKey] ?: MacroValue(number=entry.number)
-            values[source.cacheKey]=if(number==null) prior.copy(checkedAt=now,failed=true)
-                else MacroValue(number,now,now)
-            if(number==null) entry else entry.copy(number=number)
+            values[source.cacheKey]=if(value==null) prior.copy(checkedAt=maxOf(now,prior.updatedAt),failed=true)
+                else macroSample(value,now)
+            if(value==null) entry else entry.copy(number=value.takeIf(::validMacroNumber))
         }
         state.copy(chatMacros=macros,macroSourceValues=values)
     }
 
     internal suspend fun publishMacroNumbers()=change { state ->
         val now=System.currentTimeMillis()
-        if(now-state.lastMacroStatusAt<MACRO_STATUS_INTERVAL_MS || state.chatMacros.none { it.enabled && it.number!=it.publishedNumber }) return@change state
-        state.copy(chatMacros=state.chatMacros.map { if(it.enabled) it.copy(publishedNumber=it.number) else it })
-            .markMacroStatusChanged(state)
+        if(now-state.lastMacroStatusAt<MACRO_STATUS_INTERVAL_MS) return@change state
+        val updated=state.chatMacros.map { entry ->
+            if(!entry.enabled) entry else entry.copy(publishedNumber=entry.number,
+                publishedText=entry.definition.source?.let { state.macroSourceValues[it.cacheKey]?.text })
+        }
+        if(updated==state.chatMacros) state else state.copy(chatMacros=updated).markMacroStatusChanged(state)
     }
 
     private fun VaultState.markMacroStatusChanged(previous:VaultState):VaultState {
@@ -177,10 +185,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     private fun queueMacroReply(state:VaultState,chat:String,text:String,timestamp:Long,group:SubGroup?=null):VaultState {
         val now=System.currentTimeMillis()
         val macro=matchingMacro(state,text,group!=null,timestamp,now) ?: return state
-        val template=macro.definition.reply.trim()
-        val legacyValue=Regex("(?<!\\{)\\{value\\}(?!\\})")
-        val legacyReply=if(legacyValue.containsMatchIn(template)) legacyValue.replace(template,macro.number ?: return state) else template
-        val reply=state.snapshotMessage(legacyReply)
+        val reply=state.renderMacroReply(macro)?.take(if(group==null) 16_000 else 3_000) ?: return state
         val updated=if(group==null) append(state,Event(chatId=chat,origin=identity.id,timestamp=state.nextMessageTime(chat),text=reply))
             else adminAction(state,group,identity.id,GroupWire("say",chat,reply))
         if(updated===state) return state
@@ -237,7 +242,9 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     suspend fun oceanWallpaperEnabled(list:Boolean,enabled:Boolean)=change {
         if(list) it.copy(listOceanWallpaperEnabled=enabled) else it.copy(oceanWallpaperEnabled=enabled)
     }
-    suspend fun invertLightOceanWallpaper(enabled:Boolean)=change { it.copy(invertLightOceanWallpaper=enabled) }
+    suspend fun invertOceanWallpaper(dark:Boolean,enabled:Boolean)=change {
+        if(dark) it.copy(invertDarkOceanWallpaper=enabled) else it.copy(invertLightOceanWallpaper=enabled)
+    }
     suspend fun backgroundPollSeconds(seconds:Int)=change { require(seconds in listOf(2,15,60)); it.copy(backgroundPollSeconds=seconds) }
     @Volatile var onlineAt=0L
         private set
@@ -259,6 +266,18 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         it.copy(attachmentInsideComposer=enabled,attachmentShortcut=it.attachmentShortcut && !enabled)
     }
     suspend fun showContactFolders(value:Boolean)=change { it.copy(showContactFolders=value) }
+    suspend fun showComposerMacros(value:Boolean)=change { it.copy(showComposerMacros=value) }
+    suspend fun showMacroCommandInComposer(key:String,value:Boolean)=change { state ->
+        state.copy(chatMacros=state.chatMacros.map { if(it.key==key) it.copy(showCommandInComposer=value) else it })
+    }
+    suspend fun autoMacroEmoji(value:Boolean)=change { state ->
+        if(state.autoMacroEmoji==value) state else state.copy(autoMacroEmoji=value,
+            macroDefinitionsChangedAt=maxOf(System.currentTimeMillis(),state.macroDefinitionsChangedAt+1)).markMacroStatusChanged(state)
+    }
+    suspend fun autoMacroUnits(value:Boolean)=change { state ->
+        if(state.autoMacroUnits==value) state else state.copy(autoMacroUnits=value,
+            macroDefinitionsChangedAt=maxOf(System.currentTimeMillis(),state.macroDefinitionsChangedAt+1)).markMacroStatusChanged(state)
+    }
     suspend fun saveContactFolder(folder:ContactFolder)=change { state ->
         require(folder.name.trim().length in 1..36 && folder.emoji.length in 1..24)
         require(state.contactFolders.size<30 || state.contactFolders.any { it.id==folder.id })

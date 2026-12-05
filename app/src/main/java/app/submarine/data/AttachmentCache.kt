@@ -9,16 +9,22 @@ import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.util.LruCache
 import android.util.AtomicFile
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.IntSize
 import app.submarine.core.Attachment
 import app.submarine.core.MAX_ATTACHMENT
+import app.submarine.core.isGif
 import app.submarine.net.digest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -28,7 +34,7 @@ import java.nio.ByteBuffer
 internal val attachmentCacheRetentionOptions = listOf(1,24,168,720,0)
 internal const val CIRCLE_PREVIEW_FPS=24
 internal const val CIRCLE_PREVIEW_MAX_SECONDS=10
-internal const val CIRCLE_PREVIEW_FRAME_SIZE=128
+internal const val CIRCLE_PREVIEW_FRAME_SIZE=192
 private const val CIRCLE_PREVIEW_MAX_FRAMES=CIRCLE_PREVIEW_FPS*CIRCLE_PREVIEW_MAX_SECONDS
 private const val CIRCLE_PREVIEW_MAX_BYTES=5*1024*1024
 private const val ORIGINAL_CACHE_LIMIT = 128L * 1024 * 1024
@@ -39,6 +45,39 @@ private const val MILLIS_PER_HOUR = 60 * 60 * 1000L
 class AttachmentCache(context: Context) {
     private val contextResources=context.resources
     private val playedGifs=context.getSharedPreferences("gif-first-play",Context.MODE_PRIVATE)
+    private val dimensionsStore=context.getSharedPreferences("attachment-preview-dimensions",Context.MODE_PRIVATE)
+    private val previewDimensions=object:LruCache<String,IntSize>(2048) {
+        override fun entryRemoved(evicted:Boolean,key:String,oldValue:IntSize,newValue:IntSize?) {
+            if(evicted) runCatching { dimensionsStore.edit().remove(key).apply() }
+        }
+    }
+
+    internal fun warmPreviewDimensions() {
+        runCatching {
+            for((name,packed) in dimensionsStore.all) {
+                if(packed !is Long) continue
+                val width=(packed ushr 32).toInt()
+                val height=packed.toInt()
+                if(width>0 && height>0) previewDimensions.put(name,IntSize(width,height))
+            }
+        }
+    }
+
+    private fun dimensionsKey(author:String,file:Attachment)=
+        if(file.sha256.length==64 && file.sha256.all { it in '0'..'9' || it in 'a'..'f' }) file.sha256 else key(author,file,false)
+
+    internal fun peekPreviewDimensions(author:String,file:Attachment):IntSize? =
+        previewDimensions.get(dimensionsKey(author,file))
+
+    private fun recordPreviewDimensions(author:String,file:Attachment,image:Drawable) {
+        val key=dimensionsKey(author,file)
+        if(previewDimensions.get(key)!=null) return
+        val width=image.intrinsicWidth
+        val height=image.intrinsicHeight
+        if(width<=0 || height<=0) return
+        previewDimensions.put(key,IntSize(width,height))
+        runCatching { dimensionsStore.edit().putLong(key,(width.toLong() shl 32) or height.toLong()).apply() }
+    }
     fun hasPlayedGif(key:String)=playedGifs.contains(key)
     @Synchronized fun claimGifPlayback(key:String):Boolean {
         if(hasPlayedGif(key)) return false
@@ -124,7 +163,13 @@ class AttachmentCache(context: Context) {
                     }
                     if(files.isNotEmpty()) {
                         files.forEach { it.delete() }
-                        waves.evictAll(); memory.evictAll(); animatedBytes.evictAll(); circleFrames.evictAll(); previewBytes=null
+                        files.forEach { entry ->
+                            val name=entry.name.removeSuffix(".enc")
+                            memory.remove(name)
+                            gifPosters.remove(name)
+                            if(name.startsWith("wave-v1-")) waves.remove(name.removePrefix("wave-v1-"))
+                        }
+                        previewGeneration++; previewBytes=null
                     }
                 }
                 originalsLock.withLock {
@@ -139,127 +184,333 @@ class AttachmentCache(context: Context) {
     private val memory = object : LruCache<String,Entry>(32 * 1024 * 1024) {
         override fun sizeOf(key: String,value: Entry) = value.bytes
     }
+    private val gifPosters = object : LruCache<String,Entry>(16 * 1024 * 1024) {
+        override fun sizeOf(key:String,value:Entry)=value.bytes
+    }
     private val animatedBytes = object : LruCache<String,ByteArray>(12 * 1024 * 1024) {
         override fun sizeOf(key: String,value: ByteArray) = value.size
     }
-    private val circleFrames = object : LruCache<String,List<Bitmap>>(8 * 1024 * 1024) {
-        override fun sizeOf(key:String,value:List<Bitmap>)=value.sumOf { it.allocationByteCount }
+    private val circleFrames = object : LruCache<String,CirclePreview>(16 * 1024 * 1024) {
+        override fun sizeOf(key:String,value:CirclePreview)=value.allocationBytes
     }
-    private var circleCacheGeneration=0L
-    internal fun peekCircleFrames(hash:String):List<Bitmap>?=circleFrames.get(hash)
+    private val circlePages=object:LruCache<String,Bitmap>(8 * 1024 * 1024) {
+        override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount
+    }
+    private var previewGeneration=0L
+    internal fun peekCircleFrames(hash:String):List<CirclePreviewFrame>?=circleFrames.get(hash)?.frames
 
-    internal suspend fun loadCircleFrames(hash:String,onProgress:suspend (List<Bitmap>)->Unit={},
-        onReady:suspend (List<Bitmap>)->Unit={},create:suspend ()->List<Bitmap>):List<Bitmap> {
-        peekCircleFrames(hash)?.let { return it }
-        val name="preview-circle-v4-$CIRCLE_PREVIEW_FPS-$hash"
-        val stored=File(disk,"$name.enc")
+    internal suspend fun loadCirclePoster(hash:String,create:suspend ()->Bitmap?):Bitmap? {
+        peekCircleFrames(hash)?.firstOrNull()?.let { return it.image.asAndroidBitmap() }
+        val name="preview-circle-poster-$CIRCLE_PREVIEW_FRAME_SIZE-$hash"
         val (generation,encoded)=mutex.withLock {
-            circleCacheGeneration to runCatching {
-                if(files.exists(name)) files.read(name).takeIf { it.size<=CIRCLE_PREVIEW_MAX_BYTES } else null
-            }.getOrNull()
+            previewGeneration to runCatching { if(files.exists(name)) files.read(name) else null }.getOrNull()
         }
-        val cached=try { encoded?.let { decodeCircleFrames(it,onProgress) } }
+        val poster=encoded?.let { BitmapFactory.decodeByteArray(it,0,it.size) }
+        if(poster!=null) return poster
+        val created=create() ?: return null
+        saveCirclePoster(hash,created,generation)
+        return created
+    }
+
+    private suspend fun saveCirclePoster(hash:String,bitmap:Bitmap,generation:Long) {
+        val name="preview-circle-poster-$CIRCLE_PREVIEW_FRAME_SIZE-$hash"
+        if(mutex.withLock { generation!=previewGeneration || files.exists(name) }) return
+        val payload=ByteArrayOutputStream().use { buffer ->
+            if(!bitmap.compress(Bitmap.CompressFormat.JPEG,78,buffer)) return
+            buffer.toByteArray()
+        }
+        mutex.withLock {
+            if(generation==previewGeneration && !files.exists(name)) runCatching {
+                files.write(name,payload)
+                accountPreviewWrite(File(disk,"$name.enc").length())
+            }
+        }
+    }
+
+    internal suspend fun streamCirclePreview(hash:String,firstFrame:Int,awaitIdle:suspend ()->Unit,
+        original:suspend ()->ByteArray,emit:suspend (List<CirclePreviewFrame>)->Unit) {
+        peekCircleFrames(hash)?.let { cached ->
+            cached.drop(firstFrame).chunked(CIRCLE_PREVIEW_PAGE_FRAMES).forEach { emit(it) }
+            return
+        }
+        val prefix="preview-circle-stream-$CIRCLE_PREVIEW_FPS-$CIRCLE_PREVIEW_FRAME_SIZE-$hash"
+        val countKey="$prefix-count"
+        val generation=mutex.withLock { previewGeneration }
+        suspend fun read(name:String)=mutex.withLock {
+            runCatching { if(files.exists(name)) files.read(name) else null }.getOrNull()
+        }
+        suspend fun store(name:String,data:ByteArray) {
+            mutex.withLock {
+                if(generation!=previewGeneration) return@withLock
+                runCatching {
+                    val target=File(disk,"$name.enc")
+                    val oldSize=target.length()
+                    files.write(name,data)
+                    accountPreviewWrite(target.length()-oldSize)
+                }
+            }
+        }
+        var decoder:CirclePreviewDecoder?=null
+        suspend fun openDecoder():CirclePreviewDecoder {
+            decoder?.let { return it }
+            awaitIdle()
+            return withContext(mediaPreviewWorker) { CirclePreviewDecoder(original()).also { decoder=it } }
+        }
+        try {
+            val total=read(countKey)?.decodeToString()?.toIntOrNull()?.takeIf { it>0 } ?: openDecoder().frameCount.also {
+                store(countKey,it.toString().encodeToByteArray())
+            }
+            var start=if(firstFrame==0) 0 else 1+(firstFrame-1)/CIRCLE_PREVIEW_PAGE_FRAMES*CIRCLE_PREVIEW_PAGE_FRAMES
+            while(start<total) {
+                currentCoroutineContext().ensureActive()
+                val count=minOf(total-start,if(start==0) 1 else CIRCLE_PREVIEW_PAGE_FRAMES)
+                val pageKey="$prefix-$start"
+                val texture=circlePages.get(pageKey) ?: read(pageKey)?.let { bytes ->
+                    val options=BitmapFactory.Options().apply { inPreferredConfig=Bitmap.Config.RGB_565 }
+                    BitmapFactory.decodeByteArray(bytes,0,bytes.size,options)?.takeIf {
+                        runCatching { circlePageFrames(it,count) }.isSuccess
+                    }
+                }
+                val page=texture ?: run {
+                    val reader=openDecoder()
+                    withContext(mediaPreviewWorker) { circlePreviewPage(reader.read(start,count,awaitIdle)) }
+                }
+                mutex.withLock {
+                    if(generation==previewGeneration) circlePages.put(pageKey,page)
+                }
+                emit(circlePageFrames(page,count).drop((firstFrame-start).coerceAtLeast(0)))
+                if(texture==null) {
+                    awaitIdle()
+                    val data=ByteArrayOutputStream().use { buffer ->
+                        if(page.compress(Bitmap.CompressFormat.JPEG,84,buffer)) buffer.toByteArray() else null
+                    }
+                    if(data!=null) store(pageKey,data)
+                }
+                if(start==0) saveCirclePoster(hash,page,generation)
+                start+=count
+            }
+        } finally {
+            decoder?.let { withContext(NonCancellable+mediaPreviewWorker) { it.close() } }
+        }
+    }
+
+    internal suspend fun loadCircleFrames(hash:String,onPreview:suspend (List<CirclePreviewFrame>,Boolean)->Unit={_,_->},
+        awaitIdle:suspend ()->Unit={},create:suspend (suspend (List<Bitmap>)->Unit)->List<Bitmap>):List<CirclePreviewFrame> {
+        peekCircleFrames(hash)?.let { onPreview(it,true); return it }
+        awaitIdle()
+        val name="preview-circle-v5-$CIRCLE_PREVIEW_FPS-$hash"
+        val legacyName="preview-circle-v4-$CIRCLE_PREVIEW_FPS-$hash"
+        val stored=File(disk,"$name.enc")
+        val (generation,encoded,legacy)=mutex.withLock {
+            fun read(key:String)=runCatching {
+                if(files.exists(key)) files.read(key).takeIf { it.size<=CIRCLE_PREVIEW_MAX_BYTES } else null
+            }.getOrNull()
+            val current=read(name)
+            Triple(previewGeneration,current,if(current==null) read(legacyName) else null)
+        }
+        val cached=try { encoded?.let { decodeCirclePages(it,onPreview,awaitIdle) } }
         catch(e:CancellationException) { throw e }
         catch(_:Exception) { null }
-        val frames=cached ?: create()
-        if(frames.isEmpty()) return frames
+        val preview=cached ?: run {
+            var atlas=CirclePreviewAtlas()
+            val progress:suspend (List<Bitmap>)->Unit={ bitmaps ->
+                atlas.append(bitmaps,false)?.let { onPreview(it.frames,false) }
+                if(bitmaps.size==1) saveCirclePoster(hash,bitmaps.first(),generation)
+            }
+            val old=try { legacy?.let { decodeCircleFrames(it,progress,awaitIdle) } }
+            catch(e:CancellationException) { throw e }
+            catch(_:Exception) { atlas=CirclePreviewAtlas(); null }
+            val frames=old ?: create(progress)
+            if(frames.isEmpty()) return emptyList()
+            saveCirclePoster(hash,frames.first(),generation)
+            checkNotNull(atlas.append(frames,true))
+        }
         mutex.withLock {
-            if(generation==circleCacheGeneration) {
-                circleFrames.put(hash,frames)
+            if(generation==previewGeneration) {
+                circleFrames.put(hash,preview)
                 if(cached!=null) stored.setLastModified(System.currentTimeMillis())
             }
         }
-        onReady(frames)
-        val payload=try { if(cached==null) encodeCircleFrames(frames) else null }
+        onPreview(preview.frames,true)
+        val payload=try { if(cached==null) encodeCirclePages(preview,awaitIdle) else null }
         catch(e:CancellationException) { throw e }
         catch(_:Exception) { null }
-        if(payload!=null && payload.size<=CIRCLE_PREVIEW_MAX_BYTES) mutex.withLock {
-            if(generation==circleCacheGeneration) {
-                runCatching {
-                    disk.mkdirs()
-                    val previousSize=stored.length()
-                    files.write(name,payload)
-                    accountPreviewWrite(stored.length()-previousSize)
+        if(payload!=null && payload.size<=CIRCLE_PREVIEW_MAX_BYTES) {
+            awaitIdle()
+            mutex.withLock {
+                if(generation==previewGeneration) {
+                    runCatching {
+                        disk.mkdirs()
+                        val previousSize=stored.length()
+                        files.write(name,payload)
+                        val old=File(disk,"$legacyName.enc")
+                        val oldSize=old.length()
+                        if(oldSize>0) files.delete(legacyName)
+                        accountPreviewWrite(stored.length()-previousSize-(if(old.exists()) 0L else oldSize))
+                    }
                 }
             }
         }
-        return frames
+        return preview.frames
     }
 
-    private suspend fun encodeCircleFrames(frames:List<Bitmap>):ByteArray = ByteArrayOutputStream().use { buffer ->
+    private suspend fun encodeCirclePages(preview:CirclePreview,awaitIdle:suspend ()->Unit):ByteArray = ByteArrayOutputStream().use { buffer ->
+        val frames=preview.frames
         require(frames.size in 1..CIRCLE_PREVIEW_MAX_FRAMES)
         DataOutputStream(buffer).use { output ->
             output.writeInt(frames.size)
-            frames.forEach { bitmap ->
+            var index=0
+            while(index<frames.size) {
                 currentCoroutineContext().ensureActive()
+                awaitIdle()
+                yield()
+                val image=frames[index].image
+                var end=index+1
+                while(end<frames.size && frames[end].image===image) end++
                 val jpeg=ByteArrayOutputStream().use { bytes ->
-                    check(bitmap.compress(Bitmap.CompressFormat.JPEG,72,bytes))
+                    check(image.asAndroidBitmap().compress(Bitmap.CompressFormat.JPEG,78,bytes))
                     bytes.toByteArray()
                 }
+                output.writeInt(end-index)
                 output.writeInt(jpeg.size)
                 output.write(jpeg)
+                index=end
             }
         }
         buffer.toByteArray()
     }
 
-    private suspend fun decodeCircleFrames(bytes:ByteArray,onFrames:suspend (List<Bitmap>)->Unit):List<Bitmap> = DataInputStream(bytes.inputStream()).use { input ->
+    private suspend fun decodeCirclePages(bytes:ByteArray,
+        onPreview:suspend (List<CirclePreviewFrame>,Boolean)->Unit,awaitIdle:suspend ()->Unit):CirclePreview =
+        DataInputStream(bytes.inputStream()).use { input ->
+            val count=input.readInt()
+            require(count in 1..CIRCLE_PREVIEW_MAX_FRAMES)
+            val frames=ArrayList<CirclePreviewFrame>(count)
+            val options=BitmapFactory.Options().apply { inPreferredConfig=Bitmap.Config.RGB_565 }
+            var allocation=0
+            while(frames.size<count) {
+                currentCoroutineContext().ensureActive()
+                awaitIdle()
+                val tiles=input.readInt()
+                require(tiles in 1..minOf(count-frames.size,CIRCLE_PREVIEW_PAGE_FRAMES))
+                val length=input.readInt()
+                require(length in 1..input.available())
+                val jpeg=ByteArray(length).also(input::readFully)
+                val bitmap=requireNotNull(BitmapFactory.decodeByteArray(jpeg,0,jpeg.size,options))
+                val columns=minOf(CIRCLE_PREVIEW_COLUMNS,tiles)
+                val side=bitmap.width/columns
+                require(side in 1..256 && bitmap.width==columns*side && bitmap.height==(tiles+columns-1)/columns*side)
+                allocation+=bitmap.allocationByteCount
+                val image=bitmap.asImageBitmap()
+                repeat(tiles) { index -> frames.add(CirclePreviewFrame(image,index%columns*side,index/columns*side,side)) }
+                onPreview(frames.toList(),false)
+            }
+            require(input.available()==0)
+            CirclePreview(frames,allocation)
+        }
+
+    private suspend fun decodeCircleFrames(bytes:ByteArray,onFrames:suspend (List<Bitmap>)->Unit,awaitIdle:suspend ()->Unit):List<Bitmap> = DataInputStream(bytes.inputStream()).use { input ->
         val count=input.readInt()
         require(count in 1..CIRCLE_PREVIEW_MAX_FRAMES)
         val frames=ArrayList<Bitmap>(count)
         val options=BitmapFactory.Options().apply { inPreferredConfig=Bitmap.Config.RGB_565 }
         repeat(count) {
             currentCoroutineContext().ensureActive()
+            awaitIdle()
             val size=input.readInt()
             require(size in 1..128*1024 && size<=input.available())
             val frame=ByteArray(size).also(input::readFully)
             frames.add(requireNotNull(BitmapFactory.decodeByteArray(frame,0,frame.size,options)))
-            if(frames.size==1 || frames.size%16==0) onFrames(frames.toList())
+            if(frames.size%CIRCLE_PREVIEW_PAGE_FRAMES==1) onFrames(frames.toList())
         }
         require(input.available()==0)
         frames
     }
     private fun key(author: String,file: Attachment,large: Boolean) = "preview-" + digest("$author:${file.id}:${file.sha256}:$large:v1".toByteArray())
-    fun peek(author: String,file: Attachment,large: Boolean,still:Boolean=false): Drawable? = memory.get(key(author,file,large)+(if(still) "-still" else ""))?.state?.newDrawable()?.mutate()
+    private fun previewMemory(file:Attachment,large:Boolean,still:Boolean) =
+        if(file.isGif && !large && still) gifPosters else memory
+    fun peek(author:String,file:Attachment,large:Boolean,still:Boolean=false):Drawable? =
+        previewMemory(file,large,still).get(key(author,file,large)+(if(still) "-still" else ""))?.state?.newDrawable()?.mutate()
 
-    suspend fun load(author: String,file: Attachment,large: Boolean,still:Boolean=false,original: suspend ()->ByteArray): Drawable = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            peek(author,file,large,still)?.let { return@withLock it }
+    suspend fun load(author: String,file: Attachment,large: Boolean,still:Boolean=false,awaitIdle:suspend ()->Unit={},
+        onDecoded:suspend (Drawable)->Unit={},original: suspend ()->ByteArray): Drawable = withContext(cachedMediaWorker) {
+            peek(author,file,large,still)?.let { return@withContext it }
             val sourceKey=key(author,file,large)
             val name = sourceKey+(if(still) "-still" else "")
             val stored = File(disk,"$name.enc")
-            val configure=ImageDecoder.OnHeaderDecodedListener { decoder,info,_ ->
-                val factor = minOf(1f,(if(large) 2048f else 720f)/maxOf(info.size.width,info.size.height))
-                decoder.setTargetSize(maxOf(1,(info.size.width*factor).toInt()),maxOf(1,(info.size.height*factor).toInt()))
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val (generation,encoded)=mutex.withLock {
+                previewGeneration to if(files.exists(name)) runCatching { files.read(name) }.getOrNull() else null
             }
-            fun decode(bytes:ByteArray):Drawable {
+            fun decode(bytes:ByteArray,poster:Boolean=still):Drawable {
+                val configure=ImageDecoder.OnHeaderDecodedListener { decoder,info,_ ->
+                    val side=if(large) 2048f else if(file.isGif && poster) 480f else 720f
+                    val factor=minOf(1f,side/maxOf(info.size.width,info.size.height))
+                    decoder.setTargetSize(maxOf(1,(info.size.width*factor).toInt()),maxOf(1,(info.size.height*factor).toInt()))
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
                 val input=ImageDecoder.createSource(ByteBuffer.wrap(bytes))
-                return if(still) BitmapDrawable(contextResources,ImageDecoder.decodeBitmap(input,configure)) else ImageDecoder.decodeDrawable(input,configure)
+                return if(poster) BitmapDrawable(contextResources,ImageDecoder.decodeBitmap(input,configure)) else ImageDecoder.decodeDrawable(input,configure)
             }
-            val cached = if(files.exists(name)) runCatching { decode(files.read(name)) }.getOrNull() else null
-            var source: ByteArray? = null
-            val drawable = cached ?: decode(animatedBytes.get(sourceKey) ?: original().also { source = it })
-            if(drawable is android.graphics.drawable.AnimatedImageDrawable) source?.let { animatedBytes.put(name,it) }
-            if(cached != null) stored.setLastModified(System.currentTimeMillis())
-            if(!large && cached == null && drawable is BitmapDrawable) {
+            fun cacheBitmap(name:String,bitmap:BitmapDrawable,still:Boolean) {
+                bitmap.constantState?.let { previewMemory(file,large,still).put(name,Entry(it,bitmap.bitmap.allocationByteCount)) }
+            }
+            val cached=encoded?.let { runCatching { decode(it) }.getOrNull() }
+            if(cached!=null) {
+                mutex.withLock {
+                    if(generation==previewGeneration) {
+                        recordPreviewDimensions(author,file,cached)
+                        stored.setLastModified(System.currentTimeMillis())
+                        (cached as? BitmapDrawable)?.let { cacheBitmap(name,it,still) }
+                    }
+                }
+                return@withContext cached
+            }
+            withContext(mediaPreviewWorker) miss@ {
+            peek(author,file,large,still)?.let { return@miss it }
+            awaitIdle()
+            val source=animatedBytes.get(sourceKey) ?: original()
+            val drawable=source.let {
+                awaitIdle()
+                decode(it)
+            }
+            val posterName="$sourceKey-still"
+            val poster=if(!large && file.isGif && !still && gifPosters.get(posterName)==null)
+                runCatching { decode(source,poster=true) as BitmapDrawable }.getOrNull() else null
+            mutex.withLock {
+                if(generation==previewGeneration) {
+                    recordPreviewDimensions(author,file,drawable)
+                    if(drawable is android.graphics.drawable.AnimatedImageDrawable) animatedBytes.put(sourceKey,source)
+                    (drawable as? BitmapDrawable)?.let { cacheBitmap(name,it,still) }
+                    if(poster!=null) cacheBitmap(posterName,poster,true)
+                }
+            }
+            onDecoded(drawable)
+            val previewBitmap=poster ?: (drawable as? BitmapDrawable)
+            val previewName=if(poster!=null) posterName else name
+            val compressed=if(!large && previewBitmap!=null) {
+                awaitIdle()
                 // Cache failures (including eviction by Android) must not prevent viewing originals.
                 runCatching {
-                    val bytes = ByteArrayOutputStream().use { output -> drawable.bitmap.compress(if(drawable.bitmap.hasAlpha()) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG,85,output); output.toByteArray() }
-                    if(bytes.size <= 8 * 1024 * 1024) {
+                    ByteArrayOutputStream().use { output ->
+                        check(previewBitmap.bitmap.compress(if(previewBitmap.bitmap.hasAlpha()) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG,85,output))
+                        output.toByteArray().takeIf { it.size <= 8 * 1024 * 1024 }
+                    }
+                }.getOrNull()
+            } else null
+            mutex.withLock {
+                if(generation!=previewGeneration) return@withLock
+                if(compressed!=null) {
+                    runCatching {
                         disk.mkdirs()
-                        val previousSize=stored.length()
-                        files.write(name,bytes)
-                        accountPreviewWrite(stored.length()-previousSize)
+                        val output=File(disk,"$previewName.enc")
+                        val previousSize=output.length()
+                        files.write(previewName,compressed)
+                        accountPreviewWrite(output.length()-previousSize)
                     }
                 }
             }
-            (drawable as? BitmapDrawable)?.constantState?.let { state ->
-                val size = drawable.bitmap.allocationByteCount
-                memory.put(name,Entry(state,size))
-            }
             drawable
-        }
+            }
     }
     // Updated under mutex. Android can evict files independently, so refresh the estimate at each trim.
     private var previewBytes:Long?=null
@@ -307,11 +558,13 @@ class AttachmentCache(context: Context) {
     suspend fun sizes(): Pair<Long,Long> = withContext(Dispatchers.IO) { mutex.withLock {
         val originalBytes=originalsLock.withLock { originals.listFiles().orEmpty().filter { it.isFile }.sumOf { it.length() } }
         (disk.listFiles().orEmpty().filter { it.isFile }.sumOf { it.length() } + originalBytes) to
-            (memory.size().toLong() + animatedBytes.size() + circleFrames.size())
+            (memory.size().toLong() + gifPosters.size() + animatedBytes.size() + circleFrames.size() + circlePages.size())
     } }
     suspend fun clear(keepGifs:Boolean=false) = withContext(Dispatchers.IO) { mutex.withLock {
         waveLock.withLock {
-        waves.evictAll(); memory.evictAll(); animatedBytes.evictAll(); circleFrames.evictAll(); circleCacheGeneration++; previewBytes=null
+        waves.evictAll(); memory.evictAll(); gifPosters.evictAll(); animatedBytes.evictAll(); circleFrames.evictAll(); circlePages.evictAll()
+        previewDimensions.evictAll(); runCatching { dimensionsStore.edit().clear().apply() }
+        previewGeneration++; previewBytes=null
         originalsLock.withLock { clearOriginalsLocked() }
         disk.listFiles()?.filter { it.isFile && (!keepGifs || !it.name.startsWith("file-gif-")) }?.forEach { check(it.delete()) { "Не удалось очистить кэш" } }
         }

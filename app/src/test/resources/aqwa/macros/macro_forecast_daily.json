@@ -1,0 +1,15 @@
+{
+  "name": "Прогноз по дням",
+  "description": "Источник app:/weather.json, поле daily_text. Автообновление раз в 15 минут. Ручное обновление доступно отдельно.",
+  "variable": "forecast_daily",
+  "command": "/wd",
+  "reply": "{{forecast_daily}}",
+  "direct": true,
+  "groups": false,
+  "cooldownSeconds": 60,
+  "source": {
+    "file": "weather.json",
+    "field": "daily_text",
+    "refreshSeconds": 600
+  }
+}

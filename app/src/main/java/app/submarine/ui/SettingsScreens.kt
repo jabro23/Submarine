@@ -58,6 +58,7 @@ import app.submarine.*
 import app.submarine.core.*
 import app.submarine.data.Repository
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 
 @Composable private fun ShortcutOrderDialog(state:VaultState,close:()->Unit,save:(List<String>)->Unit) {
     var draft by rememberSaveable { mutableStateOf(ArrayList(orderedShortcuts(state.shortcutOrder).map { it.name })) }
@@ -439,6 +440,7 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                 leadingIcon = { Canvas(Modifier.size(18.dp)) { drawCircle(if(dark) palette.night else palette.day) } },label = { Text(palette.name) }) }
         }
         SettingsHint(stringResource(LocalizedStrings.ui_each_palette_has_its_own_colors_for))
+        val invertPattern=if(dark) state.invertDarkOceanWallpaper else state.invertLightOceanWallpaper
         for(list in listOf(true,false)) {
             val customKey = if(list) state.listWallpaper else state.chatWallpaper
             val key = if(list) state.effectiveListWallpaper else state.conversationWallpaper
@@ -460,7 +462,7 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                         .background(MaterialTheme.colorScheme.surface).semantics {
                             contentDescription=if(list) "Предпросмотр фона списка чатов" else "Предпросмотр фона переписки"
                         },contentAlignment=Alignment.Center) {
-                        SceneWallpaper(rememberLoadedWallpaper(repo,key,null,"",state.invertLightOceanWallpaper),brightness,
+                        SceneWallpaper(rememberLoadedWallpaper(repo,key,invertPattern=invertPattern),brightness,
                             liveBrightness={brightnessDraft.value ?: brightness},oceanBase=key.isOceanWallpaper)
                         androidx.compose.animation.AnimatedVisibility(key.isEmpty()) {
                             Text(stringResource(LocalizedStrings.ocean_wallpaper_off),color=MaterialTheme.colorScheme.onSurfaceVariant,
@@ -477,9 +479,10 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                 }
             }
         }
-        AnimatedVisibility(!dark && (state.effectiveListWallpaper.isOceanWallpaper || state.conversationWallpaper.isOceanWallpaper)) {
-            Toggle(stringResource(LocalizedStrings.ocean_wallpaper_invert_light),state.invertLightOceanWallpaper) { enabled ->
-                action(markBusy=false) { repo.invertLightOceanWallpaper(enabled) }
+        AnimatedVisibility(state.effectiveListWallpaper.isOceanWallpaper || state.conversationWallpaper.isOceanWallpaper) {
+            val label=if(dark) LocalizedStrings.ocean_wallpaper_invert_dark else LocalizedStrings.ocean_wallpaper_invert_light
+            Toggle(stringResource(label),invertPattern) { enabled ->
+                action(markBusy=false) { repo.invertOceanWallpaper(dark,enabled) }
             }
         }
         Surface(shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.surfaceContainer) {
@@ -727,15 +730,14 @@ private fun DrawScope.drawWallpaper(image:ImageBitmap,alpha:Float=1f) {
         dstSize=IntSize(width,height),alpha=alpha)
 }
 
-@Composable private fun rememberLoadedWallpaper(repo:Repository,key:String,groupFile:Attachment?,owner:String,
-    invertLight:Boolean=LocalOceanWallpaperInverse.current):LoadedWallpaper? {
+@Composable internal fun rememberLoadedWallpaper(repo:Repository,key:String,groupFile:Attachment?=null,owner:String="",
+    invertPattern:Boolean=LocalOceanWallpaperInverse.current):LoadedWallpaper? {
     val builtIn=groupFile==null && key.isOceanWallpaper
     val light=MaterialTheme.colorScheme.background.luminance()>=.5f
     val resources=LocalContext.current.resources
     val landscape=androidx.compose.ui.platform.LocalConfiguration.current.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE
     val oceanResource=if(landscape) app.submarine.R.drawable.ocean_wallpaper_landscape else app.submarine.R.drawable.ocean_wallpaper_portrait
-    val inverted=light && invertLight
-    val cacheKey=groupFile?.let { "$owner/${it.sha256}" } ?: if(builtIn) "$key/$oceanResource/$light/$inverted" else key
+    val cacheKey=groupFile?.let { "$owner/${it.sha256}" } ?: if(builtIn) "$key/$oceanResource/$light/$invertPattern" else key
     return androidx.compose.runtime.key(repo,cacheKey) {
         val cached=remember { wallpaperFrames.get(cacheKey)?.let(::LoadedWallpaper) }
         produceState(if(cacheKey.isEmpty()) LoadedWallpaper(null) else cached,cacheKey) {
@@ -746,7 +748,7 @@ private fun DrawScope.drawWallpaper(image:ImageBitmap,alpha:Float=1f) {
                             if(builtIn) {
                                 oceanWallpaperLoads.lock()
                                 try {
-                                    wallpaperFrames.get(cacheKey) ?: renderOceanWallpaper(resources,oceanResource,key.substringAfter('/'),light,inverted)
+                                    wallpaperFrames.get(cacheKey) ?: renderOceanWallpaper(resources,oceanResource,key.substringAfter('/'),light,invertPattern)
                                         ?.also { wallpaperFrames.put(cacheKey,it) }
                                 } finally { oceanWallpaperLoads.unlock() }
                             }
@@ -763,20 +765,23 @@ private fun DrawScope.drawWallpaper(image:ImageBitmap,alpha:Float=1f) {
                     }
                     if(attempt<2) delay(150L*(attempt+1))
                 }
+                if(value==null) value=LoadedWallpaper(null)
             }
         }.value
     }
 }
 
-@Composable internal fun PreloadConversationWallpaper(repo:Repository,key:String) {
-    if(key.isNotEmpty()) rememberLoadedWallpaper(repo,key,null,"")
-}
-
-@Composable internal fun rememberListWallpaper(repo:Repository,key:String):LoadedWallpaper? {
-    val loaded=rememberLoadedWallpaper(repo,key,null,"")
-    var lastFrame by remember(repo) { mutableStateOf<LoadedWallpaper?>(null) }
-    SideEffect { if(loaded!=null) lastFrame=loaded }
-    return loaded ?: lastFrame
+/** Keep the outgoing screen visible briefly if the first wallpaper frame is being prepared. */
+@Composable internal fun rememberWallpaperEntryReady(destination:Any?,entering:Boolean,wallpaperReady:Boolean):Boolean {
+    val latestReady by rememberUpdatedState(wallpaperReady)
+    var allowed by remember(destination) { mutableStateOf(false) }
+    LaunchedEffect(destination,entering) {
+        if(entering && !allowed) {
+            withTimeoutOrNull(450L) { snapshotFlow { latestReady }.first { it } }
+            allowed=true
+        }
+    }
+    return allowed || wallpaperReady
 }
 
 @Composable internal fun SceneWallpaper(repo:Repository,key:String,groupFile:Attachment?=null,owner:String="",brightness:Float=.45f,

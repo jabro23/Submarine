@@ -18,13 +18,16 @@ import kotlinx.coroutines.delay
     state:VaultState?,
     enabled:Boolean=true,
     compact:Boolean=false,
+    modifier:Modifier=Modifier,
+    commands:List<ChatMacro> = emptyList(),
+    scrolledBackdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current,
     insert:(String)->Unit
 ) {
     val values=state?.localMacroValues().orEmpty()
-    if(values.isEmpty()) return
+    if(values.isEmpty() && commands.isEmpty()) return
     var expanded by remember { mutableStateOf(false) }
-    val label=stringResource(Strings.macro_insert_variable)
-    Box {
+    val label=stringResource(if(commands.isEmpty()) Strings.macro_insert_variable else Strings.macro_insert_command_or_variable)
+    Box(modifier,contentAlignment=Alignment.Center) {
         if(compact) IconButton(enabled=enabled,onClick={expanded=true},modifier=Modifier.size(42.dp)) {
             Icon(Icons.Outlined.DataObject,label,Modifier.size(19.dp))
         } else FilledTonalButton(enabled=enabled,onClick={expanded=true}) {
@@ -32,9 +35,13 @@ import kotlinx.coroutines.delay
             Spacer(Modifier.width(6.dp))
             Text(label)
         }
-        FrostedDropdownMenu(expanded,{expanded=false}) {
+        FrostedDropdownMenu(expanded,{expanded=false},fadeScrollEdges=true,scrolledBackdrop=scrolledBackdrop) {
+            for(command in commands) DropdownMenuItem(
+                text={ Text("${command.command} · ${command.name}") },
+                onClick={ expanded=false; insert(command.command) }
+            )
             for((name,value) in values.toSortedMap()) DropdownMenuItem(
-                text={ Text("${macroToken(name)} · ${value.number ?: "—"}") },
+                text={ Text("${macroToken(name)} · ${value.render() ?: "—"}",maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
                 onClick={ expanded=false; insert(macroToken(name)) }
             )
         }

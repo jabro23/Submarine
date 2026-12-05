@@ -3,7 +3,7 @@ package app.submarine.ui
 import androidx.compose.ui.res.stringResource
 import app.submarine.R.string as LocalizedStrings
 import androidx.compose.animation.*
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -20,6 +20,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.*
@@ -43,8 +44,7 @@ import kotlinx.coroutines.launch
     val position=remember(gap,obstacles) { object:PopupPositionProvider {
         override fun calculatePosition(anchorBounds:IntRect,windowSize:IntSize,layoutDirection:LayoutDirection,popupContentSize:IntSize):IntOffset {
             val x=(anchorBounds.center.x-popupContentSize.width/2).coerceIn(0,(windowSize.width-popupContentSize.width).coerceAtLeast(0))
-            val bottom=minOf(anchorBounds.top,obstacles?.draft?.top?.toInt() ?: anchorBounds.top,
-                obstacles?.scrollBounds?.top?.toInt() ?: anchorBounds.top)
+            val bottom=minOf(anchorBounds.top,obstacles?.draft?.top?.toInt() ?: anchorBounds.top)
             val y=(bottom-gap-popupContentSize.height).coerceAtLeast(0)
             obstacles?.reply=androidx.compose.ui.geometry.Rect(x.toFloat(),y.toFloat(),
                 (x+popupContentSize.width).toFloat(),(y+popupContentSize.height).toFloat())
@@ -55,9 +55,9 @@ import kotlinx.coroutines.launch
             AnimatedVisibility(visibleState=reveal,
                 enter=fadeIn()+scaleIn(initialScale=.93f)+slideInVertically { it/3 },
                 exit=fadeOut()+scaleOut(targetScale=.93f)+slideOutVertically { it/3 }) {
-                Surface(width.fillMaxWidth().cardBackdrop(),shape=RoundedCornerShape(22.dp),
-                    color=frostedTint(MaterialTheme.colorScheme.floatingSurface),shadowElevation=6.dp,
-                    border=BorderStroke(1.dp,MaterialTheme.colorScheme.outlineVariant)) {
+                val shape=RoundedCornerShape(22.dp)
+                Surface(width.fillMaxWidth().draftChipBackdrop(shape),shape=shape,
+                    color=frostedTint(MaterialTheme.colorScheme.floatingSurface)) {
                     Row(Modifier.padding(start=13.dp,end=3.dp),verticalAlignment=Alignment.CenterVertically,
                         horizontalArrangement=Arrangement.spacedBy(9.dp)) {
                         Icon(Icons.AutoMirrored.Outlined.Reply,null,Modifier.size(20.dp),tint=MaterialTheme.colorScheme.primary)
@@ -84,13 +84,23 @@ import kotlinx.coroutines.launch
 
 @Composable internal fun rememberChatDraft(repo:Repository,chat:String?):MutableState<String> {
     val profile=repo.identity.id
-    return remember(repo,profile,chat) {
-        val key=chat?.let { "draft-"+app.submarine.net.digest("$profile/$it".toByteArray()) }
-        val state=mutableStateOf(key?.let(repo::draft).orEmpty())
+    val key=remember(profile,chat) { chat?.let { "draft-"+app.submarine.net.digest("$profile/$it".toByteArray()) } }
+    val state=remember(repo,key) { mutableStateOf(key?.let(repo::cachedDraft).orEmpty()) }
+    var changed by remember(repo,key) { mutableStateOf(false) }
+    LaunchedEffect(repo,key) {
+        if(key!=null) {
+            try {
+                val restored=repo.draft(key)
+                if(!changed) state.value=restored
+            } catch(e:kotlinx.coroutines.CancellationException) { throw e }
+            catch(_:Exception) { /* An unreadable draft must not prevent opening the chat. */ }
+        }
+    }
+    return remember(repo,key) {
         object:MutableState<String> by state {
             override var value:String
                 get()=state.value
-                set(text) { state.value=text; if(key!=null) repo.saveDraft(key,text) }
+                set(text) { changed=true; state.value=text; if(key!=null) repo.saveDraft(key,text) }
         }
     }
 }
@@ -124,8 +134,9 @@ import kotlinx.coroutines.launch
             AnimatedVisibility(visibleState=visible,enter=fadeIn()+scaleIn(initialScale=.96f),exit=fadeOut()+scaleOut(targetScale=.96f)) {
                 val voice=preview.singleOrNull()?.takeIf {it.mime=="audio/x-submarine-voice"}
                 if(voice!=null && !loading) AudioAttachment(repo,repo.identity.id,voice,onDiscard={discard(voice)},modifier=Modifier.padding(horizontal=16.dp))
-                else Surface(onClick={if(!loading && files.isNotEmpty()) reviewing=true},modifier=Modifier.cardBackdrop(CircleShape),shape=CircleShape,color=frostedTint(MaterialTheme.colorScheme.floatingSurface),contentColor=MaterialTheme.colorScheme.onSurface,shadowElevation=6.dp,
-                    border=BorderStroke(1.dp,MaterialTheme.colorScheme.onSurface.copy(alpha=.22f))) {
+                else Surface(modifier=Modifier.heightIn(min=48.dp).draftChipBackdrop(CircleShape)
+                    .clickable(enabled=!loading && files.isNotEmpty(),role=Role.Button) { reviewing=true },
+                    shape=CircleShape,color=frostedTint(MaterialTheme.colorScheme.floatingSurface),contentColor=MaterialTheme.colorScheme.onSurface) {
                     Row(Modifier.padding(horizontal=14.dp,vertical=9.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                         if(loading) CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
                         else Icon(Icons.Outlined.AttachFile,null,Modifier.size(18.dp))

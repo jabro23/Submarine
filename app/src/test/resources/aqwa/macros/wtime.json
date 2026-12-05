@@ -1,0 +1,15 @@
+{
+  "name": "Обновление погоды",
+  "description": "Источник app:/weather.json, поле updated. Автообновление раз в 15 минут. Ручное обновление доступно отдельно.",
+  "command": "/wtime",
+  "reply": "Погода · {{weather_updated}}",
+  "direct": true,
+  "groups": false,
+  "cooldownSeconds": 60,
+  "variable": "weather_updated",
+  "source": {
+    "file": "weather.json",
+    "field": "updated",
+    "refreshSeconds": 600
+  }
+}

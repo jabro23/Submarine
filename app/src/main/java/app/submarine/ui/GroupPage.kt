@@ -44,11 +44,13 @@ import androidx.compose.ui.window.DialogProperties
 import app.submarine.core.*
 import app.submarine.data.Repository
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private enum class GroupSection { Chat, Info, Members }
 
-@OptIn(ExperimentalFoundationApi::class)
-@Composable fun GroupPage(repo:Repository,state:VaultState,id:String?,open:(Message)->Unit,save:(Message)->Unit,forward:(List<Message>)->Unit,shareLarge:(android.net.Uri,String)->Unit={_,_->},chooseLarge:(String)->Unit={},videoOverlay:@Composable (String,(String)->Boolean,Boolean)->Unit={_,_,_->},openDiskSignIn:(()->Unit)?=null,close:()->Unit) {
+@OptIn(ExperimentalFoundationApi::class,ExperimentalLayoutApi::class)
+@Composable internal fun GroupPage(repo:Repository,state:VaultState,id:String?,open:(Message)->Unit,save:(Message)->Unit,forward:(List<Message>)->Unit,shareLarge:(android.net.Uri,String)->Unit={_,_->},chooseLarge:(String)->Unit={},videoOverlay:@Composable (String,(String)->Boolean,Boolean)->Unit={_,_,_->},openDiskSignIn:(()->Unit)?=null,sharedWallpaper:(()->LoadedWallpaper?)?=null,composer:GroupComposeState?=null,close:()->Unit) {
     val scope=rememberCoroutineScope()
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -58,13 +60,17 @@ private enum class GroupSection { Chat, Info, Members }
     } }
     val cloud=(androidx.compose.ui.platform.LocalContext.current.applicationContext as app.submarine.SubmarineApp).disk
     val uploads by cloud.uploaded.collectAsState()
-    val packets=remember(state.events,id,repo.identity.id) { groupLinePackets(state.events,id.orEmpty(),repo.identity.id) }
+    val packets by key(id,repo.identity.id) {
+        produceState(emptyMap<String,List<String>>(),state.events) {
+            if(id!=null) value=withContext(Dispatchers.Default) { groupLinePackets(state.events,id,repo.identity.id) }
+        }
+    }
     val stages=remember(packets,uploads,state.delivered) { packets.mapValues { groupDelivery(it.value,uploads,state.delivered) } }
     val storedGroup=state.groups.find { it.id==id }
     val group=remember(storedGroup) { storedGroup?.let { g->if(g.hiddenLines.isEmpty()) g else g.copy(lines=g.lines.filterNot {it.id in g.hiddenLines}) } }
-    val timeline=remember(group?.lines) { groupTimelineRows(group?.lines.orEmpty()) }
-    val timelineIndexes=remember(timeline) { buildMap {
-        timeline.forEachIndexed { index,row -> row.forEach { put(it.id,index) } }
+    val fullTimeline=remember(group?.lines) { groupTimelineRows(group?.lines.orEmpty()) }
+    val timelineIndexes=remember(fullTimeline) { buildMap {
+        fullTimeline.forEachIndexed { index,row -> row.forEach { put(it.id,index) } }
     } }
     val pins=remember(id) { PinBrowser() }
     val pinnedRows=remember(group?.lines,group?.pins,timelineIndexes) { buildList {
@@ -75,7 +81,18 @@ private enum class GroupSection { Chat, Info, Members }
     var selected by remember(id) { mutableStateOf(emptySet<String>()) }
     val pageProgress=remember(id){Animatable(0f)}
     var leaving by remember(id){mutableStateOf(false)}
-    LaunchedEffect(id,leaving){
+    val wallpaper=state.conversationWallpaper
+    val wallpaperGroup=group?.takeUnless { it.invited }
+    val customGroupWallpaper=wallpaperGroup?.wallpaper
+    val groupHasWallpaper=wallpaperGroup!=null && (customGroupWallpaper!=null || wallpaper.isNotEmpty())
+    val loadedWallpaper=when {
+        !groupHasWallpaper -> null
+        customGroupWallpaper==null && sharedWallpaper!=null -> sharedWallpaper()
+        else -> rememberLoadedWallpaper(repo,wallpaper,customGroupWallpaper,wallpaperGroup?.admin.orEmpty())
+    }
+    val groupCanEnter=rememberWallpaperEntryReady(id,!leaving,!groupHasWallpaper || loadedWallpaper!=null)
+    LaunchedEffect(id,leaving,groupCanEnter){
+        if(!leaving && !groupCanEnter) return@LaunchedEffect
         pageProgress.animateTo(if(leaving) 0f else 1f,tween(if(leaving) 210 else 260))
         if(leaving) close()
     }
@@ -85,9 +102,10 @@ private enum class GroupSection { Chat, Info, Members }
     var groupMenu by remember(id) { mutableStateOf(false) }
     var picking by remember(id) { mutableStateOf(false) }
     var chosen by remember { mutableStateOf("") }
-    var editingLine by remember(id) { mutableStateOf<GroupLine?>(null) }
+    val composeState=composer ?: remember(id) { GroupComposeState() }
+    val editingLine by composeState.edit
     var removingLines by remember(id) { mutableStateOf(emptyList<GroupLine>()) }
-    var reply by remember(id) { mutableStateOf<GroupLine?>(null) }
+    var reply by composeState.reply
     var everyone by remember(removingLines) {mutableStateOf(false)}
     fun beginReply(line:GroupLine) { selected=emptySet(); chosen=""; reply=line }
     fun back() { if(pins.back()) return; if(selected.isNotEmpty()) selected=emptySet() else if(section!=GroupSection.Chat) section=GroupSection.Chat else leaving=true }
@@ -111,12 +129,20 @@ private enum class GroupSection { Chat, Info, Members }
             }
         }
         val groupBackdrop=remember(id) {WallpaperBackdrop()}
-        val wallpaper=state.conversationWallpaper
-        val groupHasWallpaper=group!=null && !group.invited && (group.wallpaper!=null || wallpaper.isNotEmpty())
         val groupRadius=if(groupHasWallpaper) state.activeInterfaceBlur() else 0f
         val groupRegions=groupBackdrop.takeIf {groupRadius>0f}
+        val previousAudioAnchor=LocalAudioMiniPlayerOverlay.current?.anchor
+        val audioTravel=LocalAudioMiniPlayerTravel.current
+        val audioPlayerOverlay=remember(id) {
+            AudioMiniPlayerOverlay(previousAudioAnchor?.let { anchor ->
+                anchor.copy(screenPosition=audioTravel?.lastPosition ?: anchor.screenPosition)
+            })
+        }
+        val groupEntered by remember(pageProgress) { derivedStateOf { pageProgress.value==1f } }
         CompositionLocalProvider(LocalCardBackdrop provides groupRegions,LocalBlurRadius provides groupRadius,
-            LocalBlurMessageBubbles provides state.blurMessageBubbles,LocalGlassStyle provides state.glassStyle.forDevice()) {
+            LocalBlurMessageBubbles provides state.blurMessageBubbles,LocalGlassStyle provides state.glassStyle.forDevice(),
+            LocalHistoryMediaReady provides (groupEntered && !leaving),LocalAudioMiniPlayerOverlay provides audioPlayerOverlay) {
+        Box(Modifier.fillMaxSize()) {
         Surface(Modifier.fillMaxSize().graphicsLayer {
             alpha=pageProgress.value
             translationX=size.width*(1f-pageProgress.value)*0.1f
@@ -128,22 +154,21 @@ private enum class GroupSection { Chat, Info, Members }
             Box(Modifier.fillMaxSize()) {
             val browsingGroup=section!=GroupSection.Chat
             val scrolledBackdrop=rememberScrolledBackdrop().takeUnless { browsingGroup }
-            val wallpaperGroup=group?.takeUnless { it.invited }
-            if(groupHasWallpaper) {
-                val customGroupWallpaper=wallpaperGroup?.wallpaper
-                SceneWallpaper(repo,wallpaper,customGroupWallpaper,wallpaperGroup?.admin.orEmpty(),
-                    brightness=state.conversationWallpaperBrightness("group",customGroupWallpaper==null && wallpaper.isOceanWallpaper),regions=groupRegions)
+            if(groupHasWallpaper && groupCanEnter) {
+                val ocean=customGroupWallpaper==null && wallpaper.isOceanWallpaper
+                SceneWallpaper(loadedWallpaper,brightness=state.conversationWallpaperBrightness("group",ocean),
+                    regions=groupRegions,oceanBase=ocean)
                 WallpaperSystemBars(state.conversationPanelOpacity)
             }
             val hasWallpaper=groupHasWallpaper
             val groupStatus=group?.let { state.groupStatus(it,repo.identity.id,macroClock(it.status.macroNames().isNotEmpty())) }
             val groupStatusText=groupStatus?.let { macroStatusLabel(it) }.orEmpty()
-            Column(Modifier.fillMaxSize().systemBarsPadding()) {
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout))) {
 
 
                 val headerOpacity=if(hasWallpaper) state.conversationPanelOpacity else 1f
                 Box(Modifier.zIndex(1f)) {
-                Row(Modifier.fillMaxWidth().glassConversationPanel(GlassPanelEdge.BOTTOM).drawScrolledBackdrop(scrolledBackdrop).background(MaterialTheme.colorScheme.surface.copy(alpha=headerOpacity)).padding(horizontal=4.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().glassConversationPanel(GlassPanelEdge.BOTTOM,scrolledBackdrop).background(MaterialTheme.colorScheme.surface.copy(alpha=headerOpacity)).padding(horizontal=4.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
                     IconButton(onClick=::back) {Icon(Icons.AutoMirrored.Outlined.ArrowBack,stringResource(LocalizedStrings.ui_get_back))}
                     if(group!=null && !group.invited) {
                         val portrait=rememberGroupAvatar(repo,group)
@@ -164,7 +189,7 @@ private enum class GroupSection { Chat, Info, Members }
                             } }
                         Box {
                             IconButton(onClick={groupMenu=true},modifier=Modifier.width(42.dp)) {Icon(Icons.Outlined.MoreVert,stringResource(LocalizedStrings.ui_group_menu))}
-                            FrostedDropdownMenu(expanded=groupMenu,onDismissRequest={groupMenu=false}) {
+                            FrostedDropdownMenu(expanded=groupMenu,onDismissRequest={groupMenu=false},scrolledBackdrop=scrolledBackdrop) {
                                 DropdownMenuItem(text={Text(stringResource(LocalizedStrings.ui_search_messages))},leadingIcon={Icon(Icons.Outlined.Search,null)},onClick={
                                     groupMenu=false; section=GroupSection.Chat; historySearch=true
                                 })
@@ -208,7 +233,10 @@ private enum class GroupSection { Chat, Info, Members }
 
                     var confirmation by remember { mutableStateOf<Pair<String,String>?>(null) }
                     fun toggleLine(id:String) { selected=if(id in selected) selected-id else selected+id }
-                    LaunchedEffect(group.lines) { if(selected.isNotEmpty()) selected=selected.intersect(group.lines.map { it.id }.toSet()) }
+                    LaunchedEffect(group.lines) {
+                        if(selected.isNotEmpty()) selected=selected.intersect(group.lines.map { it.id }.toSet())
+                        if(editingLine?.let { edit -> group.lines.none { it.id==edit.id } }==true) composeState.cancelEdit()
+                    }
                     androidx.activity.compose.BackHandler(selected.isNotEmpty()) {selected=emptySet()}
                     var draft by rememberChatDraft(repo,group.id)
                     if(group.invited) {
@@ -224,8 +252,12 @@ private enum class GroupSection { Chat, Info, Members }
                             }
                         }
                     } else {
-                        var attachments by remember(group.id) { mutableStateOf(emptyList<Attachment>()) }
-                        val position=rememberChatScrollPosition("${repo.identity.id}/group/${group.id}",remember(timeline){ timeline.map(::groupTimelineKey) })
+                        var attachments by composeState.files
+                        val scrollKey="${repo.identity.id}/group/${group.id}"
+                        val window=rememberHistoryWindow(scrollKey,remember(fullTimeline) { fullTimeline.map(::groupTimelineKey) })
+                        val first=window.first.coerceAtMost((fullTimeline.size-1).coerceAtLeast(0))
+                        val timeline=remember(fullTimeline,first) { fullTimeline.subList(first,fullTimeline.size) }
+                        val position=rememberChatScrollPosition(scrollKey,remember(timeline){ timeline.map(::groupTimelineKey) })
                         val chatList=position.list
                         val measurements=rememberChatMeasurements(repo.identity.id,group.id,"group",state.showEachMessageTime)
                         val bubbleWidths=measurements.natural
@@ -254,7 +286,7 @@ private enum class GroupSection { Chat, Info, Members }
                             MessageHistorySearch(searchRows, onClose={ historySearch=false }) { found ->
                                 timelineIndexes[found]?.let { index ->
                                     follow=false
-                                    scope.launch { chatList.animateScrollToItem(index) }
+                                    scope.launch { window.jump(chatList,index,fullTimeline.size) }
                                 }
                             }
                         }
@@ -355,7 +387,9 @@ private enum class GroupSection { Chat, Info, Members }
                             )
                         } else {
                             val scroll=chatList
-                            PinJumpEffect(pins,pinnedRows,scroll) { follow=false }
+                            LoadOlderHistory(window,scroll)
+                            val mediaWork=rememberHistoryMediaWork(scroll)
+                            PinJumpEffect(pins,pinnedRows,scroll,jump={ window.jump(scroll,it,fullTimeline.size) }) { follow=false }
                             val visibleLines by remember(scroll,timeline) { derivedStateOf {
                                 scroll.layoutInfo.visibleItemsInfo.flatMap { item -> timeline.getOrNull(item.index).orEmpty().map { it.id } }.toSet()
                             } }
@@ -364,7 +398,8 @@ private enum class GroupSection { Chat, Info, Members }
                             }
                             var recordingCircle by remember(group.id) { mutableStateOf(false) }
                             val tailCircle=timeline.lastOrNull()?.let(::groupTimelineKey)?.takeIf { follow && it in circleIds }
-                             val autoplayCircle=rememberCircleAutoplay(scroll,circleIds,tailCircle,recordingCircle)
+                            val circleScrollSelection=remember(scroll) { CircleScrollSelection() }
+                             val autoplayCircle=rememberCircleAutoplay(scroll,circleIds,tailCircle,recordingCircle,circleScrollSelection)
                             var preparing by remember { mutableStateOf(false) }
                             var oversized by remember { mutableStateOf<app.submarine.data.AttachmentTooLarge?>(null) }
                             ImportFeedback(preparing,oversized,{oversized=null},{ file -> oversized=null; shareLarge(file.uri,group.id) })
@@ -408,7 +443,8 @@ private enum class GroupSection { Chat, Info, Members }
                             }
                             Box(Modifier.weight(1f).fillMaxWidth()) {
                             val historyOverscroll=rememberBackdropOverscroll(scrolledBackdrop)
-                            CompositionLocalProvider(LocalPauseAttachmentAnimations provides recordingCircle) {
+                            CompositionLocalProvider(LocalPauseAttachmentAnimations provides recordingCircle,LocalHistoryMediaWork provides mediaWork,
+                                LocalCircleScrollSelection provides circleScrollSelection) {
                              LazyColumn(Modifier.fillMaxSize().underlapScrollPanels(scrolledBackdrop).placeBackdropOverscroll(historyOverscroll).captureScrolledBackdrop(scrolledBackdrop)
                                 .revealMeasuredHistory(scroll).followComposer(scroll).scrollDecoration(scroll,true),
                                 state=scroll,overscrollEffect=historyOverscroll,contentPadding=PaddingValues(horizontal=12.dp,vertical=12.dp+scrolledBackdrop.overlap)) { itemsIndexed(timeline,key={_,row -> groupTimelineKey(row)}) { rowIndex,row ->
@@ -416,7 +452,7 @@ private enum class GroupSection { Chat, Info, Members }
                                 val rowKey=groupTimelineKey(row)
                                 val mine=line.author==repo.identity.id
                                 fun jumpTo(id:String) {
-                                    timelineIndexes[id]?.let { index -> scope.launch { follow=false; scroll.animateScrollToItem(index) } }
+                                    timelineIndexes[id]?.let { index -> scope.launch { follow=false; window.jump(scroll,index,fullTimeline.size) } }
                                 }
                                 if(row.size>1) {
                                     val photoMessages=remember(row,group) { row.map { it.asMessage(group) } }
@@ -458,7 +494,9 @@ private enum class GroupSection { Chat, Info, Members }
                                     displayedWidths[line.id]=it.width
                                 }
                                 val bareCircle=line.attachment?.isVideoCircle==true
-                                Row(Modifier.fillMaxWidth().clip(shape).combinedClickable(onLongClick={toggleLine(line.id)},onClick={if(selected.isEmpty()) chosen=line.id else toggleLine(line.id)}),horizontalArrangement=if(mine) Arrangement.End else Arrangement.Start) {
+                                val messageIndication=if(bareCircle) null else LocalIndication.current
+                                Row(Modifier.fillMaxWidth().clip(shape).combinedClickable(interactionSource=null,indication=messageIndication,
+                                    onLongClick={toggleLine(line.id)},onClick={if(selected.isEmpty()) chosen=line.id else toggleLine(line.id)}),horizontalArrangement=if(mine) Arrangement.End else Arrangement.Start) {
                                 val background=when {
                                     bareCircle -> androidx.compose.ui.graphics.Color.Transparent
                                     line.id in selected -> MaterialTheme.colorScheme.primaryContainer
@@ -499,7 +537,8 @@ private enum class GroupSection { Chat, Info, Members }
                                         }
                                     }
                                 }
-                                if(selected.isNotEmpty()) Box(Modifier.matchParentSize().clip(shape).combinedClickable(onClick={toggleLine(line.id)},onLongClick={toggleLine(line.id)}))
+                                if(selected.isNotEmpty()) Box(Modifier.matchParentSize().clip(shape).combinedClickable(
+                                    interactionSource=null,indication=messageIndication,onClick={toggleLine(line.id)},onLongClick={toggleLine(line.id)}))
                                 }
                             }; item(key="group-bottom") { Spacer(Modifier.height(1.dp)) } }
                             }
@@ -512,7 +551,8 @@ private enum class GroupSection { Chat, Info, Members }
                     hidden=autoScrolling || historySearch || pins.listing || selected.isNotEmpty() || editingLine!=null) { index ->
                     timeline.getOrNull(index)?.firstOrNull()?.time
                 }
-                ChatAudioMiniPlayer(lastAuthor!=null && lastAuthor!=repo.identity.id && !scroll.canScrollForward,lastBounds.takeUnless { scroll.canScrollForward })
+                ChatAudioMiniPlayer(lastAuthor!=null && lastAuthor!=repo.identity.id && !scroll.canScrollForward,
+                    lastBounds.takeUnless { scroll.canScrollForward },visible=groupEntered && !leaving && section==GroupSection.Chat)
                 val picked=remember(group?.lines,selected) { group?.lines.orEmpty().filter {it.id in selected} }
                 val single=picked.singleOrNull()
                 SelectionHeaderExtension(selected.size,group?.lines?.size ?: 0,if(single?.author==repo.identity.id) 3 else 2,{selected=emptySet()},delete={
@@ -522,7 +562,7 @@ private enum class GroupSection { Chat, Info, Members }
                         SelectionActionSlot(single!=null) { MessageAction(stringResource(LocalizedStrings.extra_answer),Icons.AutoMirrored.Outlined.Reply,{single?.let(::beginReply)},enabled=single!=null) }
                         MessageAction(stringResource(LocalizedStrings.extra_send_it_over),Icons.AutoMirrored.Outlined.Forward,{forward(picked.map {it.asMessage(group)})},enabled=picked.size in 1..20)
                         SelectionActionSlot(single?.author==repo.identity.id) {
-                            if(single?.attachment?.isVideoCircle!=true) MessageAction(stringResource(LocalizedStrings.extra_change),Icons.Outlined.EditNote,{editingLine=single},enabled=single?.author==repo.identity.id)
+                            if(single?.attachment?.isVideoCircle!=true) MessageAction(stringResource(LocalizedStrings.extra_change),Icons.Outlined.EditNote,{single?.let(composeState::startEdit)},enabled=single?.author==repo.identity.id)
                         }
                     }
                 })
@@ -535,7 +575,7 @@ private enum class GroupSection { Chat, Info, Members }
                             val hasBanner=preparingAttachment || attachments.isNotEmpty() || replyText.isNotEmpty() ||
                                 obstacles?.draft!=null || obstacles?.reply!=null
                             Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp)) {
-                                Column(Modifier.align(Alignment.BottomCenter).padding(horizontal=if(showLatest) 52.dp else 0.dp)
+                                Column(Modifier.align(Alignment.BottomCenter).padding(horizontal=52.dp)
                                     .animateContentSize(tween(190),alignment=Alignment.BottomCenter),
                                     horizontalAlignment=Alignment.CenterHorizontally) {
                                     ReplyDraftOverlay(replyText,visible=replyText.isNotEmpty(),inline=true,
@@ -547,12 +587,12 @@ private enum class GroupSection { Chat, Info, Members }
                                 }
                                 LatestMessagesButton(showLatest,pendingNew.size,compact=hasBanner,modifier=Modifier.align(Alignment.BottomEnd)) {
                                     if(!autoScrolling) scope.launch {
-                                        val target=pendingNew.mapNotNull(timelineIndexes::get).minOrNull() ?: timeline.lastIndex.coerceAtLeast(0)
+                                        val target=pendingNew.mapNotNull(timelineIndexes::get).minOrNull() ?: fullTimeline.lastIndex.coerceAtLeast(0)
                                         autoScrolling=true
-                                        try { scroll.animateScrollToItem(target) }
+                                        try { window.jump(scroll,target,fullTimeline.size) }
                                         finally {
                                             autoScrolling=false
-                                            follow=target==timeline.lastIndex || !scroll.canScrollForward
+                                            follow=target==fullTimeline.lastIndex || !scroll.canScrollForward
                                             val visible=scroll.layoutInfo.visibleItemsInfo.flatMap { item ->
                                                 timeline.getOrNull(item.index).orEmpty().map { it.id }
                                             }
@@ -572,7 +612,7 @@ private enum class GroupSection { Chat, Info, Members }
                                     try { repo.sendGroup(group.id,outgoing,files,reply?.id); reply=null; draft=""; attachments=emptyList(); follow=true }
                                     finally { preparing=false }
                                 }
-                            },limit=3000,repo=repo,onVideoRecordingChanged={recordingCircle=it},showDraftOverlay=false,showReplyOverlay=false,panelOpacity=if(hasWallpaper) state.conversationPanelOpacity else 0f,sendCircle={file -> remindDiskSignIn(); repo.sendGroup(group.id,"",listOf(file))},preparing=preparing && oversized==null,clearAttachments={attachments=emptyList()},attachmentPickerOpen=picking,discardAttachment={ voice -> attachments=attachments.filterNot { it.id==voice.id } },onGif={attachments=(attachments+it).take(10)},attachmentInside=!state.attachmentShortcut,attachmentInHeader=state.attachmentShortcut,scrolledBackdrop=scrolledBackdrop)
+                            },limit=3000,repo=repo,groupMacros=true,onVideoRecordingChanged={recordingCircle=it},showDraftOverlay=false,showReplyOverlay=false,panelOpacity=if(hasWallpaper) state.conversationPanelOpacity else 0f,sendCircle={file -> remindDiskSignIn(); repo.sendGroup(group.id,"",listOf(file))},preparing=preparing && oversized==null,clearAttachments={attachments=emptyList()},attachmentPickerOpen=picking,discardAttachment={ voice -> attachments=attachments.filterNot { it.id==voice.id } },onGif={attachments=(attachments+it).take(10)},attachmentInside=state.attachmentInsideComposer,attachmentInHeader=state.attachmentShortcut,scrolledBackdrop=scrolledBackdrop)
                         }
                         } }
                         val chosenId=chosen
@@ -589,7 +629,7 @@ private enum class GroupSection { Chat, Info, Members }
                                 QuickCommand(stringResource(LocalizedStrings.ui_answer_2),Icons.AutoMirrored.Outlined.Reply) { beginReply(line) }
                                 QuickCommand(stringResource(LocalizedStrings.ui_forward),Icons.AutoMirrored.Outlined.Forward) { chosen=""; forward(listOf(line.asMessage(group))) }
                                 if(line.author==repo.identity.id && line.attachment?.isVideoCircle!=true) {
-                                    QuickCommand(stringResource(LocalizedStrings.ui_change),Icons.Outlined.EditNote) { chosen=""; editingLine=line }
+                                    QuickCommand(stringResource(LocalizedStrings.ui_change),Icons.Outlined.EditNote) { chosen=""; composeState.startEdit(line) }
                                 }
                                 QuickCommand(stringResource(LocalizedStrings.ui_delete_2),Icons.Outlined.DeleteOutline,true) { chosen=""; removingLines=listOf(line) }
                             }
@@ -600,12 +640,12 @@ private enum class GroupSection { Chat, Info, Members }
                             } }
                         }
                         editingLine?.let { line ->
-                            var text by rememberSaveable(line.id) { mutableStateOf(line.text) }
-                            FrostedAlertDialog(onDismissRequest={editingLine=null},title={Text(stringResource(LocalizedStrings.ui_modify_the_communication))},
+                            var text by composeState.editText
+                            FrostedAlertDialog(onDismissRequest={leaving=true},properties=DialogProperties(dismissOnClickOutside=false),title={Text(stringResource(LocalizedStrings.ui_modify_the_communication))},
                                 text={OutlinedTextField(value=text,onValueChange={text=it.take(3000)},label={Text(stringResource(LocalizedStrings.ui_text_of_the_communication))})},
                                 confirmButton={TextButton(enabled=!busy && text!=line.text && (text.isNotBlank() || line.attachment!=null),onClick={
-                                    run {repo.groupAction(group.id,"editLine",text,line.id); selected=emptySet(); editingLine=null}
-                                }) {Text(stringResource(LocalizedStrings.ui_save))}},dismissButton={TextButton(onClick={editingLine=null}) {Text(stringResource(LocalizedStrings.ui_cancellation))}})
+                                    run {repo.groupAction(group.id,"editLine",text,line.id); selected=emptySet(); composeState.cancelEdit()}
+                                }) {Text(stringResource(LocalizedStrings.ui_save))}},dismissButton={TextButton(onClick=composeState::cancelEdit) {Text(stringResource(LocalizedStrings.ui_cancellation))}})
                         }
                         if(removingLines.isNotEmpty()) {
                             FrostedAlertDialog(onDismissRequest={removingLines=emptyList()},title={Text(if(removingLines.size==1) stringResource(LocalizedStrings.group_remove_message) else stringResource(LocalizedStrings.group_remove_selected))},
@@ -645,6 +685,8 @@ private enum class GroupSection { Chat, Info, Members }
             }
             }
         }
+        }
+        if(section==GroupSection.Chat) AudioMiniPlayerLayer(audioPlayerOverlay)
         }
     }
     }

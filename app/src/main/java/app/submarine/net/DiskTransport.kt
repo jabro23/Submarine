@@ -62,7 +62,7 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
     private val receiveMutex = Mutex()
     private val quotaMutex = Mutex()
     private val macroMutex = Mutex()
-    private val macroAttemptAt = mutableMapOf<String,Long>()
+    private val macroSchedule = MacroRefreshSchedule()
     private val diskQuota=MutableStateFlow(DiskQuotaStatus())
     val quotaStatus=diskQuota.asStateFlow()
     private val progressLock = Any()
@@ -332,6 +332,10 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
                     }
                 }
                 launch {
+                    repo.state.map { it.chatMacros.map { macro -> macro.enabled to macro.definition.source } }
+                        .distinctUntilChanged().collect { refreshScheduledMacros() }
+                }
+                launch {
                     repo.state.map { it.internetMessages }.distinctUntilChanged().collectLatest { enabled ->
                         if(!enabled) {
                             internetSignals.clear()
@@ -414,45 +418,71 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
     }
     suspend fun syncOnce() { sendOnce(); receiveOnce() }
 
-    internal suspend fun refreshMacro(key:String) = macroMutex.withLock {
-        val macro=repo.state.value.chatMacros.firstOrNull { it.enabled && it.key==key }
-        val source=requireNotNull(macro?.definition?.source)
-        refreshMacroFile(source.file)
+    internal suspend fun refreshMacro(key:String):Unit = macroMutex.withLock {
+        val state=repo.state.value
+        val macro=state.chatMacros.firstOrNull { it.key==key } ?: throw MacroFailure(MacroProblem.NO_SOURCE)
+        val requested=state.macroSourcesFor(macro).groupBy { it.file }
+        if(requested.isEmpty()) throw MacroFailure(MacroProblem.NO_SOURCE)
+        val active=state.chatMacros.filter { it.enabled }.mapNotNull { it.definition.source }.groupBy { it.file }
+        var problem:MacroFailure?=null
+        for((file,sources) in requested) {
+            val fields=(sources+active[file].orEmpty()).mapTo(linkedSetOf()) { it.field }
+            try {
+                val result=refreshMacroFile(file,fields)
+                val missing=sources.firstOrNull { it.field in result.errors }
+                if(problem==null && missing!=null)
+                    problem=MacroFailure(result.errors.getValue(missing.field),"${file} · ${missing.field}")
+            } catch(e:MacroFailure) {
+                if(problem==null) problem=MacroFailure(e.problem,file,e.status)
+            }
+        }
         repo.publishMacroNumbers()
+        if(problem!=null) throw problem
+    }
+
+    internal suspend fun prefetchImportedMacro(key:String):Unit = macroMutex.withLock {
+        val state=repo.state.value
+        val source=state.chatMacros.firstOrNull { it.key==key }?.definition?.source ?: return@withLock
+        if(source.refreshSeconds==0 || state.macroSourceValues[source.cacheKey]?.value!=null || !account.isSignedIn())
+            return@withLock
+        val siblings=state.chatMacros.filter { it.enabled }.mapNotNull { it.definition.source }.filter { it.file==source.file }
+        val fields=(siblings+source).mapTo(linkedSetOf()) { it.field }
+        val result=refreshMacroFile(source.file,fields)
+        result.errors[source.field]?.let { throw MacroFailure(it,"${source.file} · ${source.field}") }
     }
 
     private suspend fun refreshScheduledMacros() = macroMutex.withLock {
         try {
-            val files=repo.state.value.chatMacros.filter { it.enabled }.mapNotNull { it.definition.source }.groupBy { it.file }
-            macroAttemptAt.keys.retainAll(files.keys)
+            val state=repo.state.value
+            val files=state.chatMacros.filter { it.enabled }.mapNotNull { it.definition.source }.groupBy { it.file }
+            macroSchedule.retain(files.keys)
             if(files.isEmpty()) return@withLock
             if(account.isSignedIn()) for((file,sources) in files) {
-                val interval=sources.map { it.refreshSeconds }.filter { it>0 }.minOrNull() ?: continue
-                val elapsed=android.os.SystemClock.elapsedRealtime()-(macroAttemptAt[file] ?: Long.MIN_VALUE/2)
-                if(elapsed<interval*1000L) continue
-                try { refreshMacroFile(file) }
-                catch(e:CancellationException) { throw e }
-                catch(e:Exception) { app.submarine.Diagnostics.warning { "macro source unavailable: ${e.javaClass.simpleName}" } }
+                if(!macroSchedule.due(file,sources,repo.state.value.macroSourceValues,System.currentTimeMillis(),
+                        android.os.SystemClock.elapsedRealtime())) continue
+                try { refreshMacroFile(file,sources.mapTo(linkedSetOf()) { it.field }) }
+                catch(_:MacroFailure) { /* The failure status and last good values have been recorded. */ }
             }
             repo.publishMacroNumbers()
         } catch(e:CancellationException) { throw e }
-        catch(e:Exception) { app.submarine.Diagnostics.warning { "macro refresh failed: ${e.javaClass.simpleName}" } }
+        catch(e:Exception) { android.util.Log.d("SubmarineAqwa","Scheduled refresh failed: ${e.javaClass.simpleName}") }
     }
 
-    private suspend fun refreshMacroFile(file:String) {
-        val fields=repo.state.value.chatMacros.filter { it.enabled }.mapNotNull { it.definition.source }
-            .filter { it.file==file }.mapTo(linkedSetOf()) { it.field }
-        if(fields.isEmpty()) return
-        macroAttemptAt[file]=android.os.SystemClock.elapsedRealtime()
-        val values=try { api.macroFields(file,fields) }
+    private suspend fun refreshMacroFile(file:String,fields:Set<String>):MacroFields {
+        val result=try { api.macroFields(file,fields) }
         catch(e:CancellationException) { throw e }
-        catch(e:Exception) {
-            repo.updateMacroFile(file,emptyMap(),System.currentTimeMillis())
+        catch(e:MacroFailure) {
+            macroSchedule.record(file,fields,android.os.SystemClock.elapsedRealtime(),true)
+            repo.updateMacroFile(file,fields,emptyMap(),System.currentTimeMillis())
+            android.util.Log.d("SubmarineAqwa","$file stage=${e.stage ?: "parse"} problem=${e.problem} HTTP=${e.status ?: "-"}")
             throw e
         }
-        repo.updateMacroFile(file,values,System.currentTimeMillis())
-        check(values.isNotEmpty())
+        macroSchedule.record(file,fields,android.os.SystemClock.elapsedRealtime(),result.errors.isNotEmpty())
+        repo.updateMacroFile(file,fields,result.values,System.currentTimeMillis())
+        return result
     }
+
+
     internal suspend fun checkAppDiskUsage():DiskAppUsage = api.appUsage()
 
     suspend fun refreshDiskQuota(manualCleanup:Boolean=false) = quotaMutex.withLock {

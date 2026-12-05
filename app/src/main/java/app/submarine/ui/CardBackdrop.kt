@@ -5,21 +5,32 @@ import android.view.Window
 import android.view.WindowManager
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.addOutline
@@ -33,6 +44,7 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
@@ -62,28 +74,36 @@ internal val LocalGlassOutline = staticCompositionLocalOf { true }
 @Composable internal fun Modifier.cardBackdrop(corners:Dp=22.dp):Modifier =
     cardBackdrop(RoundedCornerShape(corners))
 
-@Composable internal fun Modifier.cardBackdrop(shape:Shape):Modifier {
-    return cardBackdrop(shape,null,true)
+@Composable internal fun Modifier.cardBackdrop(shape:Shape,scroll:ScrolledBackdrop?=LocalScrolledBackdrop.current,
+    minimumBlur:Dp=0.dp):Modifier {
+    return cardBackdrop(shape,null,true,scroll=scroll,minimumBlur=minimumBlur)
 }
+
+@Composable internal fun Modifier.draftChipBackdrop(shape:Shape):Modifier =
+    clip(shape).cardBackdrop(shape,null,true,smoothChipEdge=true)
 
 internal enum class GlassPanelEdge { TOP, BOTTOM }
 
-@Composable internal fun Modifier.glassConversationPanel(edge:GlassPanelEdge):Modifier =
-    cardBackdrop(androidx.compose.ui.graphics.RectangleShape,edge,true)
+@Composable internal fun Modifier.glassConversationPanel(edge:GlassPanelEdge,scroll:ScrolledBackdrop?):Modifier =
+    cardBackdrop(androidx.compose.ui.graphics.RectangleShape,edge,true,scroll=scroll)
 
 @Composable internal fun Modifier.glassSystemBar():Modifier =
     cardBackdrop(androidx.compose.ui.graphics.RectangleShape,null,false)
 
 @Composable private fun Modifier.cardBackdrop(shape:Shape,edge:GlassPanelEdge?,showShine:Boolean,
-    joinAbove:Boolean=false,joinBelow:Boolean=false):Modifier {
-    val backdrop=LocalCardBackdrop.current ?: return this
+    joinAbove:Boolean=false,joinBelow:Boolean=false,scroll:ScrolledBackdrop?=LocalScrolledBackdrop.current,
+    minimumBlur:Dp=0.dp,smoothChipEdge:Boolean=false):Modifier {
+    val backdrop=LocalCardBackdrop.current
+    if(backdrop==null && scroll==null) return this
     val style=LocalGlassStyle.current
     val radius=LocalBlurRadius.current
     val drawShine=showShine && LocalGlassOutline.current
-    val glassLayer=if(style==GlassStyle.CLASSIC) null else rememberGraphicsLayer()
-    var origin by remember(backdrop) { mutableStateOf(Offset.Unspecified) }
+    val glassLayer=if(style==GlassStyle.CLASSIC && scroll==null && minimumBlur==0.dp) null else rememberGraphicsLayer()
+    var origin by remember(backdrop,scroll) { mutableStateOf(Offset.Unspecified) }
     return onGloballyPositioned { origin=it.localToScreen(Offset.Zero) }.drawWithCache {
-        val outline=Path().apply { addOutline(shape.createOutline(size,layoutDirection,this@drawWithCache)) }
+        val shapeOutline=shape.createOutline(size,layoutDirection,this)
+        val outline=Path().apply { addOutline(shapeOutline) }
+        val cornerRadius=if(smoothChipEdge) (shapeOutline as? Outline.Rounded)?.roundRect?.topLeftCornerRadius?.x else null
         val strokeWidth=1.3.dp.toPx()
         val seams=if((joinAbove || joinBelow) && size.width>strokeWidth) Path().apply {
             val inset=strokeWidth/2
@@ -91,7 +111,8 @@ internal enum class GlassPanelEdge { TOP, BOTTOM }
             if(joinBelow) addRect(Rect(inset,size.height-strokeWidth,size.width-inset,size.height))
         } else null
         val pass=glassLayer?.let {
-            panelBackdropPass(size,density,radius.dp.toPx(),style).also { pass -> it.renderEffect=pass.effect }
+            panelBackdropPass(size,density,radius.dp.toPx(),style,minimumBlur.toPx(),cornerRadius)
+                .also { pass -> it.renderEffect=pass.effect }
         }
         val shine=pass?.takeIf { drawShine }?.let {
             val shineOpacity=when(style) {
@@ -104,23 +125,28 @@ internal enum class GlassPanelEdge { TOP, BOTTOM }
                 Color.White.copy(alpha=shineOpacity*.38f)),end=Offset(size.width,if(joinAbove || joinBelow) 0f else size.height))
         }
         onDrawWithContent {
-            val wallpaperOrigin=backdrop.origin
+            val wallpaperOrigin=backdrop?.origin ?: Offset.Unspecified
             val panelOrigin=origin
-            val layers=backdrop.layers
-            val canDraw=wallpaperOrigin.isSpecified && panelOrigin.isSpecified && layers.isNotEmpty() &&
+            val layers=backdrop?.layers.orEmpty()
+            val hasWallpaper=wallpaperOrigin.isSpecified && layers.isNotEmpty()
+            val scrollOrigin=scroll?.origin ?: Offset.Unspecified
+            val canDraw=(hasWallpaper || scrollOrigin.isSpecified) && panelOrigin.isSpecified &&
                 size.width>0f && size.height>0f
             if(canDraw) {
-                val offset=wallpaperOrigin-panelOrigin
-                val dim=backdrop.dim()
+                val dim=backdrop?.dim?.invoke() ?: Color.Transparent
+                fun DrawScope.drawScene(pad:Float) {
+                    if(hasWallpaper) drawWallpaperSample(layers,wallpaperOrigin-panelOrigin+Offset(pad,pad),dim)
+                    if(scroll!=null && scrollOrigin.isSpecified) {
+                        translate(scrollOrigin.x-panelOrigin.x+pad,scrollOrigin.y-panelOrigin.y+pad) { drawLayer(scroll.layer) }
+                    }
+                }
                 if(glassLayer!=null && pass!=null) {
                     val pad=pass.bleed.toFloat()
                     glassLayer.record(this,layoutDirection,pass.viewport) {
-                        drawWallpaperSample(layers,offset+Offset(pad,pad),dim)
+                        drawScene(pad)
                     }
                     clipPath(outline) { translate(-pad,-pad) { drawLayer(glassLayer) } }
-                } else clipPath(outline) {
-                    drawWallpaperSample(layers,offset,dim)
-                }
+                } else clipPath(outline) { drawScene(0f) }
             }
             drawContent()
             if(canDraw && shine!=null) {
@@ -138,7 +164,7 @@ internal enum class GlassPanelEdge { TOP, BOTTOM }
                 }
             }
         }
-    }.drawScrolledBackdrop(LocalScrolledBackdrop.current,shape)
+    }
 }
 
 private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Offset,dim:Color) {
@@ -166,11 +192,41 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
 }
 
 @Composable internal fun FrostedDropdownMenu(expanded:Boolean,onDismissRequest:()->Unit,
-    shape:RoundedCornerShape=RoundedCornerShape(20.dp),content:@Composable ColumnScope.()->Unit) {
-    val blur=LocalCardBackdrop.current!=null
+    shape:RoundedCornerShape=RoundedCornerShape(20.dp),fadeScrollEdges:Boolean=false,
+    scrolledBackdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current,
+    content:@Composable ColumnScope.()->Unit) {
+    val blur=LocalCardBackdrop.current!=null || scrolledBackdrop!=null
     val color=MaterialTheme.colorScheme.surfaceContainerHigh
-    DropdownMenu(expanded,onDismissRequest,shape=shape,containerColor=if(blur) Color.Transparent else color) {
-        if(blur) Surface(Modifier.cardBackdrop(shape),shape=shape,color=frostedTint(color)) { Column(content=content) }
+    val scrollHeight=if(fadeScrollEdges) {
+        val density=LocalDensity.current
+        val height=LocalWindowInfo.current.containerSize.height
+        val top=WindowInsets.systemBars.getTop(density)
+        val bottom=maxOf(WindowInsets.systemBars.getBottom(density),WindowInsets.ime.getBottom(density))
+        val available=with(density) { (height-top-bottom).coerceAtLeast(0).toDp() }
+        (available*.65f).coerceIn(48.dp,420.dp)
+    } else null
+    val softShadow=fadeScrollEdges || scrolledBackdrop!=null
+    val menuShadow=if(softShadow) {
+        val shadowColor=Color.Black.copy(alpha=.30f)
+        Modifier.padding(vertical=5.dp).shadow(4.dp,shape,clip=false,ambientColor=shadowColor,spotColor=shadowColor)
+    } else Modifier
+    DropdownMenu(expanded,onDismissRequest,modifier=menuShadow,
+        shape=shape,containerColor=if(blur) Color.Transparent else color,
+        shadowElevation=if(softShadow) 0.dp else MenuDefaults.ShadowElevation) {
+        if(scrollHeight!=null) {
+            val scroll=rememberScrollState()
+            Surface(Modifier.clip(shape).then(if(blur) Modifier.cardBackdrop(shape,scroll=scrolledBackdrop,minimumBlur=7.dp) else Modifier),
+                shape=shape,color=if(blur) color.copy(alpha=.78f) else color) {
+                Column(Modifier.heightIn(max=scrollHeight).verticalEdgeFade(scroll).verticalScroll(scroll),content=content)
+            }
+        }
+        else if(blur) {
+            val menuBlur=if(scrolledBackdrop!=null) 6.dp else 0.dp
+            val menuColor=if(scrolledBackdrop!=null) color.copy(alpha=.74f) else frostedTint(color)
+            Surface(Modifier.cardBackdrop(shape,scroll=scrolledBackdrop,minimumBlur=menuBlur),shape=shape,color=menuColor) {
+                Column(content=content)
+            }
+        }
         else content()
     }
 }

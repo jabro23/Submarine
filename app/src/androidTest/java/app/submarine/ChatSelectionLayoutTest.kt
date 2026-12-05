@@ -164,12 +164,72 @@ class ChatSelectionLayoutTest {
   } finally { preferences.edit().remove(key).commit() }
  }
 
+ @Test fun circleRecordingPausesAudioAndKeepsItsPosition() = runBlocking<Unit> {
+  val target=InstrumentationRegistry.getInstrumentation().targetContext
+  val root=kotlin.io.path.createTempDirectory(target.cacheDir.toPath(),"circle-audio-").toFile()
+  val context=object:ContextWrapper(target){ override fun getFilesDir()=root }
+  val audio=app.submarine.ui.SharedAudio
+  val video=Any()
+  try {
+   val repo=Repository(context).also { it.load() }
+   val size=160_000
+   val pcm=java.nio.ByteBuffer.allocate(size+44).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+    put("RIFF".toByteArray()); putInt(size+36); put("WAVEfmt ".toByteArray()); putInt(16)
+    putShort(1); putShort(1); putInt(8000); putInt(16000); putShort(2); putShort(16)
+    put("data".toByteArray()); putInt(size)
+   }.array()
+   val track=Attachment(newId(),"silence.wav","audio/wav",pcm.size,app.submarine.net.digest(pcm))
+   app.submarine.data.EncryptedFiles(context).write("file-${repo.identity.id}-${track.id}",pcm)
+   ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+    try {
+     scenario.onActivity { audio.play(it,repo,repo.identity.id,track,null) }
+     Thread.sleep(800)
+     var pausedAt=0
+     scenario.onActivity {
+      assertTrue(audio.playing)
+      audio.videoCapture(true)
+      pausedAt=audio.position
+      audio.toggle()
+     }
+     Thread.sleep(300)
+     scenario.onActivity {
+      assertFalse(audio.playing)
+      assertEquals(pausedAt,audio.position)
+      assertEquals(track.id,audio.fileId)
+      audio.videoCapture(false)
+      assertFalse(audio.playing)
+      audio.toggle()
+      assertTrue(audio.playing)
+      audio.videoPlayback(video,true)
+      val videoPause=audio.position
+      audio.videoPlayback(Any(),false)
+      audio.toggle()
+      assertFalse(audio.playing)
+      assertEquals(videoPause,audio.position)
+      assertEquals(track.id,audio.fileId)
+      audio.videoPlayback(video,false)
+      assertFalse(audio.playing)
+      audio.toggle()
+      assertTrue(audio.playing)
+     }
+    } finally { scenario.onActivity { audio.videoCapture(false); audio.videoPlayback(video,false); audio.close() } }
+   }
+  } finally {
+   check(root.canonicalFile.parentFile==target.cacheDir.canonicalFile)
+   root.deleteRecursively()
+  }
+ }
+
  @Test fun audioPlayerSlidesDownWhenEditBadgeCloses() = runBlocking<Unit> {
   val target=InstrumentationRegistry.getInstrumentation().targetContext
   val root=kotlin.io.path.createTempDirectory(target.cacheDir.toPath(),"player-motion").toFile()
   val context=object:ContextWrapper(target){override fun getFilesDir()=root}
   val obstacles=PlayerObstacles()
   val frames=mutableListOf<Float>()
+  val home=mutableStateOf(false)
+  val travel=app.submarine.ui.AudioMiniPlayerTravel()
+  val overlay=app.submarine.ui.AudioMiniPlayerOverlay()
+  val horizontalFrames=mutableListOf<Float>()
   try {
    val repo=Repository(context).also { it.load() }
    val pcm=java.nio.ByteBuffer.allocate(1644).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
@@ -182,12 +242,22 @@ class ChatSelectionLayoutTest {
    ActivityScenario.launch(MainActivity::class.java).use { scenario ->
     try {
      scenario.onActivity { activity ->
-      activity.setContent { CompositionLocalProvider(LocalPlayerObstacles provides obstacles) {
-       app.submarine.ui.ChatAudioMiniPlayer(false)
+      activity.setContent { CompositionLocalProvider(LocalPlayerObstacles provides obstacles,
+          app.submarine.ui.LocalAudioMiniPlayerTravel provides travel,
+          app.submarine.ui.LocalAudioMiniPlayerOverlay provides overlay) {
+       Box(Modifier.fillMaxSize()) {
+        if(home.value) app.submarine.ui.AudioMiniPlayerHomeAnchor(overlay,Modifier.align(androidx.compose.ui.Alignment.BottomEnd))
+        else app.submarine.ui.ChatAudioMiniPlayer(false)
+        app.submarine.ui.AudioMiniPlayerLayer(overlay)
+       }
        androidx.compose.runtime.LaunchedEffect(track.id) { app.submarine.ui.SharedAudio.play(activity,repo,repo.identity.id,track,null) }
        val view=androidx.compose.ui.platform.LocalView.current
        androidx.compose.runtime.DisposableEffect(view) {
-        val listen=android.view.ViewTreeObserver.OnPreDrawListener { obstacles.audioBounds?.let { frames.add(it.top) }; true }
+        val listen=android.view.ViewTreeObserver.OnPreDrawListener {
+         obstacles.audioBounds?.let { frames.add(it.top) }
+         travel.lastPosition?.let { horizontalFrames.add(it.x) }
+         true
+        }
         view.viewTreeObserver.addOnPreDrawListener(listen)
         onDispose { view.viewTreeObserver.removeOnPreDrawListener(listen) }
        }
@@ -202,6 +272,17 @@ class ChatSelectionLayoutTest {
       val first=frames.first(); val last=requireNotNull(obstacles.audioBounds).top
       assertTrue(last>first+100)
       assertTrue("Expected intermediate player positions",frames.distinct().count { it>first+1 && it<last-1 }>=2)
+     }
+     for(next in listOf(true,false)) {
+      scenario.onActivity { horizontalFrames.clear(); horizontalFrames+=requireNotNull(travel.lastPosition).x; home.value=next }
+      Thread.sleep(500)
+      scenario.onActivity {
+       val start=horizontalFrames.first()
+       val end=requireNotNull(travel.lastPosition).x
+       assertTrue("The two screen anchors must be distinct",kotlin.math.abs(start-end)>20f)
+       assertTrue("The player should travel between the two screen anchors",
+        horizontalFrames.distinct().count { it>minOf(start,end)+1 && it<maxOf(start,end)-1 }>=2)
+      }
      }
     } finally { scenario.onActivity { app.submarine.ui.SharedAudio.close() } }
    }

@@ -72,7 +72,7 @@ class DisplayPreferencesTest {
                     dark.getPixel(strokeX,strokeY)
                 }
                 finally { dark.recycle() }
-                val inverse=requireNotNull(renderOceanWallpaper(context.resources,resource,palette.id,light=true,invertLight=true))
+                val inverse=requireNotNull(renderOceanWallpaper(context.resources,resource,palette.id,light=true,invertPattern=true))
                 try {
                     assertEquals(android.graphics.Color.WHITE,inverse.getPixel(clearX,clearY))
                     val invertedStroke=inverse.getPixel(strokeX,strokeY)
@@ -80,6 +80,11 @@ class DisplayPreferencesTest {
                         assertTrue(kotlin.math.abs(((darkStroke ushr shift) and 255)+((invertedStroke ushr shift) and 255)-255)<=2)
                     }
                 } finally { inverse.recycle() }
+                val darkInverse=requireNotNull(renderOceanWallpaper(context.resources,resource,palette.id,invertPattern=true))
+                try {
+                    assertEquals(android.graphics.Color.BLACK,darkInverse.getPixel(clearX,clearY))
+                    assertNotEquals(darkStroke,darkInverse.getPixel(strokeX,strokeY))
+                } finally { darkInverse.recycle() }
                 val light=requireNotNull(renderOceanWallpaper(context.resources,resource,palette.id,light=true))
                 try {
                     assertEquals(android.graphics.Color.WHITE,light.getPixel(clearX,clearY))

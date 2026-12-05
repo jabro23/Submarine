@@ -85,15 +85,25 @@ class DiskApi(private val account: YandexAccount) {
         },embedded.getInt("total"))
     }
 
-    internal suspend fun macroFields(file:String,fields:Set<String>):Map<String,String> {
-        require(file.matches(Regex("[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}\\.json")))
-        val path="app:/Aqwa/$file"
-        val href=api("GET","/resources/download",mapOf("path" to path)).getString("href")
-        val json=JSONObject(transfer(href,null,16_384).toString(Charsets.UTF_8))
-        return fields.mapNotNull { field ->
-            val number=(json.opt(field) as? Number)?.toString() ?: return@mapNotNull null
-            (field to number).takeIf { app.submarine.core.validMacroNumber(number) }
-        }.toMap()
+    internal suspend fun macroFields(file:String,fields:Set<String>):app.submarine.core.MacroFields {
+        app.submarine.core.macroRequire(app.submarine.core.validMacroFilename(file),app.submarine.core.MacroProblem.SOURCE_FILE)
+        val href=macroDiskRequest("link") {
+            if(!account.isSignedIn()) throw app.submarine.core.MacroFailure(app.submarine.core.MacroProblem.AUTHORIZATION,"link")
+            loadAqwaDownloadLink(file) { path ->
+                try {
+                    api("GET","/resources/download",mapOf("path" to path)).getString("href").also {
+                        android.util.Log.d("SubmarineAqwa","Link $path: HTTP 2xx")
+                    }
+                } catch(e:DiskHttpException) {
+                    android.util.Log.d("SubmarineAqwa","Link $path: HTTP ${e.status}")
+                    throw e
+                }
+            }
+        }
+        val bytes=macroDiskRequest("download") { transfer(href,null,128*1024) }
+        val result=app.submarine.core.parseMacroFields(bytes,fields)
+        android.util.Log.d("SubmarineAqwa","Download $file: HTTP 2xx, ${result.values.size} fields, ${result.errors.size} invalid or missing")
+        return result
     }
 
     private fun checkRateLimit() {

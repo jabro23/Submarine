@@ -1,0 +1,15 @@
+{
+  "name": "Радиационный фон",
+  "description": "Источник app:/radiation.json, поле dose. Автообновление раз в 15 минут. Ручное обновление доступно отдельно.",
+  "variable": "radiation",
+  "command": "/rad",
+  "reply": "Радиационный фон · {{radiation}} мкР/ч",
+  "direct": true,
+  "groups": false,
+  "cooldownSeconds": 60,
+  "source": {
+    "file": "radiation.json",
+    "field": "dose",
+    "refreshSeconds": 300
+  }
+}
