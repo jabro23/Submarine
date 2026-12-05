@@ -17,8 +17,8 @@ internal val mediaPreviewWorker=Executors.newSingleThreadExecutor { task ->
 
 internal val cachedMediaWorker=Dispatchers.IO.limitedParallelism(2)
 
-internal class MediaPreviewWork {
-    private val mutableIdle=MutableStateFlow(true)
+internal class MediaPreviewWork(initiallyIdle:Boolean=true) {
+    private val mutableIdle=MutableStateFlow(initiallyIdle)
     val idle=mutableIdle.asStateFlow()
 
     fun setIdle(value:Boolean) { mutableIdle.value=value }

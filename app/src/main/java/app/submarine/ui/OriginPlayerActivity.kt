@@ -55,7 +55,9 @@ class OriginPlayerActivity : ComponentActivity() {
                             PlaybackBars(SharedAudio.playing,
                                 if(SharedAudio.duration>0) SharedAudio.position.toFloat()/SharedAudio.duration else null,
                                 showPlayhead)
-                            IconButton(onClick={SharedAudio.close();finish()}) { Icon(Icons.Default.Close,stringResource(LocalizedStrings.ui_close_the_player)) }
+                            IconButton(onClick={SharedAudio.close();finish()},modifier=Modifier.offset(y=(-6).dp)) {
+                                Icon(Icons.Default.Close,stringResource(LocalizedStrings.ui_close_the_player))
+                            }
                         }
                         var dragging by remember(SharedAudio.fileId){ mutableStateOf<Float?>(null) }
                         val duration=SharedAudio.duration.coerceAtLeast(1)

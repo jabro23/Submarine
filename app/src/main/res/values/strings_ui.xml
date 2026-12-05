@@ -259,6 +259,9 @@
     <string name="ui_hold_the_second_phone_a_little_further">"Держите второй телефон чуть дальше, чтобы код целиком попал в рамку."</string>
     <string name="ui_hold_the_string_to_copy_the_wallet">"Удерживайте строку, чтобы скопировать адрес кошелька."</string>
     <string name="ui_holiday_decoration">"Праздничное оформление"</string>
+    <string name="ui_submarine_rounded">Объёмная</string>
+    <string name="ui_submarine_pixel">Упрощённая 8-bit</string>
+    <string name="ui_holiday_snow">"Снег в шапке главного экрана"</string>
     <string name="ui_how_to_create_a_call_link">"Как создать ссылку на звонок"</string>
     <string name="ui_hpke_limitations_on_protecting_past_messages">"HPKE: ограничения защиты прошлых сообщений"</string>
     <string name="ui_i_couldn_t_upload_the_photos_you">"Не удалось загрузить фото. Можно выбрать их через галерею."</string>
@@ -521,7 +524,8 @@
     <string name="ui_the_check_hasn_t_come_up_yet">"Проверка пока не появилась. Можно открыть страницу VK."</string>
     <string name="ui_the_code_is_only_valid_for_a">"Код действует ограниченное время. Если вы закрыли вход или получили ошибку, начните заново. Автоматическое продление входа пока не подключено."</string>
     <string name="ui_the_color_of_my_nick">"Цвет моего ника"</string>
-    <string name="ui_the_file_will_have_keys_contacts_name">"В архив входят ключи, контакты, группы с ролями и составом, имя, фото и статус. Переписка, файлы и вход в Яндекс остаются на устройстве. Храните пароль отдельно."</string>
+    <string name="ui_the_file_will_have_keys_contacts_name">"В архив входят ключи, контакты, карточки групп с составом и ролями, имя, фото и статус. Переписки, вложения и вход в Яндекс в файл не входят. Храните пароль отдельно."</string>
+    <string name="profile_export_saved_groups">Профиль и ключи сохранены · Группы в архиве: %1$d</string>
     <string name="ui_the_files_are_accessible_through_public_links">"Файлы доступны по публичным ссылкам. После удаления ссылка из переписки перестанет открываться."</string>
     <string name="ui_the_folder_exists_but_is_not_shared">"Папка найдена, но не опубликована для обмена. Нажмите «Подготовить обмен через Диск»."</string>
     <string name="ui_the_group_will_reach_the_limit_of">"В группе достигнут лимит участников."</string>

@@ -9,6 +9,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -23,6 +26,7 @@ import app.submarine.core.*
 import java.time.LocalDate
 import kotlinx.coroutines.delay
 import kotlin.math.*
+import kotlin.random.Random
 
 internal fun holidayActive(mode: HolidayMode, date: LocalDate): Boolean = when (mode) {
     HolidayMode.OFF -> false
@@ -41,6 +45,38 @@ private fun holidayVisible(mode: HolidayMode): Boolean {
     }
     return holidayActive(mode, date)
 }
+
+@Composable
+internal fun HolidaySnow(settings: HolidayAppearance, modifier: Modifier) {
+    val active=holidayVisible(settings.mode)
+    AnimatedVisibility(active && settings.snow && ValueAnimator.areAnimatorsEnabled(),modifier,
+        enter=fadeIn(tween(420)),exit=fadeOut(tween(320))) {
+        val flakes=remember {
+            val random=Random(719)
+            List(24) {
+                Snowflake(random.nextFloat(),random.nextFloat(),random.nextInt(1,4),
+                    .65f+random.nextFloat()*1.20f,.22f+random.nextFloat()*.50f)
+            }
+        }
+        val phase=rememberInfiniteTransition(label="Snow").animateFloat(0f,1f,
+            infiniteRepeatable(tween(24_000,easing=LinearEasing)),label="Fall")
+        val dark=androidx.compose.material3.MaterialTheme.colorScheme.background.luminance()<.5f
+        val color=if(dark) Color(0xFFE9F8FF) else Color(0xFF477591)
+        Canvas(Modifier.fillMaxSize().graphicsLayer().clipToBounds()) {
+            val drift=9.dp.toPx()
+            val motion=phase.value
+            for(flake in flakes) {
+                val progress=(flake.offset+motion*flake.falls)%1f
+                val opacity=(minOf(progress,1f-progress)*8f).coerceAtMost(1f)*flake.opacity
+                val sway=sin((motion+flake.offset)*2f*PI.toFloat())*drift
+                val center=Offset(size.width*flake.x+sway,size.height*progress)
+                drawCircle(color,radius=flake.radius.dp.toPx(),center=center,alpha=opacity)
+            }
+        }
+    }
+}
+
+private data class Snowflake(val x:Float,val offset:Float,val falls:Int,val radius:Float,val opacity:Float)
 
 @Composable
 internal fun HolidayGarland(settings: HolidayAppearance, modifier: Modifier=Modifier) {

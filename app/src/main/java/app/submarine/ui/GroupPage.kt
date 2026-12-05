@@ -260,14 +260,15 @@ private enum class GroupSection { Chat, Info, Members }
                         val position=rememberChatScrollPosition(scrollKey,remember(timeline){ timeline.map(::groupTimelineKey) })
                         val chatList=position.list
                         val measurements=rememberChatMeasurements(repo.identity.id,group.id,"group",state.showEachMessageTime)
-                        val bubbleWidths=measurements.natural
                         val displayedWidths=measurements.displayed
                         val lineIndexes=remember(group.lines) { group.lines.mapIndexed { index,line -> line.id to index }.toMap() }
-                        val ranges=remember(group.lines,group.forwardedLines,group.reactions,group.lineChanges,state.mergeMinuteMessages,measurements) {
+                        val fontScale=androidx.compose.ui.platform.LocalDensity.current.fontScale
+                        val ranges=remember(group.lines,group.forwardedLines,group.reactions,group.lineChanges,state.mergeMinuteMessages,measurements,fontScale) {
+                            val widths=GroupingWidth(fontScale)
                             if(state.mergeMinuteMessages) MinuteLayoutIndex(group.lines,measurements,key={ it.id },author={ line ->
                                 line.author.takeIf { !line.system && line.album==null && line.attachment?.isVideoCircle!=true &&
                                     group.lineChanges[line.id]?.text==null && group.reactions[line.id].isNullOrEmpty() }
-                            },time={ it.time },forwarded={ it.id in group.forwardedLines }) else null
+                            },time={ it.time },forwarded={ it.id in group.forwardedLines },groupingWidth={ widths.of(it.text,it.attachment!=null) }) else null
                         }
                         var lastBounds by remember(group.id,group.lines.lastOrNull()?.id) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
                         val appended=rememberAppendedTail(group.id,timeline,::groupTimelineKey)
@@ -390,9 +391,7 @@ private enum class GroupSection { Chat, Info, Members }
                             LoadOlderHistory(window,scroll)
                             val mediaWork=rememberHistoryMediaWork(scroll)
                             PinJumpEffect(pins,pinnedRows,scroll,jump={ window.jump(scroll,it,fullTimeline.size) }) { follow=false }
-                            val visibleLines by remember(scroll,timeline) { derivedStateOf {
-                                scroll.layoutInfo.visibleItemsInfo.flatMap { item -> timeline.getOrNull(item.index).orEmpty().map { it.id } }.toSet()
-                            } }
+                            val visibleRows=rememberVisibleHistoryRows(scroll)
                             val circleIds=remember(group.lines) {
                                 group.lines.mapNotNull { line -> line.id.takeIf { line.attachment?.isVideoCircle==true } }.toSet()
                             }
@@ -448,9 +447,16 @@ private enum class GroupSection { Chat, Info, Members }
                                 LocalCircleScrollSelection provides circleScrollSelection,LocalJoinedMessageBackdrop provides joinedBackdrop) {
                              LazyColumn(Modifier.fillMaxSize().underlapScrollPanels(scrolledBackdrop).placeBackdropOverscroll(historyOverscroll).recordJoinedMessageBackdrop(joinedBackdrop).captureScrolledBackdrop(scrolledBackdrop)
                                 .trackCircleScrollSelection(circleScrollSelection).revealMeasuredHistory(scroll).followComposer(scroll).scrollDecoration(scroll,true),
-                                state=scroll,overscrollEffect=historyOverscroll,contentPadding=PaddingValues(horizontal=12.dp,vertical=12.dp+scrolledBackdrop.overlap)) { itemsIndexed(timeline,key={_,row -> groupTimelineKey(row)}) { rowIndex,row ->
+                                state=scroll,overscrollEffect=historyOverscroll,contentPadding=PaddingValues(horizontal=12.dp,vertical=12.dp+scrolledBackdrop.overlap)) { itemsIndexed(timeline,key={_,row -> groupTimelineKey(row)},contentType={ _,row ->
+                                    when {
+                                        row.size>1 -> "album"
+                                        row.first().system -> "notice"
+                                        else -> row.first().attachment?.mime ?: "text"
+                                    }
+                                }) { rowIndex,row ->
                                 val line=row.first()
                                 val rowKey=groupTimelineKey(row)
+                                val rowVisible by remember(rowIndex,visibleRows) { derivedStateOf(structuralEqualityPolicy()) { rowIndex in visibleRows.value } }
                                 val mine=line.author==repo.identity.id
                                 fun jumpTo(id:String) {
                                     timelineIndexes[id]?.let { index -> scope.launch { follow=false; window.jump(scroll,index,fullTimeline.size) } }
@@ -460,7 +466,7 @@ private enum class GroupSection { Chat, Info, Members }
                                     val measure=if(rowIndex==timeline.lastIndex) Modifier.onGloballyPositioned { lastBounds=it.boundsInWindow() } else Modifier
                                     val reply=row.firstNotNullOfOrNull { group.replies[it.id] }
                                     Box(Modifier.expandNewRow(rowKey,appended).padding(top=if(rowIndex==0) 0.dp else 6.dp)) {
-                                        AlbumBubble(repo,photoMessages,row.any { it.id in visibleLines },
+                                        AlbumBubble(repo,photoMessages,rowVisible,
                                             menu={ chosen=it.base.id },open=open,select={ toggleLine(it.base.id) },save=save,selected=selected,
                                             mode=state.deliveryMode,modifier=measure,highlight=pins.highlight,mine=mine,
                                             deliveryFor={ stages[it.base.id]?.label },
@@ -494,7 +500,7 @@ private enum class GroupSection { Chat, Info, Members }
                                 val shape=messageBubbleShape(state.bubbleStyle,mine,displayedWidths[line.id],
                                     neighbourWidth(index-1),neighbourWidth(index+1),joinAbove=joinAbove,joinBelow=joinBelow)
                                 val measure=Modifier.then(if(rowIndex==timeline.lastIndex && (SharedAudio.fileId!=null || LocalPlayerObstacles.current?.videoOpen==true)) Modifier.onGloballyPositioned { lastBounds=it.boundsInWindow() } else Modifier).onSizeChanged {
-                                    displayedWidths[line.id]=it.width
+                                    measurements.displayed[line.id]=it.width
                                 }
                                 val bareCircle=line.attachment?.isVideoCircle==true
                                 val messageIndication=if(bareCircle) null else LocalIndication.current
@@ -515,11 +521,11 @@ private enum class GroupSection { Chat, Info, Members }
                                         MessageBubbleContent(
                                             modifier=Modifier.widthIn(max=290.dp).padding(top=androidx.compose.animation.core.animateDpAsState(if(tightTop) 1.dp else 7.dp,androidx.compose.animation.core.tween(220),label="bubbleTop").value,bottom=androidx.compose.animation.core.animateDpAsState(if(tightBottom) 1.dp else 7.dp,androidx.compose.animation.core.tween(220),label="bubbleBottom").value),
                                             floatingMetadata=bareCircle,reactionsBelowMedia=line.attachment!=null || line.id in group.replies || app.submarine.net.firstWebLink(line.text)!=null,showFooterTime=!tightBottom,
-                                            runWidth=runWidth,naturalWidth={ width -> bubbleWidths[line.id]=width },
+                                            runWidth=runWidth,naturalWidth={ width -> measurements.natural[line.id]=width },
                                             spacing=4.dp,timestamp=remember(line.time) {java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault()).format(java.util.Date(line.time))},
                                             delivery=if(!mine) null else (if(run!=null && !state.showEachMessageTime) run.mapNotNull { stages[group.lines[it].id] }.minOrNull() else stages[line.id])?.label,mode=state.deliveryMode,mine=mine,edited=group.lineChanges[line.id]?.text!=null,
                                             saveGif=null,
-                                            reactions=if(reactions.isEmpty()) null else { { ReactionList(reactions,::name,photo={ actor -> if(actor==repo.identity.id) repo.state.value.avatar else repo.state.value.peers.find {it.id==actor}?.avatar.orEmpty() },visible=line.id in visibleLines) { emoji -> run {repo.groupAction(group.id,"react",emoji,line.id)} } } }
+                                            reactions=if(reactions.isEmpty()) null else { { ReactionList(reactions,::name,photo={ actor -> if(actor==repo.identity.id) repo.state.value.avatar else repo.state.value.peers.find {it.id==actor}?.avatar.orEmpty() },visible=rowVisible) { emoji -> run {repo.groupAction(group.id,"react",emoji,line.id)} } } }
                                         ) {
                                             if(!mine) Text(name(line.author),Modifier.nickShimmer(line.author,if(line.id in selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer),style=MaterialTheme.typography.labelMedium,color=nickColor(line.author,if(line.id in selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,MaterialTheme.colorScheme.primary))
                                             group.replies[line.id]?.let { ref ->
@@ -528,7 +534,7 @@ private enum class GroupSection { Chat, Info, Members }
                                             if(line.id in group.forwardedLines) ForwardedLabel()
                                             attachmentMessage?.takeUnless {it.base.attachment?.mime==app.submarine.net.LINK_PREVIEW_MIME}?.let { message ->
                                                 val file=checkNotNull(message.base.attachment)
-                                                AttachmentPreview(repo,origin,file,messageId=line.id,visible=line.id in visibleLines,onLongPress={toggleLine(line.id)},save={ save(message) },circleBubbleVisits=circleBubbleVisits,circleAutoplay=autoplayCircle==line.id,circleScrolling=file.isVideoCircle && scroll.isScrollInProgress) { open(message) }
+                                                AttachmentPreview(repo,origin,file,messageId=line.id,visible=rowVisible,onLongPress={toggleLine(line.id)},save={ save(message) },circleBubbleVisits=circleBubbleVisits,circleAutoplay=autoplayCircle==line.id) { open(message) }
                                             }
                                             if(line.text.isNotEmpty()) {
                                                 if(contactCard(line.text)!=null) SharedContactCard(repo,line.text,line.author,group.id,selected.isNotEmpty()) {toggleLine(line.id)}
@@ -592,7 +598,7 @@ private enum class GroupSection { Chat, Info, Members }
                                     if(!autoScrolling) scope.launch {
                                         val target=pendingNew.mapNotNull(timelineIndexes::get).minOrNull() ?: fullTimeline.lastIndex.coerceAtLeast(0)
                                         autoScrolling=true
-                                        try { window.jump(scroll,target,fullTimeline.size) }
+                                        try { window.jump(scroll,target,fullTimeline.size,shortAnimation=true) }
                                         finally {
                                             autoScrolling=false
                                             follow=target==fullTimeline.lastIndex || !scroll.canScrollForward
@@ -604,7 +610,9 @@ private enum class GroupSection { Chat, Info, Members }
                                     }
                                 }
                             }
-                            videoOverlay(group.id,{ id -> id in visibleLines },leaving)
+                            videoOverlay(group.id,{ id -> visibleRows.value.any { index ->
+                                timeline.getOrNull(index).orEmpty().any { it.id==id }
+                            } },leaving)
                             }
                             }
                             MessageComposer(group.id,draft,{draft=it},false,reply?.let {it.text.ifBlank {it.attachment?.name.orEmpty()}}.orEmpty(),attachments,busy,{if(reply!=null) reply=null else attachments=emptyList()},{picking=true},{

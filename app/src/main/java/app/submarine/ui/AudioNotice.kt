@@ -322,8 +322,10 @@ class AudioNotice:BroadcastReceiver() {
                     manager.cancel(SHADE_CONTROLS_ID)
                     return
                 }
-                val island=builder.setGroup(null).setContentIntent(command("close"))
-                    .setLargeIcon(android.graphics.drawable.Icon.createWithResource(context,R.drawable.ic_audio_close))
+                val originTap=command("close")
+                val islandIcon=android.graphics.drawable.Icon.createWithResource(context,R.drawable.ic_origin_close)
+                val island=builder.setGroup(null).setContentIntent(originTap)
+                    .setLargeIcon(islandIcon)
                     .setSmallIcon(if(SharedAudio.playing) R.drawable.origin_levels_playing else R.drawable.origin_levels_paused)
                     .setContentTitle(when (caption) {
                         OriginCaption.APP_NAME -> "Submarine"

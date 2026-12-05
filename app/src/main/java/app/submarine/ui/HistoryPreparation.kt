@@ -7,6 +7,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import app.submarine.core.ChatTimelineEntry
+import app.submarine.core.Event
 import app.submarine.core.Message
 import app.submarine.core.VaultState
 import app.submarine.core.chatTimeline
@@ -21,10 +22,18 @@ private val historyWorker=Dispatchers.Default.limitedParallelism(1)
 private val contactsWorker=Dispatchers.Default.limitedParallelism(1)
 
 internal data class ContactHistorySummary(val last:Message?,val unread:Int)
-internal data class PreparedChatHistory(val messages:List<Message>,val timeline:List<ChatTimelineEntry>)
+internal data class PreparedChatHistory(val messages:List<Message>,val timeline:List<ChatTimelineEntry>) {
+    val keys=timeline.map { it.key }
+}
 
 internal class RecentChatHistories {
     private data class Entry(val input:List<WeakReference<Any>>,val history:PreparedChatHistory)
+    private class EventIndex(val source:List<Event>,val byChat:Map<String,List<Event>>)
+    @Volatile private var eventIndex:EventIndex?=null
+
+    fun eventsByChat(events:List<Event>):Map<String,List<Event>> =
+        eventIndex?.takeIf { it.source===events }?.byChat
+            ?: events.groupBy { it.chatId }.also { eventIndex=EventIndex(events,it) }
     private val entries=object:LruCache<String,Entry>(3200) {
         override fun sizeOf(key:String,value:Entry)=value.history.messages.size.coerceAtLeast(64)
     }
@@ -42,15 +51,21 @@ internal class RecentChatHistories {
     }
 }
 
-@Composable internal fun rememberContactHistorySummaries(state:VaultState,self:String,ready:Boolean) =
+@Composable internal fun rememberContactHistorySummaries(state:VaultState,self:String,ready:Boolean,recent:RecentChatHistories) =
     key(self) {
         produceState<Map<String,ContactHistorySummary>?>(null,ready,state.events,state.hiddenMessages,
             state.localTimelineTimes,state.seen) {
             if(!ready) return@produceState
             value=withContext(contactsWorker) {
-                state.events.groupBy { it.chatId }.mapValues { (id,events) ->
+                val byChat=recent.eventsByChat(state.events)
+                val likelyNext=byChat.entries.sortedByDescending { it.value.lastOrNull()?.timestamp }.take(3).map { it.key }.toSet()
+                byChat.mapValues { (id,events) ->
                     ensureActive()
-                    val history=messages(state,id,self,events)
+                    val prepared=recent.get(id,state)
+                    val history=prepared?.messages ?: messages(state,id,self,events)
+                    if(prepared==null && id in likelyNext && history.size<=3200) {
+                        recent.put(id,state,PreparedChatHistory(history,chatTimeline(history,state.callHistory,id)))
+                    }
                     ContactHistorySummary(history.lastOrNull(),history.count {
                         it.base.origin==id && !it.deleted && it.base.id !in state.seen
                     })
@@ -65,7 +80,7 @@ internal class RecentChatHistories {
         produceState(initial,state.events,state.hiddenMessages,state.delivered,
             state.localTimelineTimes,state.callHistory) {
             value=recent.get(chat,state) ?: withContext(historyWorker) {
-                val items=messages(state,chat,self)
+                val items=messages(state,chat,self,recent.eventsByChat(state.events)[chat].orEmpty())
                 PreparedChatHistory(items,chatTimeline(items,state.callHistory,chat))
             }.also { recent.put(chat,state,it) }
         }.value

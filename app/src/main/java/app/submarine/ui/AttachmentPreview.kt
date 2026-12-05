@@ -47,6 +47,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 
@@ -71,34 +72,39 @@ import java.nio.ByteBuffer
     var replayRequested by remember(playbackKey) { mutableStateOf(false) }
     var retry by remember(file.id) { mutableIntStateOf(0) }
     var error by remember(file.id) { mutableStateOf(false) }
-    val initial = remember(repo,author,file.id,file.sha256,large,still) { repo.attachmentCache.peek(author,file,large,still) }
+    val initial = remember(repo,author,file,large,still) { if(isImage) repo.attachmentCache.peek(author,file,large,still) else null }
     val fallback = remember(repo,author,file.id,file.sha256,large,still) {
         when {
-            large -> repo.attachmentCache.peek(author,file,false,still)
+            large && isImage -> repo.attachmentCache.peek(author,file,false,still)
             file.isGif && !still -> repo.attachmentCache.peek(author,file,false,true)
             else -> null
         }
     }
-    val canPrepare=LocalHistoryMediaReady.current && (visible || large)
+    val canPrepare=LocalHistoryMediaReady.current // Includes the next row composed by LazyColumn prefetch.
+    val visibleNow by rememberUpdatedState(visible || large)
     val mediaWork=LocalHistoryMediaWork.current.takeUnless { large }
-    val idle=mediaWork?.idle?.collectAsState()?.value ?: true
+    val idle=if(replayRequested) mediaWork?.idle?.collectAsState()?.value ?: true else false
     val drawable=key(file.id,file.sha256,author,large,still) {
     produceState<Drawable?>(initial ?: fallback,retry,canPrepare) {
         if(isImage && (canPrepare || initial!=null)) try {
             if(!large && value!=null && initial==null && !replayRequested && !error &&
                 (!file.isGif || still || value is AnimatedImageDrawable)) return@produceState
             error = false
-            value = (initial ?: repo.attachmentCache.load(author,file,large,still,awaitIdle={ mediaWork?.awaitIdle() },
+            if(file.isGif && !large && !still && value==null)
+                value=repo.attachmentCache.cachedGifPoster(author,file)
+            val loaded = initial ?: repo.attachmentCache.load(author,file,large,still,awaitIdle={
+                if(!visibleNow) snapshotFlow { visibleNow }.first { it }
+                if(file.isGif && !still) mediaWork?.awaitIdle()
+            },
                 onDecoded={ image ->
                     withContext(Dispatchers.Main.immediate) {
                         value=image
                     }
                 }) {
                 repo.attachmentBytes(author,file)
-            })
-                .also {
-                    if(!still && it !is AnimatedImageDrawable) replayRequested=false
-                }
+            }
+            value=loaded
+            if(!still && loaded !is AnimatedImageDrawable) replayRequested=false
         } catch(e: CancellationException) { throw e } catch(_: Exception) { error = true }
     }.value }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -134,48 +140,61 @@ import java.nio.ByteBuffer
             }
         }
         startIfNeeded()
+        val scrollJob=if(animated!=null && mediaWork!=null) playbackScope.launch {
+            mediaWork.idle.collect { settled ->
+                if(!settled) animated.stop()
+            }
+        } else null
         val observer = LifecycleEventObserver { _, event ->
             if(event == Lifecycle.Event.ON_PAUSE) { startJob?.cancel(); animated?.stop() }
             else if(event == Lifecycle.Event.ON_RESUME) startIfNeeded()
         }
         lifecycle.addObserver(observer)
         onDispose {
+            scrollJob?.cancel()
             startJob?.cancel()
             if(videoPlayingNow && animated?.isRunning==true) stoppedForVideo=true
             animated?.stop()
             lifecycle.removeObserver(observer)
         }
     }
-    val fitAnimation=file.isGif || animated!=null
+    val fitAnimation=file.isGif || (mediaWork==null && animated!=null)
     val previewDimensions=remember(repo,author,file.id,file.sha256,drawable) {
         if(isImage && !large) repo.attachmentCache.peekPreviewDimensions(author,file) else null
+    }
+    val fixedHistoryAspect=remember(repo,author,file.id,file.sha256,mediaWork) {
+        if(mediaWork!=null && isImage) {
+            val width=previewDimensions?.width ?: drawable?.intrinsicWidth?.coerceAtLeast(1) ?: 1
+            val height=previewDimensions?.height ?: drawable?.intrinsicHeight?.coerceAtLeast(1) ?: 1
+            width.toFloat()/height
+        } else null
     }
     val frame=when {
         large -> Modifier
         isImage -> {
             val width=previewDimensions?.width ?: drawable?.intrinsicWidth?.coerceAtLeast(1) ?: 1
             val height=previewDimensions?.height ?: drawable?.intrinsicHeight?.coerceAtLeast(1) ?: 1
-            Modifier.sizeIn(maxWidth=240.dp,maxHeight=340.dp).aspectRatio(width.toFloat()/height)
+            Modifier.sizeIn(maxWidth=240.dp,maxHeight=340.dp).aspectRatio(fixedHistoryAspect ?: (width.toFloat()/height))
         }
         else -> Modifier
     }
     Column(modifier,verticalArrangement = Arrangement.spacedBy(if(fitAnimation) 2.dp else 5.dp)) {
         val frameModifier=if(large) Modifier.fillMaxWidth().weight(1f) else frame
-        if(isImage && (drawable!=null || !error || previewDimensions!=null)) {
+        if(isImage && (drawable!=null || !error || previewDimensions!=null || fixedHistoryAspect!=null)) {
             val loadingTap=if(file.isGif && drawable==null) Modifier.semantics { contentDescription="Воспроизвести GIF" }
                 .combinedClickable(onClickLabel="Воспроизвести GIF",onLongClick=onLongPress,onClick=::tapPreview) else Modifier
             Box(frameModifier.clip(RoundedCornerShape(12.dp)).clipToBounds().then(loadingTap),contentAlignment=Alignment.Center) {
-                if(drawable==null && error && previewDimensions!=null) TextButton(onClick=::tapPreview) {
+                if(drawable==null && error && (previewDimensions!=null || fixedHistoryAspect!=null)) TextButton(onClick=::tapPreview) {
                     Text(if(file.isGif) "Повторить загрузку GIF" else "Не удалось открыть превью")
                 }
-                val bitmap=(drawable as? BitmapDrawable)?.bitmap?.takeUnless { large || file.isGif }
+                val bitmap=(drawable as? BitmapDrawable)?.bitmap?.takeUnless { large }
                 if(bitmap!=null) {
                     val image=remember(bitmap) { bitmap.asImageBitmap() }
                     val imageAlpha=remember(playbackKey,file.id,author) {
                         androidx.compose.animation.core.Animatable(if(initial!=null || fallback!=null || file.isGif) 1f else 0f)
                     }
                     LaunchedEffect(imageAlpha) { imageAlpha.animateTo(1f,androidx.compose.animation.core.tween(180)) }
-                    Image(image,file.name,Modifier.fillMaxSize()
+                    Image(image,if(file.isGif) "GIF: нажмите для повторного запуска" else file.name,Modifier.fillMaxSize()
                         .graphicsLayer { alpha=imageAlpha.value }
                         .combinedClickable(onLongClick=onLongPress,onClick=::tapPreview),contentScale=ContentScale.Fit)
                 } else if(drawable!=null) AndroidView(factory = { context ->
@@ -203,7 +222,7 @@ import java.nio.ByteBuffer
                 },
                     modifier = Modifier.fillMaxSize())
                 if(file.isGif) {
-                    androidx.compose.animation.AnimatedVisibility(visible=idle && visible && animationAllowed && !error && (drawable==null || replayRequested),enter=fadeIn(),exit=fadeOut()) {
+                    androidx.compose.animation.AnimatedVisibility(visible=idle && visible && animationAllowed && !error && replayRequested,enter=fadeIn(),exit=fadeOut()) {
                         Surface(shape=androidx.compose.foundation.shape.CircleShape,
                             color=MaterialTheme.colorScheme.surface.copy(alpha=.88f)) {
                             CircularProgressIndicator(Modifier.padding(9.dp).size(20.dp).semantics {
@@ -211,7 +230,7 @@ import java.nio.ByteBuffer
                             },strokeWidth=2.dp)
                         }
                     }
-                } else if(drawable==null && !error && visible && idle && canPrepare) CircularProgressIndicator(Modifier.size(24.dp))
+                }
             }
         }
         if(!large && file.mime.startsWith("video/")) {

@@ -46,7 +46,10 @@ internal object SharedAudio {
     }
     private fun notifyPlayer(){
         val settings = repository?.state?.value ?: return
-        context?.let { AudioNotice.update(it, tracks.getOrNull(index)?.second, settings.originAudioPlayer, settings.originCaption) }
+        context?.let {
+            AudioNotice.update(it, tracks.getOrNull(index)?.second, settings.originAudioPlayer,
+                settings.originCaption)
+        }
     }
     fun refreshNotice(){ if(fileId!=null) notifyPlayer() }
     fun skip(direction:Int){

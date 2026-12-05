@@ -81,6 +81,8 @@ internal class JoinedMessageGlass(val layer:GraphicsLayer) {
     var recordedDim=Color.Unspecified
     var recordedStyle:GlassStyle?=null
     var recordedBlur=0f
+    var recordedDensity=0f
+    var pass:PanelBackdropPass?=null
     var padding=0f
 }
 
@@ -122,16 +124,24 @@ private const val joinedBackdropScale=.5f
                 val dim=wallpaper.dim()
                 val opacity=layers.map { it.opacity() }
                 for(group in joined.groups.values) {
-                    val rows=group.rows.values.filter { !it.isEmpty }
-                    if(rows.isEmpty()) continue
-                    val bounds=Rect(rows.minOf { it.left },rows.minOf { it.top },rows.maxOf { it.right },rows.maxOf { it.bottom })
+                    var bounds=Rect.Zero
+                    for(row in group.rows.values) {
+                        if(!row.isEmpty) bounds=if(bounds.isEmpty) row else Rect(minOf(bounds.left,row.left),
+                            minOf(bounds.top,row.top),maxOf(bounds.right,row.right),maxOf(bounds.bottom,row.bottom))
+                    }
                     if(bounds.width<=0f || bounds.height<=0f) continue
                     val offset=source-bounds.topLeft
-                    val passChanged=bounds.size!=group.wallpaperBounds.size || style!=group.recordedStyle || blur!=group.recordedBlur
+                    val passChanged=bounds.size!=group.wallpaperBounds.size || style!=group.recordedStyle ||
+                        blur!=group.recordedBlur || density!=group.recordedDensity
                     if(passChanged || offset!=group.sourceOffset || layers!=group.recordedLayers ||
                         opacity!=group.recordedOpacity || dim!=group.recordedDim) {
-                        val pass=panelBackdropPass(bounds.size*joinedBackdropScale,density*joinedBackdropScale,blur,style)
-                        if(passChanged) group.layer.renderEffect=pass.effect
+                        val pass=if(passChanged || group.pass==null) {
+                            panelBackdropPass(bounds.size*joinedBackdropScale,density*joinedBackdropScale,blur,style).also {
+                                group.layer.renderEffect=it.effect
+                                group.pass=it
+                                group.recordedDensity=density
+                            }
+                        } else requireNotNull(group.pass)
                         val bleed=pass.bleed.toFloat()
                         group.layer.record(this,layoutDirection,pass.viewport) {
                             translate(bleed,bleed) {
@@ -295,6 +305,9 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
     if(dim.alpha>0f && coverage>0f) drawRect(dim.copy(alpha=dim.alpha*coverage),size=sampleSize)
 }
 
+@Composable internal fun paletteGlassColor(base:Color):Color =
+    androidx.compose.ui.graphics.lerp(base,MaterialTheme.colorScheme.primary,.09f).copy(alpha=base.alpha)
+
 @Composable internal fun frostedTint(base:Color,alpha:Float=.64f):Color {
     if(LocalBlurRadius.current<=0f) return base
     val maxAlpha=when(LocalGlassStyle.current) {
@@ -303,7 +316,7 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
         GlassStyle.MEDIUM -> .65f
         GlassStyle.STRONG -> .56f
     }
-    return base.copy(alpha=minOf(base.alpha,alpha,maxAlpha))
+    return paletteGlassColor(base).copy(alpha=minOf(base.alpha,alpha,maxAlpha))
 }
 
 @Composable internal fun FrostedDropdownMenu(expanded:Boolean,onDismissRequest:()->Unit,

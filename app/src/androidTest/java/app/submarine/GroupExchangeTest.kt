@@ -21,6 +21,42 @@ import org.junit.Test
 import java.io.File
 
 class GroupExchangeTest {
+    @Test fun profileArchiveRestoresAdminGroupWithoutMessages() = runBlocking {
+        val app=InstrumentationRegistry.getInstrumentation().targetContext
+        val root=kotlin.io.path.createTempDirectory(app.cacheDir.toPath(),"group-profile-").toFile()
+        suspend fun client(label:String):Repository {
+            val directory=File(root,label).apply { mkdirs() }
+            val context=object:ContextWrapper(app) { override fun getFilesDir()=directory }
+            return Repository(context,Identity("group-profile-"+label)).also { it.load() }
+        }
+        try {
+            val admin=client("admin")
+            val member=client("member")
+            admin.finishProfile("Admin","",null)
+            member.finishProfile("Member","",null)
+            admin.configureDisk("app:/submarine-${newId()}","https://disk.yandex.ru/d/test-admin")
+            member.configureDisk("app:/submarine-${newId()}","https://disk.yandex.ru/d/test-member")
+            admin.addPeer(admin.parseInvitation(member.invitation()),"")
+            admin.createGroup("Archived group",setOf(member.identity.id))
+            val id=admin.state.value.groups.single().id
+            admin.sendGroup(id,"Text before export",emptyList())
+            val file=File(root,"profile.submarine")
+            val uri=android.net.Uri.fromFile(file)
+            assertEquals(1,admin.exportProfile(uri,"test password".toCharArray()))
+            val restored=client("restore")
+            restored.importProfile(uri,"test password".toCharArray())
+            val reopened=client("restore")
+            val group=reopened.state.value.groups.single()
+            assertEquals(id,group.id)
+            assertEquals(reopened.identity.id,group.admin)
+            assertEquals(setOf(member.identity.id),group.pending)
+            assertTrue(group.lines.isEmpty())
+        } finally {
+            check(root.canonicalFile.parentFile==app.cacheDir.canonicalFile)
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun contactRequestBetweenTwoMembersGoesThroughAdmin() = runBlocking {
         val app=InstrumentationRegistry.getInstrumentation().targetContext
         val root=File(app.cacheDir,"group-contact-"+newId()).apply { mkdirs() }

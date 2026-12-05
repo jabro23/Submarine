@@ -86,6 +86,20 @@ import kotlinx.coroutines.runBlocking
 import java.io.File
 
 class LiquidGlassTest {
+    @Test fun commonClockIsStableBeforeAndAfterRowsAreMeasured() {
+        val measurements=ChatMeasurements()
+        val rows=listOf(MinuteRow("a","author",60_001,false,80),MinuteRow("b","author",60_002,false,85),
+            MinuteRow("c","author",60_003,false,270))
+        val runs=measurements.minute(rows)
+        val expected=listOf(0..1,0..1,null)
+        assertEquals(expected,runs.value.map { it?.rows })
+        measurements.natural["a"]=160
+        measurements.natural["b"]=175
+        measurements.natural["c"]=560
+        assertEquals(expected,runs.value.map { it?.rows })
+        assertEquals(175,runs.value[0]?.width)
+    }
+
     @Test fun cachedMessageRunsReuseLayoutAndRespondToWidthChanges() {
         val measurements=ChatMeasurements()
         val rows=listOf(MinuteRow("a","author",60_001,false),MinuteRow("b","author",60_002,false))

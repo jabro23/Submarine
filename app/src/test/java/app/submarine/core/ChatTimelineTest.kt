@@ -28,7 +28,7 @@ class ChatTimelineTest {
         assertEquals("на Диске",slowestDelivery(sequenceOf(read,pending),"me",uploaded))
         assertEquals("доставлено",slowestDelivery(sequenceOf(read,pending.copy(delivered=true)),"me",uploaded))
         assertEquals("прочитано",slowestDelivery(sequenceOf(read),"me",emptySet()))
-        assertTrue(VaultState().mergeMinuteMessages)
+        assertFalse(VaultState().mergeMinuteMessages)
     }
     @Test fun attachmentPreviewUsesTypeAndCaption() {
         val file=Attachment("id","89e5-9121.mp4","video/mp4",100,"")

@@ -2,6 +2,7 @@ package app.submarine.ui
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.unit.IntOffset
@@ -9,7 +10,8 @@ import androidx.compose.ui.unit.IntSize
 import kotlin.math.*
 
 internal fun DrawScope.drawDetailedSubmarine(
-    travel: Float, depth: Float, light: Float, far: ImageBitmap, near: ImageBitmap, compact: Boolean = false
+    travel: Float, depth: Float, light: Float, far: ImageBitmap, near: ImageBitmap,
+    compact: Boolean = false,rounded:Boolean=false
 ) {
     val unit = size.minDimension / 120f
     val motion = if(compact) (travel*5)%1f else travel
@@ -22,7 +24,8 @@ internal fun DrawScope.drawDetailedSubmarine(
             drawRect(color, Offset(x,y), Size(w,h))
 
         val waterline = 55f - 70f * depth
-        rect(0f,0f,120f,120f,Color(0xff86cdf1))
+        if(rounded) drawRect(skyPaint,size=Size(120f,120f))
+        else rect(0f,0f,120f,120f,Color(0xff86cdf1))
         val top = max(0f,waterline)
         val water = Brush.verticalGradient(listOf(
             lerp(Color(0xff307e92),Color(0xff16414e), depth),
@@ -31,8 +34,13 @@ internal fun DrawScope.drawDetailedSubmarine(
         drawRect(water, Offset(0f,top), Size(120f,120f-top))
         if (waterline > 16) for (i in 0..3) {
             val x = i * 42f - motion * 42 - 4
-            rect(x,waterline-19,17f,2f,Color(0xffbce5f5))
-            rect(x+5,waterline-21,8f,3f,Color(0xffbce5f5))
+            if(rounded) {
+                drawRoundRect(Color(0x9DEBFCFF),Offset(x,waterline-20f),Size(18f,4f),CornerRadius(2f))
+                drawOval(Color(0x9DEBFCFF),Offset(x+5f,waterline-23f),Size(10f,6f))
+            } else {
+                rect(x,waterline-19,17f,2f,Color(0xffbce5f5))
+                rect(x+5,waterline-21,8f,3f,Color(0xffbce5f5))
+            }
         }
         fun seabed(sheet: ImageBitmap, y: Int, driftRate: Int, swayRate: Int) {
             if (y >= 120) return
@@ -61,12 +69,21 @@ internal fun DrawScope.drawDetailedSubmarine(
         seabed(near, (66 + (1-depth)*85).roundToInt(),3,4)
         val offsetX=3*sin(angle)
         val offsetY=4*depth+1.5f*sin(2*angle)
-        val x = 25f + if(compact) offsetX else round(offsetX)
-        val y = 28f + if(compact) offsetY else round(offsetY)
-        if (light > 0f) for (i in 0..7) {
-            rect(x+54+i*5,y+24-i,5f,4f+2*i,Color(0xffffdb83).copy(alpha=light*(.23f-.025f*i)))
+        val x = 25f + if(compact || rounded) offsetX else round(offsetX)
+        val y = 28f + if(compact || rounded) offsetY else round(offsetY)
+        if(rounded) {
+            withTransform({
+                translate(x,y)
+                rotate(2.2f*sin(2*angle)+5f*depth*(1f-depth),Offset(37f,25f))
+            }) {
+                drawRoundedSubmarine(angle,light)
+            }
+        } else {
+            if(light>0f) for(i in 0..7) {
+                rect(x+54+i*5,y+24-i,5f,4f+2*i,Color(0xffffdb83).copy(alpha=light*(.23f-.025f*i)))
+            }
+            drawPixelSubmarine(1f,x,y,light,3+(12*abs(cos(10*angle))).roundToInt())
         }
-        drawPixelSubmarine(1f,x,y,light,3+(12*abs(cos(10*angle))).roundToInt())
         for (i in 0..11) {
             val t = (2*motion+i*.217f)%1
             val wake = i < 6
@@ -75,11 +92,56 @@ internal fun DrawScope.drawDetailedSubmarine(
             if (by <= waterline+1) continue
             val opacity = minOf(1f,t*8,(1-t)*8, (by-waterline-1)/4)*.72f
             drawCircle(Color(0xffb5e8e8).copy(alpha=opacity),if(i%3==0) 1.8f else .9f,
-                if(compact) Offset(bx,by) else Offset(round(bx),round(by)),style=Stroke(.8f))
+                if(compact || rounded) Offset(bx,by) else Offset(round(bx),round(by)),style=Stroke(.8f))
         }
         if (waterline >= 0) for (i in -1..9) {
             val xx = i*15f - (motion*4%1)*15
-            rect(xx,waterline+sin(i*PI.toFloat()/2+angle*3),8f,1f,Color(0xffb4e5ed))
+            val yy=waterline+sin(i*PI.toFloat()/2+angle*3)
+            if(rounded) drawLine(Color(0xC0C7F5F5),Offset(xx,yy),Offset(xx+8f,yy+.4f),1f,StrokeCap.Round)
+            else rect(xx,yy,8f,1f,Color(0xffb4e5ed))
         }
     }
+}
+
+private val skyPaint=Brush.verticalGradient(
+    listOf(Color(0xFF66B8E8),Color(0xFFD4F5F6)),startY=0f,endY=65f)
+private val hullPaint=Brush.verticalGradient(
+    0f to Color(0xFFFFE08D),.32f to Color(0xFFEFB84E),.68f to Color(0xFFBC7027),
+    1f to Color(0xFF77411F),startY=17f,endY=37f)
+private val towerPaint=Brush.horizontalGradient(
+    listOf(Color(0xFF95501F),Color(0xFFFFDA76),Color(0xFFBA742A)),startX=26f,endX=47f)
+private val beamPaint=Brush.horizontalGradient(
+    listOf(Color(0x66FFE2A0),Color.Transparent),startX=63f,endX=102f)
+private val beamShape=Path().apply {
+    moveTo(64f,24f)
+    lineTo(103f,12f)
+    lineTo(103f,42f)
+    lineTo(64f,30f)
+    close()
+}
+
+private fun DrawScope.drawRoundedSubmarine(angle:Float,light:Float) {
+    if(light>0f) drawPath(beamShape,beamPaint,alpha=light)
+    val propellerHeight=4f+13f*abs(cos(angle*10f))
+    drawOval(Color(0xFFB36B30),Offset(5f,27f-propellerHeight/2),Size(4.5f,propellerHeight))
+    drawRoundRect(Color(0xFF925020),Offset(8f,25f),Size(8f,4f),CornerRadius(2f))
+    drawRoundRect(towerPaint,Offset(26f,10f),Size(21f,13f),CornerRadius(4f))
+    drawLine(Color(0xFFCE8E36),Offset(34f,11f),Offset(34f,5f),2.6f,StrokeCap.Round)
+    drawLine(Color(0xFFF9C65D),Offset(34f,5f),Offset(40f,5f),2.6f,StrokeCap.Round)
+
+    val hull=Size(55f,20f)
+    val origin=Offset(11f,17f)
+    drawRoundRect(hullPaint,origin,hull,CornerRadius(10f))
+    drawRoundRect(Color(0xAAFFD87D),origin,hull,CornerRadius(10f),style=Stroke(.65f))
+    drawLine(Color(0x80FFF3B5),Offset(21f,19f),Offset(53f,19f),1.2f,StrokeCap.Round)
+    drawArc(Color(0x65FFE4A0),-72f,143f,false,Offset(50f,19f),Size(13f,16f),style=Stroke(.8f))
+    val glassColor=lerp(Color(0xFF235362),Color(0xFFFAD179),light)
+    for (port in 0..2) {
+        val center=Offset(26f+13f*port,26f)
+        drawCircle(Color(0xFF794321),5.2f,center)
+        drawCircle(Color(0xFFF9D68B),4.6f,center)
+        drawCircle(glassColor,3.7f,center)
+        drawArc(Color(0xAADDFAFA),198f,92f,false,center-Offset(2.4f,2.4f),Size(4.8f,4.8f),style=Stroke(.75f))
+    }
+    drawCircle(lerp(Color(0xFF794B32),Color(0xFFFFF0BE),light),1.65f,Offset(64.5f,26.8f))
 }

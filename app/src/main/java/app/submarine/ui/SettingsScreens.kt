@@ -310,8 +310,12 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             RadioSetting(label,themeMode==mode) { action { repo.themeMode(mode) } }
         }
         SettingsHeading(stringResource(LocalizedStrings.ui_submarine_animation))
-        RadioSetting(stringResource(LocalizedStrings.extra_simplified), !state.detailedSubmarine) { action { repo.detailedSubmarine(false) } }
-        RadioSetting(stringResource(LocalizedStrings.extra_detailed), state.detailedSubmarine) { action { repo.detailedSubmarine(true) } }
+        RadioSetting(stringResource(LocalizedStrings.ui_submarine_rounded),state.roundedSubmarine) {
+            action { repo.roundedSubmarine(true) }
+        }
+        RadioSetting(stringResource(LocalizedStrings.ui_submarine_pixel),!state.roundedSubmarine) {
+            action { repo.roundedSubmarine(false) }
+        }
         app.submarine.widget.WidgetSettingsEntry()
         SettingsHeading(stringResource(LocalizedStrings.ui_holiday_decoration))
         HolidayMode.entries.forEach { mode ->
@@ -319,15 +323,23 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         }
         SettingsHint(stringResource(LocalizedStrings.ui_the_car_includes_registration_from_december_1))
         AnimatedVisibility(state.holiday.mode!=HolidayMode.OFF) {
-            val preview=if(state.holiday.mode==HolidayMode.AUTO) HolidayAppearance(mode=HolidayMode.CUSTOM,style=GarlandStyle.COLOR) else state.holiday
+            Toggle(stringResource(LocalizedStrings.ui_holiday_snow),state.holiday.snow) { snow ->
+                action { repo.holidayAppearance { it.copy(snow=snow) } }
+            }
+        }
+        AnimatedVisibility(state.holiday.mode!=HolidayMode.OFF) {
+            val preview=if(state.holiday.mode==HolidayMode.AUTO) HolidayAppearance(mode=HolidayMode.CUSTOM,style=GarlandStyle.COLOR,snow=state.holiday.snow) else state.holiday
             Surface(shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier=Modifier.fillMaxWidth().cardBackdrop(20.dp)) {
+                Box {
+                HolidaySnow(preview,Modifier.matchParentSize())
                 Column(Modifier.padding(12.dp),horizontalAlignment=Alignment.CenterHorizontally) {
                     HolidayGarland(preview)
                     Box(Modifier.padding(top=10.dp,bottom=3.dp).size(58.dp)) {
-                        ConnectionSubmarine(ServiceAccess.GOOGLE,Modifier.fillMaxSize(),state.detailedSubmarine)
+                        ConnectionSubmarine(ServiceAccess.GOOGLE,Modifier.fillMaxSize(),rounded=state.roundedSubmarine)
                         SantaSubmarineHat(preview,Modifier.align(Alignment.TopEnd).offset(x=7.dp,y=(-20).dp).size(41.dp,37.dp))
                     }
+                }
                 }
             }
         }

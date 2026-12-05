@@ -12,7 +12,6 @@ import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
-import app.submarine.ui.drawSimpleSubmarine
 import app.submarine.ui.drawDetailedSubmarine
 import app.submarine.MainActivity
 import app.submarine.R
@@ -48,18 +47,16 @@ internal object WidgetState {
     }
     fun layout(c:Context,id:Int)=prefs(c).getInt("layout-$id",if(prefs(c).getBoolean("button",true)) 0 else 1)
     private var kelp:Pair<androidx.compose.ui.graphics.ImageBitmap,androidx.compose.ui.graphics.ImageBitmap>?=null
-    private fun boat(c:Context,depth:Int,light:Float,phase:Float,color:Int,detailed:Boolean):Bitmap {
+    private fun boat(c:Context,depth:Int,light:Float,phase:Float,color:Int,rounded:Boolean):Bitmap {
         val image=Bitmap.createBitmap(128,128,Bitmap.Config.ARGB_8888)
         val canvas=Canvas(image)
         val paint=Paint(Paint.ANTI_ALIAS_FLAG)
         val scene=Bitmap.createBitmap(128,128,Bitmap.Config.ARGB_8888)
         CanvasDrawScope().draw(Density(1f),LayoutDirection.Ltr,androidx.compose.ui.graphics.Canvas(scene.asImageBitmap()),Size(128f,128f)) {
             val dive=(depth/17f).coerceIn(0f,1f)
-            if(detailed) {
-                val layers=kelp ?: (BitmapFactory.decodeResource(c.resources,R.drawable.submarine_kelp_far).asImageBitmap() to
+            val layers=kelp ?: (BitmapFactory.decodeResource(c.resources,R.drawable.submarine_kelp_far).asImageBitmap() to
                     BitmapFactory.decodeResource(c.resources,R.drawable.submarine_kelp_near).asImageBitmap()).also { kelp=it }
-                drawDetailedSubmarine(phase,dive,light,layers.first,layers.second)
-            } else drawSimpleSubmarine(phase,dive,light)
+            drawDetailedSubmarine(phase,dive,light,layers.first,layers.second,rounded=rounded)
         }
         paint.shader=BitmapShader(scene,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP)
         canvas.drawCircle(64f,64f,62f,paint)
@@ -72,13 +69,13 @@ internal object WidgetState {
         val manager=AppWidgetManager.getInstance(c)
         val p=prefs(c)
         for(id in ids(c)) {
-            val views=layoutViews(c,id,layout(c,id),p.getBoolean("detailed-$id",true),p.getInt("motion",1),
+            val views=layoutViews(c,id,layout(c,id),p.getBoolean("rounded-$id",true),p.getInt("motion",1),
                 access,level,light,refreshing=refreshing)
             manager.updateAppWidget(id,views)
         }
     }
 
-    fun layoutViews(c:Context,id:Int,style:Int,detailed:Boolean,motionMode:Int,access:ServiceAccess,
+    fun layoutViews(c:Context,id:Int,style:Int,rounded:Boolean,motionMode:Int,access:ServiceAccess,
                     level:Int=depth(access),light:Float=if(access==ServiceAccess.DISK_ONLY) 1f else 0f,
                     lightCard:Boolean=prefs(c).getBoolean("lightCard-$id",false),refreshing:Boolean=false):RemoteViews {
         val p=prefs(c)
@@ -123,11 +120,11 @@ internal object WidgetState {
             val motion=RemoteViews(c.packageName,R.layout.widget_motion)
             repeat(8) { i ->
                 val frame=RemoteViews(c.packageName,R.layout.widget_frame)
-                frame.setImageViewBitmap(R.id.frame_image,boat(c,level,light,i/8f,color,detailed))
+                frame.setImageViewBitmap(R.id.frame_image,boat(c,level,light,i/8f,color,rounded))
                 motion.addView(R.id.waves,frame)
             }
             views.addView(R.id.motion_host,motion)
-        } else views.setImageViewBitmap(R.id.boat,boat(c,level,light,0f,color,detailed))
+        } else views.setImageViewBitmap(R.id.boat,boat(c,level,light,0f,color,rounded))
         return views
 
     }
@@ -142,7 +139,7 @@ class ConnectionWidget:AppWidgetProvider() {
     }
     override fun onDeleted(c:Context,ids:IntArray) {
         val editor=WidgetState.prefs(c).edit()
-        ids.forEach { editor.remove("layout-$it").remove("detailed-$it").remove("tap-$it").remove("lightCard-$it") }; editor.apply()
+        ids.forEach { editor.remove("layout-$it").remove("rounded-$it").remove("tap-$it").remove("lightCard-$it") }; editor.apply()
     }
     override fun onDisabled(c:Context) {
         val scheduler=c.getSystemService(JobScheduler::class.java)

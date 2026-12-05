@@ -48,7 +48,8 @@ fun orderedShortcuts(saved:List<String>):List<ChatShortcut> =
     val mode: HolidayMode = HolidayMode.AUTO,
     val style: GarlandStyle = GarlandStyle.WARM,
     val motion: GarlandMotion = GarlandMotion.GLOW,
-    val hat: Boolean = true
+    val hat: Boolean = true,
+    val snow: Boolean = true
 )
 @Serializable enum class VideoPortholeStyle(val title:String,val bolts:Int,val rimFraction:Float,val boltFraction:Float) {
     THIN("Тонкое",8,.11f,.032f),
@@ -144,11 +145,19 @@ internal fun parseNickTint(data:String?):NickTint? {
     val diskHistoryPending: Set<String> = emptySet(),
     val backupTextHistory:Boolean = true,
     val backupSentAttachments:Boolean = false,
-    val detailedSubmarine: Boolean = true,
+    // Older vaults contain this field and use strict JSON decoding.
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    private val detailedSubmarine: Boolean = true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val roundedSubmarine: Boolean = true,
     val autoNextAudio: Boolean = false,
     val repeatAudio: Boolean = false,
     val originAudioPlayer: Boolean = false,
     val originCaption: OriginCaption = OriginCaption.APP_NAME,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    // Retained for strict decoding of profiles saved with the retired Origin option.
+    private val originSplitPlayer: Boolean = false,
     val extraQuickActions:Boolean = false,
     val pinShortcut:Boolean = true,
     val favoriteShortcut:Boolean = false,
@@ -189,7 +198,7 @@ internal fun parseNickTint(data:String?):NickTint? {
     val invertDarkOceanWallpaper:Boolean = false,
     val chatCardOpacity:Float=.70f,
     val bubbleStyle:BubbleStyle = BubbleStyle.GROUPED,
-    val mergeMinuteMessages:Boolean=true,
+    val mergeMinuteMessages:Boolean=false,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val largeReactions:Boolean=true,
     val showEachMessageTime:Boolean=true,
     val secretAppearance:Boolean=false,

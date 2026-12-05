@@ -13,10 +13,10 @@ import kotlinx.coroutines.flow.collectLatest
 internal val LocalHistoryMediaWork=staticCompositionLocalOf<MediaPreviewWork?> { null }
 
 @Composable internal fun rememberHistoryMediaWork(list:LazyListState):MediaPreviewWork {
-    val work=remember(list) { MediaPreviewWork() }
+    val work=remember(list) { MediaPreviewWork(initiallyIdle=false) }
     LaunchedEffect(list) {
         snapshotFlow { list.isScrollInProgress }.collectLatest { scrolling ->
-            if(!scrolling) delay(150)
+            if(!scrolling) delay(250)
             work.setIdle(!scrolling)
         }
     }

@@ -31,7 +31,6 @@ import kotlinx.serialization.encodeToString
     fun restore()=SubGroup(id,admin,title,members,pending,invited,version=version,
         status=status,statusVersion=statusVersion,memberNames=memberNames)
 }
-
 internal object ProfileArchive {
     // Version 1 fixes both the KDF cost and authenticated header format.
     private val header="SubmarineProfile\u0001".toByteArray()

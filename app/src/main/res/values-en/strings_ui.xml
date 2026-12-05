@@ -259,6 +259,9 @@
     <string name="ui_hold_the_second_phone_a_little_further">"Hold the second phone a little further so that the entire code is framed."</string>
     <string name="ui_hold_the_string_to_copy_the_wallet">"Hold the string to copy the wallet address."</string>
     <string name="ui_holiday_decoration">"Holiday decoration"</string>
+    <string name="ui_submarine_rounded">Shaded illustration</string>
+    <string name="ui_submarine_pixel">Simplified 8-bit</string>
+    <string name="ui_holiday_snow">"Snow in the home screen header"</string>
     <string name="ui_how_to_create_a_call_link">"How to Create a Call Link"</string>
     <string name="ui_hpke_limitations_on_protecting_past_messages">"HPKE: Limitations on protecting past messages"</string>
     <string name="ui_i_couldn_t_upload_the_photos_you">"Could not load photos. Choose them in the gallery instead."</string>
@@ -521,7 +524,8 @@
     <string name="ui_the_check_hasn_t_come_up_yet">"The check hasn't come up yet. You can open the VK page."</string>
     <string name="ui_the_code_is_only_valid_for_a">"The code expires shortly. If you close sign-in, or if the code fails, start again."</string>
     <string name="ui_the_color_of_my_nick">"The color of my nick."</string>
-    <string name="ui_the_file_will_have_keys_contacts_name">"The archive includes keys, contacts, groups with roles and membership, name, photo and status. Messages, files and Yandex sign-in stay on this device. Keep the password separate."</string>
+    <string name="ui_the_file_will_have_keys_contacts_name">"The archive includes keys, contacts, group details, members and roles, name, photo and status. It excludes chat history, attachments and Yandex sign-in. Keep the password separate."</string>
+    <string name="profile_export_saved_groups">Profile and keys saved · Groups in the archive: %1$d</string>
     <string name="ui_the_files_are_accessible_through_public_links">"The files are accessible through public links. Once deleted, the link will no longer open."</string>
     <string name="ui_the_folder_exists_but_is_not_shared">"The folder exists but is not shared. Select Set up Yandex Disk exchange."</string>
     <string name="ui_the_group_will_reach_the_limit_of">"The group will reach the limit of participants."</string>

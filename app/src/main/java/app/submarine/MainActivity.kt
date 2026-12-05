@@ -21,7 +21,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
@@ -179,6 +178,7 @@ class MainActivity : ComponentActivity() {
     }
     var offerQuickSetup by rememberSaveable { mutableStateOf(false) }
     var offerRestoredConnection by rememberSaveable { mutableStateOf(false) }
+    var importingProfile by remember(repo) { mutableStateOf(false) }
     var messageMenu by remember { mutableStateOf<Message?>(null) }
     var forwarding by remember { mutableStateOf<List<Message>?>(null) }
     var forwardingFrom by remember { mutableStateOf<String?>(null) }
@@ -344,7 +344,7 @@ class MainActivity : ComponentActivity() {
     }
     BackHandler(chat != null || dive || forwarding != null || tab != "chats") { if(forwarding != null) cancelForward() else if(dive) dive = false else if(chat != null) chat = null else tab = parentSettings(tab) }
     val dark = resolvedDark(state)
-    val contactHistories=rememberContactHistorySummaries(state,if(ready) repo.identity.id else "",ready)
+    val contactHistories=rememberContactHistorySummaries(state,if(ready) repo.identity.id else "",ready,recentChatHistories)
     val activity by produceState<Map<String,Long>?>(null,state.showActivity,state.events,state.callHistory,state.groups,state.statusActivity) {
         value=if(state.showActivity) withContext(Dispatchers.Default) { activityTimes(state) } else null
     }
@@ -408,11 +408,10 @@ class MainActivity : ComponentActivity() {
         val firstWallpaperReady=if(chat!=null) chatWallpaper!=null && requestedHistory!=null
             else tab!="chats" || (listWallpaper!=null && contactHistories.value!=null)
         val appWallpaperReady=rememberWallpaperEntryReady(repo,canEnterApp,firstWallpaperReady)
-        val chatWallpaperReady=rememberWallpaperEntryReady(chat,canEnterApp && chat!=null,chatWallpaper!=null)
         var previousShownChat by remember(repo,profileId) { mutableStateOf<String?>(null) }
         val shownChat=when {
             chat==null -> null
-            chatWallpaperReady && requestedHistory!=null -> chat
+            requestedHistory!=null -> chat
             else -> previousShownChat
         }
         SideEffect { previousShownChat=shownChat }
@@ -421,7 +420,8 @@ class MainActivity : ComponentActivity() {
         val entryScreen = when {
             dive && failure==null -> "intro"
             !ready -> "loading"
-            !state.profileComplete -> "profile"
+            importingProfile || !state.profileComplete -> "profile"
+            offerRestoredConnection -> "restoredOffer"
             offerQuickSetup -> "setupOffer"
             canEnterApp && !appWallpaperReady -> if(showedLoading) "loading" else "intro"
             else -> "app"
@@ -433,7 +433,7 @@ class MainActivity : ComponentActivity() {
         val entrySettled=transition.currentState==androidx.compose.animation.EnterExitState.Visible &&
             transition.targetState==androidx.compose.animation.EnterExitState.Visible
         when(screen) {
-            "intro" -> { DiveScreen(state.detailedSubmarine) { dive = false }; return@entry }
+            "intro" -> { DiveScreen(state.roundedSubmarine) { dive = false }; return@entry }
             "loading" -> {
                 Surface(Modifier.fillMaxSize()) { Column(Modifier.fillMaxSize().padding(30.dp),
                     horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
@@ -443,7 +443,15 @@ class MainActivity : ComponentActivity() {
                 return@entry
             }
             "profile" -> {
-                ProfileWelcome(repo,openRestoredConnection={ offerRestoredConnection=true }) { offerQuickSetup=it }
+                ProfileWelcome(repo,openRestoredConnection={ offerRestoredConnection=true },
+                    onImportBusyChanged={ importingProfile=it }) { offerQuickSetup=it }
+                return@entry
+            }
+            "restoredOffer" -> {
+                RestoredConnectionOffer { openSetup ->
+                    if(openSetup) tab="quick"
+                    offerRestoredConnection=false
+                }
                 return@entry
             }
             "setupOffer" -> {
@@ -453,12 +461,6 @@ class MainActivity : ComponentActivity() {
         }
         LaunchedEffect(entrySettled) {
             if(entrySettled) warmConversationWallpaper=true
-        }
-        if(offerRestoredConnection) {
-            RestoredConnectionOffer { openSetup ->
-                if(openSetup) tab="quick"
-                offerRestoredConnection=false
-            }
         }
         SettingsFeedbackHost(noticeModifier=Modifier.statusBarsPadding()) {
         DiskQuotaNotice((context.applicationContext as SubmarineApp).disk) {
@@ -474,8 +476,8 @@ class MainActivity : ComponentActivity() {
             transitionSpec = {
                 val forward = targetState != null
                 val direction = if(forward) 1 else -1
-                ((fadeIn(tween(220)) + slideInHorizontally(tween(260)) { direction * it / 10 }) togetherWith
-                    (fadeOut(tween(1,delayMillis=259)) + slideOutHorizontally(tween(260)) { -direction * it / 12 }))
+                ((fadeIn(tween(170)) + slideInHorizontally(tween(180)) { direction * it / 10 }) togetherWith
+                    (fadeOut(tween(1,delayMillis=179)) + slideOutHorizontally(tween(180)) { -direction * it / 12 }))
                     .apply { targetContentZIndex=1f }.using(null)
             }, label = "dialogTransition") { screenId ->
         val dialogSettled=entrySettled && transition.currentState==androidx.compose.animation.EnterExitState.Visible &&
@@ -501,9 +503,10 @@ class MainActivity : ComponentActivity() {
             val reserveHistory = showHistory && (restoreProgress?.running==true || state.diskHistoryPending.isNotEmpty())
             val playerInset=if(showHelm || reserveHistory) 72.dp else 0.dp
             Box(contentAlignment=Alignment.BottomEnd) {
-                Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically,
-                    modifier=Modifier.animateContentSize(animationSpec=tween(220))) {
-                    FloatingDiskHistoryRestore(enabled=showHistory)
+                Box(contentAlignment=Alignment.BottomEnd) {
+                    val restoreOffset by androidx.compose.animation.core.animateDpAsState(
+                        if(showHelm) 64.dp else 0.dp,tween(220),label="History button position")
+                    FloatingDiskHistoryRestore(enabled=showHistory,modifier=Modifier.padding(end=restoreOffset))
                     FloatingControlVisibility(visible=showHelm) {
                         // The list wallpaper is still drawn while the settings transition fades it out.
                         // Keep its glass treatment on the outgoing button for that whole animation.
@@ -585,7 +588,7 @@ class MainActivity : ComponentActivity() {
                         draft = value
                     },quote,editing != null,selectedFiles,busy,
                         back = { openChatList() },videoOverlay={ visible -> chatVideo(screenChat,visible,false) },
-                        sharedHistoryBackdrop=menuHistoryBackdrop.takeIf { isCurrentChat },preparedTimeline=history.timeline,
+                        sharedHistoryBackdrop=menuHistoryBackdrop.takeIf { isCurrentChat },preparedHistory=history,
                         showAudioPlayer=screenChat==shownChat && groupPage==null,
                         readingVisible=isCurrentChat && groupPage==null && media==null && callState==null && messageMenu==null && !attachmentSheet && editHost==null && confirmDelete==null,
                         preparing=preparing && oversized==null,clearAttachments={selectedFiles=emptyList()},discardAttachment={ voice -> selectedFiles=selectedFiles.filterNot { it.id==voice.id } },
@@ -865,7 +868,7 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
     var scene by remember { mutableStateOf(false) }
     if(scene) FrostedAlertDialog(onDismissRequest = { scene = false },title = { Text(stringResource(LocalizedStrings.ui_status_of_the_network)) },
         text = { Column(horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.spacedBy(24.dp)) {
-            ConnectionSubmarine(serviceAccess,Modifier.size(220.dp),state.detailedSubmarine)
+            ConnectionSubmarine(serviceAccess,Modifier.size(220.dp),rounded=state.roundedSubmarine)
             NetworkStatusRow(stringResource(LocalizedStrings.ui_access_to_the_global_network),networkStatus.google)
             NetworkStatusRow(stringResource(LocalizedStrings.ui_access_to_the_yandex_disk_api),networkStatus.disk)
 
@@ -912,6 +915,7 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
         .scrollDecoration(chatsScroll,transparentEdges=state.effectiveListWallpaper.isNotEmpty()),
         state=chatsScroll,overscrollEffect=overscroll,contentPadding=PaddingValues(top=forwardingGlass.overlap,bottom=104.dp)) {
         if(forwarding == null) item { Box {
+        HolidaySnow(state.holiday,Modifier.matchParentSize())
         Row(Modifier.fillMaxWidth().padding(24.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.SpaceBetween) {
             CompositionLocalProvider(LocalContentColor provides listInk) {
                 Column {
@@ -921,7 +925,7 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
             }
             Box(Modifier.size(96.dp,72.dp),contentAlignment=Alignment.Center) {
                 IconButton(onClick={scene=true},modifier=Modifier.matchParentSize()) {
-                    ConnectionSubmarine(serviceAccess,Modifier.size(72.dp),state.detailedSubmarine,compact=true)
+                    ConnectionSubmarine(serviceAccess,Modifier.size(72.dp),compact=true,rounded=state.roundedSubmarine)
                 }
                 SantaSubmarineHat(state.holiday,Modifier.align(Alignment.TopEnd).offset(x=(-5).dp,y=(-20).dp).size(48.dp,43.dp))
             }
@@ -1010,7 +1014,7 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
 }
 @Composable internal fun ChatRow(name: String,preview: String,saved: Boolean,online: Boolean,unread: Int = 0,photo: String = "",actor:String?=null,eventPreview:Boolean=false,opacity:Float=.70f,click: ()->Unit) {
     val shape = RoundedCornerShape(22.dp)
-    Surface(onClick = click,shape = shape,color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = opacity),contentColor = MaterialTheme.colorScheme.onSurface,
+    Surface(onClick = click,shape = shape,color = paletteGlassColor(MaterialTheme.colorScheme.surfaceContainer).copy(alpha = opacity),contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp,MaterialTheme.colorScheme.outline.copy(alpha = .12f)),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp,vertical = 4.dp).cardBackdrop().clip(shape)) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp,vertical = 14.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -1256,7 +1260,7 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
     }
 }
 
-@Composable private fun DiveScreen(detailed: Boolean,close: ()->Unit) {
+@Composable private fun DiveScreen(rounded:Boolean,close:()->Unit) {
     LaunchedEffect(Unit) { delay(2400); close() }
     Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().systemBarsPadding().padding(28.dp),horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.Center) {
@@ -1265,7 +1269,7 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
                 Text(stringResource(LocalizedStrings.ui_on_your_own_wavelength),style = MaterialTheme.typography.headlineLarge)
 
                 Spacer(Modifier.height(36.dp))
-                ConnectionSubmarine(ServiceAccess.GOOGLE,Modifier.size(260.dp),detailed)
+                ConnectionSubmarine(ServiceAccess.GOOGLE,Modifier.size(260.dp),rounded=rounded)
                 Spacer(Modifier.height(28.dp))
                 Text(stringResource(LocalizedStrings.app_slogan),modifier = Modifier.fillMaxWidth(),textAlign = androidx.compose.ui.text.style.TextAlign.Center,color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(16.dp))

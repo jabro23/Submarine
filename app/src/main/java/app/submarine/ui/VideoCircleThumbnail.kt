@@ -1,6 +1,5 @@
 package app.submarine.ui
 
-import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Canvas
@@ -51,16 +50,11 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val circleFrames = object : android.util.LruCache<String, Bitmap>(4 * 1024 * 1024) {
-    override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
-}
 internal val LocalPauseAttachmentAnimations=compositionLocalOf { false }
 internal data class CircleScrollRequest(val item:String,val gesture:Long)
 internal class CircleScrollSelection {
@@ -179,7 +173,6 @@ internal fun Modifier.trackCircleScrollSelection(selection:CircleScrollSelection
     val mediaWork=LocalHistoryMediaWork.current
     val selection=LocalCircleScrollSelection.current
     val request=selection?.request?.takeIf { it.item==messageId }
-    val latestRequest by rememberUpdatedState(request)
     var completed by remember(repo,author,file) { mutableStateOf(false) }
     var frameIndex by remember(repo,author,file) { mutableIntStateOf(0) }
     var lastFrame by remember(repo,author,file) { mutableStateOf<CirclePreviewFrame?>(null) }
@@ -203,19 +196,10 @@ internal fun Modifier.trackCircleScrollSelection(selection:CircleScrollSelection
             val pages=Channel<List<CirclePreviewFrame>>(capacity=2)
             val producer=launch(cachedMediaWorker) {
                 try {
-                    var sentFirstFrame=false
                     repo.attachmentCache.streamCirclePreview(file.sha256,firstFrame,{
-                        if(mediaWork!=null) {
-                            if(sentFirstFrame) mediaWork.awaitIdle()
-                            else if(!mediaWork.idle.value && latestRequest==null) {
-                                combine(mediaWork.idle,snapshotFlow { latestRequest!=null }) { idle,requested ->
-                                    idle || requested
-                                }.first { it }
-                            }
-                        }
+                        mediaWork?.awaitIdle()
                     },
                         { repo.attachmentBytes(author,file) }) { page ->
-                        if(page.isNotEmpty()) sentFirstFrame=true
                         pages.send(page)
                     }
                 } catch(e:CancellationException) {
@@ -231,12 +215,19 @@ internal fun Modifier.trackCircleScrollSelection(selection:CircleScrollSelection
                 var nextAt=0L
                 for(page in pages) {
                     var index=0
-                    while(index<page.size) withFrameNanos { tick ->
-                        if(nextAt==0L || tick-nextAt>frameNanos*2) nextAt=tick
-                        if(tick>=nextAt) {
-                            lastFrame=page[index++]
-                            frameIndex++
-                            nextAt+=frameNanos
+                    while(index<page.size) {
+                        if(mediaWork?.idle?.value==false) {
+                            mediaWork.awaitIdle()
+                            nextAt=0L
+                        }
+                        withFrameNanos { tick ->
+                            if(mediaWork?.idle?.value==false) return@withFrameNanos
+                            if(nextAt==0L || tick-nextAt>frameNanos*2) nextAt=tick
+                            if(tick>=nextAt) {
+                                lastFrame=page[index++]
+                                frameIndex++
+                                nextAt+=frameNanos
+                            }
                         }
                     }
                 }
@@ -248,8 +239,8 @@ internal fun Modifier.trackCircleScrollSelection(selection:CircleScrollSelection
         }
     }
     val atlasPoster=remember(repo,file.sha256) { repo.attachmentCache.peekCircleFrames(file.sha256)?.firstOrNull() }
-    val cachedPoster=remember(file.sha256) { circleFrames.get(file.sha256) }
-    val canDecodePoster=animate && (!playing || completed)
+    val cachedPoster=remember(repo,file.sha256) { repo.attachmentCache.peekCirclePoster(file.sha256) }
+    val canDecodePoster=LocalHistoryMediaReady.current
     val frame by produceState(cachedPoster,author,file,canDecodePoster) {
         if (!canDecodePoster || value != null || lastFrame!=null || atlasPoster!=null) return@produceState
         try {
@@ -265,15 +256,15 @@ internal fun Modifier.trackCircleScrollSelection(selection:CircleScrollSelection
                         }
                     }
                 }
-            }?.also { circleFrames.put(file.sha256, it) }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             // The attachment can still be opened when a device cannot extract a thumbnail.
         }
     }
-    val reveal=remember(file.sha256) { Animatable(0f) }
-    LaunchedEffect(visible,file.sha256) { if(visible) reveal.animateTo(1f,tween(230)) }
+    val reveal=remember(file.sha256) { Animatable(if(cachedPoster!=null || atlasPoster!=null) 1f else 0f) }
+    LaunchedEffect(visible,file.sha256) { if(visible && reveal.value<1f) reveal.animateTo(1f,tween(230)) }
     val focusScale=remember(file.sha256) { Animatable(1f) }
     val hasPlaybackFrames by remember(repo,author,file) { derivedStateOf { lastFrame!=null } }
     val focused=playing && !completed && hasPlaybackFrames

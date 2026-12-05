@@ -85,13 +85,13 @@ import kotlinx.coroutines.launch
     if(visible) DiskHistoryRestoreDialog(initialProgress=pending || progress?.running==true) { visible=false }
 }
 
-@Composable internal fun FloatingDiskHistoryRestore(enabled:Boolean) {
+@Composable internal fun FloatingDiskHistoryRestore(enabled:Boolean,modifier:Modifier=Modifier) {
     val app=LocalContext.current.applicationContext as SubmarineApp
     val state by app.repository.state.collectAsStateWithLifecycle()
     val progress by app.disk.historyRestoreProgress.collectAsStateWithLifecycle()
     val running=progress?.running==true
     var dialog by rememberSaveable { mutableStateOf(false) }
-    FloatingControlVisibility(visible=enabled && (running || state.diskHistoryPending.isNotEmpty())) {
+    FloatingControlVisibility(visible=enabled && (running || state.diskHistoryPending.isNotEmpty()),modifier=modifier) {
         FloatingActionButton(onClick={ dialog=true },modifier=Modifier.size(56.dp).cardBackdrop(22.dp),
             shape=RoundedCornerShape(22.dp),containerColor=frostedTint(MaterialTheme.colorScheme.secondaryContainer),
             contentColor=MaterialTheme.colorScheme.onSecondaryContainer) {

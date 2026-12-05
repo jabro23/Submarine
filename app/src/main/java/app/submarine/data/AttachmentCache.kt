@@ -2,6 +2,7 @@ package app.submarine.data
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.app.ActivityManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -46,34 +47,47 @@ class AttachmentCache(context: Context) {
     private val contextResources=context.resources
     private val playedGifs=context.getSharedPreferences("gif-first-play",Context.MODE_PRIVATE)
     private val dimensionsStore=context.getSharedPreferences("attachment-preview-dimensions",Context.MODE_PRIVATE)
-    private val previewDimensions=object:LruCache<String,IntSize>(2048) {
-        override fun entryRemoved(evicted:Boolean,key:String,oldValue:IntSize,newValue:IntSize?) {
-            if(evicted) runCatching { dimensionsStore.edit().remove(key).apply() }
-        }
-    }
+    private val previewDimensions=LruCache<String,IntSize>(2048)
 
     internal fun warmPreviewDimensions() {
-        runCatching {
-            for((name,packed) in dimensionsStore.all) {
-                if(packed !is Long) continue
-                val width=(packed ushr 32).toInt()
-                val height=packed.toInt()
-                if(width>0 && height>0) previewDimensions.put(name,IntSize(width,height))
-            }
-        }
+        // Wait for SharedPreferences to load on the repository worker before opening a chat.
+        dimensionsStore.contains("")
     }
 
     private fun dimensionsKey(author:String,file:Attachment)=
         if(file.sha256.length==64 && file.sha256.all { it in '0'..'9' || it in 'a'..'f' }) file.sha256 else key(author,file,false)
 
-    internal fun peekPreviewDimensions(author:String,file:Attachment):IntSize? =
-        previewDimensions.get(dimensionsKey(author,file))
+    internal fun peekPreviewDimensions(author:String,file:Attachment):IntSize? {
+        val key=dimensionsKey(author,file)
+        previewDimensions.get(key)?.let { return it }
+        val packed=dimensionsStore.getLong(key,0L)
+        val width=(packed ushr 32).toInt()
+        val height=packed.toInt()
+        return if(width>0 && height>0) IntSize(width,height).also { previewDimensions.put(key,it) } else null
+    }
+
+    internal fun indexImageHeader(author:String,file:Attachment,bytes:ByteArray) {
+        if((!file.mime.startsWith("image/") && !file.isGif) || peekPreviewDimensions(author,file)!=null) return
+        // ImageDecoder reports the oriented display size. Abort before allocating any pixels.
+        try {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { _,info,_ ->
+                recordDimensions(author,file,info.size.width,info.size.height)
+                throw HeaderRead
+            }
+        } catch (_:Exception) {
+            // Unsupported images still follow the normal attachment path.
+        }
+    }
+
+    private object HeaderRead:RuntimeException(null,null,false,false)
 
     private fun recordPreviewDimensions(author:String,file:Attachment,image:Drawable) {
+        recordDimensions(author,file,image.intrinsicWidth,image.intrinsicHeight)
+    }
+
+    private fun recordDimensions(author:String,file:Attachment,width:Int,height:Int) {
         val key=dimensionsKey(author,file)
         if(previewDimensions.get(key)!=null) return
-        val width=image.intrinsicWidth
-        val height=image.intrinsicHeight
         if(width<=0 || height<=0) return
         previewDimensions.put(key,IntSize(width,height))
         runCatching { dimensionsStore.edit().putLong(key,(width.toLong() shl 32) or height.toLong()).apply() }
@@ -181,8 +195,13 @@ class AttachmentCache(context: Context) {
         }
     }
     private data class Entry(val state: Drawable.ConstantState,val bytes: Int)
-    private val memory = object : LruCache<String,Entry>(32 * 1024 * 1024) {
+    private val chatPreviewBudget=((context.getSystemService(ActivityManager::class.java)?.memoryClass ?: 192) / 6)
+        .coerceIn(32,64)*1024*1024
+    private val memory = object : LruCache<String,Entry>(chatPreviewBudget) {
         override fun sizeOf(key: String,value: Entry) = value.bytes
+    }
+    private val viewerPreviews = object : LruCache<String,Entry>(24 * 1024 * 1024) {
+        override fun sizeOf(key:String,value:Entry)=value.bytes
     }
     private val gifPosters = object : LruCache<String,Entry>(16 * 1024 * 1024) {
         override fun sizeOf(key:String,value:Entry)=value.bytes
@@ -196,17 +215,25 @@ class AttachmentCache(context: Context) {
     private val circlePages=object:LruCache<String,Bitmap>(8 * 1024 * 1024) {
         override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount
     }
+    private val circlePosters=object:LruCache<String,Bitmap>(6 * 1024 * 1024) {
+        override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount
+    }
     private var previewGeneration=0L
     internal fun peekCircleFrames(hash:String):List<CirclePreviewFrame>?=circleFrames.get(hash)?.frames
+    internal fun peekCirclePoster(hash:String):Bitmap?=circlePosters.get(hash)
 
     internal suspend fun loadCirclePoster(hash:String,create:suspend ()->Bitmap?):Bitmap? {
+        peekCirclePoster(hash)?.let { return it }
         peekCircleFrames(hash)?.firstOrNull()?.let { return it.image.asAndroidBitmap() }
         val name="preview-circle-poster-$CIRCLE_PREVIEW_FRAME_SIZE-$hash"
         val (generation,encoded)=mutex.withLock {
             previewGeneration to runCatching { if(files.exists(name)) files.read(name) else null }.getOrNull()
         }
         val poster=encoded?.let { BitmapFactory.decodeByteArray(it,0,it.size) }
-        if(poster!=null) return poster
+        if(poster!=null) {
+            mutex.withLock { if(generation==previewGeneration) circlePosters.put(hash,poster) }
+            return poster
+        }
         val created=create() ?: return null
         saveCirclePoster(hash,created,generation)
         return created
@@ -214,7 +241,13 @@ class AttachmentCache(context: Context) {
 
     private suspend fun saveCirclePoster(hash:String,bitmap:Bitmap,generation:Long) {
         val name="preview-circle-poster-$CIRCLE_PREVIEW_FRAME_SIZE-$hash"
-        if(mutex.withLock { generation!=previewGeneration || files.exists(name) }) return
+        if(mutex.withLock {
+            if(generation!=previewGeneration) true
+            else {
+                circlePosters.put(hash,bitmap)
+                files.exists(name)
+            }
+        }) return
         val payload=ByteArrayOutputStream().use { buffer ->
             if(!bitmap.compress(Bitmap.CompressFormat.JPEG,78,buffer)) return
             buffer.toByteArray()
@@ -230,9 +263,13 @@ class AttachmentCache(context: Context) {
     internal suspend fun streamCirclePreview(hash:String,firstFrame:Int,awaitIdle:suspend ()->Unit,
         original:suspend ()->ByteArray,emit:suspend (List<CirclePreviewFrame>)->Unit) {
         peekCircleFrames(hash)?.let { cached ->
-            cached.drop(firstFrame).chunked(CIRCLE_PREVIEW_PAGE_FRAMES).forEach { emit(it) }
+            for(start in firstFrame until cached.size step CIRCLE_PREVIEW_PAGE_FRAMES) {
+                awaitIdle()
+                emit(cached.subList(start,minOf(start+CIRCLE_PREVIEW_PAGE_FRAMES,cached.size)))
+            }
             return
         }
+        awaitIdle()
         val prefix="preview-circle-stream-$CIRCLE_PREVIEW_FPS-$CIRCLE_PREVIEW_FRAME_SIZE-$hash"
         val countKey="$prefix-count"
         val generation=mutex.withLock { previewGeneration }
@@ -263,6 +300,7 @@ class AttachmentCache(context: Context) {
             var start=if(firstFrame==0) 0 else 1+(firstFrame-1)/CIRCLE_PREVIEW_PAGE_FRAMES*CIRCLE_PREVIEW_PAGE_FRAMES
             while(start<total) {
                 currentCoroutineContext().ensureActive()
+                awaitIdle()
                 val count=minOf(total-start,if(start==0) 1 else CIRCLE_PREVIEW_PAGE_FRAMES)
                 val pageKey="$prefix-$start"
                 val texture=circlePages.get(pageKey) ?: read(pageKey)?.let { bytes ->
@@ -276,7 +314,10 @@ class AttachmentCache(context: Context) {
                     withContext(mediaPreviewWorker) { circlePreviewPage(reader.read(start,count,awaitIdle)) }
                 }
                 mutex.withLock {
-                    if(generation==previewGeneration) circlePages.put(pageKey,page)
+                    if(generation==previewGeneration) {
+                        circlePages.put(pageKey,page)
+                        if(start==0) circlePosters.put(hash,page)
+                    }
                 }
                 emit(circlePageFrames(page,count).drop((firstFrame-start).coerceAtLeast(0)))
                 if(texture==null) {
@@ -428,9 +469,24 @@ class AttachmentCache(context: Context) {
     }
     private fun key(author: String,file: Attachment,large: Boolean) = "preview-" + digest("$author:${file.id}:${file.sha256}:$large:v1".toByteArray())
     private fun previewMemory(file:Attachment,large:Boolean,still:Boolean) =
-        if(file.isGif && !large && still) gifPosters else memory
+        if(large) viewerPreviews else if(file.isGif && still) gifPosters else memory
     fun peek(author:String,file:Attachment,large:Boolean,still:Boolean=false):Drawable? =
         previewMemory(file,large,still).get(key(author,file,large)+(if(still) "-still" else ""))?.state?.newDrawable()?.mutate()
+
+    internal suspend fun cachedGifPoster(author:String,file:Attachment):BitmapDrawable? = withContext(cachedMediaWorker) {
+        (peek(author,file,false,true) as? BitmapDrawable)?.let { return@withContext it }
+        val name=key(author,file,false)+"-still"
+        val (generation,encoded)=mutex.withLock {
+            previewGeneration to runCatching { if(files.exists(name)) files.read(name) else null }.getOrNull()
+        }
+        val bytes=encoded ?: return@withContext null
+        val bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.size) ?: return@withContext null
+        val poster=BitmapDrawable(contextResources,bitmap)
+        mutex.withLock {
+            if(generation==previewGeneration) poster.constantState?.let { gifPosters.put(name,Entry(it,bitmap.allocationByteCount)) }
+        }
+        poster
+    }
 
     suspend fun load(author: String,file: Attachment,large: Boolean,still:Boolean=false,awaitIdle:suspend ()->Unit={},
         onDecoded:suspend (Drawable)->Unit={},original: suspend ()->ByteArray): Drawable = withContext(cachedMediaWorker) {
@@ -457,7 +513,8 @@ class AttachmentCache(context: Context) {
             fun cacheBitmap(name:String,bitmap:BitmapDrawable,still:Boolean) {
                 bitmap.constantState?.let { previewMemory(file,large,still).put(name,Entry(it,bitmap.bitmap.allocationByteCount)) }
             }
-            val cached=encoded?.let { runCatching { decode(it) }.getOrNull() }
+            // Decode cached thumbnails on the bounded cache dispatcher, independently of video extraction.
+            val cached=encoded?.let { bytes -> runCatching { decode(bytes) }.getOrNull() }
             if(cached!=null) {
                 mutex.withLock {
                     if(generation==previewGeneration) {
@@ -477,8 +534,10 @@ class AttachmentCache(context: Context) {
                 decode(it)
             }
             val posterName="$sourceKey-still"
-            val poster=if(!large && file.isGif && !still && gifPosters.get(posterName)==null)
-                runCatching { decode(source,poster=true) as BitmapDrawable }.getOrNull() else null
+            val poster=if(!large && file.isGif && !still && gifPosters.get(posterName)==null) {
+                awaitIdle()
+                runCatching { decode(source,poster=true) as BitmapDrawable }.getOrNull()
+            } else null
             mutex.withLock {
                 if(generation==previewGeneration) {
                     recordPreviewDimensions(author,file,drawable)
@@ -561,11 +620,12 @@ class AttachmentCache(context: Context) {
     suspend fun sizes(): Pair<Long,Long> = withContext(Dispatchers.IO) { mutex.withLock {
         val originalBytes=originalsLock.withLock { originals.listFiles().orEmpty().filter { it.isFile }.sumOf { it.length() } }
         (disk.listFiles().orEmpty().filter { it.isFile }.sumOf { it.length() } + originalBytes) to
-            (memory.size().toLong() + gifPosters.size() + animatedBytes.size() + circleFrames.size() + circlePages.size())
+            (memory.size().toLong() + viewerPreviews.size() + gifPosters.size() + animatedBytes.size() + circleFrames.size() + circlePages.size() + circlePosters.size())
     } }
     suspend fun clear(keepGifs:Boolean=false) = withContext(Dispatchers.IO) { mutex.withLock {
         waveLock.withLock {
         waves.evictAll(); memory.evictAll(); gifPosters.evictAll(); animatedBytes.evictAll(); circleFrames.evictAll(); circlePages.evictAll()
+        viewerPreviews.evictAll(); circlePosters.evictAll()
         previewDimensions.evictAll(); runCatching { dimensionsStore.edit().clear().apply() }
         previewGeneration++; previewBytes=null
         originalsLock.withLock { clearOriginalsLocked() }

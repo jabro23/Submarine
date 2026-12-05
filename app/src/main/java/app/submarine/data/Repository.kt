@@ -225,6 +225,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         val bytes=attachmentCache.gifBytes(hash)
         check(digest(bytes)==hash)
         val attachment=Attachment(newId(),"Анимация.gif","image/gif",bytes.size,hash)
+        attachmentCache.indexImageHeader(identity.id,attachment,bytes)
         files.write("file-${identity.id}-${attachment.id}",bytes)
         attachment
     }
@@ -797,6 +798,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                     s.groups.filter { !it.closed && (it.invited || identity.id in it.members) }.map(::ProfileGroup))
             }
             checkNotNull(context.contentResolver.openOutputStream(uri,"wt")) {"Не удалось открыть файл для записи"}.use { ProfileArchive.write(profile,password,it) }
+            profile.groups.size
         } finally {password.fill('0')}
     }
     suspend fun importProfile(uri:Uri,password:CharArray)=withContext(Dispatchers.IO) {
@@ -896,7 +898,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         Unit
     }
     suspend fun themeMode(mode: String) { require(mode in setOf("system","light","dark")); change { it.copy(themeMode = mode) } }
-    suspend fun detailedSubmarine(enabled: Boolean) = change { it.copy(detailedSubmarine = enabled) }
+    suspend fun roundedSubmarine(enabled:Boolean) = change { it.copy(roundedSubmarine=enabled) }
     suspend fun setReadReceipts(enabled: Boolean) = change { it.copy(sendReadReceipts = enabled) }
     suspend fun removePeer(id: String, history: Boolean) = change { s ->
         val ids = s.events.filter { it.chatId == id }.map { it.id }.toSet()
@@ -1127,6 +1129,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             require(state.value.events.none { it.origin==self && it.attachment?.id==attachment.id && it.attachment.sha256!=attachment.sha256 })
             if(state.value.peers.any { it.id==peer } && !hasIntactVaultAttachment(self,attachment)) withContext(Dispatchers.IO) {
                 files.write("file-$self-${attachment.id}",bytes)
+                attachmentCache.indexImageHeader(self,attachment,bytes)
             }
         }
         var restored=0
@@ -1160,7 +1163,10 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                 require(encoded.length <= MAX_ATTACHMENT * 4 / 3 + 8)
                 val bytes = Base64.decode(encoded, Base64.NO_WRAP)
                 require(bytes.size == attachment.size && digest(bytes) == attachment.sha256) { "Вложение повреждено" }
-                withContext(Dispatchers.IO) { files.write("file-${peer}-${attachment.id}", bytes) }
+                withContext(Dispatchers.IO) {
+                    files.write("file-${peer}-${attachment.id}",bytes)
+                    attachmentCache.indexImageHeader(peer,attachment,bytes)
+                }
                 if(attachment.mime=="audio/x-submarine-voice") VoiceWaveform.embedded(bytes)?.let {attachmentCache.storeWaveform(attachment.sha256,it.pack())}
             }
         }
@@ -1230,6 +1236,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         val header=if(bytes.size>=6) String(bytes,0,6,Charsets.US_ASCII) else ""
         val mime=if(header=="GIF89a" || header=="GIF87a") "image/gif" else resolver.getType(uri)?.take(100) ?: "application/octet-stream"
         val item = Attachment(newId(), name, mime, bytes.size, digest(bytes))
+        attachmentCache.indexImageHeader(identity.id,item,bytes)
         files.write("file-${identity.id}-${item.id}", bytes); item
     }
     suspend fun attachmentBytes(author: String, attachment: Attachment): ByteArray = withContext(Dispatchers.IO) {

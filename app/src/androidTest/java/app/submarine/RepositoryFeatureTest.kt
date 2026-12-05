@@ -114,7 +114,7 @@ class RepositoryFeatureTest {
             val bitmap = Bitmap.createBitmap(16,16,Bitmap.Config.ARGB_8888)
             image.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }; bitmap.recycle()
             val repo = Repository(context); repo.load(); assertTrue(repo.ready.value)
-            assertTrue(repo.state.value.mergeMinuteMessages)
+            assertFalse(repo.state.value.mergeMinuteMessages)
             assertEquals("Пузырьки",repo.state.value.deliveryMode)
             assertEquals(BubbleStyle.GROUPED,repo.state.value.bubbleStyle)
             val originalName="Снимок — вечер 01.png"

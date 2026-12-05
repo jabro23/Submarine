@@ -14,6 +14,15 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 internal data class ChatScrollPosition(val list: LazyListState, val openedAtEnd: Boolean)
 
+@Composable internal fun rememberVisibleHistoryRows(list:LazyListState):State<IntRange> = remember(list) {
+    derivedStateOf(structuralEqualityPolicy()) {
+        val rows=list.layoutInfo.visibleItemsInfo
+        val first=rows.firstOrNull()?.index ?: 0
+        val last=rows.lastOrNull()?.index ?: -1
+        first..last
+    }
+}
+
 private const val HISTORY_WINDOW_SIZE=96
 
 internal class HistoryWindow(initial:Int) {
@@ -29,14 +38,27 @@ internal class HistoryWindow(initial:Int) {
         list.requestScrollToItem(index,offset)
     }
 
-    suspend fun jump(list:LazyListState,index:Int,size:Int) {
+    suspend fun jump(list:LazyListState,index:Int,size:Int,shortAnimation:Boolean=false) {
         val start=first.coerceAtMost((size-1).coerceAtLeast(0))
         if(index<start) {
             first=(index-HISTORY_WINDOW_SIZE/2).coerceAtLeast(0)
             withTimeoutOrNull(500) { snapshotFlow { list.layoutInfo.totalItemsCount }.first { it>=size-first } }
             list.scrollToItem(index-first)
-        } else list.animateScrollToItem(index-start)
+        } else if(shortAnimation) list.animateNearbyHistoryJump(index-start)
+        else list.animateScrollToItem(index-start)
     }
+}
+
+/** Keep distant jumps from measuring and drawing a long run of intermediate rows. */
+internal suspend fun LazyListState.animateNearbyHistoryJump(index:Int) {
+    val visible=layoutInfo.visibleItemsInfo
+    val first=visible.firstOrNull()?.index ?: firstVisibleItemIndex
+    val last=visible.lastOrNull()?.index ?: first
+    when {
+        index>last+6 -> scrollToItem(index-2)
+        index<first-6 -> scrollToItem((index+2).coerceAtMost(layoutInfo.totalItemsCount-1))
+    }
+    animateScrollToItem(index)
 }
 
 @Composable internal fun rememberHistoryWindow(id:String,keys:List<String>):HistoryWindow {
@@ -93,8 +115,7 @@ internal class HistoryWindow(initial:Int) {
     val alpha=remember(list) { Animatable(0f) }
     LaunchedEffect(list) {
         snapshotFlow { list.layoutInfo.visibleItemsInfo.isNotEmpty() }.first { it }
-        withFrameNanos { }
-        alpha.animateTo(1f,tween(150))
+        alpha.animateTo(1f,tween(100))
     }
     return graphicsLayer { this.alpha=alpha.value }
 }
