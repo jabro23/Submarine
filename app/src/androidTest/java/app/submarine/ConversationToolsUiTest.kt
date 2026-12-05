@@ -95,13 +95,14 @@ class ConversationToolsUiTest {
                 fun labelBounds(at:(Rect)->Boolean={true}):Rect = Rect().also(checkNotNull(await {
                     it.isVisibleToUser && it.text?.toString()==label && at(Rect().also(it::getBoundsInScreen))
                 })::getBoundsInScreen)
-                val header=labelBounds()
-                runBlocking { repo.typingStatusBelowComposer(true) }
-                val lower=labelBounds { it.top>header.bottom }
                 val composer=Rect().also(checkNotNull(await { it.isEditable })::getBoundsInScreen)
-                assertTrue(lower.top>header.bottom)
+                val lower=labelBounds { it.top>composer.top-composer.height()*2 }
                 assertTrue(lower.bottom<=composer.top)
                 assertTrue(lower.left<composer.centerX())
+                runBlocking { repo.typingStatusBelowComposer(false) }
+                assertTrue(labelBounds { it.bottom<lower.top }.bottom<lower.top)
+                runBlocking { repo.typingStatusBelowComposer(true) }
+                labelBounds { it.top>composer.top-composer.height()*2 }
                 runBlocking { repo.internetMessages(false) }
                 assertTrue(labelBounds { it.bottom<lower.top }.bottom<lower.top)
             }

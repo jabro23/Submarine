@@ -94,13 +94,15 @@ private fun playerTime(ms:Int):String {
         rememberInfiniteTransition(label="Воспроизведение").animateFloat(
             0f,6.283185f,infiniteRepeatable(tween(1080,easing=LinearEasing)),label="Движение").value
     } else 0f
-    Canvas(Modifier.size(24.dp,18.dp)) {
+    Canvas(Modifier.size(24.dp,24.dp)) {
         val colors=listOf(Color(0xffffc161),Color(0xffffad45),Color(0xffff993c),Color(0xffff8536),Color(0xfff57744))
         val width=3.dp.toPx()
+        val inset=3.dp.toPx()
+        val barHeight=(size.height-2*inset-width).coerceAtLeast(0f)
         colors.forEachIndexed { i,color ->
             val x=size.width*(i+0.5f)/colors.size
-            val base=size.height-width/2
-            val height=width*0.12f+amplitude*(size.height-width)*(.55f+.42f*kotlin.math.sin(phase+i*1.9f))
+            val base=size.height-inset-width/2
+            val height=width*0.12f+amplitude*barHeight*(.55f+.42f*kotlin.math.sin(phase+i*1.9f))
             drawLine(color,Offset(x,base),Offset(x,base-height),width,StrokeCap.Round)
         }
         if(showPlayhead && progress!=null) drawAudioPlayhead(progress,Color.White.copy(alpha=.92f))

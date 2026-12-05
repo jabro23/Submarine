@@ -96,7 +96,7 @@ internal fun parseNickTint(data:String?):NickTint? {
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val lastVideoMode:Boolean=false,
     val chatPins:Map<String,Map<String,PinMark>> = emptyMap(),
     val callsEnabled:Boolean=true,
-    val videoShortcut:Boolean=true,val answerWithCamera:Boolean=false,val voiceMessages:Boolean=true,val voiceStartVibration:Boolean=true,val showSavedChat:Boolean=true, val chatOrder:List<String> = emptyList(), val saveGifInCache:Boolean=false, val callRecordingEnabled:Boolean=false, val incomingVideoSpeaker:Boolean=false, val experimentalVideo:Boolean=true, val profileComplete:Boolean=true, val alignMessageTextRight:Boolean=false, val showActivity:Boolean=true, val groups: List<SubGroup> = emptyList(), val showPendingCount:Boolean=false, val keepOnline:Boolean=true, val backgroundPollSeconds:Int=2, val deliveryMode:String="Пузырьки", val name: String = "Искатель", val status: String = "На своей волне 🌊", val dark: Boolean = true, val themeMode: String = "legacy",
+    val videoShortcut:Boolean=true,val answerWithCamera:Boolean=false,val voiceMessages:Boolean=true,val voiceStartVibration:Boolean=true,val showSavedChat:Boolean=true, val chatOrder:List<String> = emptyList(), val saveGifInCache:Boolean=true, val callRecordingEnabled:Boolean=false, val incomingVideoSpeaker:Boolean=false, val experimentalVideo:Boolean=true, val profileComplete:Boolean=true, val alignMessageTextRight:Boolean=false, val showActivity:Boolean=true, val groups: List<SubGroup> = emptyList(), val showPendingCount:Boolean=false, val keepOnline:Boolean=true, val backgroundPollSeconds:Int=2, val deliveryMode:String="Пузырьки", val name: String = "Искатель", val status: String = "На своей волне 🌊", val dark: Boolean = true, val themeMode: String = "legacy",
     val fontScale: Float = 1f, val fontStyle: String = "system", val boldText: Boolean = false,
     val checkUpdatesOnLaunch: Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
@@ -155,7 +155,7 @@ internal fun parseNickTint(data:String?):NickTint? {
     val statusActivity:Map<String,Long> = emptyMap(),
     val sendTypingStatus:Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
-    val typingStatusBelowComposer:Boolean = false,
+    val typingStatusBelowComposer:Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val internetMessages:Boolean = true,
     val cacheDecryptedAttachments:Boolean = true,

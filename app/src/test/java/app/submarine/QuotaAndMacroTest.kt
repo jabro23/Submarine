@@ -11,8 +11,9 @@ class QuotaAndMacroTest {
         val defaults=codec.decodeFromString<VaultState>("{}")
         assertTrue(defaults.internetMessages)
         assertEquals("Пузырьки",defaults.deliveryMode)
-        val custom=defaults.copy(internetMessages=false,deliveryMode="Галочки",typingStatusBelowComposer=true)
-        assertFalse(defaults.typingStatusBelowComposer)
+        val custom=defaults.copy(internetMessages=false,deliveryMode="Галочки",typingStatusBelowComposer=false,saveGifInCache=false)
+        assertTrue(defaults.typingStatusBelowComposer)
+        assertTrue(defaults.saveGifInCache)
         assertEquals(custom,codec.decodeFromString<VaultState>(codec.encodeToString(VaultState.serializer(),custom)))
     }
 

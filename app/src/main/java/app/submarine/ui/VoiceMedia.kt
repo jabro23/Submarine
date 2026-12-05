@@ -99,7 +99,8 @@ import java.io.File
                 LaunchedEffect(image) { if(image!=null) reveal.animateTo(1f,androidx.compose.animation.core.tween(230)) }
                 Box(contentAlignment=Alignment.Center) {
                     val ink=MaterialTheme.colorScheme.primary
-                    androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(18.dp).padding(horizontal=8.dp)) {
+                    val playheadColor=MaterialTheme.colorScheme.onSurface
+                    androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(24.dp).padding(horizontal=8.dp)) {
                         val step=size.width/VoiceWaveform.COLUMNS
                         val stroke=(step*.62f).coerceAtMost(4.dp.toPx())
                         val progress=if(total>0) position.toFloat()/total else 0f
@@ -107,14 +108,14 @@ import java.io.File
                             val x=(i+.5f)*step
                             val actual=image?.levels?.get(i) ?: 0f
                             val level=.08f+(actual-.08f)*reveal.value
-                            val half=(size.height-stroke).coerceAtLeast(0f)*level*0.5f
+                            val half=(size.height-6.dp.toPx()-stroke).coerceAtLeast(0f)*level*0.5f
                             val alpha=if((i+.5f)/VoiceWaveform.COLUMNS<=progress) 1f else .3f+.18f*reveal.value
                             drawLine(ink.copy(alpha=alpha),
                                 androidx.compose.ui.geometry.Offset(x,size.height/2-half),
                                 androidx.compose.ui.geometry.Offset(x,size.height/2+half+.01f),
                                 strokeWidth=stroke,cap=androidx.compose.ui.graphics.StrokeCap.Round)
                         }
-                        if(showPlayhead && total>0) drawAudioPlayhead(progress,ink)
+                        if(showPlayhead && total>0) drawAudioPlayhead(progress,playheadColor)
                     }
                 val clear=androidx.compose.ui.graphics.Color.Transparent
                 Slider(modifier=Modifier.height(if(compactVoice) 36.dp else 48.dp),
