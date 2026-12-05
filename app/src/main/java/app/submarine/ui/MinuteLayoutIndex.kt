@@ -20,7 +20,25 @@ internal class BubbleWidths {
 internal class ChatMeasurements {
     val natural=BubbleWidths()
     val displayed=BubbleWidths()
+    private val minutes=object:android.util.LruCache<List<MinuteRow>,State<List<MessageRun?>>>(2048) {
+        override fun sizeOf(key:List<MinuteRow>,value:State<List<MessageRun?>>)=key.size
+    }
+
+    fun minute(rows:List<MinuteRow>):State<List<MessageRun?>> {
+        return minutes.get(rows) ?: derivedStateOf(structuralEqualityPolicy()) {
+            val ranges=minuteJoins(rows,{ it.author },{ it.time },{ it.forwarded },{ natural[it.key] ?: 0 }).minuteRanges()
+            val widths=HashMap<IntRange,Int>()
+            ranges.map { run ->
+                run?.let { range ->
+                    MessageRun(range,widths.getOrPut(range) { range.maxOf { index -> natural[rows[index].key] ?: 0 } })
+                }
+            }
+        }.also { minutes.put(rows,it) }
+    }
 }
+
+internal data class MinuteRow(val key:String,val author:String?,val time:Long,val forwarded:Boolean)
+internal data class MessageRun(val rows:IntRange,val width:Int)
 
 private data class MeasurementKey(val profile:String,val chat:String,val width:Int,val density:Float,
     val fontScale:Float,val typography:androidx.compose.material3.Typography,val deliveryMode:String,val eachTime:Boolean)
@@ -37,10 +55,11 @@ internal fun rememberChatMeasurements(profile:String,chat:String,deliveryMode:St
 }
 
 /** A merge never crosses a minute boundary. Group only minutes requested by the lazy list. */
-internal class MinuteLayoutIndex<T>(private val rows:List<T>,private val author:(T)->String?,
-    private val time:(T)->Long,private val forwarded:(T)->Boolean,private val width:(T)->Int) {
+internal class MinuteLayoutIndex<T>(private val rows:List<T>,private val measurements:ChatMeasurements,
+    private val key:(T)->String,private val author:(T)->String?,private val time:(T)->Long,
+    private val forwarded:(T)->Boolean) {
     private val starts=IntArray(rows.size)
-    private val cached=HashMap<Int,State<List<IntRange?>>>()
+    private val cached=HashMap<Int,State<List<MessageRun?>>>()
     init {
         var start=0
         for(i in rows.indices) {
@@ -48,26 +67,14 @@ internal class MinuteLayoutIndex<T>(private val rows:List<T>,private val author:
             starts[i]=start
         }
     }
-    operator fun get(index:Int):IntRange? {
+    operator fun get(index:Int):MessageRun? {
         val start=starts.getOrNull(index) ?: return null
         val ranges=cached.getOrPut(start) {
             var end=start+1
             while(end<rows.size && starts[end]==start) end++
-            val minute=rows.subList(start,end)
-            derivedStateOf(structuralEqualityPolicy()) {
-                val local=minuteJoins(minute,author,time,forwarded,width).minuteRanges()
-                var indexInMinute=0
-                while(indexInMinute<local.size) {
-                    val run=local[indexInMinute]
-                    if(run==null) indexInMinute++ else {
-                        val absolute=(start+run.first)..(start+run.last)
-                        for(j in run) local[j]=absolute
-                        indexInMinute=run.last+1
-                    }
-                }
-                local.asList()
-            }
+            measurements.minute(rows.subList(start,end).map { MinuteRow(key(it),author(it),time(it),forwarded(it)) })
         }
-        return ranges.value[index-start]
+        val run=ranges.value[index-start] ?: return null
+        return if(start==0) run else run.copy(rows=(start+run.rows.first)..(start+run.rows.last))
     }
 }

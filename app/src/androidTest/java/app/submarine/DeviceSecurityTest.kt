@@ -17,7 +17,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.*
 import app.submarine.data.EncryptedFiles
 import app.submarine.net.Identity
-import app.submarine.ui.GIF_REPEAT_COUNT
+import app.submarine.data.SHORT_GIF_REPEAT_COUNT
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -99,7 +99,7 @@ class DeviceSecurityTest {
             assertTrue(reopened.load("fixture",attachment,false) {bytes} is AnimatedImageDrawable)
         }
         val drawable = ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) as AnimatedImageDrawable
-        drawable.repeatCount = GIF_REPEAT_COUNT
+        drawable.repeatCount = SHORT_GIF_REPEAT_COUNT
         assertEquals(2,drawable.repeatCount)
         val handler = Handler(Looper.getMainLooper())
         fun main(action: () -> Unit) {

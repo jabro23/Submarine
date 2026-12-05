@@ -15,6 +15,8 @@ import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -43,13 +45,17 @@ import app.submarine.core.newId
 import app.submarine.core.VideoPortholeStyle
 import app.submarine.ui.HeldCircleHost
 import app.submarine.ui.CircleScrollSelection
-import app.submarine.ui.circleScrollTarget
+import app.submarine.ui.ChatMeasurements
+import app.submarine.ui.MinuteRow
+import app.submarine.ui.reportCircleScrollTarget
+import app.submarine.ui.trackCircleScrollSelection
 import app.submarine.ui.LoadedWallpaper
 import app.submarine.ui.LocalBlurRadius
 import app.submarine.ui.LocalCardBackdrop
 import app.submarine.ui.LocalGlassStyle
 import app.submarine.ui.LocalGlassOutline
 import app.submarine.ui.LocalBlurMessageBubbles
+import app.submarine.ui.LocalJoinedMessageBackdrop
 import app.submarine.ui.LocalScrolledBackdrop
 import app.submarine.ui.MessageBubbleContent
 import app.submarine.ui.SceneWallpaper
@@ -64,18 +70,34 @@ import app.submarine.ui.captureScrolledBackdrop
 import app.submarine.ui.drawScrolledBackdrop
 import app.submarine.ui.messageBackdrop
 import app.submarine.ui.placeBackdropOverscroll
+import app.submarine.ui.recordJoinedMessageBackdrop
 import app.submarine.ui.rememberBackdropOverscroll
 import app.submarine.ui.rememberCircleAutoplay
+import app.submarine.ui.rememberJoinedMessageBackdrop
 import app.submarine.ui.rememberScrolledBackdrop
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertSame
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import kotlinx.coroutines.runBlocking
 import java.io.File
 
 class LiquidGlassTest {
+    @Test fun cachedMessageRunsReuseLayoutAndRespondToWidthChanges() {
+        val measurements=ChatMeasurements()
+        val rows=listOf(MinuteRow("a","author",60_001,false),MinuteRow("b","author",60_002,false))
+        measurements.natural["a"]=180
+        measurements.natural["b"]=180
+        val cached=measurements.minute(rows)
+        assertSame(cached,measurements.minute(rows.map { it.copy() }))
+        assertEquals(0..1,cached.value[0]?.rows)
+        measurements.natural["a"]=190
+        assertEquals(190,cached.value[0]?.width)
+        assertEquals(null,measurements.minute(listOf(rows[0],rows[1].copy(author="different"))).value[0])
+    }
+
     @Test fun verticalSwipeGivesPriorityToTheCircleUnderTheFinger() {
         val ins=InstrumentationRegistry.getInstrumentation()
         val playing=java.util.concurrent.atomic.AtomicReference<String?>()
@@ -113,16 +135,18 @@ class LiquidGlassTest {
                 val active=rememberCircleAutoplay(list,setOf("first","second"),null,false,selection)
                 SideEffect { playing.set(active) }
                 Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
-                    LazyColumn(Modifier.size(200.dp,280.dp),state=list) {
+                    LazyColumn(Modifier.size(200.dp,280.dp).trackCircleScrollSelection(selection),state=list) {
                         items(3,key={ listOf("first","second","other")[it] }) { index ->
                             val id=listOf("first","second","other")[index]
-                            Box(Modifier.size(150.dp).circleScrollTarget(selection,id)
+                            Box(Modifier.fillMaxWidth().height(150.dp)
                                 .clickable { taps.incrementAndGet() }.onGloballyPositioned {
                                     if(index==1) {
-                                        second.set(it.localToScreen(Offset(it.size.width/2f,it.size.height/2f)))
+                                        second.set(it.localToScreen(Offset(it.size.width*.85f,it.size.height*.33f)))
                                         height.set(it.size.height)
                                     }
-                                })
+                                }) {
+                                Box(Modifier.size(100.dp).reportCircleScrollTarget(selection,id))
+                            }
                         }
                     }
                 }
@@ -131,11 +155,11 @@ class LiquidGlassTest {
             gesture(drag=false)
             ins.waitForIdleSync()
             assertEquals(1,taps.get())
-            assertEquals(null,selection.item)
+            assertEquals(null,selection.request)
             await("first")
             gesture(drag=true)
             await("second")
-            assertEquals("second",selection.item)
+            assertEquals("second",selection.request?.item)
             assertEquals(1,taps.get())
         }
     }
@@ -511,13 +535,16 @@ class LiquidGlassTest {
                         LocalBlurMessageBubbles provides true,LocalGlassStyle provides GlassStyle.STRONG,LocalGlassOutline provides outline.value) {
                         Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
                             SceneWallpaper(LoadedWallpaper(wallpaper),brightness=1f,regions=backdrop)
-                            Column(Modifier.onGloballyPositioned {
+                            val shared=rememberJoinedMessageBackdrop(joined.value)
+                            CompositionLocalProvider(LocalJoinedMessageBackdrop provides shared) {
+                            Column(Modifier.recordJoinedMessageBackdrop(shared).onGloballyPositioned {
                                 val p=it.localToScreen(Offset.Zero)
                                 bounds.set(android.graphics.Rect(p.x.toInt(),p.y.toInt(),p.x.toInt()+it.size.width,p.y.toInt()+it.size.height))
                             }) {
                                 val shape=RoundedCornerShape(topStart=8.dp,topEnd=8.dp)
                                 Box(Modifier.size(176.dp,54.dp).messageBackdrop(shape,joinBelow=joined.value))
                                 Box(Modifier.size(176.dp,54.dp).messageBackdrop(RoundedCornerShape(bottomStart=8.dp),joinAbove=joined.value))
+                            }
                             }
                         }
                     }

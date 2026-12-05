@@ -14,6 +14,8 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -111,8 +113,7 @@ internal val LocalPlaybackCircleLayer=staticCompositionLocalOf<PlaybackCircleLay
     val layer=LocalHeldCircleLayer.current
     val radius=LocalBlurRadius.current
     val style=LocalGlassStyle.current
-    val reveal=remember { androidx.compose.animation.core.Animatable(0f) }
-    LaunchedEffect(shown) { reveal.animateTo(if(shown) 1f else 0f,tween(230)) }
+    val reveal=remember { Animatable(0f) }
     val sceneBackdrop=remember(layer,radius,style) {
         if(layer!=null && radius>0f) CircleRecordingBackdrop(radius,style) { reveal.value } else null
     }
@@ -121,6 +122,19 @@ internal val LocalPlaybackCircleLayer=staticCompositionLocalOf<PlaybackCircleLay
         onDispose { if(layer!=null && layer.backdrop===sceneBackdrop) layer.backdrop=null }
     }
     val content:@Composable ()->Unit = {
+        LaunchedEffect(shown) {
+            if(shown && reveal.value==0f) withFrameNanos { }
+            reveal.animateTo(if(shown) 1f else 0f,tween(230))
+        }
+        val rimRotation=remember { Animatable(0f) }
+        val rotateRim=recording && shown && !flying
+        LaunchedEffect(rotateRim) {
+            if(rotateRim) while(true) {
+                val remainingMs=((360f-rimRotation.value)/360f*40_000).roundToInt().coerceAtLeast(1)
+                rimRotation.animateTo(360f,tween(remainingMs,easing=LinearEasing))
+                rimRotation.snapTo(0f)
+            }
+        }
         val window=(LocalView.current.parent as? DialogWindowProvider)?.window ?: activity?.window
         val original=remember(window) { window?.attributes?.screenBrightness ?: -1f }
         val frontLight=shown && review==null && controls.front && controls.light
@@ -146,7 +160,7 @@ internal val LocalPlaybackCircleLayer=staticCompositionLocalOf<PlaybackCircleLay
             FilledTonalIconButton(onClick=cancel,modifier=Modifier.align(Alignment.TopEnd).graphicsLayer { alpha=reveal.value }) {
                 Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_cancel_video_recording))
             }
-            if(recording) Surface(Modifier.align(Alignment.TopCenter),shape=CircleShape,
+            if(recording) Surface(Modifier.align(Alignment.TopCenter).graphicsLayer { alpha=reveal.value },shape=CircleShape,
                 color=MaterialTheme.colorScheme.errorContainer) {
                 Text("%d:%02d".format(remaining/60,remaining%60),Modifier.padding(horizontal=16.dp,vertical=8.dp),
                     color=MaterialTheme.colorScheme.onErrorContainer,style=MaterialTheme.typography.titleMedium)
@@ -172,7 +186,7 @@ internal val LocalPlaybackCircleLayer=staticCompositionLocalOf<PlaybackCircleLay
                     }
                 } },modifier=Modifier.fillMaxSize().graphicsLayer { alpha=pictureAlpha })
                 if(!recording && review==null) CircularProgressIndicator(Modifier.size(28.dp))
-                VideoPorthole(porthole,Modifier.fillMaxSize())
+                VideoPorthole(porthole,Modifier.fillMaxSize().graphicsLayer { rotationZ=rimRotation.value })
             }
             if(review==null) Row(Modifier.align(Alignment.BottomStart).graphicsLayer { alpha=reveal.value },horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 FilledTonalIconButton(onClick=toggleCamera,enabled=cameras.size>1 && recording) {

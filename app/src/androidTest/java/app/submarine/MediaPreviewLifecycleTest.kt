@@ -23,7 +23,8 @@ import java.io.File
 
 class MediaPreviewLifecycleTest {
     @Test fun photosPreserveTheirAspectRatiosWithoutCropping() = runBlocking<Unit> {
-        val target=InstrumentationRegistry.getInstrumentation().targetContext
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val target=ins.targetContext
         val root=kotlin.io.path.createTempDirectory(target.cacheDir.toPath(),"photo-proportions").toFile()
         val context=object:ContextWrapper(target) { override fun getFilesDir()=root }
         try {
@@ -40,12 +41,10 @@ class MediaPreviewLifecycleTest {
                     EncryptedFiles(context).write("file-${repo.identity.id}-${it.id}",bytes)
                 }
             }
-            fun findPhoto(view:android.view.View,name:String):android.widget.ImageView? {
-                if(view is android.widget.ImageView && view.contentDescription==name) return view
-                if(view is android.view.ViewGroup) {
-                    for(index in 0 until view.childCount) findPhoto(view.getChildAt(index),name)?.let { return it }
-                }
-                return null
+            fun findPhoto(node:android.view.accessibility.AccessibilityNodeInfo?,name:String):android.graphics.Rect? {
+                if(node==null) return null
+                if(node.contentDescription?.toString()==name) return android.graphics.Rect().also(node::getBoundsInScreen)
+                return (0 until node.childCount).firstNotNullOfOrNull { findPhoto(node.getChild(it),name) }
             }
             val current=mutableStateOf(0)
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -57,19 +56,13 @@ class MediaPreviewLifecycleTest {
                     var verified=false
                     for(attempt in 0 until 40) {
                         Thread.sleep(100)
-                        scenario.onActivity { activity ->
-                            val image=findPhoto(activity.window.decorView,photo.name) ?: return@onActivity
-                            val drawable=image.drawable ?: return@onActivity
-                            if(image.width==0 || image.height==0) return@onActivity
-                            val (width,height)=sizes[index]
-                            assertEquals(width.toFloat()/height,image.width.toFloat()/image.height,.012f)
-                            val rect=android.graphics.RectF(drawable.bounds)
-                            image.imageMatrix.mapRect(rect)
-                            assertTrue("The whole photo must be visible: $rect",
-                                rect.left>=-1f && rect.top>=-1f && rect.right<=image.width+1f && rect.bottom<=image.height+1f)
-                            verified=true
-                        }
-                        if(verified) break
+                        if(android.os.Build.VERSION.SDK_INT>=33) ins.uiAutomation.clearCache()
+                        val bounds=findPhoto(ins.uiAutomation.rootInActiveWindow,photo.name) ?: continue
+                        if(bounds.isEmpty) continue
+                        val (width,height)=sizes[index]
+                        assertEquals(width.toFloat()/height,bounds.width().toFloat()/bounds.height(),.012f)
+                        verified=true
+                        break
                     }
                     assertTrue("Photo preview did not load for ${photo.name}",verified)
                 }

@@ -263,16 +263,16 @@ private enum class GroupSection { Chat, Info, Members }
                         val bubbleWidths=measurements.natural
                         val displayedWidths=measurements.displayed
                         val lineIndexes=remember(group.lines) { group.lines.mapIndexed { index,line -> line.id to index }.toMap() }
-                        val ranges=remember(group.lines,group.forwardedLines,group.reactions,group.lineChanges,state.mergeMinuteMessages,bubbleWidths) {
-                            if(state.mergeMinuteMessages) MinuteLayoutIndex(group.lines,author={ line ->
+                        val ranges=remember(group.lines,group.forwardedLines,group.reactions,group.lineChanges,state.mergeMinuteMessages,measurements) {
+                            if(state.mergeMinuteMessages) MinuteLayoutIndex(group.lines,measurements,key={ it.id },author={ line ->
                                 line.author.takeIf { !line.system && line.album==null && line.attachment?.isVideoCircle!=true &&
                                     group.lineChanges[line.id]?.text==null && group.reactions[line.id].isNullOrEmpty() }
-                            },time={ it.time },forwarded={ it.id in group.forwardedLines },width={ bubbleWidths[it.id] ?: 0 }) else null
+                            },time={ it.time },forwarded={ it.id in group.forwardedLines }) else null
                         }
                         var lastBounds by remember(group.id,group.lines.lastOrNull()?.id) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
                         val appended=rememberAppendedTail(group.id,timeline,::groupTimelineKey)
                         val circleBubbleVisits=remember(group.id) { mutableSetOf<String>() }
-                        fun seamAt(index:Int):Boolean=ranges?.get(index)?.let { index>it.first }==true
+                        fun seamAt(index:Int):Boolean=ranges?.get(index)?.let { index>it.rows.first }==true
 
                         var follow by remember(group.id) { mutableStateOf(position.openedAtEnd) }
                         var previousTail by remember(group.id) { mutableStateOf(group.lines.lastOrNull()?.id) }
@@ -443,10 +443,11 @@ private enum class GroupSection { Chat, Info, Members }
                             }
                             Box(Modifier.weight(1f).fillMaxWidth()) {
                             val historyOverscroll=rememberBackdropOverscroll(scrolledBackdrop)
+                            val joinedBackdrop=rememberJoinedMessageBackdrop(ranges!=null)
                             CompositionLocalProvider(LocalPauseAttachmentAnimations provides recordingCircle,LocalHistoryMediaWork provides mediaWork,
-                                LocalCircleScrollSelection provides circleScrollSelection) {
-                             LazyColumn(Modifier.fillMaxSize().underlapScrollPanels(scrolledBackdrop).placeBackdropOverscroll(historyOverscroll).captureScrolledBackdrop(scrolledBackdrop)
-                                .revealMeasuredHistory(scroll).followComposer(scroll).scrollDecoration(scroll,true),
+                                LocalCircleScrollSelection provides circleScrollSelection,LocalJoinedMessageBackdrop provides joinedBackdrop) {
+                             LazyColumn(Modifier.fillMaxSize().underlapScrollPanels(scrolledBackdrop).placeBackdropOverscroll(historyOverscroll).recordJoinedMessageBackdrop(joinedBackdrop).captureScrolledBackdrop(scrolledBackdrop)
+                                .trackCircleScrollSelection(circleScrollSelection).revealMeasuredHistory(scroll).followComposer(scroll).scrollDecoration(scroll,true),
                                 state=scroll,overscrollEffect=historyOverscroll,contentPadding=PaddingValues(horizontal=12.dp,vertical=12.dp+scrolledBackdrop.overlap)) { itemsIndexed(timeline,key={_,row -> groupTimelineKey(row)}) { rowIndex,row ->
                                 val line=row.first()
                                 val rowKey=groupTimelineKey(row)
@@ -479,8 +480,9 @@ private enum class GroupSection { Chat, Info, Members }
                                 }
                                 val index=lineIndexes.getValue(line.id)
                                 val origin=if(line.id in group.pendingLineIds) line.author else group.admin
-                                val run=ranges?.get(index)
-                                val runWidth=run?.maxOf { bubbleWidths[group.lines[it].id] ?: 0 } ?: 0
+                                val layout=ranges?.get(index)
+                                val run=layout?.rows
+                                val runWidth=layout?.width ?: 0
                                 val joinAbove=seamAt(index)
                                 val tightTop=joinAbove && !state.showEachMessageTime
                                 val joinBelow=seamAt(index+1)

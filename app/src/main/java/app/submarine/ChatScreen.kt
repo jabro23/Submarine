@@ -70,18 +70,18 @@ import java.util.Locale
     val measurements=rememberChatMeasurements(repo.identity.id,chat,deliveryState.deliveryMode,deliveryState.showEachMessageTime)
     val bubbleWidths=measurements.natural
     val displayedWidths=measurements.displayed
-    val ranges=remember(timeline,deliveryState.mergeMinuteMessages,bubbleWidths) {
-        if(deliveryState.mergeMinuteMessages) MinuteLayoutIndex(timeline,author={ entry ->
+    val ranges=remember(timeline,deliveryState.mergeMinuteMessages,measurements) {
+        if(deliveryState.mergeMinuteMessages) MinuteLayoutIndex(timeline,measurements,key={ it.key },author={ entry ->
             entry.messages.firstOrNull()?.base?.origin?.takeIf {
                 entry.messages.none { it.deleted || it.edited || it.reactions.isNotEmpty() || it.base.attachment?.isVideoCircle==true }
             }
-        },time={ it.timestamp },forwarded={ it.messages.firstOrNull()?.base?.forwarded==true },width={ bubbleWidths[it.key] ?: 0 }) else null
+        },time={ it.timestamp },forwarded={ it.messages.firstOrNull()?.base?.forwarded==true }) else null
     }
     var lastBounds by remember(chat,timeline.lastOrNull()?.key) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     val runDeliveries=remember(timeline,uploaded,repo.identity.id) { mutableMapOf<IntRange,String?>() }
     val appended=rememberAppendedTail(chat,timeline) { it.key }
     val circleBubbleVisits=remember(chat) { mutableSetOf<String>() }
-    fun seamAt(index:Int):Boolean=ranges?.get(index)?.let { index>it.first }==true
+    fun seamAt(index:Int):Boolean=ranges?.get(index)?.let { index>it.rows.first }==true
                 
     val queuedCount=remember(chat,deliveryState.events,deliveryState.outbox,uploaded) {
         if(deliveryState.outbox.isEmpty()) 0 else deliveryState.events.count {
@@ -288,10 +288,11 @@ import java.util.Locale
         PinNavigation(pins,navigationRows,scrolledBackdrop=scrolledBackdrop)
         Box(Modifier.weight(1f).fillMaxWidth()) {
         val historyOverscroll=rememberBackdropOverscroll(scrolledBackdrop)
+        val joinedBackdrop=rememberJoinedMessageBackdrop(ranges!=null)
         CompositionLocalProvider(LocalPauseAttachmentAnimations provides recordingCircle,LocalHistoryMediaWork provides mediaWork,
-            LocalCircleScrollSelection provides circleScrollSelection) {
-         LazyColumn(Modifier.fillMaxSize().underlapScrollPanels(scrolledBackdrop).placeBackdropOverscroll(historyOverscroll).captureScrolledBackdrop(scrolledBackdrop)
-            .revealMeasuredHistory(list).followComposer(list).scrollDecoration(list,transparentEdges=deliveryState.conversationWallpaper.isNotEmpty()),
+            LocalCircleScrollSelection provides circleScrollSelection,LocalJoinedMessageBackdrop provides joinedBackdrop) {
+         LazyColumn(Modifier.fillMaxSize().underlapScrollPanels(scrolledBackdrop).placeBackdropOverscroll(historyOverscroll).recordJoinedMessageBackdrop(joinedBackdrop).captureScrolledBackdrop(scrolledBackdrop)
+            .trackCircleScrollSelection(circleScrollSelection).revealMeasuredHistory(list).followComposer(list).scrollDecoration(list,transparentEdges=deliveryState.conversationWallpaper.isNotEmpty()),
             state=list,overscrollEffect=historyOverscroll,contentPadding=PaddingValues(horizontal=16.dp,vertical=16.dp+scrolledBackdrop.overlap)) {
             itemsIndexed(timeline,key = { _,entry -> entry.key }) { index,entry ->
                 val joinAbove=seamAt(index)
@@ -304,8 +305,9 @@ import java.util.Locale
                 else {
                 val group = entry.messages
                 val author=group.first().base.origin
-                val run=ranges?.get(index)
-                val runWidth=run?.maxOf { bubbleWidths[timeline[it].key] ?: 0 } ?: 0
+                val layout=ranges?.get(index)
+                val run=layout?.rows
+                val runWidth=layout?.width ?: 0
                 val mine=author==repo.identity.id
                 val commonDelivery=if(mine && run!=null) runDeliveries.getOrPut(run) {
                     slowestDelivery(run.asSequence().flatMap { timeline[it].messages.asSequence() },repo.identity.id,uploaded)

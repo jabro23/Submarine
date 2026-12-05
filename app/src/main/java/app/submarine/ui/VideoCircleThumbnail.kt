@@ -19,6 +19,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.graphicsLayer
@@ -48,6 +51,8 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -57,29 +62,53 @@ private val circleFrames = object : android.util.LruCache<String, Bitmap>(4 * 10
     override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
 }
 internal val LocalPauseAttachmentAnimations=compositionLocalOf { false }
+internal data class CircleScrollRequest(val item:String,val gesture:Long)
 internal class CircleScrollSelection {
-    var item by mutableStateOf<String?>(null)
+    var request by mutableStateOf<CircleScrollRequest?>(null)
+    private var gesture=0L
+    private var viewport:LayoutCoordinates?=null
+    private val thumbnails=mutableMapOf<String,LayoutCoordinates>()
+
+    fun layoutViewport(coordinates:LayoutCoordinates) { viewport=coordinates }
+    fun layoutThumbnail(item:String,coordinates:LayoutCoordinates) { thumbnails[item]=coordinates }
+    fun forget(item:String) { thumbnails.remove(item) }
+    fun select(item:String) { request=CircleScrollRequest(item,++gesture) }
+
+    fun atHeight(position:Offset):String? {
+        val list=viewport?.takeIf { it.isAttached } ?: return null
+        val pointer=list.localToScreen(position)
+        if(!pointer.isSpecified) return null
+        return thumbnails.entries.firstOrNull { (_,thumbnail) ->
+            if(!thumbnail.isAttached) return@firstOrNull false
+            val top=thumbnail.localToScreen(Offset.Zero)
+            val bottom=thumbnail.localToScreen(Offset(0f,thumbnail.size.height.toFloat()))
+            top.isSpecified && bottom.isSpecified && pointer.y>=top.y && pointer.y<bottom.y
+        }?.key
+    }
 }
 internal val LocalCircleScrollSelection=compositionLocalOf<CircleScrollSelection?> { null }
 
-internal fun Modifier.circleScrollTarget(selection:CircleScrollSelection?,item:String?):Modifier {
-    if(selection==null || item==null) return this
-    return pointerInput(selection,item) {
+internal fun Modifier.trackCircleScrollSelection(selection:CircleScrollSelection):Modifier =
+    onGloballyPositioned(selection::layoutViewport).pointerInput(selection) {
         awaitEachGesture {
             val down=awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
-            val center=Offset(size.width/2f,size.height/2f)
-            if((down.position-center).getDistance()>minOf(size.width,size.height)/2f) return@awaitEachGesture
+            val item=selection.atHeight(down.position) ?: return@awaitEachGesture
             while(true) {
                 val change=awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id==down.id } ?: break
                 if(!change.pressed) break
                 val movement=change.position-down.position
-                if(maxOf(abs(movement.x),abs(movement.y))>viewConfiguration.touchSlop) {
-                    if(abs(movement.y)>abs(movement.x)) selection.item=item
+                if(abs(movement.y)>viewConfiguration.touchSlop && abs(movement.y)>abs(movement.x)) {
+                    selection.select(item)
                     break
                 }
             }
         }
     }
+
+@Composable internal fun Modifier.reportCircleScrollTarget(selection:CircleScrollSelection?,item:String?):Modifier {
+    if(selection==null || item==null) return this
+    DisposableEffect(selection,item) { onDispose { selection.forget(item) } }
+    return onGloballyPositioned { selection.layoutThumbnail(item,it) }
 }
 
 /** Prefer a new tail circle at the end of the chat and an unobstructed central circle in history. */
@@ -92,11 +121,11 @@ internal fun Modifier.circleScrollTarget(selection:CircleScrollSelection?,item:S
     LaunchedEffect(list,paused,selection) {
         if(paused) {
             playing=null
-            selection?.item=null
+            selection?.request=null
             return@LaunchedEffect
         }
         snapshotFlow {
-            val requested=selection?.item
+            val requested=selection?.request
             if(ids.isEmpty()) null to requested else {
                 val info=list.layoutInfo
                 val start=info.viewportStartOffset
@@ -110,7 +139,7 @@ internal fun Modifier.circleScrollTarget(selection:CircleScrollSelection?,item:S
                 val current=circles.firstOrNull { it.key==playing && exposure(it.offset,it.size)>=.35f }
                 val closest=circles.asSequence().filter { exposure(it.offset,it.size)>=.55f }
                     .minByOrNull { distance(it.offset,it.size) }
-                val touched=circles.firstOrNull { it.key==requested && exposure(it.offset,it.size)>0f }
+                val touched=circles.firstOrNull { it.key==requested?.item && exposure(it.offset,it.size)>0f }
                 val preferred=circles.firstOrNull { it.key==tail && exposure(it.offset,it.size)>0f }
                 val candidate=when {
                     touched!=null -> touched
@@ -123,10 +152,10 @@ internal fun Modifier.circleScrollTarget(selection:CircleScrollSelection?,item:S
                 (candidate?.key as? String) to requested.takeIf { touched==null }
             }
         }.collectLatest { (candidate,expired) ->
-            if(expired!=null && selection?.item==expired) selection.item=null
+            if(expired!=null && selection?.request==expired) selection.request=null
             if(candidate==null) playing=null
             else if(candidate!=playing) {
-                if(candidate!=selection?.item) delay(if(candidate==tail) 45 else if(list.isScrollInProgress) 120 else 75)
+                if(candidate!=selection?.request?.item) delay(if(candidate==tail) 45 else if(list.isScrollInProgress) 120 else 75)
                 playing=candidate
             }
         }
@@ -148,6 +177,9 @@ internal fun Modifier.circleScrollTarget(selection:CircleScrollSelection?,item:S
         lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     val playing=animate && autoplay
     val mediaWork=LocalHistoryMediaWork.current
+    val selection=LocalCircleScrollSelection.current
+    val request=selection?.request?.takeIf { it.item==messageId }
+    val latestRequest by rememberUpdatedState(request)
     var completed by remember(repo,author,file) { mutableStateOf(false) }
     var frameIndex by remember(repo,author,file) { mutableIntStateOf(0) }
     var lastFrame by remember(repo,author,file) { mutableStateOf<CirclePreviewFrame?>(null) }
@@ -158,15 +190,34 @@ internal fun Modifier.circleScrollTarget(selection:CircleScrollSelection?,item:S
             lastFrame=null
         }
     }
-    LaunchedEffect(repo,author,file,playing,mediaWork) {
+    LaunchedEffect(request) {
+        if(request!=null && completed) {
+            frameIndex=0
+            completed=false
+        }
+    }
+    LaunchedEffect(repo,author,file,playing,mediaWork,completed) {
         if(!playing || completed) return@LaunchedEffect
         coroutineScope {
             val firstFrame=frameIndex
             val pages=Channel<List<CirclePreviewFrame>>(capacity=2)
             val producer=launch(cachedMediaWorker) {
                 try {
-                    repo.attachmentCache.streamCirclePreview(file.sha256,firstFrame,{ mediaWork?.awaitIdle() },
-                        { repo.attachmentBytes(author,file) }) { pages.send(it) }
+                    var sentFirstFrame=false
+                    repo.attachmentCache.streamCirclePreview(file.sha256,firstFrame,{
+                        if(mediaWork!=null) {
+                            if(sentFirstFrame) mediaWork.awaitIdle()
+                            else if(!mediaWork.idle.value && latestRequest==null) {
+                                combine(mediaWork.idle,snapshotFlow { latestRequest!=null }) { idle,requested ->
+                                    idle || requested
+                                }.first { it }
+                            }
+                        }
+                    },
+                        { repo.attachmentBytes(author,file) }) { page ->
+                        if(page.isNotEmpty()) sentFirstFrame=true
+                        pages.send(page)
+                    }
                 } catch(e:CancellationException) {
                     throw e
                 } catch(_:Exception) {
@@ -241,7 +292,7 @@ internal fun Modifier.circleScrollTarget(selection:CircleScrollSelection?,item:S
         scaleY=scaleX
     }.videoCircleBubbles(playing && !completed && bubbleVisits!=null && bubblesEnabled,id=messageId,visits=bubbleVisits)
         .clip(CircleShape)
-        .circleScrollTarget(LocalCircleScrollSelection.current,messageId)
+        .reportCircleScrollTarget(selection,messageId)
         .semantics { contentDescription="Видеокружок" }
         .combinedClickable(onClickLabel = "Воспроизвести видеокружок", onLongClick = onLongPress, onClick = open),
         contentAlignment = Alignment.Center) {

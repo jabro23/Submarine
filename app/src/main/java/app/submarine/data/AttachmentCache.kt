@@ -449,7 +449,10 @@ class AttachmentCache(context: Context) {
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 }
                 val input=ImageDecoder.createSource(ByteBuffer.wrap(bytes))
-                return if(poster) BitmapDrawable(contextResources,ImageDecoder.decodeBitmap(input,configure)) else ImageDecoder.decodeDrawable(input,configure)
+                return if(poster) BitmapDrawable(contextResources,ImageDecoder.decodeBitmap(input,configure))
+                else ImageDecoder.decodeDrawable(input,configure).also { drawable ->
+                    (drawable as? android.graphics.drawable.AnimatedImageDrawable)?.repeatCount=gifRepeatCount(bytes)
+                }
             }
             fun cacheBitmap(name:String,bitmap:BitmapDrawable,still:Boolean) {
                 bitmap.constantState?.let { previewMemory(file,large,still).put(name,Entry(it,bitmap.bitmap.allocationByteCount)) }
