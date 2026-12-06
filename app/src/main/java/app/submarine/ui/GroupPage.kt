@@ -67,6 +67,12 @@ private enum class GroupSection { Chat, Info, Members }
     }
     val stages=remember(packets,uploads,state.delivered) { packets.mapValues { groupDelivery(it.value,uploads,state.delivered) } }
     val storedGroup=state.groups.find { it.id==id }
+    val groupRoutes=remember(storedGroup?.members,state.peers,state.diskUrl) {
+        state.peers.filter { it.id in storedGroup?.members.orEmpty() }.map { it.id to it.diskUrl }
+    }
+    LaunchedEffect(id,storedGroup?.members,groupRoutes,state.diskUrl) {
+        if(id!=null && storedGroup?.invited==false && !storedGroup.closed) repo.prepareGroupDelivery(id)
+    }
     val group=remember(storedGroup) { storedGroup?.let { g->if(g.hiddenLines.isEmpty()) g else g.copy(lines=g.lines.filterNot {it.id in g.hiddenLines}) } }
     val fullTimeline=remember(group?.lines) { groupTimelineRows(group?.lines.orEmpty()) }
     val timelineIndexes=remember(fullTimeline) { buildMap {
@@ -485,7 +491,7 @@ private enum class GroupSection { Chat, Info, Members }
                                     return@itemsIndexed
                                 }
                                 val index=lineIndexes.getValue(line.id)
-                                val origin=if(line.id in group.pendingLineIds) line.author else group.admin
+                                val origin=line.attachmentOwner(group)
                                 val layout=ranges?.get(index)
                                 val run=layout?.rows
                                 val joinedBubble=run?.let { JoinedBubble(group.lines[it.first].id,line.id) }

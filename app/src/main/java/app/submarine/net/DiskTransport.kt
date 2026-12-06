@@ -50,7 +50,9 @@ internal fun currentCloudProfileFiles(names:List<String>,modified:Map<String,Str
 }
 
 @Serializable private data class CloudPayload(val packet: Packet? = null,val ack: String? = null,
-    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val internet:InternetSignal?=null)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val internet:InternetSignal?=null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val groupBlob:GroupBlobKey?=null)
+@Serializable private data class GroupBlobUpload(val key:GroupBlobKey,val uploaded:Boolean=false)
 @Serializable private data class CloudProgress(val uploaded: Set<String> = emptySet(),val received: Set<String> = emptySet(),val pendingAcks: Map<String,String> = emptyMap(),val purgedAttachments:Set<String> = emptySet())
 
 /** Each account writes only app:/submarine-*; readers receive ciphertext through public links. */
@@ -62,6 +64,8 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
     private val receiveMutex = Mutex()
     private val quotaMutex = Mutex()
     private val macroMutex = Mutex()
+    private val groupBlobMutex=Mutex()
+    private var groupBlobRoot:String?=null
     private val macroSchedule = MacroRefreshSchedule()
     private val diskQuota=MutableStateFlow(DiskQuotaStatus())
     val quotaStatus=diskQuota.asStateFlow()
@@ -547,6 +551,28 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
             if(exists) { api.remove(path); removed++ }
             updateProgress { it.copy(purgedAttachments=(it.purgedAttachments+event.id).toList().takeLast(20_000).toSet()) }
         }
+        if(removed<4) {
+            val shared=state.events.asSequence().filter { it.origin==owner && it.attachment!=null && it.isGroupWire("meshLine") }
+                .mapNotNull { event -> runCatching { codec.decodeFromString<GroupWire>(event.text).line?.id }.getOrNull()
+                    ?.takeIf(::validId)?.let { it to event } }
+                .groupBy({it.first},{it.second})
+            for((id,copies) in shared) {
+                if(removed>=4) break
+                if(copies.all { it.id in progress!!.purgedAttachments } || copies.any {
+                    it.id !in state.delivered || it.id in state.outbox || it.timestamp !in 1..(now-AGE_OF_COPY_MS)
+                }) continue
+                val file=requireNotNull(copies.first().attachment)
+                if(!repo.hasIntactVaultAttachment(owner,file)) continue
+                val root="${state.diskPath}/group-media"
+                groupBlobMutex.withLock {
+                    api.remove("$root/$id.bin")
+                    files.delete(groupBlobRecord(root,id,file.sha256))
+                }
+                val ids=copies.map { it.id }
+                updateProgress { it.copy(purgedAttachments=(it.purgedAttachments+ids).toList().takeLast(20_000).toSet()) }
+                removed++
+            }
+        }
         removed
     }
     private suspend fun sendOnce() = mutex.withLock { withContext(Dispatchers.IO) {
@@ -614,6 +640,49 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
         val timestamps=mutableMapOf<String,String>()
         api.list(peer.diskUrl,"/"+pair(peer.id,repo.identity.id)) { name,time -> timestamps[name]=time }
         return timestamps
+    }
+
+    private suspend fun groupBlobFor(event:Event):GroupBlobKey = groupBlobMutex.withLock {
+        val wire=codec.decodeFromString<GroupWire>(event.text)
+        val line=requireNotNull(wire.line)
+        val file=requireNotNull(event.attachment)
+        val root=repo.state.value.diskPath+"/group-media"
+        val record=groupBlobRecord(root,line.id,file.sha256)
+        val saved=if(files.exists(record)) codec.decodeFromString<GroupBlobUpload>(files.read(record).decodeToString())
+            else GroupBlobUpload(GroupBlobKey.create()).also { files.write(record,codec.encodeToString(it).encodeToByteArray()) }
+        require(validId(line.id))
+        if(!saved.uploaded) {
+            if(groupBlobRoot!=root) {
+                api.mkdir(root)
+                groupBlobRoot=root
+            }
+            val bytes=repo.attachmentBytes(repo.identity.id,file)
+            api.upload("$root/${line.id}.bin",saved.key.encrypt(wire.group,line.id,repo.identity.id,file,bytes))
+            files.write(record,codec.encodeToString(saved.copy(uploaded=true)).encodeToByteArray())
+        }
+        check(root==repo.state.value.diskPath+"/group-media")
+        saved.key
+    }
+
+    private fun groupBlobRecord(root:String,id:String,hash:String):String =
+        "group-blob-"+digest("$root/$id/$hash".encodeToByteArray())
+
+    private suspend fun readGroupBlob(peer:Peer,packet:Packet,key:GroupBlobKey?):Packet {
+        if(key==null) return packet
+        val event=requireNotNull(packet.event)
+        require(event.isGroupWire("meshLine") && packet.data==null)
+        val wire=codec.decodeFromString<GroupWire>(event.text)
+        val line=requireNotNull(wire.line)
+        val file=requireNotNull(event.attachment)
+        require(validId(wire.group) && validId(line.id) && line.author==peer.id && line.attachment==file &&
+            file.size in 1..MAX_ATTACHMENT)
+        val state=repo.state.value
+        if(state.events.any { it.id==event.id && it.origin==peer.id }) return packet
+        val group=state.groups.find { it.id==wire.group } ?: error("Состав группы ещё не получен")
+        require(!group.closed && !group.invited && peer.id in group.members && repo.identity.id in group.members)
+        val encrypted=api.download(peer.diskUrl,"/group-media/${line.id}.bin",maxBytes=file.size+16)
+        val plain=key.decrypt(wire.group,line.id,peer.id,file,encrypted)
+        return packet.copy(data=Base64.encodeToString(plain,Base64.NO_WRAP))
     }
 
     /**
@@ -707,7 +776,8 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
                         updateProgress { it.copy(uploaded = it.uploaded-id) }
                     }
                 }
-                payload.packet?.let { packet ->
+                payload.packet?.let { rawPacket ->
+                    val packet=readGroupBlob(peer,rawPacket,payload.groupBlob)
                     val tint=if(!profile && packet.event==null && packet.call==null) parseNickTint(packet.data) else null
                     val publishedAt=historic[name]
                     val before=repo.state.value
@@ -717,7 +787,7 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
                         val wire=codec.decodeFromString<GroupWire>(it.text)
                         val id=when(wire.op) {
                             "say" -> groupLineId(it.copy(origin=peer.id))
-                            "line" -> wire.line?.id
+                            "line","meshLine" -> wire.line?.id
                             else -> null
                         }
                         id?.takeIf { id -> before.groups.find { group -> group.id==wire.group }?.lines.orEmpty().none { line -> line.id==id } }
@@ -792,8 +862,10 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
             val key=peer.id+":"+event.id
             val worker=scope.launch(start=CoroutineStart.LAZY) {
                 try {
-                    val data = Base64.encodeToString(repo.attachmentBytes(repo.identity.id,event.attachment!!),Base64.NO_WRAP)
-                    upload(peer,"${event.id}.bin",CloudPayload(packet = Packet(name = own.name,status = publishedStatus,event = event,data = data)))
+                    val blob=if(event.isGroupWire("meshLine")) groupBlobFor(event) else null
+                    val data=if(blob==null) Base64.encodeToString(repo.attachmentBytes(repo.identity.id,event.attachment!!),Base64.NO_WRAP) else null
+                    if(event.id !in repo.state.value.outbox) return@launch
+                    upload(peer,"${event.id}.bin",CloudPayload(packet = Packet(name = own.name,status = publishedStatus,event = event,data = data),groupBlob=blob))
                     if(event.id in repo.state.value.outbox) updateProgress { it.copy(uploaded = it.uploaded+event.id) }
                     sendErrors.remove(event.id); attachmentRetry.remove(event.id); wake.trySend(Unit)
                 } catch(e: CancellationException) { throw e }

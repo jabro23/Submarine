@@ -4,6 +4,7 @@ import android.media.MediaPlayer
 import androidx.compose.runtime.*
 import app.submarine.core.messages
 import app.submarine.core.Attachment
+import app.submarine.core.attachmentOwner
 import app.submarine.data.AudioBytes
 import app.submarine.data.Repository
 import kotlinx.coroutines.*
@@ -126,7 +127,7 @@ internal object SharedAudio {
         val state=repo.state.value
         val group=state.groups.find { it.id==chat }
         val candidates=when {
-            group!=null -> group.lines.mapNotNull { line -> line.attachment?.let { group.admin to it } }
+            group!=null -> group.lines.mapNotNull { line -> line.attachment?.let { line.attachmentOwner(group) to it } }
             chat!=null -> messages(state,chat,repo.identity.id).filterNot {it.deleted}.mapNotNull { m -> m.base.attachment?.let { m.base.origin to it } }
             else -> emptyList()
         }.filter { it.second.mime.startsWith("audio/") }

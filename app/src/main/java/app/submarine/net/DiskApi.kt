@@ -269,11 +269,11 @@ class DiskApi(private val account: YandexAccount) {
         }
         return result
     }
-    suspend fun download(publicUrl: String,path: String): ByteArray {
+    suspend fun download(publicUrl: String,path: String,maxBytes:Int=app.submarine.core.MAX_ENVELOPE): ByteArray {
         require(validPublicDiskUrl(publicUrl))
         if(path.endsWith(".meta")) return downloadSmall(publicUrl,path)
         val href = api("GET","/public/resources/download",mapOf("public_key" to publicUrl,"path" to path),false).getString("href")
-        return transfer(href,null)
+        return transfer(href,null,maxBytes)
     }
 
     internal suspend fun downloadHistory(path:String,maxBytes:Int):ByteArray {

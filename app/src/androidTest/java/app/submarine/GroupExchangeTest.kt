@@ -12,6 +12,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.*
 import app.submarine.data.Repository
 import app.submarine.net.Identity
+import app.submarine.net.GroupBlobKey
 import app.submarine.net.TextHistoryEntry
 import app.submarine.net.digest
 import app.submarine.ui.GroupPage
@@ -21,6 +22,86 @@ import org.junit.Test
 import java.io.File
 
 class GroupExchangeTest {
+    @Test fun negotiatedGroupDeliverySendsFilesAndReactionsWithoutAdminRelay() = runBlocking {
+        val app=InstrumentationRegistry.getInstrumentation().targetContext
+        val root=kotlin.io.path.createTempDirectory(app.cacheDir.toPath(),"group-delivery-").toFile()
+        val aliases=mutableListOf<String>()
+        suspend fun client(name:String):Repository {
+            val directory=File(root,name).apply { mkdirs() }
+            val alias="group-delivery-${newId()}".also(aliases::add)
+            return Repository(object:ContextWrapper(app){override fun getFilesDir()=directory},Identity(alias)).also {
+                it.load()
+                it.finishProfile(name,"",null)
+                it.configureDisk("app:/submarine-${newId()}","https://disk.yandex.ru/d/test-$name")
+            }
+        }
+        fun outgoing(from:Repository,to:Repository,op:String):Event = from.state.value.events.last {
+            it.origin==from.identity.id && it.chatId==to.identity.id && it.isGroupWire(op)
+        }
+        suspend fun deliver(from:Repository,to:Repository,op:String):String? {
+            val event=outgoing(from,to,op)
+            val data=event.attachment?.let { Base64.encodeToString(from.attachmentBytes(from.identity.id,it),Base64.NO_WRAP) }
+            return to.receive(from.identity.id,Packet(name=from.state.value.name,status="",event=event,data=data))
+        }
+        try {
+            val admin=client("Admin")
+            val alice=client("Alice")
+            val bob=client("Bob")
+            val clients=listOf(admin,alice,bob)
+            for(from in clients) for(to in clients) if(to!==from) from.addPeer(from.parseInvitation(to.invitation()),"")
+            admin.createGroup("Test",setOf(alice.identity.id,bob.identity.id))
+            val group=admin.state.value.groups.single().id
+            for(member in listOf(alice,bob)) {
+                deliver(admin,member,"invite")
+                member.groupAction(group,"join")
+                deliver(member,admin,"join")
+            }
+            // The new offer can arrive before the familiar membership packet.
+            deliver(admin,alice,"meshRoster")
+            for(member in listOf(alice,bob)) deliver(admin,member,"roster")
+            deliver(admin,bob,"meshRoster")
+            alice.sendGroup(group,"Legacy until all members confirm",emptyList())
+            assertNotNull(outgoing(alice,admin,"say"))
+            for(member in listOf(alice,bob)) deliver(member,admin,"meshReady")
+            for(member in listOf(alice,bob)) deliver(admin,member,"meshActive")
+
+            val source=File(root,"group-file.txt").apply { writeText("One encrypted group attachment") }
+            val attachment=alice.importFile(android.net.Uri.fromFile(source))
+            alice.sendGroup(group,"Without the administrator",listOf(attachment))
+            val toBob=outgoing(alice,bob,"meshLine")
+            val toAdmin=outgoing(alice,admin,"meshLine")
+            val wire=codec.decodeFromString<GroupWire>(toBob.text)
+            assertEquals(wire.line?.id,codec.decodeFromString<GroupWire>(toAdmin.text).line?.id)
+            assertNotEquals(toBob.id,toAdmin.id)
+            val lineId=requireNotNull(wire.line).id
+            val key=GroupBlobKey.create()
+            val ciphertext=key.encrypt(group,lineId,alice.identity.id,attachment,source.readBytes())
+            assertArrayEquals(source.readBytes(),key.decrypt(group,lineId,alice.identity.id,attachment,ciphertext))
+            assertThrows(Exception::class.java) { key.decrypt(group,newId(),alice.identity.id,attachment,ciphertext) }
+            assertThrows(Exception::class.java) { GroupBlobKey.create().decrypt(group,lineId,alice.identity.id,attachment,ciphertext) }
+            assertEquals(toBob.id,deliver(alice,bob,"meshLine"))
+            assertEquals(toBob.id,deliver(alice,bob,"meshLine"))
+            val remote=bob.state.value.groups.single().lines.single { it.id==lineId }
+            assertArrayEquals(source.readBytes(),bob.attachmentBytes(remote.attachmentOwner(bob.state.value.groups.single()),remote.attachment!!))
+            assertTrue(admin.state.value.groups.single().lines.none { it.id==lineId })
+
+            bob.groupAction(group,"react","👍",lineId)
+            deliver(bob,alice,"meshReaction")
+            deliver(bob,alice,"meshReaction")
+            assertEquals("👍",alice.state.value.groups.single().reactions[lineId]?.get(bob.identity.id))
+
+            admin.groupAction(group,"kick",bob.identity.id)
+            deliver(admin,alice,"roster")
+            assertFalse(toBob.id in alice.state.value.outbox)
+            alice.sendGroup(group,"Fallback during roster change",emptyList())
+            assertEquals("Fallback during roster change",codec.decodeFromString<GroupWire>(outgoing(alice,admin,"say").text).value)
+        } finally {
+            check(root.canonicalFile.parentFile==app.cacheDir.canonicalFile)
+            root.deleteRecursively()
+            java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null); aliases.forEach(::deleteEntry) }
+        }
+    }
+
     @Test fun profileArchiveRestoresAdminGroupWithoutMessages() = runBlocking {
         val app=InstrumentationRegistry.getInstrumentation().targetContext
         val root=kotlin.io.path.createTempDirectory(app.cacheDir.toPath(),"group-profile-").toFile()

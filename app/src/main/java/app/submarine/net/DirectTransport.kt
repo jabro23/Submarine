@@ -114,7 +114,9 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
                             try { permits.withPermit { exchange(current) } }
                             catch (e: CancellationException) { throw e }
                             catch (e: Exception) { links.update { it + (peer.id to LinkState(detail = if(e is javax.net.ssl.SSLException) "Не удалось подтвердить ключ. Обменяйтесь приглашениями." else "Нет прямого маршрута. Очередь сохранена.")) } }
-                            val pending = callQueue.any { it.first == peer.id } || repo.state.value.events.any { it.chatId == peer.id && it.id in repo.state.value.outbox }
+                            val pending = callQueue.any { it.first == peer.id } || repo.state.value.events.any {
+                                it.chatId==peer.id && it.id in repo.state.value.outbox && !(it.attachment!=null && it.isGroupWire("meshLine"))
+                            }
                             val stateNow=repo.state.value
                             val limit=stateNow.backgroundPollSeconds.coerceIn(2,60)*1000L
                             if(pending || app.submarine.BackgroundConnection.visible || limit<=4000) {
@@ -206,7 +208,9 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
     private val lastMacroExchange=ConcurrentHashMap<String,Long>()
     private suspend fun exchange(peer: Peer) {
         val state = repo.state.value
-        val event = if(callQueue.any { it.first == peer.id && validCallSignal(it.second) }) null else state.events.firstOrNull { it.chatId == peer.id && it.id in state.outbox }
+        val event = if(callQueue.any { it.first == peer.id && validCallSignal(it.second) }) null else state.events.firstOrNull {
+            it.chatId == peer.id && it.id in state.outbox && !(it.attachment!=null && it.isGroupWire("meshLine"))
+        }
         val data = event?.attachment?.let { Base64.encodeToString(repo.attachmentBytes(repo.identity.id,it),Base64.NO_WRAP) }
         callQueue.removeIf { !validCallSignal(it.second) }
         val call = callQueue.firstOrNull { it.first == peer.id }?.second

@@ -40,20 +40,26 @@ internal fun Event.reactionSelection():String = if(quote.isEmpty()) text else qu
     internal fun wireToken() = "album:$id:$position"
 }
 @Serializable data class GroupLineChange(val version:Long,val text:String? = null)
+@Serializable data class GroupDeliveryRoster(val version:Long,val members:Set<String>,val ready:Set<String> = emptySet(),val active:Boolean=false)
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable data class SubGroup(
 val id:String,val admin:String,val title:String,val members:Set<String>,val pending:Set<String> = emptySet(),val invited:Boolean=false,val closed:Boolean=false,val version:Long=0,val lines:List<GroupLine> = emptyList(),val reactions:Map<String,Map<String,String>> = emptyMap(),val reactionVersions:Map<String,Long> = emptyMap(),val status:String="",val statusVersion:Long=0,val wallpaper:Attachment?=null,val wallpaperVersion:Long=0,val lineChanges:Map<String,GroupLineChange> = emptyMap(), val forwardedLines:Set<String> = emptySet(),val hiddenLines:Set<String> = emptySet(),val replies:Map<String,ReplyReference> = emptyMap(),val pendingLineIds:Set<String> = emptySet(),val memberNames:Map<String,String> = emptyMap(),val contactRequests:Map<String,String> = emptyMap(),val requestedContacts:Set<String> = emptySet(),val pins:Map<String,PinMark> = emptyMap(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val avatar:Attachment?=null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val avatarVersion:Long=0,
-    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val pendingReactions:Map<String,List<String>> = emptyMap()
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val pendingReactions:Map<String,List<String>> = emptyMap(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val deliveryRoster:GroupDeliveryRoster?=null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val directLines:Set<String> = emptySet(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val directReactionVersions:Map<String,Long> = emptyMap()
 )
 @Serializable data class GroupWire(val op:String,val group:String,val value:String="",val line:GroupLine?=null,val members:Set<String> = emptySet(),val version:Long=0,val author:String="")
+
+internal fun Event.isGroupWire(op:String):Boolean = kind==Kind.GROUP && text.startsWith("{\"op\":\"$op\"")
 
 internal fun Attachment?.isAlbumPhoto():Boolean = this?.let { it.mime.startsWith("image/") && !it.isGif }==true
 
 // For photo packets, older clients ignore members. Keep their strict GroupLine schema intact.
 internal fun GroupWire.albumPart(file:Attachment?):GroupAlbumPart? {
-    if(op !in setOf("say","line") || !file.isAlbumPhoto()) return null
+    if(op !in setOf("say","line","meshLine") || !file.isAlbumPhoto()) return null
     val token=members.singleOrNull()?.takeIf { it.startsWith("album:") } ?: return null
     val id=token.removePrefix("album:").substringBefore(':')
     val position=token.substringAfterLast(':').toIntOrNull() ?: return null
@@ -63,7 +69,7 @@ internal fun GroupWire.albumPart(file:Attachment?):GroupAlbumPart? {
 internal fun GroupWire.forTransport():GroupWire {
     val row=line ?: return this
     val album=row.album ?: return this
-    return copy(line=row.copy(album=null),members=if(op=="line") setOf(album.wireToken()) else members)
+    return copy(line=row.copy(album=null),members=if(op=="line" || op=="meshLine") setOf(album.wireToken()) else members)
 }
 
 internal fun groupTimelineRows(lines:List<GroupLine>):List<List<GroupLine>> =
@@ -86,7 +92,10 @@ internal fun GroupLine.memberEvent(operation:String):GroupLine? {
     return copy(author="",text="Пользователь «$name» $change.",system=true)
 }
 
-fun GroupLine.asMessage(group:SubGroup) = Message(Event(id=id,messageId=id,chatId=group.id,origin=if(id in group.pendingLineIds) author else group.admin,timestamp=time,text=text,attachment=attachment,albumId=album?.id.orEmpty(),forwarded=id in group.forwardedLines),text,group.lineChanges[id]?.text!=null,false,true,false,group.reactions[id].orEmpty())
+internal fun GroupLine.attachmentOwner(group:SubGroup):String =
+    if(id in group.pendingLineIds || id in group.directLines) author else group.admin
+
+fun GroupLine.asMessage(group:SubGroup) = Message(Event(id=id,messageId=id,chatId=group.id,origin=attachmentOwner(group),timestamp=time,text=text,attachment=attachment,albumId=album?.id.orEmpty(),forwarded=id in group.forwardedLines),text,group.lineChanges[id]?.text!=null,false,true,false,group.reactions[id].orEmpty())
 
 internal fun groupLineId(event:Event)=java.util.UUID.nameUUIDFromBytes((event.origin+"/"+event.id).toByteArray(Charsets.UTF_8)).toString()
 
@@ -98,7 +107,7 @@ internal fun groupLinePackets(events:List<Event>,group:String,self:String):Map<S
         if(wire.group!=group) continue
         val line=when(wire.op) {
             "say" -> groupLineId(event)
-            "line" -> wire.line?.takeIf { it.author==self }?.id ?: continue
+            "line","meshLine" -> wire.line?.takeIf { it.author==self }?.id ?: continue
             else -> continue
         }
         put(line,get(line).orEmpty()+event.id)

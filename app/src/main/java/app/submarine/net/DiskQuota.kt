@@ -6,7 +6,7 @@ import app.submarine.core.validId
 
 private const val MIB=1024L*1024
 private const val MIN_FREE_BYTES=64*MIB
-private const val AGE_OF_COPY_MS=30L*24*60*60*1000
+internal const val AGE_OF_COPY_MS=30L*24*60*60*1000
 
 enum class DiskQuotaLevel { NORMAL, LOW, CRITICAL, FULL }
 

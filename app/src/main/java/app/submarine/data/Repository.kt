@@ -356,6 +356,103 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         return GroupWire("roster",g.id,value=g.status,members=g.members,version=version,author=codec.encodeToString(names))
     }
 
+    private fun hasGroupLinks(s:VaultState,g:SubGroup):Boolean =
+        !g.closed && !g.invited && identity.id in g.members && g.members.size>1 && s.diskUrl.isNotEmpty() &&
+            (g.members-identity.id).all { id -> s.peers.any {
+                it.id==id && it.diskUrl.isNotEmpty() && it.signingKey.isNotEmpty() && it.encryptionKey.isNotEmpty()
+            } }
+
+    private fun directGroupReady(s:VaultState,g:SubGroup):Boolean =
+        hasGroupLinks(s,g) && g.deliveryRoster?.let { it.members==g.members && it.active && identity.id in it.ready }==true
+
+    internal suspend fun prepareGroupDelivery(id:String)=change { state ->
+        val group=state.groups.find { it.id==id } ?: return@change state
+        prepareGroupDelivery(state,group)
+    }
+
+    private fun prepareGroupDelivery(s:VaultState,g:SubGroup):VaultState {
+        if(!hasGroupLinks(s,g)) return s
+        if(g.admin!=identity.id || g.deliveryRoster?.members==g.members) return announceGroupDelivery(s,g)
+        val roster=GroupDeliveryRoster(g.version+1,g.members)
+        val group=g.copy(version=roster.version,deliveryRoster=roster)
+        val proposed=(g.members-identity.id).fold(putGroup(s,group)) { next,peer ->
+            groupSend(next,peer,GroupWire("meshRoster",g.id,members=roster.members,version=roster.version))
+        }
+        return announceGroupDelivery(proposed,group)
+    }
+
+    private fun announceGroupDelivery(s:VaultState,g:SubGroup):VaultState {
+        val roster=g.deliveryRoster ?: return s
+        if(roster.members!=g.members || identity.id in roster.ready || !hasGroupLinks(s,g)) return s
+        val updated=g.copy(deliveryRoster=roster.copy(ready=roster.ready+identity.id))
+        val local=putGroup(s,updated)
+        if(g.admin==identity.id) return activateGroupDelivery(local,updated)
+        return groupSend(local,g.admin,GroupWire("meshReady",g.id,members=roster.members,version=roster.version))
+    }
+
+    private fun activateGroupDelivery(s:VaultState,g:SubGroup):VaultState {
+        val roster=g.deliveryRoster ?: return s
+        if(g.admin!=identity.id || roster.active || !roster.ready.containsAll(roster.members)) return s
+        return (g.members-identity.id).fold(putGroup(s,g.copy(deliveryRoster=roster.copy(active=true)))) { next,peer ->
+            groupSend(next,peer,GroupWire("meshActive",g.id,members=roster.members,version=roster.version))
+        }
+    }
+
+    private fun receiveGroupDelivery(s:VaultState,g:SubGroup,peer:String,w:GroupWire):VaultState {
+        if(w.version !in 1 until Long.MAX_VALUE-1 || w.members.size !in 2..33 ||
+            identity.id !in w.members || g.admin !in w.members || peer !in w.members) return s
+        val current=g.deliveryRoster
+        val roster=when(w.op) {
+            "meshReady" -> {
+                if(g.admin!=identity.id || current==null || w.version!=current.version || w.members!=current.members ||
+                    w.members!=g.members || peer in current.ready) return s
+                current.copy(ready=current.ready+peer)
+            }
+            else -> {
+                if(peer!=g.admin || w.version<g.version || w.version<(current?.version ?: 0L)) return s
+                val compatible=current?.takeIf { it.version==w.version && it.members==w.members }
+                if(current?.version==w.version && compatible==null) return s
+                (compatible ?: GroupDeliveryRoster(w.version,w.members)).let {
+                    if(w.op=="meshActive") it.copy(active=true) else it
+                }
+            }
+        }
+        val group=g.copy(deliveryRoster=roster)
+        val updated=putGroup(s,group)
+        return if(w.op=="meshReady") activateGroupDelivery(updated,group) else announceGroupDelivery(updated,group)
+    }
+
+    private fun discardQueuedMeshForRemoved(s:VaultState,group:SubGroup,members:Set<String>):VaultState {
+        val removed=group.members-members
+        if(removed.isEmpty()) return s
+        val canceled=s.events.asSequence().filter {
+            it.id in s.outbox && it.chatId in removed && (it.isGroupWire("meshLine") || it.isGroupWire("meshReaction"))
+        }.filter { runCatching { codec.decodeFromString<GroupWire>(it.text).group }.getOrNull()==group.id }.map { it.id }.toSet()
+        return if(canceled.isEmpty()) s else s.copy(outbox=s.outbox-canceled)
+    }
+
+    private fun enqueueGroupMessage(s:VaultState,g:SubGroup,wire:GroupWire,file:Attachment?):VaultState {
+        if(!directGroupReady(s,g)) return if(g.admin==identity.id) adminAction(s,g,identity.id,wire,file)
+            else groupSend(s,g.admin,wire,file)
+        val time=maxOf(System.currentTimeMillis(),(g.lines.lastOrNull()?.time ?: 0L)+1)
+        val row=GroupLine(newId(),identity.id,s.name,wire.value,time,file,album=wire.albumPart(file))
+        val ref=g.lines.find { it.id==wire.author && !it.system }?.let {
+            ReplyReference(it.id,it.author,it.text.take(500),it.attachment?.name.orEmpty())
+        }
+        val packet=GroupWire("meshLine",g.id,value=ref?.let { codec.encodeToString(it) }.orEmpty(),line=row,
+            version=requireNotNull(g.deliveryRoster).version,author=wire.author)
+        val local=addDirectGroupLine(s,g,row,ref,wire.author=="forwarded")
+        return (g.members-identity.id).fold(local) { current,to -> groupSend(current,to,packet,file) }
+    }
+
+    private fun addDirectGroupLine(s:VaultState,g:SubGroup,row:GroupLine,reply:ReplyReference?,forwarded:Boolean):VaultState {
+        if(g.lines.any { it.id==row.id }) return s
+        val rows=(g.lines+row).sortedWith(compareBy<GroupLine> { it.time }.thenBy { it.id }).takeLast(2000)
+        return putGroup(s,g.copy(lines=rows,directLines=(g.directLines+row.id).intersect(rows.map { it.id }.toSet()),
+            replies=if(reply==null) g.replies else g.replies+(row.id to reply),
+            forwardedLines=if(forwarded) g.forwardedLines+row.id else g.forwardedLines))
+    }
+
     suspend fun groupContact(id:String,target:String,accept:Boolean)=change { state ->
         val group=state.groups.first { it.id==id }
         require(!group.closed && target!=identity.id && target in group.members && identity.id in group.members)
@@ -512,6 +609,17 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         val g=s.groups.first { it.id==id }; check(!g.closed)
         require(op!="editLine" || g.lines.none { it.id==target && it.attachment?.isVideoCircle==true })
         val w=GroupWire(op,id,if(op=="say" || op=="editLine") s.snapshotMessage(value) else value,author=target)
+        if(op=="say") return@change enqueueGroupMessage(s,g,w,null)
+        if(op=="react" && directGroupReady(s,g) && target in g.directLines) {
+            require(value in reactionChoices && g.lines.any { it.id==target })
+            val selected=toggleReaction(g.reactions[target]?.get(identity.id),value)
+            val revision=maxOf(System.currentTimeMillis(),(g.directReactionVersions["$target/${identity.id}"] ?: 0L)+1)
+            val packet=GroupWire("meshReaction",g.id,value=selected,members=setOf(requireNotNull(g.deliveryRoster).version.toString()),
+                version=revision,author=target)
+            return@change (g.members-identity.id).fold(applyDirectGroupReaction(s,g,identity.id,packet)) { next,peer ->
+                groupSend(next,peer,packet)
+            }
+        }
         if(identity.id==g.admin) adminAction(s,g,identity.id,w) else {
             require(op in setOf("join","leave","say","react","editLine","removeLine","pin"))
             val optimistic=if(op=="react") {
@@ -550,8 +658,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         parts.foldIndexed(state) { index,current,file ->
             val membership=if(album!=null && file.isAlbumPhoto()) setOf(GroupAlbumPart(album,index).wireToken()) else emptySet()
             val packet=GroupWire("say",id,if(index==0) message else "",members=membership,author=if(index==0) replyTo.orEmpty() else "")
-            if(identity.id==group.admin) adminAction(current,current.groups.first { it.id==id },identity.id,packet,file)
-            else groupSend(current,group.admin,packet,file)
+            enqueueGroupMessage(current,current.groups.first { it.id==id },packet,file)
         }
     }
     }
@@ -624,19 +731,24 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             row.memberEvent(w.op)?.let { next=next.copy(lines=(next.lines+it).takeLast(2000)) }
             GroupWire("memberEvent",g.id,value=w.op,line=row,version=v)
         } else null
+        if(next.members!=g.members) next=next.copy(deliveryRoster=null)
         var result=(recipients-identity.id).filter { id -> s.peers.any { it.id==id } }
-            .fold(putGroup(s,next.copy(version=v))) { acc,id ->
+            .fold(putGroup(discardQueuedMeshForRemoved(s,g,next.members),next.copy(version=v))) { acc,id ->
                 groupSend(acc,id,event,if(event.op in setOf("line","wallpaper","avatar")) file else null)
             }
         if(notice!=null) {
             for(id in next.members-identity.id) if(s.peers.any { it.id==id }) result=groupSend(result,id,notice)
         }
+        if(next.members!=g.members) result=prepareGroupDelivery(result,result.groups.first { it.id==g.id })
         if(w.op!="join") return result
         var joined=if(next.wallpaper!=null) groupSend(result,actor,GroupWire("wallpaper",g.id,version=next.wallpaperVersion),next.wallpaper) else result
         if(next.avatar!=null) joined=groupSend(joined,actor,GroupWire("avatar",g.id,version=next.avatarVersion),next.avatar)
         for(line in next.lines) {
             val pin=next.pins[line.id]?.takeIf { it.active } ?: continue
             val label=if(line.id in next.forwardedLines) "forwarded" else ""
+            if(line.id in next.directLines && line.author!=identity.id) line.attachment?.let {
+                files.write("file-${identity.id}-${it.id}",files.read("file-${line.author}-${it.id}"))
+            }
             joined=groupSend(joined,actor,GroupWire("line",g.id,line=line,version=v,author=label),line.attachment)
             joined=groupSend(joined,actor,GroupWire("pinState",g.id,"true",version=pin.order,author=line.id))
         }
@@ -647,6 +759,16 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         return g.copy(lineChanges=g.lineChanges+(id to change),lines=g.lines.mapNotNull {
             if(it.id!=id) it else change.text?.let { text -> it.copy(text=text) }
         },reactions=if(change.text==null) g.reactions-id else g.reactions)
+    }
+
+    private fun applyDirectGroupReaction(s:VaultState,g:SubGroup,peer:String,w:GroupWire):VaultState {
+        if(w.author !in g.directLines || w.version !in 1 until Long.MAX_VALUE-1 ||
+            w.value.length>512 || w.value.reactionSet().joinToString(" ")!=w.value) return s
+        val key="${w.author}/$peer"
+        if(w.version<=(g.directReactionVersions[key] ?: 0L)) return s
+        val reactions=g.reactions[w.author].orEmpty()
+        return putGroup(s,g.copy(directReactionVersions=g.directReactionVersions+(key to w.version),
+            reactions=g.reactions+(w.author to if(w.value.isEmpty()) reactions-peer else reactions+(peer to w.value))))
     }
     private fun receiveGroup(s:VaultState,peer:String,e:Event,historyTime:Long?=null):VaultState {
         val w=codec.decodeFromString(GroupWire.serializer(),e.text); require(validId(w.group))
@@ -664,6 +786,31 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                 .fold(invited) { acc,event -> receiveGroup(acc,peer,event,historyTime) }
         }
         if(g.closed) return s
+        if(w.op=="meshRoster" || w.op=="meshReady" || w.op=="meshActive") {
+            if(historyTime!=null) return s
+            return receiveGroupDelivery(s,g,peer,w)
+        }
+        if(w.op=="meshLine" || w.op=="meshReaction") {
+            if(g.invited || identity.id !in g.members || peer !in g.members || s.peers.none {
+                it.id==peer && it.diskUrl.isNotEmpty() && it.signingKey.isNotEmpty() && it.encryptionKey.isNotEmpty()
+            }) return s
+            val epoch=if(w.op=="meshLine") w.version else w.members.singleOrNull()?.toLongOrNull() ?: return s
+            if(epoch !in 1 until Long.MAX_VALUE-1) return s
+            if(historyTime==null && epoch>(g.deliveryRoster?.version ?: g.version)) error("Ожидаем список участников группы")
+            if(w.op=="meshReaction") {
+                if(e.attachment!=null) return s
+                if(w.author !in g.directLines && validId(w.author) && w.author !in g.lineChanges)
+                    error("Ожидаем сообщение для реакции")
+                return applyDirectGroupReaction(s,g,peer,w)
+            }
+            val row=w.line?.takeIf { validId(it.id) && it.author==peer && it.name.length in 1..32 &&
+                it.attachment==e.attachment && it.text.length<=3000 && (it.text.isNotBlank() || e.attachment!=null) &&
+                it.time>0L && !it.system } ?: return s
+            val ref=if(validId(w.author)) runCatching { codec.decodeFromString<ReplyReference>(w.value) }.getOrNull()
+                ?.takeIf { it.messageId==w.author && it.excerpt.length<=500 && it.attachmentName.length<=180 } else null
+            val local=row.copy(time=minOf(row.time,historyTime ?: System.currentTimeMillis()),album=w.albumPart(row.attachment))
+            return addDirectGroupLine(s,g,local,ref,w.author=="forwarded")
+        }
         if(g.admin==identity.id) {
             if(historyTime==null) return adminAction(s,g,peer,w,if(w.op=="say") e.attachment else null,groupLineId(e))
             return restoreGroupRequest(s,g,peer,e,w,historyTime)
@@ -689,7 +836,11 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                 putGroup(s,g.copy(avatar=e.attachment,avatarVersion=w.version)) else s
             "wallpaper" -> if(w.version>g.wallpaperVersion && (e.attachment==null || e.attachment.mime=="image/jpeg")) putGroup(s,g.copy(wallpaper=e.attachment,wallpaperVersion=w.version)) else s
             "status" -> if(w.version>g.statusVersion && w.value.length<=80) putGroup(s,g.copy(status=w.value,statusVersion=w.version)) else s
-            "roster" -> if(w.version<=g.version) s else putGroup(s,g.copy(status=if(w.version>=g.statusVersion) w.value.take(80) else g.status,statusVersion=maxOf(w.version,g.statusVersion),memberNames=runCatching { codec.decodeFromString<Map<String,String>>(w.author) }.getOrDefault(g.memberNames).filter { (id,name) -> id in w.members && name.length in 1..32 },requestedContacts=g.requestedContacts.intersect(w.members),contactRequests=g.contactRequests.filterKeys { it in w.members },members=w.members,invited=false,closed=identity.id !in w.members,version=w.version))
+            "roster" -> if(w.version<=g.version) s else {
+                val updated=g.copy(status=if(w.version>=g.statusVersion) w.value.take(80) else g.status,statusVersion=maxOf(w.version,g.statusVersion),memberNames=runCatching { codec.decodeFromString<Map<String,String>>(w.author) }.getOrDefault(g.memberNames).filter { (id,name) -> id in w.members && name.length in 1..32 },requestedContacts=g.requestedContacts.intersect(w.members),contactRequests=g.contactRequests.filterKeys { it in w.members },members=w.members,invited=false,closed=identity.id !in w.members,version=w.version,
+                    deliveryRoster=g.deliveryRoster?.takeIf { it.version>=w.version && it.members==w.members })
+                announceGroupDelivery(putGroup(discardQueuedMeshForRemoved(s,g,w.members),updated),updated)
+            }
             "delete" -> putGroup(s,g.copy(closed=true,lines=emptyList(),reactions=emptyMap()))
             "editLine","removeLine" -> putGroup(s,changeGroupLine(g,w.author,GroupLineChange(w.version,w.value.takeIf { w.op=="editLine" })))
             "line" -> w.line?.takeIf { validId(it.id) && it.attachment==e.attachment && it.text.length<=3000 && (it.id in g.pendingLineIds || g.lines.none { l->l.id==it.id }) }?.let {
@@ -1216,10 +1367,11 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                 incoming.copy(attachment=copy)
             } else incoming
             val applied=receiveGroup(received,peer,localEvent,historyPublishedAt)
-            if(historyPublishedAt!=null || wire.op!="say" || file!=null || wire.author=="forwarded") return@change applied
+            if(historyPublishedAt!=null || wire.op !in setOf("say","meshLine") || file!=null || wire.author=="forwarded") return@change applied
             val managed=applied.groups.find { it.id==wire.group && it.admin==identity.id && !it.closed } ?: return@change applied
-            if(managed.lines.none { it.id==groupLineId(incoming) && it.author==peer }) return@change applied
-            queueMacroReply(applied,managed.id,wire.value,incoming.timestamp,managed)
+            val lineId=if(wire.op=="meshLine") wire.line?.id else groupLineId(incoming)
+            val text=managed.lines.firstOrNull { it.id==lineId && it.author==peer }?.text ?: return@change applied
+            queueMacroReply(applied,managed.id,text,incoming.timestamp,managed)
         }
         incoming?.id
     }
@@ -1316,8 +1468,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                         setOf(GroupAlbumPart(album,position).wireToken())
                     } else emptySet()
                     val wire=GroupWire("say",chat,message.text,members=members,author="forwarded")
-                    if(destination.admin==identity.id) adminAction(state,state.groups.first { it.id==chat },identity.id,wire,file)
-                    else groupSend(state,destination.admin,wire,file)
+                    enqueueGroupMessage(state,state.groups.first { it.id==chat },wire,file)
                 }
             }
         } catch(e:Exception) {
