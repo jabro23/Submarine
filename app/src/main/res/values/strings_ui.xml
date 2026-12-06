@@ -285,6 +285,7 @@
     <string name="ui_incoming_call_in_the_mini_window">"Входящий звонок в мини-окне"</string>
     <string name="ui_incoming_calls">"Входящие звонки"</string>
     <string name="ui_incoming_messages_through_the_disc_will_use">"Входящие сообщения через Диск будут использовать X-Wing. Для защиты в обе стороны попросите собеседника прислать такое же приглашение."</string>
+    <string name="invite_xwing_unsupported">Это устройство не поддерживает X-Wing. Попросите собеседника прислать обычное приглашение Submarine.</string>
     <string name="ui_information">"Информация"</string>
     <string name="ui_insert_notifications">"Включить уведомления"</string>
     <string name="ui_insert_the_invitation">"Вставьте приглашение"</string>

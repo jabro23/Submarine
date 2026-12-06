@@ -285,6 +285,7 @@
     <string name="ui_incoming_call_in_the_mini_window">"Incoming call in the mini window"</string>
     <string name="ui_incoming_calls">"Incoming calls"</string>
     <string name="ui_incoming_messages_through_the_disc_will_use">"Incoming messages through the Disc will use X-Wing. For protection in both directions, ask the interlocutor to send the same invitation."</string>
+    <string name="invite_xwing_unsupported">This device does not support X-Wing. Ask your contact to send a regular Submarine invitation.</string>
     <string name="ui_information">"Information"</string>
     <string name="ui_insert_notifications">"Enable notifications"</string>
     <string name="ui_insert_the_invitation">"Insert the invitation"</string>

@@ -18,11 +18,15 @@ class CloudCryptoTest {
         try {
             val sender=CloudCrypto(object:ContextWrapper(app){override fun getFilesDir()=File(root,"sender").apply {mkdirs()}},Identity(senderName))
             val receiver=CloudCrypto(object:ContextWrapper(app){override fun getFilesDir()=File(root,"receiver").apply {mkdirs()}},Identity(receiverName))
+            val supported=PostQuantumCloud.isSupported
             val modern=try { receiver.invitation("Receiver","https://disk.yandex.ru/d/xwing-test",postQuantum=true) }
             catch(e: IllegalStateException) {
+                assertFalse("The self-test must reject an unsupported provider",supported)
+                assertEquals(2,receiver.invitation("Receiver","https://disk.yandex.ru/d/xwing-test").version)
                 org.junit.Assume.assumeNoException("X-Wing unavailable on this Android provider",e)
                 return
             }
+            assertTrue("The self-test must accept a working provider",supported)
             assertEquals(3,modern.version)
             assertTrue(verifyCloudInvitation(modern))
             val classic=sender.invitation("Sender","https://disk.yandex.ru/d/xwing-test")

@@ -1162,24 +1162,43 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
 @Composable private fun InviteDialog(repo: Repository,initialInvitation:String?,shareFirst:Boolean,onClose: ()->Unit,copy: (String)->Unit,share: ()->Unit,add: (Invitation,String)->Unit,requestViaGroup:(String,String,Boolean)->Unit) {
     val inviteShareContext=LocalContext.current
     val inviteState by repo.state.collectAsStateWithLifecycle()
-    val initial=remember(initialInvitation) { initialInvitation?.let { runCatching { repo.parseInvitation(it) } } }
     var input by remember { mutableStateOf(initialInvitation.orEmpty()) }
-    var parsed by remember { mutableStateOf(initial?.getOrNull()) }
-    var host by remember { mutableStateOf(parsed?.hosts?.firstOrNull().orEmpty()) }
-    var error by remember { mutableStateOf(initial?.exceptionOrNull()?.localizedMessage) }
+    var parsed by remember { mutableStateOf<Invitation?>(null) }
+    var host by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
     var shareTab by remember { mutableStateOf(initialInvitation==null && shareFirst) }
     var manual by remember { mutableStateOf(initialInvitation!=null) }
     var largeQr by remember { mutableStateOf(false) }
     val scope=rememberCoroutineScope()
     var secureInvitation by remember(inviteState.diskUrl,inviteState.name) { mutableStateOf<String?>(null) }
     var generatingSecure by remember { mutableStateOf(false) }
+    var checkingInvitation by remember { mutableStateOf(false) }
+    val canCheckXWing=shareTab && inviteState.diskUrl.isNotEmpty()
+    val supportsXWing by produceState(false,repo,canCheckXWing) {
+        value=canCheckXWing && withContext(Dispatchers.IO) { repo.supportsPostQuantumInvitation() }
+    }
     val normalInvitation = remember(inviteState.diskUrl,inviteState.name) { repo.invitation() }
     val invitation=secureInvitation ?: normalInvitation
     val bitmap = remember(invitation) { runCatching { BarcodeEncoder().encodeBitmap(invitation,BarcodeFormat.QR_CODE,1024,1024).asImageBitmap() }.getOrNull() }
+    suspend fun readInvitation(value:String) {
+        if(checkingInvitation) return
+        input=value
+        shareTab=false
+        checkingInvitation=true
+        error=null
+        try {
+            parsed=withContext(Dispatchers.Default) { repo.parseInvitation(value.trim(),requireSupportedTransport=true) }
+            host=parsed?.hosts?.firstOrNull().orEmpty()
+        } catch(e:CancellationException) {
+            throw e
+        } catch(e:Exception) {
+            parsed=null
+            error=e.message ?: "Не удалось открыть приглашение Submarine"
+        } finally { checkingInvitation=false }
+    }
+    LaunchedEffect(repo,initialInvitation) { initialInvitation?.let { readInvitation(it) } }
     val scan = rememberLauncherForActivityResult(ScanContract()) { result ->
-        result.contents?.let { value -> runCatching { repo.parseInvitation(value) }
-            .onSuccess { input = value; shareTab = false; parsed = it; host = it.hosts.firstOrNull().orEmpty(); error = null }
-            .onFailure { error = "Это не корректное приглашение Submarine" } }
+        result.contents?.let { value -> scope.launch { readInvitation(value) } }
     }
     if(largeQr && bitmap != null) androidx.compose.ui.window.Dialog(onDismissRequest = { largeQr = false },properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(color = Color.White,shape = RoundedCornerShape(24.dp),modifier = Modifier.fillMaxWidth().padding(8.dp)) {
@@ -1218,7 +1237,7 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
                     }
                 }
                 Text(stringResource(LocalizedStrings.ui_share_your_contact_by_qr_or_link),style = MaterialTheme.typography.bodyMedium,color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if(inviteState.diskUrl.isNotEmpty()) {
+                if(canCheckXWing && supportsXWing) {
                     if(secureInvitation!=null) {
                         SettingsHint(stringResource(LocalizedStrings.ui_incoming_messages_through_the_disc_will_use))
                         FilledTonalButton(onClick={secureInvitation=null}) { Text(stringResource(LocalizedStrings.ui_opening_a_regular_invitation)) }
@@ -1249,8 +1268,8 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
                 Button(onClick = { scan.launch(ScanOptions().setCaptureActivity(SubmarineQrActivity::class.java).setDesiredBarcodeFormats(ScanOptions.QR_CODE).setPrompt("Наведите камеру на QR Submarine").setBeepEnabled(false).setOrientationLocked(false)) },modifier = Modifier.fillMaxWidth()) { Text(stringResource(LocalizedStrings.ui_open_the_camera)) }
                 TextButton(onClick = { manual = !manual }) { Text(stringResource(LocalizedStrings.ui_i_have_an_invitation_link)) }
                 if(manual) {
-                    OutlinedTextField(input,{ input = it; error = null },label = { Text(stringResource(LocalizedStrings.ui_insert_the_invitation)) },modifier = Modifier.fillMaxWidth(),maxLines = 4,shape = RoundedCornerShape(16.dp))
-                    FilledTonalButton(onClick = { runCatching { repo.parseInvitation(input.trim()) }.onSuccess { parsed = it; host = it.hosts.firstOrNull().orEmpty() }.onFailure { error = it.message } },modifier = Modifier.fillMaxWidth()) { Text(stringResource(LocalizedStrings.ui_continue)) }
+                    OutlinedTextField(input,{ input = it; error = null },label = { Text(stringResource(LocalizedStrings.ui_insert_the_invitation)) },modifier = Modifier.fillMaxWidth(),maxLines = 4,shape = RoundedCornerShape(16.dp),enabled=!checkingInvitation)
+                    FilledTonalButton(enabled=!checkingInvitation,onClick = { scope.launch { readInvitation(input) } },modifier = Modifier.fillMaxWidth()) { Text(stringResource(LocalizedStrings.ui_continue)) }
                 }
             } else {
                 Avatar(parsed!!.name)

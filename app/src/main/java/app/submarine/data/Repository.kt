@@ -965,19 +965,27 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     }
     suspend fun wallpaperBytes(key: String): ByteArray = withContext(Dispatchers.IO) { require(key.startsWith("wallpaper-")); files.read(key) }
     fun addresses(): List<String> = runCatching { NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }.flatMap { it.inetAddresses.toList() }.filter { !it.isLoopbackAddress && !it.isLinkLocalAddress && it.hostAddress?.contains(':') == false }.mapNotNull { it.hostAddress }.distinct() }.getOrDefault(emptyList())
+    internal fun supportsPostQuantumInvitation(): Boolean = app.submarine.net.PostQuantumCloud.supportsInvitation(files)
+
     fun invitation(postQuantum: Boolean = false): String {
         require(!postQuantum || state.value.diskUrl.isNotEmpty()) { "Для постквантового приглашения подключите Яндекс Диск" }
         val value = if(state.value.diskUrl.isNotEmpty()) cloudCrypto.invitation(state.value.name,state.value.diskUrl,postQuantum)
             else app.submarine.net.signedDirectInvitation(identity,state.value.name,addresses())
         return "submarine://invite/" + Base64.encodeToString(codec.encodeToString(value).toByteArray(), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
     }
-    fun parseInvitation(input: String): Invitation {
+    fun parseInvitation(input: String, requireSupportedTransport: Boolean = false): Invitation {
         require(input.startsWith("submarine://invite/") && input.length < 10_000) { "Нужна ссылка-приглашение Submarine" }
         val value = codec.decodeFromString<Invitation>(Base64.decode(input.removePrefix("submarine://invite/"), Base64.URL_SAFE).toString(Charsets.UTF_8))
         require(value.version in 1..3 && value.fingerprint.matches(Regex("[a-f0-9]{64}")) && value.fingerprint != identity.id && value.name.length in 1..32 && value.port in 1..65535 && value.hosts.size <= 16) { "Приглашение некорректно или принадлежит вам" }
+        if(requireSupportedTransport) requireInvitationTransport(value)
         if(value.version >= 2) require(app.submarine.net.verifyCloudInvitation(value)) { "Подпись или ключ приглашения Диска не подтверждены" }
         if(value.version == 1 && value.signature.isNotEmpty()) require(app.submarine.net.verifyDirectInvitation(value)) { "Подпись прямого приглашения не подтверждена" }
         return value
+    }
+    private fun requireInvitationTransport(invite:Invitation) {
+        require(invite.version!=3 || app.submarine.net.PostQuantumCloud.isSupported) {
+            context.getString(app.submarine.R.string.invite_xwing_unsupported)
+        }
     }
     suspend fun configureDisk(path:String,url:String)=change { state ->
         if(path.isEmpty()) state.copy(diskPath="",diskUrl="",diskHistoryCutoff=0L,
@@ -993,6 +1001,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         })
     }
     private fun withPeer(state:VaultState,invite:Invitation,host:String):VaultState {
+        requireInvitationTransport(invite)
         if(invite.version >= 2) require(app.submarine.net.verifyCloudInvitation(invite))
         else require(host.isNotBlank() && host.length <= 253 && host.none { it.isWhitespace() || it in "/\\?#@" }) { "Введите IP-адрес или имя узла без протокола" }
         val existing=state.peers.find { it.id==invite.fingerprint }
