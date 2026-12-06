@@ -316,6 +316,17 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         RadioSetting(stringResource(LocalizedStrings.ui_submarine_pixel),!state.roundedSubmarine) {
             action { repo.roundedSubmarine(false) }
         }
+        SettingsHeading(stringResource(LocalizedStrings.ui_app_icon_style))
+        var pixelIcon by remember(context) { mutableStateOf(app.submarine.LauncherIcons.usesPixel(context)) }
+        fun selectIcon(pixel:Boolean) {
+            if(pixel==pixelIcon) return
+            action {
+                app.submarine.LauncherIcons.setPixel(context,pixel)
+                pixelIcon=pixel
+            }
+        }
+        RadioSetting(stringResource(LocalizedStrings.ui_submarine_rounded),!pixelIcon) { selectIcon(false) }
+        RadioSetting(stringResource(LocalizedStrings.ui_submarine_pixel),pixelIcon) { selectIcon(true) }
         app.submarine.widget.WidgetSettingsEntry()
         SettingsHeading(stringResource(LocalizedStrings.ui_holiday_decoration))
         HolidayMode.entries.forEach { mode ->

@@ -370,8 +370,10 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
     text:(@Composable ()->Unit)?=null,
     shape:Shape=AlertDialogDefaults.shape,
     containerColor:Color=AlertDialogDefaults.containerColor,
-    properties:DialogProperties=DialogProperties()
+    properties:DialogProperties=DialogProperties(),
+    minimumContainerOpacity:Float=0f
 ) {
+    val tinted=frostedTint(containerColor,.87f)
     AlertDialog(
         onDismissRequest=onDismissRequest,
         confirmButton=confirmButton,
@@ -386,7 +388,7 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
             }
         } else null,
         shape=shape,
-        containerColor=frostedTint(containerColor,.87f),
+        containerColor=tinted.copy(alpha=maxOf(tinted.alpha,minimumContainerOpacity)),
         properties=properties
     )
 }

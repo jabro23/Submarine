@@ -49,6 +49,7 @@ class ConnectionService: Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private lateinit var notice: NotificationCompat.Builder
     private var lastNetworkStatus: String? = null
+    private var lastNoticeIcon=0
     private var restrictedNetwork: Network? = null
     private var diskAvailable = false
     private var nextDiskCheck = 0L
@@ -73,7 +74,8 @@ class ConnectionService: Service() {
         manager.createNotificationChannel(NotificationChannel("background-connection","Фоновая связь",NotificationManager.IMPORTANCE_LOW).apply { setSound(null,null); enableVibration(false) })
         val open = PendingIntent.getActivity(this,3102,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val stop = PendingIntent.getService(this,3103,Intent(this,ConnectionService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        notice = NotificationCompat.Builder(this,"background-connection").setSmallIcon(R.drawable.ic_notification_submarine).setGroup("submarine-background").setCategory(NotificationCompat.CATEGORY_SERVICE).setContentTitle("Submarine · в фоне").setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setSilent(true).addAction(0,"Выключить",stop)
+        lastNoticeIcon=LauncherIcons.notificationIcon(this)
+        notice = NotificationCompat.Builder(this,"background-connection").setSmallIcon(lastNoticeIcon).setGroup("submarine-background").setCategory(NotificationCompat.CATEGORY_SERVICE).setContentTitle("Submarine · в фоне").setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setSilent(true).addAction(0,"Выключить",stop)
         lastNetworkStatus = networkStatus()
         val notification = notice.setContentText(lastNetworkStatus).build()
         try {
@@ -85,6 +87,7 @@ class ConnectionService: Service() {
             val app = application as SubmarineApp
             app.repository.ready.first { it }
             app.transport.start()
+            launch { LauncherIcons.changes.collect { updateNetworkNotice() } }
             launch { app.repository.state.collect { updateWakeLock() } }
             while(isActive) { updateWakeLock(); delay(120_000) }
         }
@@ -105,10 +108,12 @@ class ConnectionService: Service() {
     private fun updateNetworkNotice() {
         if(!BackgroundConnection.active.value) return
         val network = networkStatus()
-        if(network != lastNetworkStatus) {
+        val icon=LauncherIcons.notificationIcon(this)
+        if(network != lastNetworkStatus || icon!=lastNoticeIcon) {
             lastNetworkStatus = network
+            lastNoticeIcon=icon
             BackgroundConnection.status.value = "Фоновая работа · $network"
-            getSystemService(NotificationManager::class.java).notify(3102,notice.setContentText(network).build())
+            getSystemService(NotificationManager::class.java).notify(3102,notice.setSmallIcon(icon).setContentText(network).build())
         }
     }
 

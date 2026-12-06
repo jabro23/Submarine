@@ -120,7 +120,7 @@ class IncomingCalls(private val app: SubmarineApp) {
             val answer = PendingIntent.getActivity(app,2003,activityIntent(call,true),flags)
             val decline = PendingIntent.getBroadcast(app,2004,Intent(app,CallActionReceiver::class.java).setAction("decline").setData(Uri.parse("submarine://call/${call.id}/decline")).putExtra("callId",call.id),flags)
             val notification = NotificationCompat.Builder(app,AlertSettings.channel(app,true))
-                .setSmallIcon(R.drawable.ic_notification_submarine).setContentTitle(name).setContentText(if(call.videoRequest) "Входящий видеовызов" else "Входящий звонок")
+                .setSmallIcon(LauncherIcons.notificationIcon(app)).setContentTitle(name).setContentText(if(call.videoRequest) "Входящий видеовызов" else "Входящий звонок")
                 .setStyle(NotificationCompat.BigTextStyle().bigText(if(call.videoRequest) "Входящий видеовызов" else "Входящий звонок"))
                 .addAction(R.drawable.ic_notification_submarine,"Отклонить",decline)
                 .addAction(R.drawable.ic_notification_submarine,"Ответить",answer)

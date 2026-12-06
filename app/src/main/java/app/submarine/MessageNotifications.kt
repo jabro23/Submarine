@@ -56,7 +56,7 @@ object MessageNotifications {
                     })
                 }
             }.ifBlank { context.getString(R.string.extra_message) }
-            val builder = NotificationCompat.Builder(context,AlertSettings.channel(context,false)).setSmallIcon(R.drawable.ic_notification_submarine)
+            val builder = NotificationCompat.Builder(context,AlertSettings.channel(context,false)).setSmallIcon(LauncherIcons.notificationIcon(context))
                 .setContentTitle(peer.displayName).setContentText(if(preview) summary(unread.last()) else context.getString(R.string.notification_new_count,unread.size))
                 .setNumber(unread.size).setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setPriority(NotificationCompat.PRIORITY_HIGH)

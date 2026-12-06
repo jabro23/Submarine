@@ -174,7 +174,8 @@ import kotlinx.coroutines.launch
         var password by remember(file) {mutableStateOf("")}
         var confirm by remember(file) {mutableStateOf("")}
         val options=KeyboardOptions(keyboardType=KeyboardType.Password)
-        FrostedAlertDialog(onDismissRequest={if(!busy) uri=null},title={Text(if(importing) stringResource(LocalizedStrings.ui_restore_profile) else stringResource(LocalizedStrings.ui_protect_the_profile_file))},text={
+        FrostedAlertDialog(onDismissRequest={if(!busy) uri=null},minimumContainerOpacity=if(importing) .82f else 0f,
+            title={Text(if(importing) stringResource(LocalizedStrings.ui_restore_profile) else stringResource(LocalizedStrings.ui_protect_the_profile_file))},text={
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 Text(if(importing) stringResource(LocalizedStrings.ui_enter_the_password_from_the_file_after) else stringResource(LocalizedStrings.ui_the_file_will_have_keys_contacts_name))
                 OutlinedTextField(password,{password=it},enabled=!busy,singleLine=true,label={Text(if(importing) stringResource(LocalizedStrings.ui_file_password) else stringResource(LocalizedStrings.ui_password_from_10_characters))},keyboardOptions=options,visualTransformation=PasswordVisualTransformation())

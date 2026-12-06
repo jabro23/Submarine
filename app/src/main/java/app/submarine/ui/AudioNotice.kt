@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import app.submarine.LauncherIcons
 import app.submarine.R
 import app.submarine.core.Attachment
 import app.submarine.core.OriginCaption
@@ -291,7 +292,7 @@ class AudioNotice:BroadcastReceiver() {
                 .addCustomAction("close","Закрыть плеер",R.drawable.ic_audio_close)
                 .setState(when { !SharedAudio.ready -> PlaybackState.STATE_BUFFERING; SharedAudio.playing -> PlaybackState.STATE_PLAYING; else -> PlaybackState.STATE_PAUSED },
                     SharedAudio.position.toLong(),if(SharedAudio.playing) 1f else 0f).build())
-            val builder=Notification.Builder(context,CHANNEL).setSmallIcon(R.drawable.ic_notification_submarine)
+            val builder=Notification.Builder(context,CHANNEL).setSmallIcon(LauncherIcons.notificationIcon(context))
                 .setCategory(Notification.CATEGORY_TRANSPORT)
                 .setGroup("submarine-audio-player")
                 .setContentTitle(title)
@@ -349,7 +350,7 @@ class AudioNotice:BroadcastReceiver() {
                 action(R.drawable.ic_audio_next,"❯❯","Следующий трек","next")
 
                 val mediaNotice=Notification.Builder(context,CHANNEL)
-                    .setSmallIcon(R.drawable.ic_notification_submarine).setContentTitle(title)
+                    .setSmallIcon(LauncherIcons.notificationIcon(context)).setContentTitle(title)
                     .setCategory(Notification.CATEGORY_TRANSPORT).setGroup("submarine-audio-player")
                     .setOnlyAlertOnce(true).setOngoing(true)
                     .setStyle(Notification.MediaStyle().setMediaSession(media.sessionToken))
@@ -372,7 +373,7 @@ class AudioNotice:BroadcastReceiver() {
                     .setLargeIcon(playerCover(context))
                 // OriginOS moves the media notification out of the notification list.
                 val shade=Notification.Builder(context,CHANNEL)
-                    .setSmallIcon(R.drawable.ic_notification_submarine)
+                    .setSmallIcon(LauncherIcons.notificationIcon(context))
                     .setGroup("submarine-player-controls")
                     .setContentTitle(title).setContentIntent(media.controller.sessionActivity)
                     .setOnlyAlertOnce(true).setShowWhen(false).setOngoing(true)

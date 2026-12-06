@@ -261,6 +261,7 @@
     <string name="ui_holiday_decoration">"Праздничное оформление"</string>
     <string name="ui_submarine_rounded">Объёмная</string>
     <string name="ui_submarine_pixel">Упрощённая 8-bit</string>
+    <string name="ui_app_icon_style">Значок приложения и уведомлений</string>
     <string name="ui_holiday_snow">"Снег в шапке главного экрана"</string>
     <string name="ui_how_to_create_a_call_link">"Как создать ссылку на звонок"</string>
     <string name="ui_hpke_limitations_on_protecting_past_messages">"HPKE: ограничения защиты прошлых сообщений"</string>

@@ -261,6 +261,7 @@
     <string name="ui_holiday_decoration">"Holiday decoration"</string>
     <string name="ui_submarine_rounded">Shaded illustration</string>
     <string name="ui_submarine_pixel">Simplified 8-bit</string>
+    <string name="ui_app_icon_style">App and notification icon</string>
     <string name="ui_holiday_snow">"Snow in the home screen header"</string>
     <string name="ui_how_to_create_a_call_link">"How to Create a Call Link"</string>
     <string name="ui_hpke_limitations_on_protecting_past_messages">"HPKE: Limitations on protecting past messages"</string>

@@ -31,7 +31,23 @@ internal fun DrawScope.drawDetailedSubmarine(
             lerp(Color(0xff307e92),Color(0xff16414e), depth),
             lerp(Color(0xff235e72),Color(0xff091e29), depth)
         ), top, 120f)
-        drawRect(water, Offset(0f,top), Size(120f,120f-top))
+        fun waveAt(x:Float):Float = waterline +
+            1.65f*sin(x*.13f-angle) + .55f*sin(x*.28f+2*angle)
+        val surface=if(rounded && waterline>=-3f) Path().apply {
+            moveTo(-3f,waveAt(-3f))
+            for(x in 0..123 step 3) lineTo(x.toFloat(),waveAt(x.toFloat()))
+        } else null
+        if(surface!=null) {
+            val waterShape=Path().apply {
+                addPath(surface)
+                lineTo(123f,120f)
+                lineTo(-3f,120f)
+                close()
+            }
+            drawPath(waterShape,water)
+        } else {
+            drawRect(water,Offset(0f,top),Size(120f,120f-top))
+        }
         if (waterline > 16) for (i in 0..3) {
             val x = i * 42f - motion * 42 - 4
             if(rounded) {
@@ -94,11 +110,28 @@ internal fun DrawScope.drawDetailedSubmarine(
             drawCircle(Color(0xffb5e8e8).copy(alpha=opacity),if(i%3==0) 1.8f else .9f,
                 if(compact || rounded) Offset(bx,by) else Offset(round(bx),round(by)),style=Stroke(.8f))
         }
-        if (waterline >= 0) for (i in -1..9) {
+        if(surface!=null) {
+            val opacity=((waterline+3f)/6f).coerceIn(0f,1f)
+            translate(top=1.35f) {
+                drawPath(surface,Color(0xFF72C2CF),alpha=.42f*opacity,style=Stroke(1.7f))
+            }
+            drawPath(surface,Color(0xFFDBF5F2),alpha=.76f*opacity,style=Stroke(1.05f))
+
+            val wakeAlpha=(1f-depth*4f).coerceIn(0f,1f)
+            if(wakeAlpha>0f) {
+                val stern=x+12f
+                val foam=Path().apply {
+                    moveTo(stern-27f,waveAt(stern-27f)+3.9f)
+                    quadraticBezierTo(stern-11f,waveAt(stern-11f)+5.7f,stern,waveAt(stern)+.7f)
+                    quadraticBezierTo(stern-9f,waveAt(stern-9f)+7.3f,stern-27f,waveAt(stern-27f)+3.9f)
+                    close()
+                }
+                drawPath(foam,Color(0xFFDAFCF4),alpha=.52f*wakeAlpha)
+            }
+        } else if(!rounded && waterline>=0) for (i in -1..9) {
             val xx = i*15f - (motion*4%1)*15
             val yy=waterline+sin(i*PI.toFloat()/2+angle*3)
-            if(rounded) drawLine(Color(0xC0C7F5F5),Offset(xx,yy),Offset(xx+8f,yy+.4f),1f,StrokeCap.Round)
-            else rect(xx,yy,8f,1f,Color(0xffb4e5ed))
+            rect(xx,yy,8f,1f,Color(0xffb4e5ed))
         }
     }
 }
@@ -120,7 +153,7 @@ private val beamShape=Path().apply {
     close()
 }
 
-private fun DrawScope.drawRoundedSubmarine(angle:Float,light:Float) {
+internal fun DrawScope.drawRoundedSubmarine(angle:Float,light:Float) {
     if(light>0f) drawPath(beamShape,beamPaint,alpha=light)
     val propellerHeight=4f+13f*abs(cos(angle*10f))
     drawOval(Color(0xFFB36B30),Offset(5f,27f-propellerHeight/2),Size(4.5f,propellerHeight))
