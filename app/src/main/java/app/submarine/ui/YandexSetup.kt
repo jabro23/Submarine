@@ -26,7 +26,7 @@ import app.submarine.net.YandexAccount
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-@Composable fun YandexSetup(botSetup:Boolean=false) {
+@Composable fun YandexSetup(botSetup:Boolean=false,onSignedIn:(()->Unit)?=null) {
     val context = LocalContext.current
     val disk = remember { (context.applicationContext as app.submarine.SubmarineApp).disk }
     val repository = remember { (context.applicationContext as app.submarine.SubmarineApp).repository }
@@ -127,6 +127,7 @@ import kotlinx.coroutines.launch
                 account.complete(submitted,expectedDisk)
                 authorizationRevision++
                 signedIn = true
+                onSignedIn?.invoke()
                 settingQuotaAccess=false
                 renewingBotAccess=false
                 status = if(expectedDisk!=null) "Вход обновлён. Экспортируйте новый файл для роутера"

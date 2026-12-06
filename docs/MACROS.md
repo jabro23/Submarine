@@ -51,7 +51,7 @@ Submarine принимает JSON-определения. Исполняемый
 
 ## Пример Aqwa
 
-[aqwa_disk_sync.py](../scripts/macros/aqwa_disk_sync.py) читает `rad_history.json` и `weather_cache.json` из каталога ping-бота и формирует `radiation.json` и `weather.json`. Скрипт загружает исходные и обработанные файлы в папку приложения. Перед запуском проверьте, что готовы хранить на Диске содержимое исходных файлов.
+[aqwa_disk_sync.py](../scripts/macros/aqwa_disk_sync.py) читает `rad_history.json` и `weather_cache.json` из каталога ping-бота и формирует `radiation.json` и `weather.json`. При переносе загрузчика сохраните рядом `group_bot/meshcore_data.py`. Скрипт загружает исходные и обработанные файлы в папку приложения. Перед запуском проверьте, что готовы хранить на Диске содержимое исходных файлов.
 
 ```sh
 python3 scripts/macros/aqwa_disk_sync.py --source-dir /path/to/pingbot --once

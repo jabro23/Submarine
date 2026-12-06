@@ -12,8 +12,8 @@ start_service() {
         return 1
     }
 
-    [ -r "$BOT_DIR/router_bot.py" ] && [ -r "$BOT_DIR/submarine-bot-json/submarine-bot.sbot" ] || {
-        logger -t submarine-bot "Нужны $BOT_DIR/router_bot.py и $BOT_DIR/submarine-bot-json/submarine-bot.sbot"
+    [ -r "$BOT_DIR/router_bot.py" ] && [ -r "$BOT_DIR/meshcore_data.py" ] && [ -r "$BOT_DIR/submarine-bot-json/submarine-bot.sbot" ] || {
+        logger -t submarine-bot "Нужны router_bot.py, meshcore_data.py и submarine-bot-json/submarine-bot.sbot в $BOT_DIR"
         return 1
     }
 

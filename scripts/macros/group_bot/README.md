@@ -19,21 +19,19 @@
 
 ```sh
 apk update
-apk add ca-bundle python3 python3-sqlite3 python3-cryptography python3-pip
-python3 -m pip install --only-binary=:all: tink
-python3 -c 'import cryptography, sqlite3, tink'
+apk add ca-bundle python3 python3-sqlite3 python3-cryptography
+python3 -c 'import cryptography, sqlite3; print(cryptography.__version__)'
 ```
 
 **OpenWrt с opkg**
 
 ```sh
 opkg update
-opkg install ca-bundle python3 python3-sqlite3 python3-cryptography python3-pip
-python3 -m pip install --only-binary=:all: tink
-python3 -c 'import cryptography, sqlite3, tink'
+opkg install ca-bundle python3 python3-sqlite3 python3-cryptography
+python3 -c 'import cryptography, sqlite3; print(cryptography.__version__)'
 ```
 
-Пакет `tink` содержит нативный модуль. Если pip сообщает `No matching distribution found`, готовой сборки для Python и архитектуры этого роутера нет. На OpenWrt с musl такое возможно даже на ARM64. В этом случае используйте Linux с glibc на ARM64 или x86‑64. Команда с `--only-binary=:all:` проверяет наличие готовой сборки и не запускает сборку Tink на роутере. [Менеджер пакетов OpenWrt](https://openwrt.org/docs/guide-user/additional-software/apk) · [Сборки Tink](https://pypi.org/project/tink/#files)
+Бот читает существующий профиль `.sbot` с обычным ключом HPKE X25519. Для шифрования достаточно `cryptography`. При обновлении работающей установки новые пакеты ставить не нужно, если команда проверки импорта уже выполняется. [Менеджер пакетов OpenWrt](https://openwrt.org/docs/guide-user/additional-software/apk)
 
 **Debian или Ubuntu**
 
@@ -41,17 +39,17 @@ python3 -c 'import cryptography, sqlite3, tink'
 sudo apt update
 sudo apt install -y ca-certificates python3 python3-venv
 python3 -m venv "$HOME/submarine-bot-venv"
-"$HOME/submarine-bot-venv/bin/python" -m pip install --only-binary=:all: cryptography tink
-"$HOME/submarine-bot-venv/bin/python" -c 'import cryptography, sqlite3, tink'
+"$HOME/submarine-bot-venv/bin/python" -m pip install --only-binary=:all: 'cryptography>=42'
+"$HOME/submarine-bot-venv/bin/python" -c 'import cryptography, sqlite3; print(cryptography.__version__)'
 ```
 
 Запускайте скрипт через `"$HOME/submarine-bot-venv/bin/python" -u /путь/к/router_bot.py --non-interactive`. Файл `init.d` ниже предназначен для OpenWrt с procd.
 
 ## Автозапуск на OpenWrt
 
-Нужны Python 3, модули `sqlite3`, `cryptography` и `tink`, а также корневые сертификаты HTTPS. Наличие сборок Python-пакетов зависит от архитектуры и прошивки роутера.
+Нужны Python 3, модуль `sqlite3`, `cryptography` 42 или новее и корневые сертификаты HTTPS.
 
-1. Скопируйте в `/root/` на роутере `router_bot.py` и папку `submarine-bot-json/` с пятью JSON-файлами команд. Экспортированный профиль положите в ту же папку под именем `/root/submarine-bot-json/submarine-bot.sbot`. Можно сделать это через файловый менеджер SFTP.
+1. Скопируйте в `/root/` на роутере `router_bot.py`, `meshcore_data.py` и папку `submarine-bot-json/` с пятью JSON-файлами команд. Экспортированный профиль положите в ту же папку под именем `/root/submarine-bot-json/submarine-bot.sbot`. Можно сделать это через файловый менеджер SFTP. При обновлении перенесите пароль из прежнего скрипта в новый `router_bot.py` и сохраните существующие файлы `submarine-bot.sbot` и `submarine-bot.sqlite`.
 2. Откройте `/root/router_bot.py` в текстовом редакторе. В строке `CONFIG_PASSWORD = ""` впишите между кавычками пароль, заданный при экспорте. Если пароль содержит двойную кавычку или обратную косую черту, экранируйте их как `\"` и `\\`.
 3. Скопируйте `submarine-bot.init` в `/etc/init.d/` и переименуйте в `submarine-bot`, без расширения.
 4. Один раз выполните на роутере:
@@ -66,7 +64,15 @@ chmod 755 /etc/init.d/submarine-bot
 
 `enable` включает запуск при загрузке роутера. `start` запускает службу сразу. Вводить пароль при запуске не нужно. Пароль хранится в локальном `router_bot.py` открытым текстом. Не публикуйте эту копию скрипта и не передавайте её вместе с экспортом.
 
-Для проверки журнала выполните `logread -e submarine-bot`. Если Диск возвращает HTTP 401, откройте в Bot «Настроить Яндекс Диск» и нажмите «Обновить вход в Яндекс». Кнопка доступна и при активном входе. На странице Яндекса выберите прежний аккаунт и подтвердите новый код в Bot. Приложение сохранит новый токен после проверки существующей папки обмена. Экспортируйте новый файл с тем же паролем, замените `/root/submarine-bot-json/submarine-bot.sbot` и выполните `/etc/init.d/submarine-bot restart`. Если пароль изменили, поправьте и `CONFIG_PASSWORD`. Профиль, ключи и членство в группе сохраняются.
+Для проверки журнала выполните `logread -e submarine-bot`. Если Диск возвращает HTTP 401, откройте в Bot «Настроить Яндекс Диск» и нажмите «Обновить вход в Яндекс». Кнопка доступна и при активном входе. На странице Яндекса выберите прежний аккаунт и подтвердите новый код в Bot. Приложение сохранит новый токен после проверки существующей папки обмена. В карточке группы нажмите «Повторить экспорт», сохраните файл с тем же паролем, замените `/root/submarine-bot-json/submarine-bot.sbot` и выполните `/etc/init.d/submarine-bot restart`. Если пароль изменили, поправьте и `CONFIG_PASSWORD`. Профиль, ключи и членство в группе сохраняются.
+
+Чтобы при обновлении проверить профиль, ключи и один цикл обмена перед запуском службы, остановите службу и выполните
+
+```sh
+/etc/init.d/submarine-bot stop
+python3 -u /root/router_bot.py --non-interactive --once
+/etc/init.d/submarine-bot start
+```
 
 Если бот уже работал из `/etc/submarine-bot/` или с файлами прямо в `/root/`, перед переносом остановите службу командой `/etc/init.d/submarine-bot stop`. Перенесите прежний `submarine-bot.sbot` и `submarine-bot.sqlite` в `/root/submarine-bot-json/`, чтобы сохранить настройки и очередь. Замените файл службы и выполните `/etc/init.d/submarine-bot start`.
 
@@ -76,7 +82,17 @@ chmod 755 /etc/init.d/submarine-bot
 
 ## Данные и команды
 
-Загрузите `weather.json` и `radiation.json` в папку приложения аккаунта бота. Для подготовки данных из `weather_cache.json` и `rad_history.json` можно использовать [aqwa_disk_sync.py](../aqwa_disk_sync.py). Этот загрузчик получает свой OAuth-токен из переменной окружения `YANDEX_DISK_TOKEN`. Сам бот берёт доступ к Диску из зашифрованного файла.
+Файлы в `submarine-bot-json/` задают названия команд, нужные поля и шаблоны ответов. При каждой команде бот читает актуальные данные из `/root/weather_cache.json` или `/root/rad_history.json`. Он открывает файл только на время чтения, закрывает его до разбора JSON и повторяет попытку, если MeshCore ещё пишет файл. Яндекс Диск используется для доставки команд и ответов в группе.
+
+Проверка локальных данных без входа в Яндекс Диск и перезапуск после замены скриптов
+
+```sh
+python3 /root/router_bot.py --check-sources
+/etc/init.d/submarine-bot restart
+logread -e submarine-bot
+```
+
+Для другого каталога с данными добавьте `--source-dir /путь/к/файлам`. Если источники находятся на другом устройстве и уже выгружаются скриптом [aqwa_disk_sync.py](../aqwa_disk_sync.py), укажите `--disk-sources` в команде запуска бота.
 
 | Команда | Ответ |
 |---|---|
@@ -85,5 +101,10 @@ chmod 755 /etc/init.d/submarine-bot
 | `/wd` | Прогноз по дням |
 | `/rad` | Последнее измерение радиации |
 | `/radh` | История измерений |
+| `/help` или `/h` | Список команд |
 
-Бот отвечает на точные команды в выбранной группе. Обычные и пересланные сообщения, команды старше двух минут и собственные ответы пропускаются. Минимальный интервал между повторными ответами на одну команду составляет минуту. Погода обновляется по запросу с кешем на 600 секунд, радиация — на 300 секунд.
+Бот приветствует новых участников после подтверждённого вступления и предлагает им открыть `/help`. Он отвечает на точные команды в выбранной группе. Обычные и пересланные сообщения, команды старше двух минут и собственные ответы пропускаются. Минимальный интервал между повторными ответами на одну команду составляет минуту. У `/h` и `/help` общий интервал. В режиме `--disk-sources` используется кеш на 600 секунд для погоды и на 300 секунд для радиации.
+
+## Проверка совместимости при разработке
+
+Тесты используют JDK и JAR `tink-android` той же версии, что в Gradle-зависимостях приложения. Укажите пути в `JAVA_HOME` и `TINK_ANDROID_JAR`, затем из корня репозитория запустите `python3 -m unittest discover -s scripts/macros/tests -v`.

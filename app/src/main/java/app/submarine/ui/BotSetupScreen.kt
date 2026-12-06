@@ -15,6 +15,8 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -52,6 +54,7 @@ import kotlinx.coroutines.launch
     val preferences=remember { context.getSharedPreferences("bot-handoff",Context.MODE_PRIVATE) }
     val scope=rememberCoroutineScope()
     val snackbar=remember { SnackbarHostState() }
+    val diskSettings=remember { BringIntoViewRequester() }
     var configExported by remember { mutableStateOf(preferences.getBoolean("exported",false)) }
     var setupDisk by rememberSaveable { mutableStateOf(false) }
     var editing by rememberSaveable { mutableStateOf(false) }
@@ -93,9 +96,11 @@ import kotlinx.coroutines.launch
             busy=true
             try {
                 repo.exportRouterBot(uri,group,secret)
+                val message=if(configExported) "Новый файл для роутера сохранён"
+                    else "Файл сохранён. Теперь бот может работать на роутере"
                 configExported=true
                 preferences.edit().putBoolean("exported",true).apply()
-                snackbar.showSnackbar("Файл сохранён. Теперь бот может работать на роутере")
+                snackbar.showSnackbar(message)
             } finally { busy=false; secret.fill('0') }
         } else secret?.fill('0')
     }
@@ -154,12 +159,12 @@ import kotlinx.coroutines.launch
                 }
             }
             if(ready && state.profileComplete) {
-                Column {
+                Column(Modifier.bringIntoViewRequester(diskSettings)) {
                     FilledTonalButton(onClick={setupDisk=!setupDisk}) { Text(if(setupDisk) "Свернуть настройки Диска" else "Настроить Яндекс Диск") }
                     androidx.compose.animation.AnimatedVisibility(setupDisk,
                         enter=expandVertically(tween(220))+fadeIn(tween(180)),
                         exit=shrinkVertically(tween(220))+fadeOut(tween(180))) {
-                        Box(Modifier.padding(top=16.dp)) { YandexSetup(botSetup=true) }
+                        Box(Modifier.padding(top=16.dp)) { YandexSetup(botSetup=true,onSignedIn={signedIn=true}) }
                     }
                 }
                 FilledTonalButton(enabled=state.diskUrl.isNotBlank(),onClick={exchange=true}) { Text("Обменяться ключами с администратором") }
@@ -196,7 +201,15 @@ import kotlinx.coroutines.launch
                                 }
                             } else if(repo.identity.id in group.members) {
                                 Text("Вступление подтверждено")
-                                Button(enabled=signedIn && !busy,onClick={password=""; confirmation=""; exportGroup=group.id}) { Text("Экспортировать для роутера") }
+                                Button(enabled=signedIn && !busy,onClick={password=""; confirmation=""; exportGroup=group.id}) {
+                                    Text(if(configExported) "Повторить экспорт" else "Экспортировать для роутера")
+                                }
+                                if(!signedIn) {
+                                    FilledTonalButton(onClick={
+                                        setupDisk=true
+                                        scope.launch { diskSettings.bringIntoView() }
+                                    }) { Text("Войти в Яндекс Диск для экспорта") }
+                                }
                             }
                         }
                     }
@@ -236,9 +249,10 @@ import kotlinx.coroutines.launch
     }
     if(exportGroup!=null && pendingPassword==null) AlertDialog(
         onDismissRequest={exportGroup=null; password=""; confirmation=""},
-        title={Text("Файл для роутера")},
+        title={Text(if(configExported) "Повторный экспорт" else "Файл для роутера")},
         text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Text("В файле будут ключи бота и доступ к его Диску. Для защиты задайте пароль от 10 символов.")
+            if(configExported) Text("Замените файл профиля на роутере новым. Чтобы сохранить текущую настройку запуска, используйте прежний пароль.")
             OutlinedTextField(password,{password=it},label={Text("Пароль")},visualTransformation=PasswordVisualTransformation(),singleLine=true)
             OutlinedTextField(confirmation,{confirmation=it},label={Text("Повторите пароль")},visualTransformation=PasswordVisualTransformation(),singleLine=true)
         }},

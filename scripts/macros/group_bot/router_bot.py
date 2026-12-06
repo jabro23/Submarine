@@ -21,15 +21,27 @@ import zlib
 
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature, InvalidTag
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives import hashes, hmac, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, x25519
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDFExpand
+from meshcore_data import radiation, snapshot, weather
 
 MAGIC = b"SubmarineBot\x01"
 API = "https://cloud-api.yandex.net/v1/disk"
 LIMIT = 21 * 1024 * 1024
 MESSAGE_ID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 COMMAND_FILES = ("weather", "weather_hourly", "weather_daily", "radiation", "radiation_history")
+HELP_TEXT = (
+    "🤖 Команды Submarine Bot\n\n"
+    "🌦 /w — текущая погода\n"
+    "🕐 /wh — почасовой прогноз\n"
+    "📅 /wd — прогноз по дням\n"
+    "☢️ /rad — последнее измерение радиации\n"
+    "📊 /radh — история измерений\n"
+    "ℹ️ /help или /h — эта подсказка\n\n"
+    "Отправляйте команду отдельным сообщением."
+)
 
 # На роутере впишите сюда пароль, заданный при экспорте файла .sbot.
 CONFIG_PASSWORD = ""
@@ -74,13 +86,143 @@ def checked_delegate(der, root):
     return key
 
 
+def proto_uint(data, offset):
+    """Read the uint32 varints used by the cloud keyset schema."""
+    value = 0
+    for shift in range(0, 35, 7):
+        if offset == len(data):
+            break
+        byte = data[offset]
+        offset += 1
+        value |= (byte & 127) << shift
+        if byte < 128 and value <= 0xffffffff:
+            return value, offset
+    raise ValueError("Некорректный varint в ключе HPKE")
+
+
+def proto_fields(data, schema, repeated=None):
+    """Read only the fields and wire types of the Tink messages used here."""
+    fields = {repeated: []} if repeated is not None else {}
+    offset = 0
+    while offset < len(data):
+        tag, offset = proto_uint(data, offset)
+        field, wire = divmod(tag, 8)
+        if schema.get(field) != wire or (field in fields and field != repeated):
+            raise ValueError("Неподдерживаемое поле ключа HPKE")
+        value, offset = proto_uint(data, offset)
+        if wire == 2:
+            end = offset + value
+            if end > len(data):
+                raise ValueError("Неполное поле ключа HPKE")
+            value, offset = data[offset:end], end
+        if field == repeated:
+            fields[field].append(value)
+        else:
+            fields[field] = value
+    return fields
+
+
+def read_cloud_key(data, private):
+    # Tink KeyData with ASYMMETRIC_PRIVATE (2) or ASYMMETRIC_PUBLIC (3).
+    key_data = proto_fields(data, {1: 2, 2: 2, 3: 0})
+    key_type = b"HpkePrivateKey" if private else b"HpkePublicKey"
+    if key_data.get(1) != b"type.googleapis.com/google.crypto.tink." + key_type or key_data.get(3) != (2 if private else 3):
+        raise ValueError("Неподдерживаемый тип ключа Submarine. Нужен обычный ключ HPKE X25519")
+    key = proto_fields(key_data.get(2, b""), {1: 0, 2: 2, 3: 2})
+    public = proto_fields(key.get(2, b""), {1: 0, 2: 2, 3: 2}) if private else key
+    params = proto_fields(public.get(2, b""), {1: 0, 2: 0, 3: 0})
+    if key.get(1, 0) != 0 or public.get(1, 0) != 0 or params != {1: 1, 2: 1, 3: 2}:
+        raise ValueError("Неподдерживаемые параметры ключа HPKE")
+    public_bytes = public.get(3, b"")
+    if not private:
+        return x25519.X25519PublicKey.from_public_bytes(public_bytes)
+    secret = x25519.X25519PrivateKey.from_private_bytes(key.get(3, b""))
+    if secret.public_key().public_bytes_raw() != public_bytes:
+        raise ValueError("Открытый ключ HPKE не соответствует закрытому")
+    return secret
+
+
+def read_cloud_keyset(data, private):
+    if not 0 < len(data) <= 65536:
+        raise ValueError("Недопустимый размер ключа HPKE")
+    keyset = proto_fields(data, {1: 0, 2: 2}, repeated=2)
+    keys, seen = {}, set()
+    for encoded in keyset[2]:
+        entry = proto_fields(encoded, {1: 2, 2: 0, 3: 0, 4: 0})
+        key_id, status, prefix_type = entry.get(3, 0), entry.get(2), entry.get(4)
+        if not key_id or key_id in seen or status not in (1, 2, 3) or prefix_type not in (1, 2, 3, 4):
+            raise ValueError("Некорректная запись в наборе ключей HPKE")
+        seen.add(key_id)
+        if status != 1:
+            if not private and 1 in entry and proto_fields(entry[1], {1: 2, 2: 2, 3: 0}).get(3) != 3:
+                raise ValueError("Закрытый или неподдерживаемый ключ в открытом наборе HPKE")
+            continue
+        # TINK = 01 || id, LEGACY/CRUNCHY = 00 || id, RAW has no prefix.
+        prefix = b"" if prefix_type == 3 else bytes([int(prefix_type == 1)]) + key_id.to_bytes(4, "big")
+        keys[key_id] = (prefix, read_cloud_key(entry.get(1, b""), private))
+    primary = keyset.get(1)
+    if primary not in keys:
+        raise ValueError("В наборе нет активного основного ключа HPKE")
+    return keys[primary], tuple(keys.values())
+
+
+# RFC 9180 base mode, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-256-GCM.
+# Tink uses contextInfo for HPKE info, empty AEAD AAD, and one record (sequence 0).
+KEM_SUITE = b"KEM\x00\x20"
+HPKE_SUITE = b"HPKE\x00\x20\x00\x01\x00\x02"
+
+
+def labeled_extract(suite, salt, label, ikm):
+    mac = hmac.HMAC(salt or bytes(32), hashes.SHA256())
+    mac.update(b"HPKE-v1" + suite + label + ikm)
+    return mac.finalize()
+
+
+def labeled_expand(suite, prk, label, info, length):
+    labeled_info = length.to_bytes(2, "big") + b"HPKE-v1" + suite + label + info
+    return HKDFExpand(algorithm=hashes.SHA256(), length=length, info=labeled_info).derive(prk)
+
+
+def cloud_hpke_context(dh, enc, recipient, info):
+    prk = labeled_extract(KEM_SUITE, b"", b"eae_prk", dh)
+    shared = labeled_expand(KEM_SUITE, prk, b"shared_secret", enc + recipient, 32)
+    psk_id_hash = labeled_extract(HPKE_SUITE, b"", b"psk_id_hash", b"")
+    info_hash = labeled_extract(HPKE_SUITE, b"", b"info_hash", info)
+    context = b"\x00" + psk_id_hash + info_hash
+    secret = labeled_extract(HPKE_SUITE, shared, b"secret", b"")
+    key = labeled_expand(HPKE_SUITE, secret, b"key", context, 32)
+    nonce = labeled_expand(HPKE_SUITE, secret, b"base_nonce", context, 12)
+    return AESGCM(key), nonce
+
+
+def cloud_encrypt(key, plaintext, info):
+    prefix, recipient = key
+    ephemeral = x25519.X25519PrivateKey.generate()
+    enc = ephemeral.public_key().public_bytes_raw()
+    aead, nonce = cloud_hpke_context(ephemeral.exchange(recipient), enc, recipient.public_bytes_raw(), info)
+    return prefix + enc + aead.encrypt(nonce, plaintext, b"")
+
+
+def cloud_decrypt(keys, ciphertext, info):
+    # Try the matching five-byte prefix before any RAW keys.
+    prefix = ciphertext[:5]
+    for candidate in (prefix, b""):
+        for key_prefix, recipient in keys:
+            if key_prefix != candidate or len(ciphertext) < len(key_prefix) + 32 + 16:
+                continue
+            payload = ciphertext[len(key_prefix):]
+            enc = payload[:32]
+            try:
+                dh = recipient.exchange(x25519.X25519PublicKey.from_public_bytes(enc))
+                aead, nonce = cloud_hpke_context(dh, enc, recipient.public_key().public_bytes_raw(), info)
+                return aead.decrypt(nonce, payload[32:], b"")
+            except (InvalidTag, ValueError):
+                continue
+    raise InvalidTag("Пакет HPKE не прошёл проверку")
+
+
 class Envelope:
     def __init__(self, profile):
-        import tink
-        from tink import hybrid, secret_key_access
-
-        hybrid.register()
-        self.tink_error = tink.TinkError
         self.own = profile["identity"]
         admin = profile["admin"]
         self.peer = admin["id"]
@@ -93,9 +235,8 @@ class Envelope:
             raise ValueError("Отпечаток ключа не совпадает с профилем")
         if fingerprint(checked_delegate(self.leaf, root)) != fingerprint(self.signer.public_key()):
             raise ValueError("Ключ бота не совпадает с сертификатом")
-        self.decryptor = tink.proto_keyset_format.parse(kotlin_bytes(profile["cloud"]), secret_key_access.TOKEN).primitive(hybrid.HybridDecrypt)
-        self.encryptor = tink.proto_keyset_format.parse_without_secret(
-            base64.b64decode(admin["encryptionKey"], validate=True)).primitive(hybrid.HybridEncrypt)
+        _, self.cloud_private = read_cloud_keyset(kotlin_bytes(profile["cloud"]), private=True)
+        self.cloud_public, _ = read_cloud_keyset(base64.b64decode(admin["encryptionKey"], validate=True), private=False)
 
     @staticmethod
     def binding(sender, recipient):
@@ -116,14 +257,14 @@ class Envelope:
             proof = proof[6+length:]
         key.verify(proof, context+ciphertext, ec.ECDSA(hashes.SHA256()))
         inflater = zlib.decompressobj()
-        plain = inflater.decompress(self.decryptor.decrypt(ciphertext, context), LIMIT+1)
+        plain = inflater.decompress(cloud_decrypt(self.cloud_private, ciphertext, context), LIMIT+1)
         if len(plain) > LIMIT or not inflater.eof or inflater.unused_data:
             raise ValueError("Некорректный размер пакета")
         return json.loads(plain)
 
     def encode(self, payload):
         context = self.binding(self.own, self.peer)
-        ciphertext = self.encryptor.encrypt(zlib.compress(json.dumps(payload, ensure_ascii=False).encode()), context)
+        ciphertext = cloud_encrypt(self.cloud_public, zlib.compress(json.dumps(payload, ensure_ascii=False).encode()), context)
         signature = self.signer.sign(context+ciphertext, ec.ECDSA(hashes.SHA256()))
         proof = struct.pack(">4sH", b"SMT1", len(self.leaf)) + self.leaf + signature
         return struct.pack(">I", len(proof)) + proof + ciphertext
@@ -240,12 +381,26 @@ class Disk:
         return json.loads(self.transfer(href, limit=128 * 1024))
 
 
-def response_for(disk, definition, cache):
+def read_meshcore(source_dir, filename):
+    if filename == "weather.json":
+        return weather(snapshot(source_dir / "weather_cache.json")[1])
+    if filename == "radiation.json":
+        return radiation(snapshot(source_dir / "rad_history.json")[1])
+    raise ValueError("Неизвестный источник данных MeshCore")
+
+
+def response_for(disk, definition, cache, source_dir):
     source = definition["source"]
     filename = source["file"]
     data, refreshed = cache.get(filename, ({}, 0))
     stale = False
-    if time.monotonic() - refreshed >= source["refreshSeconds"] or not data:
+    if source_dir is not None:
+        try:
+            data = read_meshcore(source_dir, filename)
+        except (OSError, ValueError, KeyError, TypeError, IndexError, OverflowError) as error:
+            print(f"MeshCore: {filename}: {type(error).__name__}", file=sys.stderr)
+            data = {}
+    elif time.monotonic() - refreshed >= source["refreshSeconds"] or not data:
         try:
             data = disk.source(filename)
             cache[filename] = (data, time.monotonic())
@@ -266,7 +421,27 @@ def send_response(profile, text, event_id):
                        "avatar": profile.get("avatar") or profile["icon"], "event": event}}
 
 
-def process(profile, disk, envelope, db, commands, cache):
+def queue_response(db, envelope, profile, text, response_id):
+    payload = envelope.encode(send_response(profile, text, response_id))
+    db.execute("INSERT OR IGNORE INTO outbox VALUES (?,?)", (response_id+".bin", payload))
+
+
+def welcome_member(db, envelope, profile, event, wire, row):
+    if not (wire.get("op") == "memberEvent" and wire.get("value") == "join"
+            and isinstance(row, dict) and row.get("author") and row["author"] != profile["identity"]
+            and isinstance(row.get("id"), str) and MESSAGE_ID.fullmatch(row["id"])
+            and isinstance(event.get("timestamp"), int) and event["timestamp"] >= profile["exportedAt"]):
+        return
+    response_id = str(uuid.uuid5(uuid.UUID(row["id"]), "welcome:"+profile["identity"]))
+    if not db.execute("INSERT OR IGNORE INTO received VALUES (?,?)", ("welcome:"+response_id, millis())).rowcount:
+        return
+    name = " ".join(row["name"].split())[:80] if isinstance(row.get("name"), str) else ""
+    greeting = f"👋 Добро пожаловать, {name}!" if name else "👋 Добро пожаловать в группу!"
+    message = greeting + "\n\nЯ Submarine Bot. Могу показать текущую погоду, прогноз и историю измерений радиации.\n\nДля списка команд отправьте /help."
+    queue_response(db, envelope, profile, message, response_id)
+
+
+def process(profile, disk, envelope, db, commands, cache, source_dir=None):
     group = profile["group"]
     cutoff = max(profile["exportedAt"] - 30_000, millis() - 172_800_000)
     candidates = []
@@ -287,7 +462,7 @@ def process(profile, disk, envelope, db, commands, cache):
         try:
             packet = envelope.decode(raw).get("packet")
             event = packet.get("event") if isinstance(packet, dict) else None
-        except (ValueError, InvalidSignature, envelope.tink_error, zlib.error):
+        except (ValueError, InvalidSignature, InvalidTag, zlib.error):
             print("Пропущен пакет с неверной подписью или форматом", file=sys.stderr)
             continue
         if not isinstance(event, dict) or event.get("id") != file_id:
@@ -306,18 +481,21 @@ def process(profile, disk, envelope, db, commands, cache):
                         db.execute("DELETE FROM outbox")
                     db.execute("REPLACE INTO setting VALUES ('roster',?)", (json.dumps(group),))
                     row = wire.get("line")
+                    if profile["identity"] in group["members"]:
+                        welcome_member(db, envelope, profile, event, wire, row)
                     if (profile["identity"] in group["members"] and wire.get("op") == "line" and wire.get("author") != "forwarded"
                             and isinstance(row, dict) and not row.get("attachment") and not event.get("attachment") and not row.get("system")
                             and row.get("author") != profile["identity"] and row.get("author") in group["members"]
                             and MESSAGE_ID.fullmatch(row.get("id", ""))
                             and max(profile["exportedAt"], millis()-120_000) <= row.get("time", 0) <= millis()+30_000):
                         command = row.get("text", "").strip()
+                        if command == "/h":
+                            command = "/help"
                         previous = db.execute("SELECT at FROM cooldown WHERE command=?", (command,)).fetchone()
-                        if command in commands and (not previous or millis()-previous[0]>=60_000):
-                            text = response_for(disk, commands[command], cache)
+                        if (command == "/help" or command in commands) and (not previous or millis()-previous[0]>=60_000):
+                            text = HELP_TEXT if command == "/help" else response_for(disk, commands[command], cache, source_dir)
                             reply_id = str(uuid.uuid5(uuid.UUID(row["id"]), profile["identity"]))
-                            payload = envelope.encode(send_response(profile, text, reply_id))
-                            db.execute("INSERT OR IGNORE INTO outbox VALUES (?,?)", (reply_id+".bin", payload))
+                            queue_response(db, envelope, profile, text, reply_id)
                             db.execute("REPLACE INTO cooldown VALUES (?,?)", (command, millis()))
             ack_name = "ack-" + event_id + ".bin"
             db.execute("INSERT OR IGNORE INTO outbox VALUES (?,?)", (ack_name, envelope.encode({"ack": event_id})))
@@ -334,10 +512,24 @@ def main():
     here = Path(__file__).resolve().parent
     data_dir = here/"submarine-bot-json"
     args.add_argument("--config", type=Path, default=data_dir/"submarine-bot.sbot")
+    args.add_argument("--source-dir", type=Path, default=here, help="Каталог с исходными JSON MeshCore")
+    args.add_argument("--disk-sources", action="store_true", help="Читать подготовленные данные с Яндекс Диска")
+    args.add_argument("--check-sources", action="store_true", help="Проверить локальные файлы MeshCore без подключения к Диску")
     args.add_argument("--password-file", type=Path, help="Закрытый файл с паролем для запуска службой")
     args.add_argument("--non-interactive", action="store_true", help="Завершить работу вместо запроса пароля")
     args.add_argument("--once", action="store_true")
     options = args.parse_args()
+    if options.check_sources:
+        ok=True
+        for filename in ("weather.json", "radiation.json"):
+            try:
+                read_meshcore(options.source_dir, filename)
+            except (OSError, ValueError, KeyError, TypeError, IndexError, OverflowError) as error:
+                print(f"{filename}: не удалось прочитать данные MeshCore ({type(error).__name__})", file=sys.stderr)
+                ok=False
+            else:
+                print(f"{filename}: данные MeshCore читаются")
+        return 0 if ok else 1
     os.umask(0o077)
     if options.password_file and options.password_file.stat().st_mode & 0o077:
         raise ValueError("У файла пароля должны быть права 600")
@@ -378,7 +570,7 @@ def main():
     cache = {}
     while True:
         try:
-            process(profile, disk, envelope, db, commands, cache)
+            process(profile, disk, envelope, db, commands, cache, None if options.disk_sources else options.source_dir)
         except urllib.error.HTTPError as error:
             if error.code == 401:
                 raise ValueError("Срок входа Яндекс истёк. Выполните вход и экспорт заново.") from None

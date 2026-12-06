@@ -169,7 +169,10 @@ private enum class GroupSection { Chat, Info, Members }
             val hasWallpaper=groupHasWallpaper
             val groupStatus=group?.let { state.groupStatus(it,repo.identity.id,macroClock(it.status.macroNames().isNotEmpty())) }
             val groupStatusText=groupStatus?.let { macroStatusLabel(it) }.orEmpty()
-            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout))) {
+            val safeInsets=WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
+            val bottomInsets=safeInsets.only(WindowInsetsSides.Bottom)
+            val bottomInset=bottomInsets.asPaddingValues().calculateBottomPadding()
+            Column(Modifier.fillMaxSize().windowInsetsPadding(safeInsets.only(WindowInsetsSides.Top+WindowInsetsSides.Horizontal))) {
 
 
                 val headerOpacity=if(hasWallpaper) state.conversationPanelOpacity else 1f
@@ -209,7 +212,7 @@ private enum class GroupSection { Chat, Info, Members }
                 if(id==null) {
                     var title by rememberSaveable { mutableStateOf("") }
                     var targets by remember { mutableStateOf(emptySet<String>()) }
-                    Column(Modifier.fillMaxSize().imePadding().padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.fillMaxSize().windowInsetsPadding(bottomInsets).imePadding().padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                         Spacer(Modifier.height(4.dp))
                         Surface(shape=RoundedCornerShape(24.dp),color=MaterialTheme.colorScheme.surfaceContainer) {
                             Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
@@ -247,7 +250,7 @@ private enum class GroupSection { Chat, Info, Members }
                     var draft by rememberChatDraft(repo,group.id)
                     if(group.invited) {
                         val joining=remember(state.events,group.id) { state.events.any { it.kind==Kind.GROUP && it.origin==repo.identity.id && it.chatId==group.admin && runCatching { codec.decodeFromString<GroupWire>(it.text) }.getOrNull()?.let { w->w.op=="join" && w.group==group.id }==true } }
-                        Box(Modifier.fillMaxSize().padding(24.dp),contentAlignment=Alignment.Center) {
+                        Box(Modifier.fillMaxSize().windowInsetsPadding(bottomInsets).padding(24.dp),contentAlignment=Alignment.Center) {
                             Surface(shape=RoundedCornerShape(32.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh) {
                                 Column(Modifier.fillMaxWidth().padding(24.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(14.dp)) {
                                     GroupIcon(76)
@@ -298,7 +301,7 @@ private enum class GroupSection { Chat, Info, Members }
                             }
                         }
                         Crossfade(section,modifier=Modifier.fillMaxSize(),animationSpec=tween(220),label="groupManagement") { management ->
-                        Column(Modifier.fillMaxSize()) {
+                        Column(Modifier.fillMaxSize().then(if(management==GroupSection.Chat) Modifier.windowInsetsPadding(bottomInsets) else Modifier)) {
                         if(management!=GroupSection.Chat) {
                             val avatarPicker=rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> if(uri!=null) run { repo.groupAvatar(group.id,uri) } }
                             val backgroundPicker=rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri-> if(uri!=null) run {repo.groupWallpaper(group.id,uri)} }
@@ -307,7 +310,8 @@ private enum class GroupSection { Chat, Info, Members }
                             var statusText by remember {mutableStateOf(group.status)}
                             val scroll=rememberLazyListState()
                             LazyColumn(Modifier.fillMaxSize().scrollDecoration(scroll,transparentEdges=hasWallpaper),state=scroll,
-                                contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                                contentPadding=PaddingValues(start=20.dp,top=20.dp,end=20.dp,bottom=20.dp+bottomInset),
+                                verticalArrangement=Arrangement.spacedBy(10.dp)) {
                                 if(management==GroupSection.Info) {
                                     item { Text(stringResource(LocalizedStrings.ui_about_the_group),style=MaterialTheme.typography.titleLarge) }
                                     item { MenuOption(Icons.Outlined.PushPin,stringResource(LocalizedStrings.option_chatshortcut_pin),stringResource(LocalizedStrings.group_messages),{pins.listing=true},true) }
