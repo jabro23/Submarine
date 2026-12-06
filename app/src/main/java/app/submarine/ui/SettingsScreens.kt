@@ -54,6 +54,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.drawable.toBitmap
 import app.submarine.*
 import app.submarine.core.*
 import app.submarine.data.Repository
@@ -967,6 +968,15 @@ private val LocalSelectionActionsEnabled=compositionLocalOf { true }
     }
 }
 @Composable fun AboutScreen(repo:Repository,checkUpdate: ()->Unit,details: ()->Unit,security: ()->Unit) {
+    val context=LocalContext.current
+    val iconSize=with(androidx.compose.ui.platform.LocalDensity.current) { 96.dp.roundToPx() }
+    val pixelIcon by produceState(LauncherIcons.usesPixel(context),context) {
+        LauncherIcons.changes.collect { value=LauncherIcons.usesPixel(context) }
+    }
+    val icon=remember(context,pixelIcon,iconSize) {
+        val resource=if(pixelIcon) app.submarine.R.mipmap.ic_launcher_pixel else app.submarine.R.mipmap.ic_launcher
+        checkNotNull(context.getDrawable(resource)).toBitmap(iconSize,iconSize).asImageBitmap()
+    }
     var taps by remember { mutableIntStateOf(0) }
     var firstTap by remember { mutableLongStateOf(0L) }
     var lastTap by remember { mutableLongStateOf(0L) }
@@ -982,7 +992,7 @@ private val LocalSelectionActionsEnabled=compositionLocalOf { true }
         Text(stringResource(LocalizedStrings.ui_about),style = MaterialTheme.typography.headlineLarge)
         Surface(shape = RoundedCornerShape(28.dp),color = MaterialTheme.colorScheme.surfaceContainer) {
             Column(Modifier.fillMaxWidth().padding(24.dp),horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                PixelSubmarine(Modifier.size(140.dp,90.dp))
+                Image(icon,contentDescription=null,modifier=Modifier.size(96.dp))
                 Text("Submarine",style = MaterialTheme.typography.headlineMedium)
                 Text(stringResource(LocalizedStrings.app_slogan),color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(Modifier.padding(vertical=8.dp)) {
