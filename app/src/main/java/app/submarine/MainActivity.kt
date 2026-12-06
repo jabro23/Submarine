@@ -106,19 +106,41 @@ class MainActivity : ComponentActivity() {
         if(call?.id == id && call.phase == CallPhase.INCOMING) app.calls.accept()
         requestedCall.value = null
     }
-    override fun onUserLeaveHint() { super.onUserLeaveHint(); AudioNotice.visibility(false) }
-    override fun onResume() { super.onResume(); AudioNotice.visibility(true); acceptRequestedCallIfUnlocked(); BackgroundConnection.visible = true; BackgroundConnection.start(this) }
-    override fun onPause() { BackgroundConnection.visible = false; BackgroundConnection.releaseTransportIfUnused(application as SubmarineApp); super.onPause() }
+    override fun onUserLeaveHint() { super.onUserLeaveHint(); if(!BuildConfig.GROUP_BOT) AudioNotice.visibility(false) }
+    override fun onResume() {
+        super.onResume()
+        if(!BuildConfig.GROUP_BOT) {
+            AudioNotice.visibility(true); acceptRequestedCallIfUnlocked(); BackgroundConnection.visible = true; BackgroundConnection.start(this)
+        }
+    }
+    override fun onPause() {
+        if(!BuildConfig.GROUP_BOT) { BackgroundConnection.visible = false; BackgroundConnection.releaseTransportIfUnused(application as SubmarineApp) }
+        super.onPause()
+    }
     override fun onSaveInstanceState(outState:Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString("verifiedPendingAnswer",requestedCall.value)
     }
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); requestedInvitation.value = invitationFrom(intent); requestedChat.value = intent.getStringExtra("chat"); requestedCall.value = (application as SubmarineApp).incomingCalls.takeAnswer(intent); acceptRequestedCallIfUnlocked() }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        requestedInvitation.value=invitationFrom(intent)
+        if(BuildConfig.GROUP_BOT) return
+        requestedChat.value=intent.getStringExtra("chat")
+        requestedCall.value=(application as SubmarineApp).incomingCalls.takeAnswer(intent)
+        acceptRequestedCallIfUnlocked()
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState); enableEdgeToEdge()
         val app = application as SubmarineApp
         if(savedInstanceState==null && isTaskRoot) app.appLock.lockNow()
         requestedInvitation.value = invitationFrom(intent)
+        if(BuildConfig.GROUP_BOT) {
+            setContent { SubmarineTheme { AppLockGate(app.appLock) {
+                BotSetupScreen(app,requestedInvitation.value) { requestedInvitation.value=null; intent.data=null }
+            } } }
+            return
+        }
         requestedChat.value = intent.getStringExtra("chat")
         requestedCall.value = app.incomingCalls.takeAnswer(intent) ?: savedInstanceState?.getString("verifiedPendingAnswer")
         acceptRequestedCallIfUnlocked()
@@ -1218,7 +1240,7 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
 private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val image:androidx.compose.ui.graphics.ImageBitmap?)
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun InviteDialog(repo: Repository,initialInvitation:String?,shareFirst:Boolean,onClose: ()->Unit,copy: (String)->Unit,share: ()->Unit,add: (Invitation,String)->Unit,requestViaGroup:(String,String,Boolean)->Unit) {
+@Composable internal fun InviteDialog(repo: Repository,initialInvitation:String?,shareFirst:Boolean,onClose: ()->Unit,copy: (String)->Unit,share: ()->Unit,add: (Invitation,String)->Unit,requestViaGroup:(String,String,Boolean)->Unit) {
     val inviteShareContext=LocalContext.current
     val inviteState by repo.state.collectAsStateWithLifecycle()
     var input by remember { mutableStateOf(initialInvitation.orEmpty()) }
@@ -1232,7 +1254,7 @@ private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val
     var secureInvitation by remember(inviteState.diskUrl,inviteState.name) { mutableStateOf<String?>(null) }
     var generatingSecure by remember { mutableStateOf(false) }
     var checkingInvitation by remember { mutableStateOf(false) }
-    val canCheckXWing=shareTab && inviteState.diskUrl.isNotEmpty()
+    val canCheckXWing=!BuildConfig.GROUP_BOT && shareTab && inviteState.diskUrl.isNotEmpty()
     val supportsXWing by produceState(false,repo,canCheckXWing) {
         value=canCheckXWing && withContext(Dispatchers.IO) { repo.supportsPostQuantumInvitation() }
     }
@@ -1256,7 +1278,11 @@ private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val
         checkingInvitation=true
         error=null
         try {
-            parsed=withContext(Dispatchers.Default) { repo.parseInvitation(value.trim(),requireSupportedTransport=true) }
+            parsed=withContext(Dispatchers.Default) {
+                repo.parseInvitation(value.trim(),requireSupportedTransport=true).also {
+                    if(BuildConfig.GROUP_BOT) require(it.version==2) { "Нужно обычное приглашение Submarine с Яндекс Диском" }
+                }
+            }
             host=parsed?.hosts?.firstOrNull().orEmpty()
         } catch(e:CancellationException) {
             throw e

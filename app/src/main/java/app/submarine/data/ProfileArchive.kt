@@ -31,32 +31,51 @@ import kotlinx.serialization.encodeToString
     fun restore()=SubGroup(id,admin,title,members,pending,invited,version=version,
         status=status,statusVersion=statusVersion,memberNames=memberNames)
 }
+@Serializable internal data class RouterBotProfile(
+    val identity:String,val signer:SignerRecord,val cloud:ByteArray,
+    val name:String,val status:String,val icon:String,val admin:Peer,val group:ProfileGroup,
+    val diskPath:String,val token:String,val exportedAt:Long,val avatar:String="",val diskUrl:String=""
+)
 internal object ProfileArchive {
     // Version 1 fixes both the KDF cost and authenticated header format.
     private val header="SubmarineProfile\u0001".toByteArray()
+    private val botHeader="SubmarineBot\u0001".toByteArray()
     private const val limit=1024*1024
-    private fun cipher(mode:Int,password:CharArray,salt:ByteArray,iv:ByteArray):Cipher {
+    private fun cipher(mode:Int,password:CharArray,salt:ByteArray,iv:ByteArray,aad:ByteArray=header):Cipher {
         val spec=PBEKeySpec(password,salt,600_000,256)
         val key=try { SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded } finally {spec.clearPassword()}
         return try { Cipher.getInstance("AES/GCM/NoPadding").apply {
-            init(mode,SecretKeySpec(key,"AES"),GCMParameterSpec(128,iv));updateAAD(header)
+            init(mode,SecretKeySpec(key,"AES"),GCMParameterSpec(128,iv));updateAAD(aad)
         } } finally {key.fill(0)}
     }
     fun write(profile:TransferProfile,password:CharArray,output:OutputStream) {
-        require(password.size>=10)
-        val random=SecureRandom()
-        val salt=ByteArray(16).also(random::nextBytes)
-        val iv=ByteArray(12).also(random::nextBytes)
-        val plain=codec.encodeToString(profile).toByteArray()
+        write(codec.encodeToString(profile).toByteArray(),password,output,header)
+    }
+
+    fun writeBot(profile:RouterBotProfile,password:CharArray,output:OutputStream) {
+        write(codec.encodeToString(profile).toByteArray(),password,output,botHeader)
+    }
+
+    private fun write(plain:ByteArray,password:CharArray,output:OutputStream,magic:ByteArray) {
         try {
+            require(password.size>=10)
+            val random=SecureRandom()
+            val salt=ByteArray(16).also(random::nextBytes)
+            val iv=ByteArray(12).also(random::nextBytes)
             require(plain.size<=limit)
-            val encrypted=cipher(Cipher.ENCRYPT_MODE,password,salt,iv).doFinal(plain)
-            output.write(header);output.write(salt);output.write(iv);output.write(encrypted)
+            val encrypted=cipher(Cipher.ENCRYPT_MODE,password,salt,iv,magic).doFinal(plain)
+            output.write(magic);output.write(salt);output.write(iv);output.write(encrypted)
         } finally {plain.fill(0)}
     }
-    fun read(password:CharArray,input:InputStream):TransferProfile {
+    fun read(password:CharArray,input:InputStream):TransferProfile =
+        read(password,input,header) { codec.decodeFromString<TransferProfile>(it) }
+
+    fun readBot(password:CharArray,input:InputStream):RouterBotProfile =
+        read(password,input,botHeader) { codec.decodeFromString<RouterBotProfile>(it) }
+
+    private fun <T> read(password:CharArray,input:InputStream,magic:ByteArray,decode:(String)->T):T {
         val stream=DataInputStream(input)
-        require(ByteArray(header.size).also(stream::readFully).contentEquals(header)) {"Неизвестный формат файла профиля"}
+        require(ByteArray(magic.size).also(stream::readFully).contentEquals(magic)) {"Неизвестный формат файла профиля"}
         val salt=ByteArray(16).also(stream::readFully)
         val iv=ByteArray(12).also(stream::readFully)
         val encrypted=ByteArrayOutputStream()
@@ -67,8 +86,8 @@ internal object ProfileArchive {
             require(encrypted.size()+count<=limit+16) {"Слишком большой файл профиля"}
             encrypted.write(buffer,0,count)
         }
-        val plain=try { cipher(Cipher.DECRYPT_MODE,password,salt,iv).doFinal(encrypted.toByteArray()) }
+        val plain=try { cipher(Cipher.DECRYPT_MODE,password,salt,iv,magic).doFinal(encrypted.toByteArray()) }
             catch(e:BadPaddingException) {throw IllegalArgumentException("Неверный пароль или файл повреждён",e)}
-        return try {codec.decodeFromString<TransferProfile>(plain.toString(Charsets.UTF_8))} finally {plain.fill(0)}
+        return try { decode(plain.toString(Charsets.UTF_8)) } finally {plain.fill(0)}
     }
 }

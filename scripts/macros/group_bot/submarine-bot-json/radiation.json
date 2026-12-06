@@ -1,0 +1,13 @@
+{
+  "name": "Радиационный фон",
+  "command": "/rad",
+  "reply": "Радиационный фон\n\n{value}",
+  "direct": false,
+  "groups": true,
+  "cooldownSeconds": 60,
+  "source": {
+    "file": "radiation.json",
+    "field": "text",
+    "refreshSeconds": 300
+  }
+}

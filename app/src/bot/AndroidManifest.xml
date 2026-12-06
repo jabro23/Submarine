@@ -1,0 +1,30 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <application android:name=".SubmarineApp" android:allowBackup="false" android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules" android:label="${submarineAppLabel}"
+        android:icon="${submarineIcon}" android:roundIcon="${submarineIcon}" android:theme="@style/Theme.Submarine"
+        android:localeConfig="@xml/locales" android:supportsRtl="true" android:usesCleartextTraffic="false">
+        <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="submarine" android:host="invite" android:pathPrefix="/" />
+            </intent-filter>
+        </activity>
+        <activity-alias android:name=".LauncherRounded" android:targetActivity=".MainActivity"
+            android:exported="true" android:icon="${submarineIcon}">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity android:name=".SubmarineQrActivity" android:exported="false"
+            android:screenOrientation="portrait" android:theme="@style/Theme.Submarine" />
+    </application>
+</manifest>

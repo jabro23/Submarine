@@ -11,6 +11,9 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.*
 import app.submarine.data.Repository
+import app.submarine.data.ProfileArchive
+import app.submarine.data.ProfileGroup
+import app.submarine.data.RouterBotProfile
 import app.submarine.net.Identity
 import app.submarine.net.GroupBlobKey
 import app.submarine.net.TextHistoryEntry
@@ -62,6 +65,43 @@ class GroupExchangeTest {
             deliver(admin,bob,"meshRoster")
             alice.sendGroup(group,"Legacy until all members confirm",emptyList())
             assertNotNull(outgoing(alice,admin,"say"))
+            suspend fun enableBotCommand(client:Repository) {
+                val definition=File(root,"group-bot.json")
+                definition.writeText(codec.encodeToString(ChatMacro.serializer(),
+                    ChatMacro("Проверка","/botcheck","☢️ Проверка\n\n12 мкР/ч",direct=false,groups=true)))
+                client.enableChatMacro(client.importChatMacro(android.net.Uri.fromFile(definition)),true)
+            }
+            if(BuildConfig.GROUP_BOT) {
+                enableBotCommand(bob)
+                deliver(alice,admin,"say")
+                deliver(admin,bob,"line")
+                assertFalse(bob.state.value.events.any { it.origin==bob.identity.id && it.isGroupWire("say") })
+                alice.sendGroup(group,"/botcheck",emptyList())
+                deliver(alice,admin,"say")
+                deliver(admin,bob,"line")
+                deliver(admin,bob,"line")
+                val replies=bob.state.value.events.filter { it.origin==bob.identity.id && it.isGroupWire("say") }
+                assertEquals(1,replies.size)
+                assertEquals("☢️ Проверка\n\n12 мкР/ч",codec.decodeFromString<GroupWire>(replies.single().text).value)
+                assertFalse(bob.state.value.events.any { it.origin==bob.identity.id && it.isGroupWire("meshReady") })
+                val photo=File(root,"bot-avatar.png")
+                val bitmap=Bitmap.createBitmap(2,2,Bitmap.Config.ARGB_8888)
+                try {
+                    bitmap.eraseColor(android.graphics.Color.CYAN)
+                    photo.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it)) }
+                } finally { bitmap.recycle() }
+                val avatar=bob.avatarImage(android.net.Uri.fromFile(photo))
+                bob.profile("Bob","",avatar)
+                assertEquals(avatar,bob.state.value.avatar)
+                val joined=bob.state.value.groups.single()
+                val fixture=RouterBotProfile(bob.identity.id,bob.identity.transferable(),byteArrayOf(-1,1),
+                    bob.state.value.name,"","dGVzdC1pY29u",bob.state.value.peers.first { it.id==admin.identity.id },
+                    ProfileGroup(joined),bob.state.value.diskPath,"test-token-not-a-credential",System.currentTimeMillis(),bob.state.value.avatar)
+                File(app.cacheDir,"bot-format-test.sbot").outputStream().use {
+                    ProfileArchive.writeBot(fixture,"format-test-2026".toCharArray(),it)
+                }
+                return@runBlocking
+            }
             for(member in listOf(alice,bob)) deliver(member,admin,"meshReady")
             for(member in listOf(alice,bob)) deliver(admin,member,"meshActive")
 

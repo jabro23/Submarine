@@ -22,7 +22,7 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
-    <application android:name=".SubmarineApp" android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/data_extraction_rules" android:label="Submarine" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:theme="@style/Theme.Submarine" android:localeConfig="@xml/locales" android:supportsRtl="true" android:usesCleartextTraffic="false">
+    <application android:name=".SubmarineApp" android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/data_extraction_rules" android:label="${submarineAppLabel}" android:icon="${submarineIcon}" android:roundIcon="${submarineIcon}" android:theme="@style/Theme.Submarine" android:localeConfig="@xml/locales" android:supportsRtl="true" android:usesCleartextTraffic="false">
         <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter>
@@ -33,11 +33,11 @@
             </intent-filter>
         </activity>
         <activity-alias android:name=".LauncherRounded" android:targetActivity=".MainActivity"
-            android:exported="true" android:icon="@mipmap/ic_launcher">
+            android:exported="true" android:icon="${submarineIcon}">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
         </activity-alias>
         <activity-alias android:name=".LauncherPixel" android:targetActivity=".MainActivity"
-            android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher_pixel">
+            android:enabled="false" android:exported="true" android:icon="${submarineAltIcon}">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
         </activity-alias>
         <receiver android:name=".widget.ConnectionWidget" android:exported="false" android:label="@string/widget_title">
@@ -56,7 +56,7 @@
         </service>
         <receiver android:name=".ConnectionBootReceiver" android:exported="false"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/></intent-filter></receiver>
         <activity android:name=".ui.OriginPlayerActivity" android:exported="false" android:excludeFromRecents="true"
-            android:taskAffinity="app.submarine.player" android:theme="@android:style/Theme.Material.Dialog.NoActionBar" />
+            android:taskAffinity="${applicationId}.player" android:theme="@android:style/Theme.Material.Dialog.NoActionBar" />
         <service android:name=".DiskSyncJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".AttachmentCacheJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".CallService" android:exported="false" android:foregroundServiceType="microphone" />

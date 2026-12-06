@@ -31,6 +31,7 @@ require(releaseAppearanceWord.matches(Regex("[A-Za-z0-9]{1,64}"))) {
     "The appearance unlock word must use 1–64 ASCII letters or digits."
 }
 val sideBySideDebug = providers.gradleProperty("sideBySideDebug").orElse("false").get().toBoolean()
+val groupBot = providers.gradleProperty("submarineGroupBot").orElse("false").get().toBoolean()
 if (hasReleaseSigning) {
     check(releaseSigning.values.all { !it.isNullOrBlank() }) { "Configure all four SUBMARINE_RELEASE_* signing variables." }
     check(rootProject.file(releaseSigning.getValue("SUBMARINE_RELEASE_KEYSTORE")!!).isFile) { "Release keystore file was not found." }
@@ -39,8 +40,16 @@ android {
     namespace = "app.submarine"
     compileSdk = 35
     packaging.resources.excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+    if (groupBot) {
+        sourceSets.getByName("main").manifest.srcFile("src/bot/AndroidManifest.xml")
+        packaging.jniLibs.excludes += "**/libjingle_peerconnection_so.so"
+    }
     defaultConfig {
-        applicationId = "app.submarine"
+        applicationId = if (groupBot) "app.submarine.bot" else "app.submarine"
+        manifestPlaceholders["submarineAppLabel"] = if (groupBot) "Submarine Bot" else "Submarine"
+        manifestPlaceholders["submarineIcon"] = if (groupBot) "@mipmap/ic_launcher_bot" else "@mipmap/ic_launcher"
+        manifestPlaceholders["submarineAltIcon"] = if (groupBot) "@mipmap/ic_launcher_bot" else "@mipmap/ic_launcher_pixel"
+        buildConfigField("boolean", "GROUP_BOT", groupBot.toString())
         minSdk = 29
         targetSdk = 35
         versionCode = buildVersionCode

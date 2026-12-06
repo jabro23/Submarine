@@ -19,6 +19,16 @@ class SubmarineApp : Application() {
     val calls by lazy { app.submarine.net.CallController(this,repository,transport) }
     override fun onCreate() {
         super.onCreate()
+        if(BuildConfig.GROUP_BOT) {
+            getSystemService(android.app.job.JobScheduler::class.java).cancelAll()
+            appLock.start()
+            CoroutineScope(SupervisorJob()+Dispatchers.IO).launch {
+                repository.load()
+                if(repository.ready.value && repository.state.value.internetMessages) repository.internetMessages(false)
+                disk.restoreStatus()
+            }
+            return
+        }
         androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(app.submarine.ui.AudioNotice.visibilityObserver)
         Diagnostics.load(this)
         appLock.start()

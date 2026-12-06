@@ -60,7 +60,20 @@ class YandexAccount(context: Context) {
         save(files,state)
         url
     } }
-    suspend fun complete(code: String) = withContext(Dispatchers.IO) { lock.withLock {
+    internal suspend fun hasPendingSignIn():Boolean = withContext(Dispatchers.IO) { lock.withLock {
+        read(EncryptedFiles(context)).optLong("pending_until")>System.currentTimeMillis()
+    } }
+
+    internal suspend fun cancelPendingSignIn() = withContext(Dispatchers.IO) { lock.withLock {
+        val files=EncryptedFiles(context)
+        val state=read(files)
+        for(key in listOf("verifier","pending_until","pending_client","pending_scope")) state.remove(key)
+        save(files,state)
+    } }
+
+    suspend fun complete(code: String) = complete(code,expectedDisk=null)
+
+    internal suspend fun complete(code:String,expectedDisk:Pair<String,String>?) = withContext(Dispatchers.IO) { lock.withLock {
         require(code.isNotEmpty() && YandexAuthorization.normalizeCodeInput(code) == code) { "Введите код подтверждения Яндекса, не токен или ссылку" }
         val files = EncryptedFiles(context); val state = read(files)
         check(state.optLong("pending_until") > System.currentTimeMillis() && state.optString("verifier").isNotEmpty()) { "Вход устарел. Начните вход заново." }
@@ -74,7 +87,18 @@ class YandexAccount(context: Context) {
         check(reply.optString("token_type").equals("bearer",true)) { "Неожиданный тип авторизации" }
         val scopes = reply.optString("scope")
         check(scopes.isEmpty() || scopes.split(' ').containsAll(requestedScopes)) { "Яндекс не выдал запрошенное разрешение" }
-        val authorized=JSONObject().put("access_token",reply.getString("access_token"))
+        val token=reply.getString("access_token")
+        expectedDisk?.let { (path,url) ->
+            val resource=try {
+                botDiskResource(path,token)
+            } catch(e:IllegalStateException) {
+                throw IllegalStateException("Яндекс не подтвердил папку бота. Проверьте, что выбрали прежний аккаунт, и начните вход заново.",e)
+            }
+            check(resource.optString("type")=="dir" && resource.optString("public_url")==url) {
+                "Эта папка отличается от сохранённой папки бота. Выберите прежний аккаунт Яндекса."
+            }
+        }
+        val authorized=JSONObject().put("access_token",token)
             .put("received_at",System.currentTimeMillis()).put("expires_in",reply.optLong("expires_in",0))
         save(files,authorized)
     } }
@@ -88,6 +112,16 @@ class YandexAccount(context: Context) {
         "Доступ к папке приложения подтверждён. Загрузка и обмен сообщениями ещё не проверены."
     } }
     suspend fun disconnect() = withContext(Dispatchers.IO) { lock.withLock { save(EncryptedFiles(context),JSONObject()) } }
+
+    internal fun botDiskUrl(path:String,token:String):String {
+        val resource=botDiskResource(path,token)
+        val url=resource.optString("public_url")
+        check(resource.optString("type")=="dir" && validPublicDiskUrl(url)) { "Папка бота недоступна на Диске" }
+        return url
+    }
+
+    private fun botDiskResource(path:String,token:String):JSONObject =
+        request("https://cloud-api.yandex.net/v1/disk/resources?path=${URLEncoder.encode(path,"UTF-8")}&fields=type%2Cpublic_url",token=token)
 
     private fun request(address: String, body: String? = null, token: String? = null,
         storagePermissionRequested:Boolean=false): JSONObject {

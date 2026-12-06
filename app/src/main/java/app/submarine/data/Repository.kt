@@ -1,9 +1,12 @@
 package app.submarine.data
 
+import android.graphics.Bitmap
+
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
+import app.submarine.BuildConfig
 import app.submarine.core.*
 import app.submarine.net.Identity
 import app.submarine.net.digest
@@ -187,6 +190,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         val macro=matchingMacro(state,text,group!=null,timestamp,now) ?: return state
         val reply=state.renderMacroReply(macro)?.take(if(group==null) 16_000 else 3_000) ?: return state
         val updated=if(group==null) append(state,Event(chatId=chat,origin=identity.id,timestamp=state.nextMessageTime(chat),text=reply))
+            else if(BuildConfig.GROUP_BOT) enqueueGroupMessage(state,group,GroupWire("say",chat,reply),null)
             else adminAction(state,group,identity.id,GroupWire("say",chat,reply))
         if(updated===state) return state
         return updated.copy(lastMacroReplyAt=now,chatMacros=updated.chatMacros.map {
@@ -382,6 +386,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     }
 
     private fun announceGroupDelivery(s:VaultState,g:SubGroup):VaultState {
+        if(BuildConfig.GROUP_BOT) return s
         val roster=g.deliveryRoster ?: return s
         if(roster.members!=g.members || identity.id in roster.ready || !hasGroupLinks(s,g)) return s
         val updated=g.copy(deliveryRoster=roster.copy(ready=roster.ready+identity.id))
@@ -902,13 +907,13 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         return putGroup(s,group.copy(lines=lines,lineChanges=group.lineChanges+(line.id to GroupLineChange(0L,text)),
             reactions=if(text==null) group.reactions-line.id else group.reactions))
     }
-    suspend fun profile(name: String, status: String) {
+    suspend fun profile(name: String, status: String, avatar:String?=null) {
         require(name.trim().length in 1..32 && status.length <= 80)
         change { state ->
             val now=System.currentTimeMillis()
             val dynamic=state.macroProfileRevision>0 || status.macroNames().isNotEmpty() || state.status.macroNames().isNotEmpty()
             val changed=status!=state.status
-            state.copy(name=name.trim(),status=status,
+            state.copy(name=name.trim(),status=status,avatar=avatar ?: state.avatar,
                 statusActivity=if(changed && !dynamic) state.statusActivity+(identity.id to now) else state.statusActivity,
                 macroProfileRevision=if(changed && dynamic) maxOf(now,state.macroProfileRevision+1) else state.macroProfileRevision)
         }
@@ -933,10 +938,76 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         change { it.copy(avatar = avatar) }
     }
     suspend fun finishProfile(name:String,status:String,photo:Uri?) {
+        finishProfileWithAvatar(name,status,avatarImage(photo))
+    }
+
+    internal suspend fun finishProfileWithAvatar(name:String,status:String,avatar:String) {
         require(name.trim().length in 1..32 && status.length<=80)
-        val avatar=avatarImage(photo)
         change { check(!it.profileComplete);it.copy(name=name.trim(),status=status.trim(),avatar=avatar,profileComplete=true) }
     }
+    internal suspend fun exportRouterBot(uri:Uri,groupId:String,password:CharArray)=withContext(Dispatchers.IO) {
+        try {
+            check(BuildConfig.GROUP_BOT)
+            val token=app.submarine.net.YandexAccount(context).accessToken()
+            val profile=mutex.withLock {
+                val s=mutable.value
+                val group=s.groups.firstOrNull {
+                    it.id==groupId && !it.invited && !it.closed && identity.id in it.members && identity.id!=it.admin
+                } ?: error("Дождитесь подтверждения вступления в группу")
+                val admin=s.peers.firstOrNull { it.id==group.admin && it.diskUrl.isNotBlank() && it.encryptionKey.isNotBlank() }
+                    ?: error("Сначала обменяйтесь приглашениями с администратором")
+                require(app.submarine.net.PostQuantumCloud.importPublic(Base64.decode(admin.encryptionKey,Base64.NO_WRAP))==null) {
+                    "Для бота нужен обычный QR администратора"
+                }
+                check(s.profileComplete && s.diskUrl.isNotBlank() && s.diskPath.isNotBlank())
+                check(!directGroupReady(s,group)) { "Добавьте бота в группу заново, чтобы включить доставку через администратора" }
+                cloudCrypto.publicKey()
+                val bitmap=Bitmap.createBitmap(128,128,Bitmap.Config.ARGB_8888)
+                val icon=try {
+                    val drawable=checkNotNull(context.getDrawable(app.submarine.R.mipmap.ic_launcher_bot))
+                    drawable.setBounds(0,0,bitmap.width,bitmap.height)
+                    drawable.draw(android.graphics.Canvas(bitmap))
+                    val encoded=java.io.ByteArrayOutputStream()
+                    check(bitmap.compress(Bitmap.CompressFormat.PNG,100,encoded))
+                    Base64.encodeToString(encoded.toByteArray(),Base64.NO_WRAP)
+                } finally { bitmap.recycle() }
+                RouterBotProfile(identity.id,identity.transferable(),files.read("cloud-key-v1"),
+                    s.name,s.status,icon,admin.copy(avatar=""),ProfileGroup(group),s.diskPath,token,System.currentTimeMillis(),s.avatar,s.diskUrl)
+            }
+            try {
+                checkNotNull(context.contentResolver.openOutputStream(uri,"wt")).use { ProfileArchive.writeBot(profile,password,it) }
+            } finally { profile.cloud.fill(0); profile.signer.secret.fill(0) }
+        } finally { password.fill('0') }
+    }
+
+    internal suspend fun importRouterBot(uri:Uri,password:CharArray)=withContext(Dispatchers.IO) {
+        try {
+            check(BuildConfig.GROUP_BOT)
+            val saved=checkNotNull(context.contentResolver.openInputStream(uri)) { "Файл недоступен" }.use {
+                ProfileArchive.readBot(password,it)
+            }
+            try {
+                require(!saved.group.invited && saved.group.admin==saved.admin.id && saved.identity!=saved.admin.id &&
+                    saved.identity in saved.group.members && saved.identity==Identity(restored=app.submarine.net.TransferSigner(saved.signer)).id)
+                require(saved.diskPath.startsWith("app:/submarine-") && validId(saved.diskPath.removePrefix("app:/submarine-")))
+                val url=saved.diskUrl.ifBlank {
+                    try { app.submarine.net.YandexAccount(context).botDiskUrl(saved.diskPath,saved.token) }
+                    catch(e:Exception) {
+                        throw IllegalStateException("Старый файл не содержит адрес папки. Нужен свежий экспорт из прежней сборки с действующим входом.",e)
+                    }
+                }
+                val profile=TransferProfile(saved.signer,saved.cloud,saved.name,saved.status,saved.avatar,
+                    listOf(saved.admin),saved.diskPath,url,exportedAt=saved.exportedAt,groups=listOf(saved.group))
+                mutex.withLock {
+                    check(ready.value && !mutable.value.profileComplete && mutable.value.peers.isEmpty())
+                    validateProfile(profile)
+                    files.write("profile-install",codec.encodeToString(profile).toByteArray())
+                    installProfile(profile)
+                }
+            } finally { saved.cloud.fill(0); saved.signer.secret.fill(0) }
+        } finally { password.fill('0') }
+    }
+
     suspend fun exportProfile(uri:Uri,password:CharArray)=withContext(Dispatchers.IO) {
         try {
             val profile=mutex.withLock {
@@ -1366,6 +1437,15 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                 incoming.copy(attachment=copy)
             } else incoming
             val applied=receiveGroup(received,peer,localEvent,historyPublishedAt)
+            if(BuildConfig.GROUP_BOT && group!=null && group.admin!=identity.id) {
+                if(historyPublishedAt!=null || file!=null || wire.author=="forwarded" ||
+                    wire.op !in setOf("line","meshLine") || group.invited || group.closed) return@change applied
+                val joined=applied.groups.find { it.id==group.id && identity.id in it.members } ?: return@change applied
+                val row=joined.lines.find { it.id==wire.line?.id && !it.system && it.author!=identity.id && it.author in joined.members }
+                    ?: return@change applied
+                if(group.lines.any { it.id==row.id }) return@change applied
+                return@change queueMacroReply(applied,joined.id,row.text,minOf(row.time,incoming.timestamp),joined)
+            }
             if(historyPublishedAt!=null || wire.op !in setOf("say","meshLine") || file!=null || wire.author=="forwarded") return@change applied
             val managed=applied.groups.find { it.id==wire.group && it.admin==identity.id && !it.closed } ?: return@change applied
             val lineId=if(wire.op=="meshLine") wire.line?.id else groupLineId(incoming)

@@ -76,12 +76,12 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
     private val scope = CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private val internetSignals=java.util.concurrent.ConcurrentHashMap<String,InternetSignal>()
     private val internetRetryAt=mutableMapOf<String,Long>()
-    private val internet=InternetMessages(context,repo,announce={ peer,signal ->
+    private val internet=if(app.submarine.BuildConfig.GROUP_BOT) null else InternetMessages(context,repo,announce={ peer,signal ->
         internetSignals[peer]=signal
         wake.trySend(Unit)
     },online=direct::internetLink)
-    internal fun focusInternetChat(peer:String?) { internet.focus(peer) }
-    internal fun noteInternetTyping(peer:String,active:Boolean) { internet.typing(peer,active) }
+    internal fun focusInternetChat(peer:String?) { internet?.focus(peer) }
+    internal fun noteInternetTyping(peer:String,active:Boolean) { internet?.typing(peer,active) }
     private var job: Job? = null
     @Volatile private var progress: CloudProgress? = null
     private val signalQueue = CopyOnWriteArrayList<Pair<String,CallSignal>>()
@@ -343,16 +343,16 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
                     repo.state.map { it.internetMessages }.distinctUntilChanged().collectLatest { enabled ->
                         if(!enabled) {
                             internetSignals.clear()
-                            internet.stop()
+                            internet?.stop()
                         } else coroutineScope {
                             launch {
                                 app.submarine.BackgroundConnection.visibleState.collect { visible ->
-                                    internet.visibilityChanged(visible)
+                                    internet?.visibilityChanged(visible)
                                     if(visible) wake.trySend(Unit)
                                 }
                             }
                             while(isActive) {
-                                internet.tick(progress?.uploaded.orEmpty())
+                                internet?.tick(progress?.uploaded.orEmpty())
                                 delay(1_000)
                             }
                         }
@@ -391,7 +391,7 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
     @Synchronized fun stop() {
         job?.cancel()
         job = null
-        internet.stop()
+        internet?.stop()
         internetSignals.clear()
         profileJobs.values.forEach { it.cancel() }
         attachmentJobs.values.forEach { it.cancel() }
@@ -733,7 +733,7 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
         val pendingNames = names.filter {
             val marker = peer.id+":"+it
             if(it==MACRO_VALUES_FILE || it==INTERNET_SIGNAL_FILE) {
-                if(it==INTERNET_SIGNAL_FILE && (!state.internetMessages || !app.submarine.BackgroundConnection.visible)) return@filter false
+                if(it==INTERNET_SIGNAL_FILE && (internet==null || !state.internetMessages || !app.submarine.BackgroundConnection.visible)) return@filter false
                 val revision=timestamps[it].orEmpty()
                 val last=macroRead[marker]
                 return@filter (last==null || if(revision.isEmpty()) last.second<=android.os.SystemClock.elapsedRealtime() else last.first!=revision) &&
@@ -758,7 +758,7 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
                 java.util.zip.InflaterInputStream(java.io.ByteArrayInputStream(compressed)).use { input -> val buffer = ByteArray(16384); while(true) { val n = input.read(buffer); if(n < 0) break; require(plain.size()+n <= MAX_FRAME); plain.write(buffer,0,n) } }
                 val payload = transportCodec.decodeFromString<CloudPayload>(plain.toString("UTF-8"))
                 if(name==INTERNET_SIGNAL_FILE) {
-                    if(!internet.accept(peer.id,requireNotNull(payload.internet))) continue
+                    if(internet?.accept(peer.id,requireNotNull(payload.internet))!=true) continue
                     macroRead[marker]=timestamps[name].orEmpty() to (android.os.SystemClock.elapsedRealtime()+60_000)
                     packetFailures.remove(marker)
                     packetRetryAfter.remove(marker)
@@ -798,7 +798,7 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
                     if(ack!=null) restoredMessage=newHistoryMessage || groupLine?.let { (group,id) ->
                         repo.state.value.groups.find { it.id==group }?.lines?.any { it.id==id }==true
                     }==true
-                    packet.callWithInvitation()?.let { if(validCallSignal(it)) { direct.acceptCloudSignal(peer.id,it); app.submarine.Diagnostics.info { "call received kind=${it.kind} ageMs=${System.currentTimeMillis()-it.createdAt}" } } }
+                    if(!app.submarine.BuildConfig.GROUP_BOT) packet.callWithInvitation()?.let { if(validCallSignal(it)) { direct.acceptCloudSignal(peer.id,it); app.submarine.Diagnostics.info { "call received kind=${it.kind} ageMs=${System.currentTimeMillis()-it.createdAt}" } } }
                     if(ack != null) { updateProgress { it.copy(pendingAcks = it.pendingAcks+(marker to ack)) }; wake.trySend(Unit) }
                 }
                 packetFailures.remove(marker)
@@ -834,7 +834,7 @@ class DiskTransport(private val context: Context,private val repo: Repository,pr
         }
         for(event in own.events.filter { it.chatId == peer.id && it.id in own.outbox && it.id !in progress!!.uploaded }.filter { it.attachment == null && (attachmentRetry[it.id] ?: 0L) <= android.os.SystemClock.elapsedRealtime() }.take(2)) {
             if(signalQueue.any { it.first == peer.id }) { wake.trySend(Unit); break }
-            if(event.id !in repo.state.value.outbox || (own.internetMessages && internet.dispatch(peer.id,event))) continue
+            if(event.id !in repo.state.value.outbox || (own.internetMessages && internet?.dispatch(peer.id,event)==true)) continue
             try {
             val data = event.attachment?.let { Base64.encodeToString(repo.attachmentBytes(repo.identity.id,it),Base64.NO_WRAP) }
             upload(peer,"${event.id}.bin",CloudPayload(packet = Packet(name = own.name,status = publishedStatus,event = event,data = data)))

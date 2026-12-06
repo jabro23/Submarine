@@ -22,7 +22,8 @@ object BackgroundConnection {
     var visible: Boolean
         get() = visibleState.value
         set(value) { visibleState.value = value }
-    fun enabled(context: Context) = context.getSharedPreferences("background-connection",Context.MODE_PRIVATE).getBoolean("enabled",true)
+    fun enabled(context: Context) = !BuildConfig.GROUP_BOT &&
+        context.getSharedPreferences("background-connection",Context.MODE_PRIVATE).getBoolean("enabled",true)
     fun setEnabled(context: Context,value: Boolean) {
         context.getSharedPreferences("background-connection",Context.MODE_PRIVATE).edit().putBoolean("enabled",value).apply()
         if(value) start(context) else {

@@ -26,7 +26,7 @@ import app.submarine.net.YandexAccount
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-@Composable fun YandexSetup() {
+@Composable fun YandexSetup(botSetup:Boolean=false) {
     val context = LocalContext.current
     val disk = remember { (context.applicationContext as app.submarine.SubmarineApp).disk }
     val repository = remember { (context.applicationContext as app.submarine.SubmarineApp).repository }
@@ -46,8 +46,9 @@ import kotlinx.coroutines.launch
     var signedIn by remember { mutableStateOf(false) }
     var authorizationRevision by remember { mutableIntStateOf(0) }
     var settingQuotaAccess by rememberSaveable { mutableStateOf(false) }
+    var renewingBotAccess by rememberSaveable { mutableStateOf(false) }
     val quotaCodeField=remember { BringIntoViewRequester() }
-    val canEnterCode=!signedIn || settingQuotaAccess
+    val canEnterCode=!signedIn || settingQuotaAccess || renewingBotAccess
     var checkingAccount by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     fun updateCode(value: String) {
@@ -77,7 +78,18 @@ import kotlinx.coroutines.launch
     if(deleteDialog) FrostedAlertDialog(onDismissRequest = { deleteDialog = false },icon = { Icon(Icons.Outlined.DeleteForever,null,tint = MaterialTheme.colorScheme.error) },title = { Text(stringResource(LocalizedStrings.ui_delete_the_submarine_folder)) },text = { Text(stringResource(LocalizedStrings.ui_only_the_submarine_sharing_folder_the_encrypted)) },confirmButton = {
         TextButton(enabled = deleteCountdown == 0 && !busy,onClick = { deleteDialog = false; action("Папка удалена") { status = disk.deletePrepared() } }) { Text(if(deleteCountdown > 0) "Удалить через $deleteCountdown с" else context.getString(LocalizedStrings.ui_delete_the_folder)) }
     },dismissButton = { TextButton(onClick = { deleteDialog = false }) { Text(stringResource(LocalizedStrings.ui_cancellation)) } })
-    LaunchedEffect(account) { try { signedIn = account.isSignedIn() } catch(e: CancellationException) { throw e } catch(_: Exception) { status = context.getString(LocalizedStrings.yandex_saved_sign_in_failed) } finally { checkingAccount = false }; if(status == context.getString(LocalizedStrings.ui_checking_yandex_sign_in)) try { status = account.status() } catch(e: CancellationException) { throw e } catch(_: Exception) { status = context.getString(LocalizedStrings.yandex_saved_sign_in_failed) } }
+    LaunchedEffect(account) {
+        try {
+            signedIn=account.isSignedIn()
+            renewingBotAccess=botSetup && prepared && account.hasPendingSignIn()
+            if(status==context.getString(LocalizedStrings.ui_checking_yandex_sign_in))
+                status=if(prepared && !signedIn && botSetup && !renewingBotAccess) "Доступ к Диску нужно обновить" else account.status()
+        } catch(e:CancellationException) {
+            throw e
+        } catch(_:Exception) {
+            status=context.getString(LocalizedStrings.yandex_saved_sign_in_failed)
+        } finally { checkingAccount=false }
+    }
     LaunchedEffect(settingQuotaAccess) { if(settingQuotaAccess) quotaCodeField.bringIntoView() }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(18.dp),verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -88,11 +100,15 @@ import kotlinx.coroutines.launch
             } else {
                 SettingsHint(stringResource(LocalizedStrings.ui_submarine_requests_access_to_its_own_app))
             }
-            Button(enabled = !busy && !checkingAccount && !signedIn,onClick = { action("Открытие Яндекса",notify = false) {
+            Button(enabled = !busy && !checkingAccount && (!signedIn || botSetup),onClick = { action("Открытие Яндекса",notify = false) {
                 val url = account.begin()
+                if(botSetup && (prepared || signedIn)) renewingBotAccess=true
+                code=""
+                codeError=null
                 context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url)))
                 status = context.getString(LocalizedStrings.ui_allow_access_on_the_yandex_page_then)
-            } }) { Text(stringResource(LocalizedStrings.ui_sign_in_with_yandex)) }
+            } }) { Text(if(botSetup && (signedIn || prepared)) "Обновить вход в Яндекс" else stringResource(LocalizedStrings.ui_sign_in_with_yandex)) }
+            if(renewingBotAccess) SettingsHint("Выберите тот же аккаунт Яндекса, который использует бот. После подтверждения снова экспортируйте файл для роутера.")
             OutlinedTextField(code,::updateCode,
                 label = { Text(stringResource(LocalizedStrings.ui_yandex_verification_code)) },singleLine = true,enabled = !busy && !checkingAccount && canEnterCode,
                 isError = codeError != null,keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -107,11 +123,14 @@ import kotlinx.coroutines.launch
             }) { Text(stringResource(LocalizedStrings.ui_paste_verification_code)) }
             Button(enabled = !busy && !checkingAccount && canEnterCode && code.isNotEmpty() && codeError == null,onClick = { action(signIn = true) {
                 val submitted = code; code = ""
-                account.complete(submitted)
+                val expectedDisk=if(botSetup && prepared) repositoryState.diskPath to repositoryState.diskUrl else null
+                account.complete(submitted,expectedDisk)
                 authorizationRevision++
                 signedIn = true
                 settingQuotaAccess=false
-                status = if(prepared) {
+                renewingBotAccess=false
+                status = if(expectedDisk!=null) "Вход обновлён. Экспортируйте новый файл для роутера"
+                else if(prepared) {
                     try {
                         disk.checkPrepared()
                     } catch(e: CancellationException) {
@@ -119,21 +138,28 @@ import kotlinx.coroutines.launch
                     } catch(e: Exception) {
                         context.getString(LocalizedStrings.yandex_signed_in_check_failed,e.message ?: context.getString(LocalizedStrings.yandex_folder_check_failed))
                     }
-                } else context.getString(LocalizedStrings.ui_signed_in_select_set_up_yandex_disk)
+                } else if(botSetup) disk.prepare() else context.getString(LocalizedStrings.ui_signed_in_select_set_up_yandex_disk)
             } }) { Text(stringResource(LocalizedStrings.ui_confirm_sign_in)) }
             if(settingQuotaAccess) FilledTonalButton(enabled=!busy,onClick={
                 settingQuotaAccess=false
                 code=""
                 codeError=null
             }) { Text(stringResource(LocalizedStrings.ui_cancellation)) }
+            if(renewingBotAccess) FilledTonalButton(enabled=!busy,onClick={action(notify=false) {
+                account.cancelPendingSignIn()
+                renewingBotAccess=false
+                code=""
+                codeError=null
+                status=account.status()
+            }}) { Text("Отменить обновление входа") }
             Text(if(busy) stringResource(LocalizedStrings.yandex_request_running) else status,style = MaterialTheme.typography.bodySmall)
             SettingsHint(stringResource(LocalizedStrings.ui_a_separate_submarine_folder_with_encrypted_data))
             OutlinedButton(enabled = signedIn && !busy && !prepared,onClick = { action("Обмен через Диск") { status = disk.prepare() } }) { Text(if(prepared) context.getString(LocalizedStrings.ui_yandex_disk_exchange_is_ready) else context.getString(LocalizedStrings.ui_set_up_yandex_disk_exchange)) }
             OutlinedButton(enabled = !busy && signedIn,onClick = { action { status = disk.checkPrepared() } }) { Text(stringResource(LocalizedStrings.ui_check_the_app_folder)) }
             SettingsHint(stringResource(LocalizedStrings.ui_verification_is_necessary_after_preparation_checks_access))
-            FilledTonalButton(colors=ButtonDefaults.filledTonalButtonColors(containerColor=MaterialTheme.colorScheme.errorContainer,contentColor=MaterialTheme.colorScheme.onErrorContainer),enabled = signedIn && !busy && repositoryState.diskPath.isNotEmpty(),onClick = { deleteCountdown = 15; deleteDialog = true }) { Text(stringResource(LocalizedStrings.ui_remove_submarine_folder_from_disk)) }
+            if(!botSetup) FilledTonalButton(colors=ButtonDefaults.filledTonalButtonColors(containerColor=MaterialTheme.colorScheme.errorContainer,contentColor=MaterialTheme.colorScheme.onErrorContainer),enabled = signedIn && !busy && repositoryState.diskPath.isNotEmpty(),onClick = { deleteCountdown = 15; deleteDialog = true }) { Text(stringResource(LocalizedStrings.ui_remove_submarine_folder_from_disk)) }
             if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            FilledTonalButton(enabled = !busy && signedIn,onClick = { action("Вход удалён с телефона") { account.disconnect(); signedIn = false; settingQuotaAccess=false; code = ""; status = "Вход удалён с телефона. Отозвать разрешение можно в настройках Яндекс ID. Файлы на Диске не удалены." } }) { Text(stringResource(LocalizedStrings.ui_sign_out_on_this_device)) }
+            if(!botSetup) FilledTonalButton(enabled = !busy && signedIn,onClick = { action("Вход удалён с телефона") { account.disconnect(); signedIn = false; settingQuotaAccess=false; code = ""; status = "Вход удалён с телефона. Отозвать разрешение можно в настройках Яндекс ID. Файлы на Диске не удалены." } }) { Text(stringResource(LocalizedStrings.ui_sign_out_on_this_device)) }
             ExpandableSetting(expanded,spacing=10.dp,header={
                 FilledTonalButton(onClick = { expanded = !expanded }) { Text(stringResource(LocalizedStrings.ui_setup_help)) }
             }) {
@@ -143,7 +169,7 @@ import kotlinx.coroutines.launch
             }
         }
     }
-    if(signedIn) DiskQuotaSettings(disk,repository,authorizationRevision,requestAccess=if(busy || settingQuotaAccess) null else ({
+    if(signedIn && !botSetup) DiskQuotaSettings(disk,repository,authorizationRevision,requestAccess=if(busy || settingQuotaAccess) null else ({
         action(context.getString(LocalizedStrings.disk_quota_allow_info),notify=false) {
             val url=account.beginDiskStorageInfo()
             context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url)))
