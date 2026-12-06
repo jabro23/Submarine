@@ -21,6 +21,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
@@ -388,7 +389,6 @@ class MainActivity : ComponentActivity() {
         LocalOceanWallpaperInverse provides (if(dark) state.invertDarkOceanWallpaper else state.invertLightOceanWallpaper)) {
     SubmarineTheme(dark,state.themePalette,state.fontScale,state.fontStyle,state.boldText) {
         HeldCircleHost {
-        if (ready) UpdatePrompt(state.checkUpdatesOnLaunch, updateRequest)
         SideEffect {
             (context as? android.app.Activity)?.window?.let { window ->
                 window.statusBarColor = android.graphics.Color.TRANSPARENT
@@ -432,10 +432,14 @@ class MainActivity : ComponentActivity() {
             canEnterApp && !appWallpaperReady -> if(showedLoading) "loading" else "intro"
             else -> "app"
         }
-        AnimatedContent(entryScreen,transitionSpec={
+        val entryTransition=updateTransition(entryScreen,label="App entry")
+        if(ready) UpdatePrompt(state.checkUpdatesOnLaunch,updateRequest,
+            presentationReady=entryTransition.currentState=="app" && entryTransition.targetState=="app" &&
+                !entryTransition.isRunning)
+        entryTransition.AnimatedContent(transitionSpec={
             (fadeIn(tween(240))+slideInHorizontally(tween(300)) { it/10 }) togetherWith
                 (fadeOut(tween(180))+slideOutHorizontally(tween(300)) { -it/12 })
-        },label="App entry") entry@{ screen ->
+        }) entry@{ screen ->
         val entrySettled=transition.currentState==androidx.compose.animation.EnterExitState.Visible &&
             transition.targetState==androidx.compose.animation.EnterExitState.Visible
         when(screen) {

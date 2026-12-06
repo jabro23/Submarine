@@ -74,7 +74,7 @@ internal fun releaseVersionCode(version:String):Int? {
     return (offset+patch).takeIf { it<=Int.MAX_VALUE }?.toInt()
 }
 
-private data class Release(val version: String, val code: Int, val url: String, val size: Long, val digest: String, val notes: String)
+internal data class Release(val version: String, val code: Int, val url: String, val size: Long, val digest: String, val notes: String)
 
 private fun connection(url: String) = (URL(url).openConnection() as HttpURLConnection).apply {
     connectTimeout = 10000
@@ -193,7 +193,8 @@ private suspend fun download(context: Context, release: Release, progress: suspe
 }
 
 @Composable
-internal fun UpdatePrompt(automatic: Boolean, manualRequest: Int) {
+internal fun UpdatePrompt(automatic: Boolean, manualRequest: Int, presentationReady:Boolean,
+    checkRelease:suspend (String)->Release?=::latest) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var launch by remember(automatic) { mutableIntStateOf(0) }
@@ -213,7 +214,7 @@ internal fun UpdatePrompt(automatic: Boolean, manualRequest: Int) {
         val manual = manualRequest > handled
         if (!manual && (!automatic || foregroundRequest == 0 || release != null)) return@LaunchedEffect
         try {
-            release = latest(if (manual) "manual" else "foreground")
+            release = checkRelease(if (manual) "manual" else "foreground")
             if (manual && release == null) Toast.makeText(context, "Установлена актуальная версия", Toast.LENGTH_SHORT).show()
         } catch (e: CancellationException) {
             throw e
@@ -247,6 +248,7 @@ internal fun UpdatePrompt(automatic: Boolean, manualRequest: Int) {
         else error = "Для установки разрешите обновления из Submarine."
     }
     fun skip() { if (!busy) { release = null; apk = null; progress = 0f; error = "" } }
+    if(!presentationReady) return
     UpdateReleaseDialog(update.version,update.notes,busy,progress,error,onSkip=::skip) {
         if (context.packageManager.canRequestPackageInstalls()) install()
         else runCatching { permission.launch(updatePermissionIntent(context)) }.onFailure { error = "Не удалось открыть настройки установки" }

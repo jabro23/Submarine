@@ -47,6 +47,8 @@ import app.submarine.core.newId
 import app.submarine.core.VideoPortholeStyle
 import app.submarine.ui.HeldCircleHost
 import app.submarine.ui.ImportFeedback
+import app.submarine.ui.Release
+import app.submarine.ui.UpdatePrompt
 import app.submarine.ui.UpdateReleaseDialog
 import app.submarine.ui.CircleScrollSelection
 import app.submarine.ui.ChatMeasurements
@@ -695,6 +697,42 @@ class LiquidGlassTest {
                     middleDelta in 12..75)
             }
         } finally { wallpaper.recycle() }
+    }
+
+    @Test fun updatePromptWaitsForStartupAndKeepsFoundRelease() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val ready=mutableStateOf(false)
+        val checks=java.util.concurrent.atomic.AtomicInteger()
+        val version="0.3.4"
+        val title=ins.targetContext.getString(R.string.ui_available_version)+version
+        fun hasTitle(node:android.view.accessibility.AccessibilityNodeInfo?):Boolean {
+            if(node==null) return false
+            return node.text?.toString()==title || (0 until node.childCount).any { hasTitle(node.getChild(it)) }
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                MaterialTheme {
+                    Box(Modifier.fillMaxSize()) {
+                        androidx.compose.material3.Text(if(ready.value) "Contacts" else "Loading")
+                        UpdatePrompt(automatic=false,manualRequest=1,presentationReady=ready.value,checkRelease={
+                            checks.incrementAndGet()
+                            Release(version,1411,"",0,"","")
+                        })
+                    }
+                }
+            } }
+            repeat(40) { if(checks.get()==0) SystemClock.sleep(50) }
+            assertEquals(1,checks.get())
+            ins.waitForIdleSync()
+            assertFalse("The update should not cover the splash screen",hasTitle(ins.uiAutomation.rootInActiveWindow))
+            scenario.onActivity { ready.value=true }
+            val shown=(1..40).any {
+                if(Build.VERSION.SDK_INT>=33) ins.uiAutomation.clearCache()
+                hasTitle(ins.uiAutomation.rootInActiveWindow).also { if(!it) SystemClock.sleep(50) }
+            }
+            assertTrue("The update found during startup should be shown over contacts",shown)
+            assertEquals(1,checks.get())
+        }
     }
 
     @Test fun updateDialogKeepsBothActionsOpaqueOverGlass() {
