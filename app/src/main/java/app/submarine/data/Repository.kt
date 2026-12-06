@@ -1122,11 +1122,10 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         require(!postQuantum || state.value.diskUrl.isNotEmpty()) { "Для постквантового приглашения подключите Яндекс Диск" }
         val value = if(state.value.diskUrl.isNotEmpty()) cloudCrypto.invitation(state.value.name,state.value.diskUrl,postQuantum)
             else app.submarine.net.signedDirectInvitation(identity,state.value.name,addresses())
-        return "submarine://invite/" + Base64.encodeToString(codec.encodeToString(value).toByteArray(), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        return encodeInvitationLink(value)
     }
     fun parseInvitation(input: String, requireSupportedTransport: Boolean = false): Invitation {
-        require(input.startsWith("submarine://invite/") && input.length < 10_000) { "Нужна ссылка-приглашение Submarine" }
-        val value = codec.decodeFromString<Invitation>(Base64.decode(input.removePrefix("submarine://invite/"), Base64.URL_SAFE).toString(Charsets.UTF_8))
+        val value=decodeInvitationLink(input)
         require(value.version in 1..3 && value.fingerprint.matches(Regex("[a-f0-9]{64}")) && value.fingerprint != identity.id && value.name.length in 1..32 && value.port in 1..65535 && value.hosts.size <= 16) { "Приглашение некорректно или принадлежит вам" }
         if(requireSupportedTransport) requireInvitationTransport(value)
         if(value.version >= 2) require(app.submarine.net.verifyCloudInvitation(value)) { "Подпись или ключ приглашения Диска не подтверждены" }

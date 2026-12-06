@@ -58,7 +58,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
-import com.journeyapps.barcodescanner.BarcodeEncoder
 import com.google.zxing.BarcodeFormat
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
@@ -94,7 +93,8 @@ import java.util.Locale
 class MainActivity : ComponentActivity() {
     private val requestedInvitation = mutableStateOf<String?>(null)
     private fun invitationFrom(intent: Intent): String? =
-        intent.dataString?.takeIf { intent.action == Intent.ACTION_VIEW && it.startsWith("submarine://invite/") && it.length<10_000 }
+        intent.dataString?.takeIf { intent.action == Intent.ACTION_VIEW &&
+            it.startsWith(INVITATION_LINK_PREFIX) && it.length<MAX_INVITATION_LINK_LENGTH }
     private val requestedChat = mutableStateOf<String?>(null)
     private val requestedCall = mutableStateOf<String?>(null)
     private fun acceptRequestedCallIfUnlocked() {
@@ -1163,6 +1163,8 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
 }
 @Composable private fun DialogAction(label: String,icon: ImageVector,action: ()->Unit) { TextButton(onClick = action,modifier = Modifier.fillMaxWidth()) { Icon(icon,null,Modifier.size(20.dp)); Spacer(Modifier.width(12.dp)); Text(label,Modifier.weight(1f)) } }
 
+private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val image:androidx.compose.ui.graphics.ImageBitmap?)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun InviteDialog(repo: Repository,initialInvitation:String?,shareFirst:Boolean,onClose: ()->Unit,copy: (String)->Unit,share: ()->Unit,add: (Invitation,String)->Unit,requestViaGroup:(String,String,Boolean)->Unit) {
     val inviteShareContext=LocalContext.current
@@ -1184,7 +1186,16 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
     }
     val normalInvitation = remember(inviteState.diskUrl,inviteState.name) { repo.invitation() }
     val invitation=secureInvitation ?: normalInvitation
-    val bitmap = remember(invitation) { runCatching { BarcodeEncoder().encodeBitmap(invitation,BarcodeFormat.QR_CODE,1024,1024).asImageBitmap() }.getOrNull() }
+    val postQuantum=secureInvitation!=null
+    val qr by produceState<InvitationQrFrame?>(null,invitation,postQuantum,shareTab) {
+        if(shareTab) value=withContext(Dispatchers.Default) {
+            val image=runCatching { invitationQrBitmap(invitation,postQuantum).asImageBitmap() }.getOrNull()
+            InvitationQrFrame(invitation,postQuantum,image)
+        }
+    }
+    val qrReady=qr?.link==invitation
+    val bitmap=qr?.takeIf { qrReady }?.image
+    val shownPostQuantum=qr?.postQuantum==true
     suspend fun readInvitation(value:String) {
         if(checkingInvitation) return
         input=value
@@ -1236,29 +1247,43 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
                 Avatar(inviteState.name,photo = inviteState.avatar)
                 Text(inviteState.name,style = MaterialTheme.typography.titleLarge)
                 Surface(color = Color.White,shape = RoundedCornerShape(28.dp)) {
-                    Box(Modifier.padding(18.dp),contentAlignment = Alignment.Center) {
-                        if(bitmap != null) Image(bitmap,"QR приглашения Submarine — увеличить",Modifier.fillMaxWidth().aspectRatio(1f).clickable { largeQr = true })
-                        else Text(stringResource(LocalizedStrings.ui_failed_to_create_a_qr),color = Color.Black)
+                    AnimatedContent(qr,Modifier.padding(18.dp).fillMaxWidth().aspectRatio(1f),
+                        contentAlignment=Alignment.Center,transitionSpec={
+                            (fadeIn(tween(200,delayMillis=70))+scaleIn(tween(200),initialScale=.97f)) togetherWith fadeOut(tween(110))
+                        },label="Invitation QR") { frame ->
+                        when {
+                            frame?.image!=null -> Image(frame.image,"QR приглашения Submarine — увеличить",
+                                Modifier.fillMaxSize().clickable(enabled=qrReady && frame==qr) { largeQr=true })
+                            frame==null -> CircularProgressIndicator(Modifier.size(32.dp))
+                            else -> Text(stringResource(LocalizedStrings.ui_failed_to_create_a_qr),color=Color.Black)
+                        }
                     }
                 }
                 Text(stringResource(LocalizedStrings.ui_share_your_contact_by_qr_or_link),style = MaterialTheme.typography.bodyMedium,color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if(canCheckXWing && supportsXWing) {
-                    if(secureInvitation!=null) {
-                        SettingsHint(stringResource(LocalizedStrings.ui_incoming_messages_through_the_disc_will_use))
-                        FilledTonalButton(onClick={secureInvitation=null}) { Text(stringResource(LocalizedStrings.ui_opening_a_regular_invitation)) }
-                    } else FilledTonalButton(enabled=!generatingSecure,onClick={
-                        generatingSecure=true; error=null
-                        scope.launch {
-                            try { secureInvitation=withContext(Dispatchers.IO) { repo.invitation(postQuantum=true) } }
-                            catch(e:CancellationException) { throw e }
-                            catch(e:Exception) { error=e.message ?: "Не удалось создать приглашение X-Wing" }
-                            finally { generatingSecure=false }
-                        }
-                    }) { Text(if(generatingSecure) "Подготавливаем ключ…" else "Постквантовое приглашение") }
+                    AnimatedContent(shownPostQuantum,transitionSpec={fadeIn(tween(190)) togetherWith fadeOut(tween(110))},
+                        contentAlignment=Alignment.Center,label="Invitation type") { secure ->
+                        if(secure) {
+                            Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                                SettingsHint(stringResource(LocalizedStrings.ui_incoming_messages_through_the_disc_will_use))
+                                FilledTonalButton(enabled=qrReady && shownPostQuantum,onClick={secureInvitation=null}) {
+                                    Text(stringResource(LocalizedStrings.ui_opening_a_regular_invitation))
+                                }
+                            }
+                        } else FilledTonalButton(enabled=qrReady && !generatingSecure && !shownPostQuantum,onClick={
+                            generatingSecure=true; error=null
+                            scope.launch {
+                                try { secureInvitation=withContext(Dispatchers.IO) { repo.invitation(postQuantum=true) } }
+                                catch(e:CancellationException) { throw e }
+                                catch(e:Exception) { error=e.message ?: "Не удалось создать приглашение X-Wing" }
+                                finally { generatingSecure=false }
+                            }
+                        }) { Text(if(generatingSecure || postQuantum && !qrReady) "Подготавливаем ключ…" else "Постквантовое приглашение") }
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    FilledTonalButton(onClick = { copy(invitation) },modifier = Modifier.weight(1f)) { Text(stringResource(LocalizedStrings.ui_copy)) }
-                    Button(onClick = {
+                    FilledTonalButton(enabled=qrReady,onClick = { copy(invitation) },modifier = Modifier.weight(1f)) { Text(stringResource(LocalizedStrings.ui_copy)) }
+                    Button(enabled=qrReady,onClick = {
                         if(secureInvitation==null) share() else {
                             val context=inviteShareContext
                             context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
