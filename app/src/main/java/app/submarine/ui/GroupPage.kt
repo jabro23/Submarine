@@ -407,7 +407,8 @@ private enum class GroupSection { Chat, Info, Members }
                              val autoplayCircle=rememberCircleAutoplay(scroll,circleIds,tailCircle,recordingCircle,circleScrollSelection)
                             var preparing by remember { mutableStateOf(false) }
                             var oversized by remember { mutableStateOf<app.submarine.data.AttachmentTooLarge?>(null) }
-                            ImportFeedback(preparing,oversized,{oversized=null},{ file -> oversized=null; shareLarge(file.uri,group.id) })
+                            ImportFeedback(preparing,oversized,historyBackdrop=scrolledBackdrop,
+                                onDismiss={oversized=null},share={ file -> oversized=null; shareLarge(file.uri,group.id) })
                             fun importFiles(uris:List<android.net.Uri>) { picking=false; if(uris.isNotEmpty()) run {
                                 require(attachments.size+uris.size<=10) {"Выберите до 10 вложений"}
                                 preparing=true

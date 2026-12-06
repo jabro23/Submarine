@@ -685,7 +685,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        ImportFeedback(preparing || (forwardingBusy && forwarding?.any { it.base.attachment!=null }==true),oversized,onDismiss={oversized=null},share={ file ->
+        ImportFeedback(preparing || (forwardingBusy && forwarding?.any { it.base.attachment!=null }==true),oversized,
+            historyBackdrop=menuHistoryBackdrop,onDismiss={oversized=null},share={ file ->
             oversized=null; publicChat?.let { shareLarge(file.uri,it) }
         })
         if(attachmentSheet) RecentPhotoSheet(busy = busy,onLarge={publicChat=chat; attachmentSheet=false; publicWarning=true},onDismiss = { attachmentSheet = false },onSelect = { pickingChat = chat; importSelection(it) },onDocuments = { pickingChat = chat; picker.launch(arrayOf("*/*")) },onSystemPicker = { pickingChat = chat; photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) })

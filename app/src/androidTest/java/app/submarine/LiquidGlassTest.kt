@@ -40,11 +40,13 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.GlassStyle
 import app.submarine.core.GlassHighlight
+import app.submarine.data.AttachmentTooLarge
 import app.submarine.core.Attachment
 import app.submarine.core.VIDEO_CIRCLE_MIME
 import app.submarine.core.newId
 import app.submarine.core.VideoPortholeStyle
 import app.submarine.ui.HeldCircleHost
+import app.submarine.ui.ImportFeedback
 import app.submarine.ui.CircleScrollSelection
 import app.submarine.ui.ChatMeasurements
 import app.submarine.ui.JoinedBubble
@@ -639,6 +641,56 @@ class LiquidGlassTest {
                 assertTrue("The new highlight is brighter at the upper left",volume[0]>volume[1]+10)
                 assertTrue("Both sides catch different amounts of light",volume[2]>volume[3]+10 && volume[3]>plain[3]+2)
                 assertTrue("The lower rim is shaded",volume[4]<plain[4]-10)
+            }
+        } finally { wallpaper.recycle() }
+    }
+
+    @Test fun attachmentLimitDialogSamplesHistoryWithReadableOpacity() {
+        assumeTrue(Build.VERSION.SDK_INT>=31)
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val historyColor=mutableStateOf(androidx.compose.ui.graphics.Color.Black)
+        val showDialog=mutableStateOf(false)
+        val wallpaper=Bitmap.createBitmap(64,64,Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GRAY) }
+        fun center():IntArray {
+            ins.waitForIdleSync()
+            val screenshot=ins.uiAutomation.takeScreenshot()
+            return try {
+                IntArray(80*80).also {
+                    screenshot.getPixels(it,0,80,screenshot.width/2-40,screenshot.height/2-40,80,80)
+                }
+            } finally { screenshot.recycle() }
+        }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    activity.setContent {
+                        MaterialTheme {
+                            val backdrop=remember { WallpaperBackdrop() }
+                            CompositionLocalProvider(LocalCardBackdrop provides backdrop,LocalBlurRadius provides 8f) {
+                                Box(Modifier.fillMaxSize()) {
+                                    SceneWallpaper(LoadedWallpaper(wallpaper),brightness=1f,regions=backdrop)
+                                    val history=rememberScrolledBackdrop()
+                                    Box(Modifier.fillMaxSize().captureScrolledBackdrop(history).background(historyColor.value))
+                                    ImportFeedback(false,AttachmentTooLarge(android.net.Uri.EMPTY,"fixture.mov").takeIf { showDialog.value },
+                                        historyBackdrop=history,onDismiss={},share={})
+                                }
+                            }
+                        }
+                    }
+                }
+                SystemClock.sleep(350)
+                scenario.onActivity { showDialog.value=true }
+                SystemClock.sleep(550)
+                val dark=center()
+                scenario.onActivity { showDialog.value=false; historyColor.value=androidx.compose.ui.graphics.Color.White }
+                SystemClock.sleep(450)
+                scenario.onActivity { showDialog.value=true }
+                SystemClock.sleep(550)
+                val light=center()
+                val middleDelta=dark.indices.map { Color.red(light[it])-Color.red(dark[it]) }.sorted()[dark.size/2]
+                assertTrue("The dialog should respond to the history under it while keeping a readable tint ($middleDelta)",
+                    middleDelta in 12..75)
             }
         } finally { wallpaper.recycle() }
     }

@@ -8,21 +8,24 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.*
-import androidx.compose.ui.unit.*
 import app.submarine.data.AttachmentTooLarge
 
-@Composable internal fun ImportFeedback(preparing:Boolean,oversized:AttachmentTooLarge?,onDismiss:()->Unit,share:(AttachmentTooLarge)->Unit) {
+@Composable internal fun ImportFeedback(preparing:Boolean,oversized:AttachmentTooLarge?,historyBackdrop:ScrolledBackdrop?,
+    onDismiss:()->Unit,share:(AttachmentTooLarge)->Unit) {
     val visible=remember { MutableTransitionState(false) }
     visible.targetState=oversized!=null
     var last by remember { mutableStateOf<AttachmentTooLarge?>(null) }
     SideEffect { if(oversized!=null) last=oversized }
     if(visible.currentState || visible.targetState || !visible.isIdle) Dialog(onDismissRequest={if(!preparing) onDismiss()}) {
         AnimatedVisibility(visible,enter=fadeIn()+scaleIn(initialScale=.95f),exit=fadeOut()+scaleOut(targetScale=.96f)) {
-            Surface(modifier=Modifier.cardBackdrop(24.dp),shape=RoundedCornerShape(24.dp),color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+            val shape=RoundedCornerShape(24.dp)
+            val surface=MaterialTheme.colorScheme.surfaceContainerHigh
+            val tinted=if(LocalCardBackdrop.current!=null || historyBackdrop!=null)
+                paletteGlassColor(surface).copy(alpha=.82f) else surface
+            Surface(modifier=Modifier.cardBackdrop(shape,scroll=historyBackdrop,minimumBlur=10.dp),shape=shape,color=tinted) {
                 Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     val file=oversized ?: last
                     if(file!=null) {
