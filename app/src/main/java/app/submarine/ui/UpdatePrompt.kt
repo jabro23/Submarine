@@ -59,12 +59,13 @@ internal fun releaseTagVersion(tag:String):String? {
     return version.takeIf { releaseVersionCode(it)!=null }
 }
 
-private val releaseVersionPattern=Regex("""0\.([1-9]\d*)\.([1-9]\d*)""")
+private val releaseVersionPattern=Regex("""0\.([1-9]\d*)\.(0|[1-9]\d*)""")
 
 internal fun releaseVersionCode(version:String):Int? {
     val match=releaseVersionPattern.matchEntire(version) ?: return null
     val series=(match.groupValues[1].toIntOrNull()?.toLong() ?: return null)
     val patch=(match.groupValues[2].toIntOrNull()?.toLong() ?: return null)
+    if(series<3L && patch==0L) return null
     val offset=when(series) {
         1L -> 0L
         2L -> BuildConfig.VERSION_0_2_BASE.toLong()

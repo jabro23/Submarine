@@ -9,8 +9,13 @@ val appVersion = Properties().apply { rootProject.file("version.properties").inp
 val buildVersionCode = providers.gradleProperty("submarineVersionCode").orElse(appVersion.getProperty("versionCode")).get().toInt()
 val buildVersionSeries = appVersion.getProperty("versionSeries", "0.1")
 val version02Base = appVersion.getProperty("version02Base", "407").toInt()
-val buildVersionOffset = if (buildVersionSeries == "0.2") version02Base else 0
-check(buildVersionSeries in setOf("0.1", "0.2") && buildVersionCode > buildVersionOffset)
+val buildVersionOffset = when (buildVersionSeries) {
+    "0.1" -> 0
+    "0.2" -> version02Base
+    "0.3" -> version02Base + 1000
+    else -> error("Unsupported Submarine version series.")
+}
+check(buildVersionCode >= buildVersionOffset + if (buildVersionSeries == "0.3") 0 else 1)
 val releaseSigning = listOf(
     "SUBMARINE_RELEASE_KEYSTORE",
     "SUBMARINE_RELEASE_STORE_PASSWORD",
@@ -18,6 +23,13 @@ val releaseSigning = listOf(
     "SUBMARINE_RELEASE_KEY_PASSWORD"
 ).associateWith { providers.environmentVariable(it).orNull }
 val hasReleaseSigning = releaseSigning.values.any { it != null }
+val releaseAppearanceWord = providers.environmentVariable("SUBMARINE_RELEASE_APPEARANCE_WORD")
+    .orElse(providers.fileContents(rootProject.layout.projectDirectory.file(".env.release-appearance")).asText.map { it.trim() })
+    .orElse("World")
+    .get()
+require(releaseAppearanceWord.matches(Regex("[A-Za-z0-9]{1,64}"))) {
+    "The appearance unlock word must use 1–64 ASCII letters or digits."
+}
 val sideBySideDebug = providers.gradleProperty("sideBySideDebug").orElse("false").get().toBoolean()
 if (hasReleaseSigning) {
     check(releaseSigning.values.all { !it.isNullOrBlank() }) { "Configure all four SUBMARINE_RELEASE_* signing variables." }
@@ -34,6 +46,7 @@ android {
         versionCode = buildVersionCode
         versionName = "$buildVersionSeries.${buildVersionCode - buildVersionOffset}"
         buildConfigField("int", "VERSION_0_2_BASE", version02Base.toString())
+        buildConfigField("String", "APPEARANCE_UNLOCK_WORD", "\"World\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
@@ -56,6 +69,7 @@ android {
             }
         }
         release {
+            buildConfigField("String", "APPEARANCE_UNLOCK_WORD", "\"$releaseAppearanceWord\"")
             isMinifyEnabled = true
             isShrinkResources = true
             if (hasReleaseSigning) signingConfig = signingConfigs.getByName("externalRelease")

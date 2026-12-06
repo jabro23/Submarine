@@ -4,11 +4,16 @@ $taskRoot = Split-Path $PSScriptRoot -Parent
 $releaseBuild = $Tasks | Where-Object { $_ -match '(^|:)assembleRelease$' }
 function Get-SubmarineVersionName([hashtable]$VersionData, [int]$BuildCode) {
     $series = if ($VersionData.versionSeries) { $VersionData.versionSeries } else { '0.1' }
-    if ($series -notin @('0.1','0.2')) { throw 'Unsupported Submarine version series.' }
-    $offset = if ($series -eq '0.2') {
-        if ($VersionData.version02Base) { [int]$VersionData.version02Base } else { 407 }
-    } else { 0 }
-    if ($BuildCode -le $offset) { throw 'The Android version code must be larger than the version series offset.' }
+    $base02 = if ($VersionData.version02Base) { [int]$VersionData.version02Base } else { 407 }
+    $offset = switch ($series) {
+        '0.1' { 0 }
+        '0.2' { $base02 }
+        '0.3' { $base02 + 1000 }
+        default { throw 'Unsupported Submarine version series.' }
+    }
+    if ($BuildCode -lt $offset -or ($BuildCode -eq $offset -and $series -ne '0.3')) {
+        throw 'Invalid Android version code for the version series.'
+    }
     return "$series.$($BuildCode - $offset)"
 }
 function Assert-ReleaseTree([string]$ExpectedCommit) {

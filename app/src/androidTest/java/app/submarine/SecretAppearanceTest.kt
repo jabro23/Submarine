@@ -251,7 +251,7 @@ class SecretAppearanceTest {
                 repeat(6){tap()}
                 assertNull(lookup {it.isEditable})
                 tap()
-                submit("Aqwa")
+                submit(BuildConfig.APPEARANCE_UNLOCK_WORD)
                 repeat(40){if(!repo.state.value.secretAppearance) SystemClock.sleep(50)}
                 assertTrue(repo.state.value.secretAppearance)
                 assertTrue(repo.state.value.nickTints.isEmpty())

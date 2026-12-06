@@ -17,10 +17,14 @@ if ($LASTEXITCODE -ne 0 -or !$commit) { throw 'The release must be built from a 
 $values = ConvertFrom-StringData ((git -C $root show "${commit}:version.properties") -join "`n")
 if ($LASTEXITCODE -ne 0 -or $values.versionCode -notmatch '^\d+$') { throw 'Invalid version.properties in the release commit.' }
 $series = if ($values.versionSeries) { $values.versionSeries } else { '0.1' }
-$base = if ($series -eq '0.2') {
-    if ($values.version02Base) { [int]$values.version02Base } else { 407 }
-} else { 0 }
-if ($series -notin @('0.1','0.2') -or "$series.$([int]$values.versionCode - $base)" -cne $version) {
+$base02 = if ($values.version02Base) { [int]$values.version02Base } else { 407 }
+$base = switch ($series) {
+    '0.1' { 0 }
+    '0.2' { $base02 }
+    '0.3' { $base02 + 1000 }
+    default { throw 'Unsupported Submarine version series.' }
+}
+if ("$series.$([int]$values.versionCode - $base)" -cne $version) {
     throw 'The tag does not match the version in the committed version.properties.'
 }
 
