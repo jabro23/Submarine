@@ -170,8 +170,8 @@ fun Modifier.scrollDecoration(state: ScrollState): Modifier = scrollDecoration {
     ScrollPosition(state.canScrollBackward,state.canScrollForward,state.value/total,state.viewportSize/total,state.isScrollInProgress)
 }
 
-fun Modifier.scrollDecoration(state: LazyListState,transparentEdges: Boolean = false,bottomFade:Dp=22.dp): Modifier =
-    scrollDecoration(transparentEdges,bottomFade) {
+fun Modifier.scrollDecoration(state: LazyListState,transparentEdges: Boolean = false,bottomFade:Dp=22.dp,bottomStrength:Float=1f): Modifier =
+    scrollDecoration(transparentEdges,bottomFade,bottomStrength) {
     val layout = state.layoutInfo
     val first = layout.visibleItemsInfo.firstOrNull()
     val last = layout.visibleItemsInfo.lastOrNull()
@@ -189,7 +189,7 @@ fun Modifier.scrollDecoration(state: LazyGridState): Modifier = scrollDecoration
     ScrollPosition(state.canScrollBackward,state.canScrollForward,(first?.index ?: 0)/count,((last?.index ?: 0)-(first?.index ?: 0)+1)/count,state.isScrollInProgress)
 }
 
-private fun Modifier.scrollDecoration(transparentEdges:Boolean=false,bottomFade:Dp=22.dp,position:()->ScrollPosition):Modifier = composed {
+private fun Modifier.scrollDecoration(transparentEdges:Boolean=false,bottomFade:Dp=22.dp,bottomStrength:Float=1f,position:()->ScrollPosition):Modifier = composed {
     val moving by remember { derivedStateOf { position().moving } }
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(moving) {
@@ -206,7 +206,8 @@ private fun Modifier.scrollDecoration(transparentEdges:Boolean=false,bottomFade:
     val clear=edge.copy(alpha=0f)
     val coveredEdge=if(transparentEdges) .44f else 0f
     val top=Brush.verticalGradient(0f to edge,coveredEdge to edge,1f to clear,startY=0f,endY=fade)
-    val bottom=Brush.verticalGradient(0f to clear,1f-coveredEdge to edge,1f to edge,startY=size.height-bottomHeight,endY=size.height)
+    val bottomEdge=edge.copy(alpha=bottomStrength)
+    val bottom=Brush.verticalGradient(0f to clear,1f-coveredEdge*bottomStrength to bottomEdge,1f to bottomEdge,startY=size.height-bottomHeight,endY=size.height)
     val blend=if(transparentEdges) BlendMode.DstOut else BlendMode.SrcOver
     onDrawWithContent {
     drawContent()

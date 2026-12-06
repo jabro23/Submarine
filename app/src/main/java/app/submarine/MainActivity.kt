@@ -17,6 +17,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.animation.core.Animatable
@@ -912,6 +913,44 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
             delete={ folder -> folderChange { repo.deleteContactFolder(folder); selectedFolder=null; folderEditor=null } })
     }
     val chatsScroll = rememberLazyListState()
+    val density=androidx.compose.ui.platform.LocalDensity.current
+    var draggedChat by remember { mutableStateOf<String?>(null) }
+    var draggedTop by remember { mutableFloatStateOf(0f) }
+    var grabbedAt by remember { mutableFloatStateOf(0f) }
+    var draggedHeight by remember { mutableIntStateOf(0) }
+    fun reorderDraggedChat() {
+        val key=draggedChat ?: return
+        val draft=currentKeys
+        val from=draft.indexOf(key)
+        if(from<0) return
+        val center=draggedTop+draggedHeight/2f
+        val target=chatsScroll.layoutInfo.visibleItemsInfo.firstOrNull {
+            it.key!=key && it.key in draft && center>=it.offset && center<it.offset+it.size
+        } ?: return
+        val to=draft.indexOf(target.key as? String ?: return)
+        val midpoint=target.offset+target.size/2f
+        if(to>from && center>=midpoint || to<from && center<=midpoint)
+            ordered=draft.toMutableList().apply { add(to,removeAt(from)) }
+    }
+    LaunchedEffect(draggedChat) {
+        if(draggedChat==null) return@LaunchedEffect
+        val edge=with(density) { 56.dp.toPx() }
+        val maxStep=with(density) { 9.dp.toPx() }
+        while(true) {
+            withFrameNanos { }
+            val layout=chatsScroll.layoutInfo
+            val finger=draggedTop+grabbedAt
+            val direction=when {
+                finger<layout.viewportStartOffset+edge -> (finger-layout.viewportStartOffset-edge)/edge
+                finger>layout.viewportEndOffset-edge -> (finger-layout.viewportEndOffset+edge)/edge
+                else -> 0f
+            }
+            if(direction!=0f) {
+                chatsScroll.scrollBy(direction.coerceIn(-1f,1f)*maxStep)
+                reorderDraggedChat()
+            }
+        }
+    }
     val listInk=if(state.effectiveListWallpaper.isOceanWallpaper && resolvedDark(state)) Color(0xffedf5f5) else LocalContentColor.current
     val forwardingReveal=remember { androidx.compose.animation.core.MutableTransitionState(false) }
     var forwardingPreview by remember { mutableStateOf(emptyList<Message>()) }
@@ -945,7 +984,7 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
         }
     LazyColumn(Modifier.weight(1f).fillMaxWidth().underlapScrollPanels(forwardingGlass,bottom=false)
         .captureScrolledBackdrop(listContentBackdrop)
-        .scrollDecoration(chatsScroll,transparentEdges=state.effectiveListWallpaper.isNotEmpty(),bottomFade=14.dp)
+        .scrollDecoration(chatsScroll,transparentEdges=state.effectiveListWallpaper.isNotEmpty(),bottomFade=10.dp,bottomStrength=.28f)
         .placeBackdropOverscroll(overscroll),
         state=chatsScroll,overscrollEffect=overscroll,contentPadding=PaddingValues(top=forwardingGlass.overlap,bottom=104.dp)) {
         if(forwarding == null) item { Box {
@@ -1007,7 +1046,13 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
         items(keys,key={it}) { key ->
             val group=groups[key]
             val peer=contacts[key]
-            Row(Modifier.fillMaxWidth().animateItem(),verticalAlignment=Alignment.CenterVertically) { Box(Modifier.weight(1f)) {
+            val dragging=draggedChat==key
+            Row(Modifier.fillMaxWidth().animateItem(placementSpec=if(dragging) null else androidx.compose.animation.core.spring())
+                .zIndex(if(dragging) 1f else 0f).graphicsLayer {
+                    if(dragging) chatsScroll.layoutInfo.visibleItemsInfo.firstOrNull { it.key==key }?.let {
+                        translationY=draggedTop-it.offset
+                    }
+                },verticalAlignment=Alignment.CenterVertically) { Box(Modifier.weight(1f)) {
                 if(group!=null) ChatRow(group.title,if(group.invited) "Приглашение в группу · "+group.title else group.lines.lastOrNull {it.id !in group.hiddenLines}?.let { chatPreview(it.text,it.attachment,incoming=it.author!=repo.identity.id) } ?: "Групповой чат",false,false,photo=rememberGroupAvatar(repo,group),unread=group.contactRequests.keys.count { it in group.members && it !in contacts },opacity=state.chatCardOpacity,eventPreview=group.invited || group.lines.lastOrNull { it.id !in group.hiddenLines }?.text?.let(::groupInvitationPreview)!=null) { if(!ordering && !forwardingBusy) { if(forwarding!=null) onChat(group.id) else openGroup(group.id) } }
                 else if(peer!=null) {
                     val history=contactHistories.value?.get(peer.id)
@@ -1018,17 +1063,18 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
             ChatRow(peer.displayName + remember(peerStatus) { statusEmoji(peerStatus) },if(lastCall != null && lastCall.timestamp > (last?.timelineTime ?: 0)) callDescription(lastCall) else last?.let { if(it.deleted) "Сообщение удалено" else chatPreview(it.text,it.base.attachment,incoming=it.base.origin!=repo.identity.id) } ?: peerStatus.ifBlank { stringResource(LocalizedStrings.chat_list_empty_preview) },false,links[peer.id]?.connected == true,unread,peer.avatar,peer.id,opacity=state.chatCardOpacity,eventPreview=(lastCall!=null && lastCall.timestamp>(last?.timelineTime ?: 0)) || last?.text?.let(::groupInvitationPreview)!=null) { if(!ordering) onChat(peer.id) }
                 }
             }; AnimatedVisibility(ordering) { Icon(Icons.Outlined.Menu,stringResource(LocalizedStrings.ui_drag)+(group?.title ?: peer?.displayName.orEmpty()),Modifier.size(48.dp).pointerInput(key) {
-                var offset=0f
-                detectDragGestures(onDragStart={offset=0f}) { change,delta ->
-                    change.consume(); offset+=delta.y
-                    if(kotlin.math.abs(offset)>=48.dp.toPx()) {
-                        val draft=currentKeys
-                        val from=draft.indexOf(key)
-                        if(from>=0) {
-                            val to=(from+if(offset>0) 1 else -1).coerceIn(draft.indices)
-                            if(from!=to) ordered=draft.toMutableList().apply { add(to,removeAt(from)) }
-                        }
-                        offset=0f
+                detectDragGestures(onDragStart={ touch ->
+                    chatsScroll.layoutInfo.visibleItemsInfo.firstOrNull { it.key==key }?.let {
+                        draggedTop=it.offset.toFloat()
+                        draggedHeight=it.size
+                        grabbedAt=(it.size-size.height)/2f+touch.y
+                        draggedChat=key
+                    }
+                },onDragEnd={draggedChat=null},onDragCancel={draggedChat=null}) { change,delta ->
+                    change.consume()
+                    if(draggedChat==key) {
+                        draggedTop+=delta.y
+                        reorderDraggedChat()
                     }
                 }
             }.padding(10.dp),tint=listInk) } }
