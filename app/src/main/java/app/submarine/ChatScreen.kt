@@ -450,11 +450,16 @@ import java.util.Locale
                 ChatAudioMiniPlayer(lastAuthor!=null && lastAuthor!=repo.identity.id && !list.canScrollForward,lastBounds.takeUnless { list.canScrollForward },visible=showAudioPlayer)
             val chosen=remember(messages,selected) { messages.filter {it.base.id in selected} }
             val single=chosen.singleOrNull()?.takeUnless {it.deleted}
-            SelectionHeaderExtension(selected.size,messages.size,if(single?.base?.origin==repo.identity.id) 3 else 2,clearSelection,deleteSelection) {
+            val copyText=remember(chosen) { selectedMessageText(chosen.asSequence().filterNot { it.deleted }.map { it.text }) }
+            val canForward=chosen.isNotEmpty() && chosen.none {it.deleted}
+            val canEdit=single?.base?.origin==repo.identity.id && single?.base?.attachment?.isVideoCircle!=true
+            val slots=listOf(single!=null,copyText.isNotEmpty(),canForward,canEdit).count { it }
+            SelectionHeaderExtension(selected.size,messages.size,slots,clearSelection,deleteSelection,
+                showLabels=deliveryState.showMessageActionLabels) {
+                SelectionCopyAction(copyText,clearSelection)
                 SelectionActionSlot(single!=null) { MessageAction(stringResource(LocalizedStrings.extra_answer),Icons.AutoMirrored.Outlined.Reply,replySelection,enabled=single!=null) }
-                val canForward=chosen.isNotEmpty() && chosen.none {it.deleted}
                 SelectionActionSlot(canForward) { MessageAction(stringResource(LocalizedStrings.extra_send_it_over),Icons.AutoMirrored.Outlined.Forward,forwardSelection,enabled=canForward && chosen.size<=20) }
-                SelectionActionSlot(single?.base?.origin==repo.identity.id && single?.base?.attachment?.isVideoCircle!=true) { MessageAction(stringResource(LocalizedStrings.extra_change),Icons.Outlined.EditNote,editSelection,enabled=single?.base?.origin==repo.identity.id) }
+                SelectionActionSlot(canEdit) { MessageAction(stringResource(LocalizedStrings.extra_change),Icons.Outlined.EditNote,editSelection,enabled=canEdit) }
             }
             
         }

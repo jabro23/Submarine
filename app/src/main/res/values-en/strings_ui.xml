@@ -154,6 +154,7 @@
     <string name="ui_continuous_background_link">"Continuous background link"</string>
     <string name="ui_conversation_1_s">"Conversation - %1$s"</string>
     <string name="ui_copy">"Copy"</string>
+    <string name="ui_show_message_action_labels">"Show labels for message actions"</string>
     <string name="ui_copy_the_changes">"Copy release notes"</string>
     <string name="ui_copy_the_link">"Copy the link"</string>
     <string name="ui_copy_the_verification_code_only_leave_out">"Copy the verification code only. Leave out the link or surrounding text. This field does not accept OAuth tokens."</string>

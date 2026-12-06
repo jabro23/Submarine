@@ -201,6 +201,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     suspend fun showActivity(enabled:Boolean)=change { it.copy(showActivity=enabled) }
     suspend fun bubbleStyle(style:BubbleStyle)=change { it.copy(bubbleStyle=style) }
     suspend fun showEachMessageTime(enabled:Boolean)=change { it.copy(showEachMessageTime=enabled) }
+    suspend fun showMessageActionLabels(enabled:Boolean)=change { it.copy(showMessageActionLabels=enabled) }
     suspend fun mergeMinuteMessages(enabled:Boolean)=change { it.copy(mergeMinuteMessages=enabled) }
     suspend fun largeReactions(enabled:Boolean)=change { it.copy(largeReactions=enabled) }
     suspend fun unlockAppearance()=change { if(it.secretAppearance) it else it.copy(secretAppearance=true,wordmarkMode=WordmarkMode.GRADIENT) }

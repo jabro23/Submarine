@@ -207,6 +207,7 @@ internal fun parseNickTint(data:String?):NickTint? {
     val mergeMinuteMessages:Boolean=false,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val largeReactions:Boolean=true,
     val showEachMessageTime:Boolean=true,
+    val showMessageActionLabels:Boolean=true,
     val secretAppearance:Boolean=false,
     val wordmarkMode:WordmarkMode=WordmarkMode.PLAIN,
     val wordmarkSeconds:Int=8,

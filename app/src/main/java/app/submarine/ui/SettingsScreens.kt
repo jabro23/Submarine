@@ -432,6 +432,9 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             Toggle(stringResource(LocalizedStrings.ui_show_the_time_of_each_message),state.showEachMessageTime) { enabled -> action { repo.showEachMessageTime(enabled) } }
         }
         SettingsHint(stringResource(LocalizedStrings.ui_in_a_common_plaque_one_author_s))
+        Toggle(stringResource(LocalizedStrings.ui_show_message_action_labels),state.showMessageActionLabels) { enabled ->
+            action { repo.showMessageActionLabels(enabled) }
+        }
         SettingsHeading(stringResource(LocalizedStrings.ui_reactions))
         Toggle(stringResource(LocalizedStrings.ui_major_reactions),state.largeReactions) { enabled -> action { repo.largeReactions(enabled) } }
         SettingsHeading(stringResource(LocalizedStrings.ui_status_of_delivery_of_messages))
@@ -923,8 +926,9 @@ private fun DrawScope.drawWallpaper(image:ImageBitmap,alpha:Float=1f) {
 
 private val LocalActionWidth=compositionLocalOf { 48.dp }
 private val LocalSelectionActionsEnabled=compositionLocalOf { true }
+private val LocalSelectionActionLabels=compositionLocalOf { true }
 
-@Composable internal fun SelectionHeaderExtension(count:Int,total:Int,slots:Int,close:()->Unit,delete:()->Unit,actions:@Composable RowScope.()->Unit) {
+@Composable internal fun SelectionHeaderExtension(count:Int,total:Int,slots:Int,close:()->Unit,delete:()->Unit,showLabels:Boolean=true,actions:@Composable RowScope.()->Unit) {
     var previousCount by remember { mutableIntStateOf(count) }
     var previousSlots by remember { mutableIntStateOf(slots) }
     val previousActions=remember { arrayOf(actions) }
@@ -959,7 +963,8 @@ private val LocalSelectionActionsEnabled=compositionLocalOf { true }
                 val slotWidth by animateDpAsState(
                     if(visibleCount==1) ((maxWidth-64.dp-endGap)/(visibleSlots+1).coerceAtLeast(1)).coerceAtLeast(48.dp) else 48.dp,
                     tween(240),label="Selection action width")
-                CompositionLocalProvider(LocalActionWidth provides slotWidth,LocalSelectionActionsEnabled provides (count>0)) {
+                CompositionLocalProvider(LocalActionWidth provides slotWidth,LocalSelectionActionsEnabled provides (count>0),
+                    LocalSelectionActionLabels provides showLabels) {
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                         Row(Modifier.weight(1f).horizontalEdgeFade(actionScroll).horizontalScroll(actionScroll),
                             horizontalArrangement=Arrangement.End,verticalAlignment=Alignment.CenterVertically) {
@@ -1000,15 +1005,37 @@ private val LocalSelectionActionsEnabled=compositionLocalOf { true }
         exit=shrinkHorizontally(animationSpec=tween(240),shrinkTowards=Alignment.CenterHorizontally)+fadeOut(tween(180))) { content() }
 }
 
+internal fun selectedMessageText(messages:Sequence<String>):String = messages.filter { it.isNotBlank() }.map { text ->
+    if(app.submarine.core.contactCard(text)!=null || app.submarine.core.groupInvitationPreview(text)!=null)
+        text.substringBeforeLast('\n') else text
+}.joinToString("\n\n")
+
+@Composable internal fun RowScope.SelectionCopyAction(text:String,onCopied:()->Unit) {
+    val context=LocalContext.current
+    val label=stringResource(LocalizedStrings.ui_copy)
+    SelectionActionSlot(text.isNotEmpty()) {
+        MessageAction(label,Icons.Outlined.ContentCopy,{
+            context.getSystemService(android.content.ClipboardManager::class.java)
+                .setPrimaryClip(android.content.ClipData.newPlainText(label,text))
+            onCopied()
+        })
+    }
+}
+
 @Composable fun MessageAction(label: String,icon: androidx.compose.ui.graphics.vector.ImageVector,action: ()->Unit,danger: Boolean = false,enabled:Boolean=true) {
     val color = if(!enabled) MaterialTheme.colorScheme.onSurface.copy(alpha=.38f) else if(danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
     val slot=LocalActionWidth.current
-    Column(Modifier.widthIn(min=slot).heightIn(min=48.dp).clip(RoundedCornerShape(12.dp)).clickable(enabled=enabled && LocalSelectionActionsEnabled.current,onClick=action).padding(horizontal=3.dp,vertical=3.dp),horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.spacedBy(3.dp,Alignment.CenterVertically)) {
+    val showLabel=LocalSelectionActionLabels.current
+    Column(Modifier.widthIn(min=slot).heightIn(min=48.dp).clip(RoundedCornerShape(12.dp)).clickable(enabled=enabled && LocalSelectionActionsEnabled.current,role=Role.Button,onClick=action)
+        .then(if(showLabel) Modifier else Modifier.semantics { contentDescription=label })
+        .padding(horizontal=3.dp,vertical=3.dp),horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.spacedBy(3.dp,Alignment.CenterVertically)) {
         Box(Modifier.size(24.dp),contentAlignment=Alignment.Center) {
             Icon(icon,null,Modifier.size((slot*.28f).coerceIn(20.dp,24.dp)),tint = color)
         }
-        val labelStyle=MaterialTheme.typography.labelSmall
-        Text(label,style=labelStyle.copy(fontSize=labelStyle.fontSize*.9f,letterSpacing=labelStyle.letterSpacing*.8f),color=color,maxLines=1,softWrap=false)
+        if(showLabel) {
+            val labelStyle=MaterialTheme.typography.labelSmall
+            Text(label,style=labelStyle.copy(fontSize=labelStyle.fontSize*.9f,letterSpacing=labelStyle.letterSpacing*.8f),color=color,maxLines=1,softWrap=false)
+        }
     }
 }
 @Composable fun AboutScreen(repo:Repository,checkUpdate: ()->Unit,details: ()->Unit,security: ()->Unit) {

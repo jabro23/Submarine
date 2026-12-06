@@ -575,14 +575,18 @@ private enum class GroupSection { Chat, Info, Members }
                     lastBounds.takeUnless { scroll.canScrollForward },visible=groupEntered && !leaving && section==GroupSection.Chat)
                 val picked=remember(group?.lines,selected) { group?.lines.orEmpty().filter {it.id in selected} }
                 val single=picked.singleOrNull()
-                SelectionHeaderExtension(selected.size,group?.lines?.size ?: 0,if(single?.author==repo.identity.id) 3 else 2,{selected=emptySet()},delete={
+                val copyText=remember(picked) { selectedMessageText(picked.asSequence().filterNot { it.system }.map { it.text }) }
+                val canEdit=single?.author==repo.identity.id && single?.attachment?.isVideoCircle!=true
+                val slots=listOf(single!=null,copyText.isNotEmpty(),group!=null,canEdit).count { it }
+                SelectionHeaderExtension(selected.size,group?.lines?.size ?: 0,slots,{selected=emptySet()},delete={
                     group?.let { removingLines=it.lines.filter { line -> line.id in selected } }
-                },actions={
+                },showLabels=state.showMessageActionLabels,actions={
                     if(group!=null) {
+                        SelectionCopyAction(copyText) { selected=emptySet() }
                         SelectionActionSlot(single!=null) { MessageAction(stringResource(LocalizedStrings.extra_answer),Icons.AutoMirrored.Outlined.Reply,{single?.let(::beginReply)},enabled=single!=null) }
                         MessageAction(stringResource(LocalizedStrings.extra_send_it_over),Icons.AutoMirrored.Outlined.Forward,{forward(picked.map {it.asMessage(group)})},enabled=picked.size in 1..20)
-                        SelectionActionSlot(single?.author==repo.identity.id) {
-                            if(single?.attachment?.isVideoCircle!=true) MessageAction(stringResource(LocalizedStrings.extra_change),Icons.Outlined.EditNote,{single?.let(composeState::startEdit)},enabled=single?.author==repo.identity.id)
+                        SelectionActionSlot(canEdit) {
+                            MessageAction(stringResource(LocalizedStrings.extra_change),Icons.Outlined.EditNote,{single?.let(composeState::startEdit)},enabled=canEdit)
                         }
                     }
                 })

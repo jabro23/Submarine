@@ -154,6 +154,7 @@
     <string name="ui_continuous_background_link">"Постоянная фоновая связь"</string>
     <string name="ui_conversation_1_s">"Разговор · %1$s"</string>
     <string name="ui_copy">"Копировать"</string>
+    <string name="ui_show_message_action_labels">"Отображать подписи кнопок операций с сообщениями"</string>
     <string name="ui_copy_the_changes">"Скопировать изменения"</string>
     <string name="ui_copy_the_link">"Копировать ссылку"</string>
     <string name="ui_copy_the_verification_code_only_leave_out">"Скопируйте код подтверждения без ссылки и пояснений. OAuth-токен сюда не подходит."</string>
