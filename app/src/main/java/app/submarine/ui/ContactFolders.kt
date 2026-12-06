@@ -58,23 +58,20 @@ import app.submarine.core.newId
     val compact=!expanded && optionsInset==0.dp
     val scrolledBackdrop=rememberScrolledBackdrop()
     Box(Modifier.fillMaxWidth().padding(start=15.dp,end=12.dp),contentAlignment=Alignment.CenterStart) {
-        LazyRow(Modifier.fillMaxWidth().padding(end=48.dp).captureScrolledBackdrop(scrolledBackdrop)
+        LazyRow(Modifier.fillMaxWidth().captureScrolledBackdrop(scrolledBackdrop)
             .graphicsLayer { compositingStrategy=CompositingStrategy.Offscreen }.drawWithCache {
             val rtl=layoutDirection==androidx.compose.ui.unit.LayoutDirection.Rtl
-            val overlap=optionsInset.toPx().coerceIn(0f,size.width)
-            val left=if(rtl) overlap else 0f
-            val right=if(rtl) size.width else size.width-overlap
-            val edge=minOf(14.dp.toPx(),(right-left)/2f)
-            val start=Brush.horizontalGradient(listOf(Color.Transparent,Color.Black),left,left+edge)
-            val end=Brush.horizontalGradient(listOf(Color.Black,Color.Transparent),right-edge,right)
+            val edge=minOf(14.dp.toPx(),size.width/2f)
+            val start=Brush.horizontalGradient(listOf(Color.Transparent,Color.Black),0f,edge)
+            val end=Brush.horizontalGradient(listOf(Color.Black,Color.Transparent),size.width-edge,size.width)
             onDrawWithContent {
                 drawContent()
                 if(edge>0 && (if(rtl) scroll.canScrollForward else scroll.canScrollBackward))
-                    drawRect(start,topLeft=Offset(left,0f),size=Size(edge,size.height),blendMode=BlendMode.DstIn)
+                    drawRect(start,size=Size(edge,size.height),blendMode=BlendMode.DstIn)
                 if(edge>0 && (if(rtl) scroll.canScrollBackward else scroll.canScrollForward))
-                    drawRect(end,topLeft=Offset(right-edge,0f),size=Size(edge,size.height),blendMode=BlendMode.DstIn)
+                    drawRect(end,topLeft=Offset(size.width-edge,0f),size=Size(edge,size.height),blendMode=BlendMode.DstIn)
             }
-        },state=scroll,contentPadding=PaddingValues(start=5.dp,end=5.dp+optionsInset,top=5.dp,bottom=5.dp),
+        },state=scroll,contentPadding=PaddingValues(start=5.dp,end=53.dp+optionsInset,top=5.dp,bottom=5.dp),
             horizontalArrangement=Arrangement.spacedBy(7.dp)) {
             item("all") { FolderTile("Общий",null,selected==null,Modifier.clickable { select(null) }) }
             items(folders,key={it.id}) { folder ->

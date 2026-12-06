@@ -571,7 +571,14 @@ class MainActivity : ComponentActivity() {
                     SceneWallpaper(listWallpaper,brightness=state.conversationWallpaperBrightness("list",listWallpaperKey.isOceanWallpaper),
                         regions=sectionBackdrop,oceanBase=listWallpaperKey.isOceanWallpaper)
                 }
-                Column(Modifier.fillMaxSize().padding(padding)) {
+                val contactsScreen=screenChat==null && section=="chats"
+                val layoutDirection=androidx.compose.ui.platform.LocalLayoutDirection.current
+                val sectionPadding=if(contactsScreen) PaddingValues(
+                    start=padding.calculateStartPadding(layoutDirection),
+                    top=padding.calculateTopPadding(),
+                    end=padding.calculateEndPadding(layoutDirection)
+                ) else padding
+                Column(Modifier.fillMaxSize().padding(sectionPadding)) {
                 if(screenChat == null && destination.first != "chats") Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { tab = parentSettings(destination.first) }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack,stringResource(LocalizedStrings.ui_get_back)) }
                     Text(if(destination.first == "settings") stringResource(LocalizedStrings.settings_back_to_messages) else if(destination.first in setOf("details","security")) "О приложении" else "Настройки",style = MaterialTheme.typography.labelLarge)
@@ -641,7 +648,7 @@ class MainActivity : ComponentActivity() {
                     }
                 } else when(destination.first) {
                     "chats" -> {
-                        ChatsScreen(repo,state,links,serviceAccess,networkStatus,onChat = ::chooseRecipient,forwarding = forwarding,forwardingBusy = forwardingBusy,cancelForward = ::cancelForward,add = { folder -> addingToFolder=folder; if(folder==null) addChoice=true else invite=true },openGroup={groupPage=it},dive = { dive = true },network = { tab = "network" },listContentBackdrop=listContentBackdrop,contactHistories=contactHistories)
+                        ChatsScreen(repo,state,links,serviceAccess,networkStatus,onChat = ::chooseRecipient,forwarding = forwarding,forwardingBusy = forwardingBusy,cancelForward = ::cancelForward,add = { folder -> addingToFolder=folder; if(folder==null) addChoice=true else invite=true },openGroup={groupPage=it},dive = { dive = true },network = { tab = "network" },listContentBackdrop=listContentBackdrop,contactHistories=contactHistories,navigationInset=padding.calculateBottomPadding())
                     }
                     "network" -> NetworkScreen(repo,transport,state,links,add = { invite = true },edit = { editHost = it },dive = { dive = true })
                     "settings" -> SettingsHome { tab = it }
@@ -845,7 +852,7 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
     }
 }
 @OptIn(ExperimentalFoundationApi::class)
-@Composable private fun ChatsScreen(repo: Repository,state: VaultState,links: Map<String,LinkState>,serviceAccess: ServiceAccess,networkStatus: app.submarine.net.NetworkStatus,onChat: (String)->Unit,forwarding: List<Message>?,forwardingBusy: Boolean,cancelForward: ()->Unit,add: (String?)->Unit,openGroup:(String)->Unit,dive: ()->Unit,network: ()->Unit,listContentBackdrop:ScrolledBackdrop?,contactHistories:androidx.compose.runtime.State<Map<String,ContactHistorySummary>?>) {
+@Composable private fun ChatsScreen(repo: Repository,state: VaultState,links: Map<String,LinkState>,serviceAccess: ServiceAccess,networkStatus: app.submarine.net.NetworkStatus,onChat: (String)->Unit,forwarding: List<Message>?,forwardingBusy: Boolean,cancelForward: ()->Unit,add: (String?)->Unit,openGroup:(String)->Unit,dive: ()->Unit,network: ()->Unit,listContentBackdrop:ScrolledBackdrop?,contactHistories:androidx.compose.runtime.State<Map<String,ContactHistorySummary>?>,navigationInset:androidx.compose.ui.unit.Dp) {
     val orderScope=rememberCoroutineScope()
     var ordering by remember { mutableStateOf(false) }
     var ordered by remember { mutableStateOf(emptyList<String>()) }
@@ -986,7 +993,7 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
         .captureScrolledBackdrop(listContentBackdrop)
         .scrollDecoration(chatsScroll,transparentEdges=state.effectiveListWallpaper.isNotEmpty(),bottomFade=10.dp,bottomStrength=.28f)
         .placeBackdropOverscroll(overscroll),
-        state=chatsScroll,overscrollEffect=overscroll,contentPadding=PaddingValues(top=forwardingGlass.overlap,bottom=104.dp)) {
+        state=chatsScroll,overscrollEffect=overscroll,contentPadding=PaddingValues(top=forwardingGlass.overlap,bottom=104.dp+navigationInset)) {
         if(forwarding == null) item { Box {
         HolidaySnow(state.holiday,Modifier.matchParentSize())
         Row(Modifier.fillMaxWidth().padding(24.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.SpaceBetween) {
