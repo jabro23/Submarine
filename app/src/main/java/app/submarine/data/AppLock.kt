@@ -27,7 +27,7 @@ internal fun passwordKey(password: String,salt: ByteArray): ByteArray {
     return try { SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded } finally { spec.clearPassword() }
 }
 
-data class LockStatus(val ready: Boolean = false,val enabled: Boolean = false,val locked: Boolean = true,val covered: Boolean = false,val biometric: Boolean = false,val autoBiometric: Boolean = false,val timeout: Long = 0,val error: String? = null)
+data class LockStatus(val ready: Boolean = false,val enabled: Boolean = false,val locked: Boolean = true,val covered: Boolean = false,val biometric: Boolean = false,val autoBiometric: Boolean = false,val timeout: Long = 0,val error: String? = null,val pinLength:Int=0)
 
 /** UI access lock; background encrypted delivery continues independently. */
 class AppLock(private val context: Context,private val record: String = "app-lock") {
@@ -47,11 +47,12 @@ class AppLock(private val context: Context,private val record: String = "app-loc
         try {
             config = if(files.exists(record)) JSONObject(String(files.read(record),Charsets.UTF_8)) else JSONObject()
             val enabled = config.has("hash")
-            mutable.value = LockStatus(true,enabled,enabled,biometric = config.optBoolean("biometric"),autoBiometric = config.optBoolean("autoBiometric"),timeout = config.optLong("timeout"))
+            mutable.value = LockStatus(true,enabled,enabled,biometric = config.optBoolean("biometric"),autoBiometric = config.optBoolean("autoBiometric"),timeout = config.optLong("timeout"),
+                pinLength=config.optInt("pinLength").takeIf { enabled && it in 4..6 } ?: 0)
         } catch(_: Exception) { mutable.value = LockStatus(error = "Не удалось прочитать настройки защиты. Доступ закрыт; перезапустите приложение.") }
     } }
     fun start() {
-        scope.launch { load() }
+        scope.launch { load(); resume() }
         val receiver = object: BroadcastReceiver() {
             override fun onReceive(c: Context,i: Intent) { if(i.action == Intent.ACTION_SCREEN_OFF) screenOff() else screenOn() }
         }
@@ -83,7 +84,7 @@ class AppLock(private val context: Context,private val record: String = "app-loc
             val failures = config.optInt("failures")+1
             config.put("failures",failures)
             if(failures >= 5) config.put("retryUntil",System.currentTimeMillis()+30_000L*(failures-4).coerceAtMost(10))
-            save(); error("Неверный пароль")
+            save(); error(if(mutable.value.pinLength>0) "Неверный PIN-код" else "Неверный пароль")
         }
         config.put("failures",0).put("retryUntil",0); save()
     }
@@ -92,12 +93,17 @@ class AppLock(private val context: Context,private val record: String = "app-loc
         withContext(Dispatchers.IO) { mutex.withLock { verify(password) } }
         if(attempt == generation && !mutable.value.covered) mutable.value = mutable.value.copy(locked = false)
     }
-    suspend fun setPassword(current: String,new: String) = withContext(Dispatchers.IO) { mutex.withLock {
-        require(new.length in 6..128) { "Пароль должен содержать от 6 до 128 символов" }
+    suspend fun setPassword(current:String,new:String) = setCredential(current,new,0)
+    suspend fun setPin(current:String,new:String) {
+        require(new.length in 4..6 && new.all { it in '0'..'9' }) { "PIN-код должен содержать от 4 до 6 цифр" }
+        setCredential(current,new,new.length)
+    }
+    private suspend fun setCredential(current:String,new:String,pinLength:Int) = withContext(Dispatchers.IO) { mutex.withLock {
+        if(pinLength==0) require(new.length in 6..128) { "Пароль должен содержать от 6 до 128 символов" }
         if(mutable.value.enabled) verify(current)
         val salt = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        config.put("salt",encode(salt)).put("hash",encode(passwordKey(new,salt))).put("failures",0).put("retryUntil",0)
-        save(); mutable.value = mutable.value.copy(enabled = true,locked = mutable.value.locked || !context.getSystemService(PowerManager::class.java).isInteractive)
+        config.put("salt",encode(salt)).put("hash",encode(passwordKey(new,salt))).put("failures",0).put("retryUntil",0).put("pinLength",pinLength)
+        save(); mutable.value = mutable.value.copy(enabled = true,pinLength=pinLength,locked = mutable.value.locked || !context.getSystemService(PowerManager::class.java).isInteractive)
     } }
     suspend fun disable(password: String) = withContext(Dispatchers.IO) { mutex.withLock {
         verify(password); config = JSONObject(); save()

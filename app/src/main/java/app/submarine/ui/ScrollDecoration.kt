@@ -170,7 +170,8 @@ fun Modifier.scrollDecoration(state: ScrollState): Modifier = scrollDecoration {
     ScrollPosition(state.canScrollBackward,state.canScrollForward,state.value/total,state.viewportSize/total,state.isScrollInProgress)
 }
 
-fun Modifier.scrollDecoration(state: LazyListState,transparentEdges: Boolean = false): Modifier = scrollDecoration(transparentEdges) {
+fun Modifier.scrollDecoration(state: LazyListState,transparentEdges: Boolean = false,bottomFade:Dp=22.dp): Modifier =
+    scrollDecoration(transparentEdges,bottomFade) {
     val layout = state.layoutInfo
     val first = layout.visibleItemsInfo.firstOrNull()
     val last = layout.visibleItemsInfo.lastOrNull()
@@ -188,7 +189,7 @@ fun Modifier.scrollDecoration(state: LazyGridState): Modifier = scrollDecoration
     ScrollPosition(state.canScrollBackward,state.canScrollForward,(first?.index ?: 0)/count,((last?.index ?: 0)-(first?.index ?: 0)+1)/count,state.isScrollInProgress)
 }
 
-private fun Modifier.scrollDecoration(transparentEdges: Boolean = false,position: ()->ScrollPosition): Modifier = composed {
+private fun Modifier.scrollDecoration(transparentEdges:Boolean=false,bottomFade:Dp=22.dp,position:()->ScrollPosition):Modifier = composed {
     val moving by remember { derivedStateOf { position().moving } }
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(moving) {
@@ -200,17 +201,18 @@ private fun Modifier.scrollDecoration(transparentEdges: Boolean = false,position
     val layer = if(transparentEdges) Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen } else Modifier
     then(layer).drawWithCache {
     val fade = minOf(22.dp.toPx(),size.height/4)
+    val bottomHeight=minOf(bottomFade.toPx(),size.height/4)
     val edge=if(transparentEdges) Color.Black else surface
     val clear=edge.copy(alpha=0f)
     val coveredEdge=if(transparentEdges) .44f else 0f
     val top=Brush.verticalGradient(0f to edge,coveredEdge to edge,1f to clear,startY=0f,endY=fade)
-    val bottom=Brush.verticalGradient(0f to clear,1f-coveredEdge to edge,1f to edge,startY=size.height-fade,endY=size.height)
+    val bottom=Brush.verticalGradient(0f to clear,1f-coveredEdge to edge,1f to edge,startY=size.height-bottomHeight,endY=size.height)
     val blend=if(transparentEdges) BlendMode.DstOut else BlendMode.SrcOver
     onDrawWithContent {
     drawContent()
     val p=position()
     if(fade>0 && p.before) drawRect(top,size=Size(size.width,fade),blendMode=blend)
-    if(fade>0 && p.after) drawRect(bottom,topLeft=Offset(0f,size.height-fade),size=Size(size.width,fade),blendMode=blend)
+    if(bottomHeight>0 && p.after) drawRect(bottom,topLeft=Offset(0f,size.height-bottomHeight),size=Size(size.width,bottomHeight),blendMode=blend)
     if(alpha > 0f && (p.before || p.after) && size.height > 0) {
         val inset = 8.dp.toPx()
         val track = (size.height-inset*2).coerceAtLeast(1f)

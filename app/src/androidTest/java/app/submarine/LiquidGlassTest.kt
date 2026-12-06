@@ -493,7 +493,9 @@ class LiquidGlassTest {
         }
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                scenario.onActivity { activity -> activity.setContent {
+                scenario.onActivity { activity ->
+                    activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    activity.setContent {
                     val wallpaperBackdrop=remember { WallpaperBackdrop() }
                     CompositionLocalProvider(LocalCardBackdrop provides wallpaperBackdrop,
                         LocalBlurRadius provides 6f,LocalGlassStyle provides GlassStyle.STRONG) {
@@ -544,7 +546,9 @@ class LiquidGlassTest {
         }
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                scenario.onActivity { activity -> activity.setContent {
+                scenario.onActivity { activity ->
+                    activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    activity.setContent {
                     val backdrop=remember { WallpaperBackdrop() }
                     CompositionLocalProvider(LocalCardBackdrop provides backdrop,LocalBlurRadius provides 8f,
                         LocalBlurMessageBubbles provides true,LocalGlassStyle provides GlassStyle.STRONG,LocalGlassOutline provides outline.value) {

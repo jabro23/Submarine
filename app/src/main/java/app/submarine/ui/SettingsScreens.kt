@@ -218,10 +218,10 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
     Column(Modifier.fillMaxSize().scrollDecoration(scroll).verticalScroll(scroll).padding(24.dp),verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text(stringResource(LocalizedStrings.ui_settings),style = MaterialTheme.typography.headlineLarge)
         Text(stringResource(LocalizedStrings.ui_your_part_of_the_ocean),color = MaterialTheme.colorScheme.onSurfaceVariant)
-        listOf(Triple("quick",stringResource(LocalizedStrings.ui_quick_setup),stringResource(LocalizedStrings.ui_connection_and_permissions)),Triple("profile",stringResource(LocalizedStrings.ui_profile),stringResource(LocalizedStrings.ui_photo_name_and_status)),Triple("general",stringResource(LocalizedStrings.ui_general),stringResource(LocalizedStrings.ui_chats_privacy_and_storage)),Triple("appearance",stringResource(LocalizedStrings.ui_appearance),stringResource(LocalizedStrings.ui_subject_fonts_and_background)),Triple("notifications",stringResource(LocalizedStrings.ui_notifications),stringResource(LocalizedStrings.ui_messages_calls_and_work_in_the_background)),Triple("calls",stringResource(LocalizedStrings.ui_calls),stringResource(LocalizedStrings.ui_video_recording_and_incoming_calls)),Triple("network",stringResource(LocalizedStrings.ui_connection),stringResource(LocalizedStrings.ui_yandex_disk_and_the_queue_of_sending)),Triple("about",stringResource(LocalizedStrings.ui_about),stringResource(LocalizedStrings.ui_submarine_opportunities_and_authors))).forEach { (key,title,subtitle) ->
+        listOf(Triple("quick",stringResource(LocalizedStrings.ui_quick_setup),stringResource(LocalizedStrings.ui_connection_and_permissions)),Triple("profile",stringResource(LocalizedStrings.ui_profile),stringResource(LocalizedStrings.ui_photo_name_and_status)),Triple("general",stringResource(LocalizedStrings.ui_general),stringResource(LocalizedStrings.ui_chats_privacy_and_storage)),Triple("appearance",stringResource(LocalizedStrings.ui_appearance),stringResource(LocalizedStrings.ui_subject_fonts_and_background)),Triple("privacy",stringResource(LocalizedStrings.lock_privacy_settings),stringResource(LocalizedStrings.lock_privacy_subtitle)),Triple("notifications",stringResource(LocalizedStrings.ui_notifications),stringResource(LocalizedStrings.ui_messages_calls_and_work_in_the_background)),Triple("calls",stringResource(LocalizedStrings.ui_calls),stringResource(LocalizedStrings.ui_video_recording_and_incoming_calls)),Triple("network",stringResource(LocalizedStrings.ui_connection),stringResource(LocalizedStrings.ui_yandex_disk_and_the_queue_of_sending)),Triple("about",stringResource(LocalizedStrings.ui_about),stringResource(LocalizedStrings.ui_submarine_opportunities_and_authors))).forEach { (key,title,subtitle) ->
             Surface(onClick = { open(key) },shape = RoundedCornerShape(24.dp),color = MaterialTheme.colorScheme.surfaceContainer) {
                 Row(Modifier.fillMaxWidth().padding(22.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                    Icon(when(key) { "profile" -> Icons.Outlined.PersonOutline; "quick" -> Icons.Outlined.Checklist; "appearance" -> Icons.Outlined.Palette; "notifications" -> Icons.Outlined.Notifications; "general" -> Icons.Outlined.Tune; "calls" -> Icons.Outlined.Call; "about" -> Icons.Outlined.Info; else -> Icons.Outlined.CellTower },null,tint = MaterialTheme.colorScheme.primary)
+                    Icon(when(key) { "profile" -> Icons.Outlined.PersonOutline; "quick" -> Icons.Outlined.Checklist; "appearance" -> Icons.Outlined.Palette; "notifications" -> Icons.Outlined.Notifications; "general" -> Icons.Outlined.Tune; "privacy" -> Icons.Outlined.Lock; "calls" -> Icons.Outlined.Call; "about" -> Icons.Outlined.Info; else -> Icons.Outlined.CellTower },null,tint = MaterialTheme.colorScheme.primary)
                     Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(6.dp)) { Text(title,style = MaterialTheme.typography.titleMedium); Text(subtitle,style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     Icon(Icons.Outlined.ChevronRight,null)
                 }
@@ -534,7 +534,9 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         } else {
         SettingsHeading(stringResource(LocalizedStrings.ui_chat_list))
         Toggle(stringResource(LocalizedStrings.ui_showing_contact_folders),state.showContactFolders) { action { repo.showContactFolders(it) } }
+        SettingsHint(stringResource(LocalizedStrings.ui_showing_contact_folders_hint))
         Toggle(stringResource(LocalizedStrings.ui_showing_save),state.showSavedChat) { show -> action { repo.setShowSavedChat(show) } }
+        SettingsHint(stringResource(LocalizedStrings.ui_showing_save_hint))
         SettingsHint(stringResource(LocalizedStrings.ui_hiding_or_returning_personal_chat_in_the))
         AnimatedVisibility(state.callsEnabled && state.experimentalVideo) {
             Toggle(stringResource(LocalizedStrings.ui_separate_video_call_button),state.videoShortcut) { enabled -> action { repo.videoShortcut(enabled) } }
@@ -625,13 +627,6 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         ExpandableSetting(state.voiceMessages && state.voiceStartVibration,header={
             Toggle(stringResource(LocalizedStrings.ui_short_vibration_before_recording),state.voiceStartVibration,enabled=state.voiceMessages) { action {repo.voiceStartVibration(it)} }
         }) { VoiceHapticSettings() }
-        AppLockSettings()
-        SettingsHeading(stringResource(LocalizedStrings.ui_communication_and_privacy))
-        Toggle(stringResource(LocalizedStrings.ui_display_activity_status),state.showActivity) { enabled -> action { repo.showActivity(enabled) } }
-        SettingsHint(stringResource(LocalizedStrings.ui_messages_and_status_changes_indicate_activity_the))
-        Toggle(stringResource(LocalizedStrings.ui_report_the_reading),state.sendReadReceipts) { action { repo.setReadReceipts(it) } }
-        SettingsHint(stringResource(LocalizedStrings.ui_if_it_is_turned_off_the_person))
-
         SettingsHeading(stringResource(LocalizedStrings.ui_warehouse))
         Text(stringResource(LocalizedStrings.ui_scroll_media),Modifier.padding(horizontal=settingsTextInset),
             style=MaterialTheme.typography.titleMedium)
@@ -705,12 +700,6 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         PermissionSettings { MessageNotifications.update(context,repo) }
         SettingsHint(stringResource(LocalizedStrings.ui_if_you_re_permanently_disabled_or_android))
         SettingsHeading(stringResource(LocalizedStrings.ui_activity_and_background_exchange))
-        Toggle(stringResource(LocalizedStrings.ui_maintain_online_status_while_the_application_is),state.keepOnline) { enabled -> scope.launch { repo.keepOnline(enabled) } }
-        SettingsHint(stringResource(LocalizedStrings.ui_once_every_three_minutes_the_contacts_receive))
-        Toggle(stringResource(LocalizedStrings.send_typing_status),state.sendTypingStatus) { enabled ->
-            scope.launch { repo.sendTypingStatus(enabled) }
-        }
-        SettingsHint(stringResource(LocalizedStrings.send_typing_status_hint))
         Toggle(stringResource(LocalizedStrings.internet_messages_title),state.internetMessages) { enabled ->
             scope.launch { repo.internetMessages(enabled) }
         }
@@ -721,6 +710,35 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         }
         SettingsHint(stringResource(LocalizedStrings.ui_during_downtime_the_spacing_gradually_increases_and))
 
+    }
+}
+
+@Composable internal fun PrivacySettings(repo:Repository) {
+    val state by repo.state.collectAsState()
+    val scroll=rememberScrollState()
+    val scope=rememberCoroutineScope()
+    val feedback=LocalSettingsFeedback.current
+    fun save(update:suspend ()->Unit) {
+        scope.launch {
+            try { update() }
+            catch(e:CancellationException) { throw e }
+            catch(e:Exception) { feedback(e.message ?: "Не удалось сохранить настройку",false) }
+        }
+    }
+    Column(Modifier.fillMaxSize().scrollDecoration(scroll).verticalScroll(scroll).padding(24.dp),
+        verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        Text(stringResource(LocalizedStrings.lock_privacy_settings),style=MaterialTheme.typography.headlineLarge)
+        AppLockSettings()
+        SettingsHeading(stringResource(LocalizedStrings.ui_communication_and_privacy))
+        Toggle(stringResource(LocalizedStrings.ui_display_activity_status),state.showActivity) { save { repo.showActivity(it) } }
+        SettingsHint(stringResource(LocalizedStrings.ui_messages_and_status_changes_indicate_activity_the))
+        Toggle(stringResource(LocalizedStrings.ui_report_the_reading),state.sendReadReceipts) { save { repo.setReadReceipts(it) } }
+        SettingsHint(stringResource(LocalizedStrings.ui_if_it_is_turned_off_the_person))
+        Toggle(stringResource(LocalizedStrings.send_typing_status),state.sendTypingStatus) { save { repo.sendTypingStatus(it) } }
+        SettingsHint(stringResource(LocalizedStrings.send_typing_status_hint))
+        Toggle(stringResource(LocalizedStrings.ui_maintain_online_status_while_the_application_is),state.keepOnline) { save { repo.keepOnline(it) } }
+        SettingsHint(stringResource(LocalizedStrings.ui_once_every_three_minutes_the_contacts_receive))
+        NotificationPrivacyPreferences()
     }
 }
 

@@ -33,9 +33,14 @@ object AlertSettings {
     }
 }
 @Composable fun AlertPreferences() {
-    val context = LocalContext.current
     Column {
         SoundOptions(listOf("call_sound" to "Звук звонков","call_vibration" to "Вибрация звонков","message_sound" to "Звук сообщений","message_vibration" to "Вибрация сообщений"))
+    }
+}
+
+@Composable internal fun NotificationPrivacyPreferences() {
+    val context = LocalContext.current
+    Column {
         app.submarine.ui.SettingsHeading(stringResource(LocalizedStrings.ui_confidentiality_of_notices))
         Spacer(Modifier.height(12.dp))
         var preview by remember { mutableStateOf(AlertSettings.showMessageContent(context)) }

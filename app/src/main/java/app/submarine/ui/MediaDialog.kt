@@ -18,7 +18,9 @@ import android.view.Gravity
     MediaDialogWithAction(close,topAligned) { _,dismiss -> content { dismiss(null) } }
 }
 
-@Composable internal fun MediaDialogWithAction(close:()->Unit,topAligned:Boolean=false,content:@Composable (Boolean,((()->Unit)?)->Unit)->Unit) {
+@Composable internal fun MediaDialogWithAction(close:()->Unit,topAligned:Boolean=false,allowDismiss:Boolean=true,
+    animateBackground:Boolean=false,
+    content:@Composable (Boolean,((()->Unit)?)->Unit)->Unit) {
     val progress=remember { Animatable(0f) }
     val finish by rememberUpdatedState(close)
     var leaving by remember { mutableStateOf(false) }
@@ -29,19 +31,22 @@ import android.view.Gravity
         leaving=true
     }
     LaunchedEffect(leaving) {
-        progress.animateTo(if(leaving) 0f else 1f,tween(if(leaving) 150 else 210))
+        val duration=if(!leaving) 210 else if(animateBackground) 240 else 150
+        progress.animateTo(if(leaving) 0f else 1f,tween(duration))
         if(leaving) {
             finish()
             pendingAction?.invoke()
         }
     }
-    Dialog(onDismissRequest={dismiss()},properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
+    Dialog(onDismissRequest={if(allowDismiss) dismiss()},properties=DialogProperties(usePlatformDefaultWidth=false,
+        decorFitsSystemWindows=false,dismissOnBackPress=allowDismiss,dismissOnClickOutside=allowDismiss)) {
         val window=(LocalView.current.parent as? DialogWindowProvider)?.window
         DisposableEffect(window,topAligned) {
             if(topAligned) window?.setGravity(Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+            if(animateBackground) window?.setWindowAnimations(0)
             onDispose {}
         }
-        DialogWindowFrost(window) { progress.value }
+        DialogWindowFrost(window,animateDimWithoutBlur=animateBackground) { progress.value }
         Box((if(topAligned) Modifier.statusBarsPadding() else Modifier).graphicsLayer {
             alpha=progress.value
             scaleX=if(topAligned) 1f else .96f+.04f*alpha

@@ -116,6 +116,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState); enableEdgeToEdge()
         val app = application as SubmarineApp
+        if(savedInstanceState==null && isTaskRoot) app.appLock.lockNow()
         requestedInvitation.value = invitationFrom(intent)
         requestedChat.value = intent.getStringExtra("chat")
         requestedCall.value = app.incomingCalls.takeAnswer(intent) ?: savedInstanceState?.getString("verifiedPendingAnswer")
@@ -646,6 +647,7 @@ class MainActivity : ComponentActivity() {
                     "macros" -> SettingsFeedbackHost { MacroSettings(repo) }
                     "about" -> SettingsFeedbackHost(lowerNotice=true) { AboutScreen(repo, checkUpdate = { updateRequest++ },details = { tab = "details" },security = { tab = "security" }) }
                     "security" -> SettingsFeedbackHost { SecurityScreen(repo) }
+                    "privacy" -> SettingsFeedbackHost { PrivacySettings(repo) }
                     "details" -> FeatureDetailsScreen()
                     "profile" -> SettingsFeedbackHost { ProfileScreen(repo,state,invite = { invite = true }) }
                 }
@@ -936,8 +938,9 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
         }
         }
     LazyColumn(Modifier.weight(1f).fillMaxWidth().underlapScrollPanels(forwardingGlass,bottom=false)
-        .placeBackdropOverscroll(overscroll).captureScrolledBackdrop(listContentBackdrop)
-        .scrollDecoration(chatsScroll,transparentEdges=state.effectiveListWallpaper.isNotEmpty()),
+        .captureScrolledBackdrop(listContentBackdrop)
+        .scrollDecoration(chatsScroll,transparentEdges=state.effectiveListWallpaper.isNotEmpty(),bottomFade=14.dp)
+        .placeBackdropOverscroll(overscroll),
         state=chatsScroll,overscrollEffect=overscroll,contentPadding=PaddingValues(top=forwardingGlass.overlap,bottom=104.dp)) {
         if(forwarding == null) item { Box {
         HolidaySnow(state.holiday,Modifier.matchParentSize())

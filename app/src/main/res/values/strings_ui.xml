@@ -482,7 +482,9 @@
     <string name="ui_short_vibration_before_recording">"Короткая вибрация перед записью"</string>
     <string name="ui_show_the_time_of_each_message">"Показывать время каждого сообщения"</string>
     <string name="ui_showing_contact_folders">Разделять контакты</string>
-    <string name="ui_showing_save">"Показывать Сохранённое"</string>
+    <string name="ui_showing_contact_folders_hint">В шапке главного списка контактов появятся папки. Их можно создавать и добавлять в них контакты.</string>
+    <string name="ui_showing_save">Показывать «Сохранённое»</string>
+    <string name="ui_showing_save_hint">Показывает в списке чатов личное место для заметок, сообщений и файлов, которые вы сохраняете для себя.</string>
     <string name="ui_showing_waiting_to_be_sent">"Показывать «Ожидают отправки»"</string>
     <string name="ui_shut_down_navigation">"Закрыть навигацию"</string>
     <string name="ui_sign_back_in_to_the_same_yandex">"Войдите в тот же аккаунт Яндекса, чтобы снова отправлять и получать сообщения через Диск."</string>
@@ -670,4 +672,19 @@
     <string name="ui_vk_full_page">"Вся страница"</string>
     <string name="ui_project_telegram_group">Телеграм-группа проекта</string>
     <string name="ui_open_project_telegram_error">Не удалось открыть ссылку на Телеграм</string>
+    <string name="lock_privacy_settings">Безопасность и приватность</string>
+    <string name="lock_privacy_subtitle">Защита входа, видимость и уведомления</string>
+    <string name="lock_pin">PIN-код</string>
+    <string name="lock_pin_set">Установить PIN-код</string>
+    <string name="lock_pin_change">Изменить PIN-код</string>
+    <string name="lock_pin_enabled">PIN-код включён</string>
+    <string name="lock_pin_disable">Отключить PIN-код</string>
+    <string name="lock_pin_current">Текущий PIN-код</string>
+    <string name="lock_pin_new">Новый PIN-код · 4–6 цифр</string>
+    <string name="lock_pin_repeat">Повторите PIN-код</string>
+    <string name="lock_pin_mismatch">PIN-коды не совпадают</string>
+    <string name="lock_pin_saved">PIN-код сохранён</string>
+    <string name="lock_pin_delete">Удалить последнюю цифру</string>
+    <string name="lock_current_password">Текущий пароль</string>
+    <string name="lock_next">Далее</string>
 </resources>

@@ -482,7 +482,9 @@
     <string name="ui_short_vibration_before_recording">"Short vibration before recording"</string>
     <string name="ui_show_the_time_of_each_message">"Show the time of each message"</string>
     <string name="ui_showing_contact_folders">Organize contacts into folders</string>
-    <string name="ui_showing_save">"Showing Save."</string>
+    <string name="ui_showing_contact_folders_hint">Folders appear at the top of the main contact list, where you can create folders and add contacts to them.</string>
+    <string name="ui_showing_save">Show “Saved Messages”</string>
+    <string name="ui_showing_save_hint">Shows a private chat for notes, messages and files you save for yourself.</string>
     <string name="ui_showing_waiting_to_be_sent">"Showing \"Waiting to be sent\""</string>
     <string name="ui_shut_down_navigation">"End navigation"</string>
     <string name="ui_sign_back_in_to_the_same_yandex">"Sign back in to the same Yandex account to send and receive messages through Yandex Disk."</string>
@@ -670,4 +672,19 @@
     <string name="ui_vk_full_page">"Full page"</string>
     <string name="ui_project_telegram_group">Project Telegram group</string>
     <string name="ui_open_project_telegram_error">Could not open the Telegram link</string>
+    <string name="lock_privacy_settings">Security and privacy</string>
+    <string name="lock_privacy_subtitle">App lock, visibility and notifications</string>
+    <string name="lock_pin">PIN</string>
+    <string name="lock_pin_set">Set PIN</string>
+    <string name="lock_pin_change">Change PIN</string>
+    <string name="lock_pin_enabled">PIN is enabled</string>
+    <string name="lock_pin_disable">Turn off PIN</string>
+    <string name="lock_pin_current">Current PIN</string>
+    <string name="lock_pin_new">New PIN · 4–6 digits</string>
+    <string name="lock_pin_repeat">Repeat PIN</string>
+    <string name="lock_pin_mismatch">PINs do not match</string>
+    <string name="lock_pin_saved">PIN saved</string>
+    <string name="lock_pin_delete">Delete the last digit</string>
+    <string name="lock_current_password">Current password</string>
+    <string name="lock_next">Next</string>
 </resources>
