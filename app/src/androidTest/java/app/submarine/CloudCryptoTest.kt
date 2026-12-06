@@ -1,11 +1,13 @@
 package app.submarine
 
 import android.content.ContextWrapper
+import android.graphics.Bitmap
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.*
 import app.submarine.data.Repository
 import app.submarine.net.*
 import app.submarine.ui.invitationQrBitmap
+import app.submarine.ui.invitationQrSize
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.WriterException
@@ -31,12 +33,17 @@ class CloudCryptoTest {
             }
         }
         fun readQr(link:String,postQuantum:Boolean):String {
-            val image=invitationQrBitmap(link,postQuantum)
+            val modules=invitationQrBitmap(link,postQuantum)
+            val side=invitationQrSize(modules.width,640)
+            val image=Bitmap.createScaledBitmap(modules,side,side,false)
             return try {
                 val pixels=IntArray(image.width*image.height)
                 image.getPixels(pixels,0,image.width,0,0,image.width,image.height)
                 QRCodeReader().decode(BinaryBitmap(HybridBinarizer(RGBLuminanceSource(image.width,image.height,pixels)))).text
-            } finally { image.recycle() }
+            } finally {
+                if(image!==modules) image.recycle()
+                modules.recycle()
+            }
         }
         try {
             val sender=client("sender")

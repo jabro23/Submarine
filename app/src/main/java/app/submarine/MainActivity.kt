@@ -58,7 +58,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
-import com.google.zxing.BarcodeFormat
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -1196,6 +1195,7 @@ private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val
     val qrReady=qr?.link==invitation
     val bitmap=qr?.takeIf { qrReady }?.image
     val shownPostQuantum=qr?.postQuantum==true
+    val switchingInvitation=generatingSecure || !qrReady
     suspend fun readInvitation(value:String) {
         if(checkingInvitation) return
         input=value
@@ -1217,80 +1217,96 @@ private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val
         result.contents?.let { value -> scope.launch { readInvitation(value) } }
     }
     if(largeQr && bitmap != null) androidx.compose.ui.window.Dialog(onDismissRequest = { largeQr = false },properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(color = Color.White,shape = RoundedCornerShape(24.dp),modifier = Modifier.fillMaxWidth().padding(8.dp)) {
-            Column(Modifier.padding(12.dp),horizontalAlignment = Alignment.CenterHorizontally) {
-                Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
+        Surface(color = Color.White,modifier = Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().systemBarsPadding(),horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(Modifier.fillMaxWidth().padding(start=16.dp,end=4.dp),verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(LocalizedStrings.ui_qr_invitations),Modifier.weight(1f),color = Color.Black)
                     IconButton(onClick = { largeQr = false }) { Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_close_the_qr),tint = Color.Black) }
                 }
-                Image(bitmap,"Крупный QR приглашения",Modifier.fillMaxWidth().aspectRatio(1f))
+                InvitationQrImage(bitmap,stringResource(LocalizedStrings.ui_qr_invitations),
+                    Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(WindowInsets.displayCutout))
                 Text(stringResource(LocalizedStrings.ui_hold_the_second_phone_a_little_further),Modifier.padding(12.dp),color = Color.Black,style = MaterialTheme.typography.bodySmall)
             }
         }
     }
     val inviteScroll = rememberScrollState()
+    val showingQr=shareTab && (inviteState.diskUrl.isNotEmpty() || repo.addresses().isNotEmpty())
+    val controlsPadding=if(showingQr) Modifier.padding(horizontal=16.dp) else Modifier
+    val sheetContent=if(showingQr) Modifier.fillMaxHeight() else Modifier
     ModalBottomSheet(onDismissRequest = onClose,sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.fillMaxWidth().scrollDecoration(inviteScroll).verticalScroll(inviteScroll).padding(horizontal = 24.dp).padding(bottom = 28.dp),verticalArrangement = Arrangement.spacedBy(20.dp),horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
+        Column(sheetContent.fillMaxWidth().scrollDecoration(inviteScroll).verticalScroll(inviteScroll).padding(horizontal = if(showingQr) 6.dp else 24.dp).padding(bottom = 28.dp),verticalArrangement = Arrangement.spacedBy(20.dp),horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(Modifier.fillMaxWidth().then(controlsPadding),verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) { Caption(stringResource(LocalizedStrings.ui_your_circle)); Text(stringResource(LocalizedStrings.ui_exchange_of_contacts),style = MaterialTheme.typography.headlineSmall) }
                 IconButton(onClick = onClose) { Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_close)) }
             }
-            Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth().then(controlsPadding),horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 FilterChip(selected = shareTab,onClick = { shareTab = true },label = { Text(stringResource(LocalizedStrings.ui_my_qr)) },modifier = Modifier.weight(1f))
                 FilterChip(selected = !shareTab,onClick = { shareTab = false },label = { Text(stringResource(LocalizedStrings.ui_add_a_friend)) },modifier = Modifier.weight(1f))
             }
-            if(shareTab && inviteState.diskUrl.isEmpty() && repo.addresses().isEmpty()) {
+            if(shareTab && !showingQr) {
                 Icon(Icons.Outlined.CloudQueue,null,Modifier.size(56.dp),tint = MaterialTheme.colorScheme.primary)
                 Text(stringResource(LocalizedStrings.ui_first_connect_the_exchange_via_disk),style = MaterialTheme.typography.titleMedium)
                 Text(stringResource(LocalizedStrings.ui_in_the_connection_section_log_in_to))
             } else if(shareTab) {
                 Avatar(inviteState.name,photo = inviteState.avatar)
                 Text(inviteState.name,style = MaterialTheme.typography.titleLarge)
-                Surface(color = Color.White,shape = RoundedCornerShape(28.dp)) {
-                    AnimatedContent(qr,Modifier.padding(18.dp).fillMaxWidth().aspectRatio(1f),
+                Surface(color = Color.White,shape = RoundedCornerShape(8.dp)) {
+                    AnimatedContent(qr,Modifier.fillMaxWidth().aspectRatio(1f),
                         contentAlignment=Alignment.Center,transitionSpec={
                             (fadeIn(tween(200,delayMillis=70))+scaleIn(tween(200),initialScale=.97f)) togetherWith fadeOut(tween(110))
                         },label="Invitation QR") { frame ->
                         when {
-                            frame?.image!=null -> Image(frame.image,"QR приглашения Submarine — увеличить",
+                            frame?.image!=null -> InvitationQrImage(frame.image,"QR приглашения Submarine — увеличить",
                                 Modifier.fillMaxSize().clickable(enabled=qrReady && frame==qr) { largeQr=true })
                             frame==null -> CircularProgressIndicator(Modifier.size(32.dp))
                             else -> Text(stringResource(LocalizedStrings.ui_failed_to_create_a_qr),color=Color.Black)
                         }
                     }
                 }
-                Text(stringResource(LocalizedStrings.ui_share_your_contact_by_qr_or_link),style = MaterialTheme.typography.bodyMedium,color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(LocalizedStrings.ui_share_your_contact_by_qr_or_link),modifier=controlsPadding,style = MaterialTheme.typography.bodyMedium,color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if(canCheckXWing && supportsXWing) {
-                    AnimatedContent(shownPostQuantum,transitionSpec={fadeIn(tween(190)) togetherWith fadeOut(tween(110))},
-                        contentAlignment=Alignment.Center,label="Invitation type") { secure ->
-                        if(secure) {
-                            Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                                SettingsHint(stringResource(LocalizedStrings.ui_incoming_messages_through_the_disc_will_use))
-                                FilledTonalButton(enabled=qrReady && shownPostQuantum,onClick={secureInvitation=null}) {
-                                    Text(stringResource(LocalizedStrings.ui_opening_a_regular_invitation))
+                    FilledTonalButton(modifier=Modifier.fillMaxWidth().then(controlsPadding),enabled=qr!=null,onClick={
+                        if(!switchingInvitation) {
+                            if(shownPostQuantum) secureInvitation=null
+                            else {
+                                generatingSecure=true
+                                error=null
+                                scope.launch {
+                                    try { secureInvitation=withContext(Dispatchers.IO) { repo.invitation(postQuantum=true) } }
+                                    catch(e:CancellationException) { throw e }
+                                    catch(e:Exception) { error=e.message ?: "Не удалось создать приглашение X-Wing" }
+                                    finally { generatingSecure=false }
                                 }
                             }
-                        } else FilledTonalButton(enabled=qrReady && !generatingSecure && !shownPostQuantum,onClick={
-                            generatingSecure=true; error=null
-                            scope.launch {
-                                try { secureInvitation=withContext(Dispatchers.IO) { repo.invitation(postQuantum=true) } }
-                                catch(e:CancellationException) { throw e }
-                                catch(e:Exception) { error=e.message ?: "Не удалось создать приглашение X-Wing" }
-                                finally { generatingSecure=false }
+                        }
+                    }) {
+                        Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
+                            AnimatedContent(shownPostQuantum,Modifier.padding(horizontal=22.dp),
+                                transitionSpec={fadeIn(tween(180,delayMillis=50)) togetherWith fadeOut(tween(100))},
+                                contentAlignment=Alignment.Center,label="Invitation type") { secure ->
+                                Text(stringResource(if(secure) LocalizedStrings.ui_opening_a_regular_invitation else LocalizedStrings.ui_post_quantum_invitation),
+                                    textAlign=androidx.compose.ui.text.style.TextAlign.Center)
                             }
-                        }) { Text(if(generatingSecure || postQuantum && !qrReady) "Подготавливаем ключ…" else "Постквантовое приглашение") }
+                            androidx.compose.animation.AnimatedVisibility(switchingInvitation,Modifier.align(Alignment.CenterEnd),
+                                enter=fadeIn(tween(160,delayMillis=150)),exit=fadeOut(tween(150))) {
+                                CircularProgressIndicator(Modifier.size(16.dp),strokeWidth=2.dp)
+                            }
+                        }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    FilledTonalButton(enabled=qrReady,onClick = { copy(invitation) },modifier = Modifier.weight(1f)) { Text(stringResource(LocalizedStrings.ui_copy)) }
-                    Button(enabled=qrReady,onClick = {
-                        if(secureInvitation==null) share() else {
-                            val context=inviteShareContext
-                            context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                                type="text/plain"; putExtra(Intent.EXTRA_TEXT,invitation)
-                            },"Поделиться приглашением X-Wing"))
+                Row(controlsPadding,horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    FilledTonalButton(enabled=qr!=null,onClick = { qr?.let { copy(it.link) } },modifier = Modifier.weight(1f)) { Text(stringResource(LocalizedStrings.ui_copy)) }
+                    Button(enabled=qr!=null,onClick = {
+                        qr?.let { displayed ->
+                            val intent=Intent(Intent.ACTION_SEND).apply { type="text/plain"; putExtra(Intent.EXTRA_TEXT,displayed.link) }
+                            inviteShareContext.startActivity(Intent.createChooser(intent,null))
                         }
                     },modifier = Modifier.weight(1f)) { Text(stringResource(LocalizedStrings.ui_share_the_contact)) }
+                }
+                AnimatedVisibility(shownPostQuantum && canCheckXWing && supportsXWing,controlsPadding,
+                    enter=fadeIn(tween(220))+androidx.compose.animation.expandVertically(tween(240)),
+                    exit=fadeOut(tween(160))+androidx.compose.animation.shrinkVertically(tween(220))) {
+                    SettingsHint(stringResource(LocalizedStrings.ui_incoming_messages_through_the_disc_will_use))
                 }
             } else if(parsed == null) {
                 Icon(Icons.Outlined.QrCodeScanner,null,Modifier.size(56.dp),tint = MaterialTheme.colorScheme.primary)
