@@ -219,8 +219,11 @@ internal enum class GlassPanelEdge { TOP, BOTTOM }
     if(backdrop==null && scroll==null) return this
     val style=LocalGlassStyle.current
     val radius=LocalBlurRadius.current
-    val drawShine=showShine && LocalGlassOutline.current
     val volumeHighlight=showShine && glassReflections()
+    val outlineEnabled=showShine && LocalGlassOutline.current
+    val shadeHeader=outlineEnabled && edge==GlassPanelEdge.BOTTOM && !volumeHighlight
+    val drawShine=outlineEnabled && !shadeHeader
+    val rimStrength=if(edge==GlassPanelEdge.TOP) .55f else 1f
     val glassLayer=if(joined!=null || (style==GlassStyle.CLASSIC && scroll==null && minimumBlur==0.dp)) null else rememberGraphicsLayer()
     var origin by remember(backdrop,scroll) { mutableStateOf(Offset.Unspecified) }
     return onGloballyPositioned {
@@ -245,7 +248,7 @@ internal enum class GlassPanelEdge { TOP, BOTTOM }
         }
         val shine=if(drawShine && (pass!=null || joined!=null) && style!=GlassStyle.CLASSIC &&
             size.width>0f && size.height>0f) {
-            val shineOpacity=when(style) {
+            val shineOpacity=rimStrength*when(style) {
                 GlassStyle.CLASSIC -> 0f
                 GlassStyle.SOFT -> .22f
                 GlassStyle.MEDIUM -> .34f
@@ -254,6 +257,11 @@ internal enum class GlassPanelEdge { TOP, BOTTOM }
             if(volumeHighlight) volumeRim(size,shineOpacity,joinAbove,joinBelow)
             else Brush.linearGradient(listOf(Color.White.copy(alpha=shineOpacity),Color.Transparent,
                 Color.White.copy(alpha=shineOpacity*.38f)),end=Offset(size.width,if(joinAbove || joinBelow) 0f else size.height))
+        } else null
+        val shadeDepth=minOf(5.dp.toPx(),size.height)
+        val headerShade=if(shadeHeader && pass!=null && style!=GlassStyle.CLASSIC && shadeDepth>0f) {
+            Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.10f)),
+                startY=size.height-shadeDepth,endY=size.height)
         } else null
         onDrawWithContent {
             val wallpaperOrigin=backdrop?.origin ?: Offset.Unspecified
@@ -287,6 +295,9 @@ internal enum class GlassPanelEdge { TOP, BOTTOM }
                 } else clipPath(outline) { drawScene(0f) }
             }
             drawContent()
+            if(canDraw && headerShade!=null) {
+                drawRect(headerShade,topLeft=Offset(0f,size.height-shadeDepth),size=Size(size.width,shadeDepth))
+            }
             if(canDraw && shine!=null) {
                 if(edge==null) {
                     clipPath(outline) {
