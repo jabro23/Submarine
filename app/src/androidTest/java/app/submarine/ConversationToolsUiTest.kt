@@ -348,7 +348,10 @@ class ConversationToolsUiTest {
             val frame=AtomicReference<Rect>()
             val previewOnly=mutableStateOf(false)
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                scenario.onActivity { activity ->
+                    // This fixture replaces AppLockGate before it can clear the startup flag.
+                    activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    activity.setContent { MaterialTheme {
                     CompositionLocalProvider(LocalCardBackdrop provides backdrop,LocalBlurRadius provides 14f) {
                         Box(Modifier.fillMaxSize().onGloballyPositioned {
                             val point=it.localToScreen(Offset.Zero)
@@ -411,11 +414,21 @@ class ConversationToolsUiTest {
                 assertTrue(heading.performAction(AccessibilityNodeInfo.ACTION_CLICK))
                 assertNotNull(await { it.text?.toString()=="О группе" })
                 Thread.sleep(400)
+                var navigationInset=0
+                scenario.onActivity { activity ->
+                    navigationInset=activity.window.decorView.rootWindowInsets
+                        ?.getInsets(android.view.WindowInsets.Type.navigationBars())?.bottom ?: 0
+                }
                 val info=instrumentation.uiAutomation.takeScreenshot()
                 try {
                     val row=(info.height*.78).toInt()
                     val values=(info.width/4..info.width*3/4).map {android.graphics.Color.green(info.getPixel(it,row))}
                     assertTrue("Group info covered its wallpaper",values.max()-values.min()>160)
+                    if(navigationInset>0) {
+                        val insetRow=info.height-navigationInset/2-1
+                        val nav=(info.width/5..info.width*2/5).map {android.graphics.Color.green(info.getPixel(it,insetRow))}
+                        assertTrue("Group wallpaper lost its detail under system navigation",nav.max()-nav.min()>140)
+                    }
                 } finally { info.recycle() }
             }
         } finally { root.deleteRecursively() }

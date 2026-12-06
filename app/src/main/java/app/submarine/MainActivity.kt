@@ -1014,7 +1014,8 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
         }
     LazyColumn(Modifier.weight(1f).fillMaxWidth().underlapScrollPanels(forwardingGlass,bottom=false)
         .captureScrolledBackdrop(listContentBackdrop)
-        .scrollDecoration(chatsScroll,transparentEdges=state.effectiveListWallpaper.isNotEmpty(),bottomFade=10.dp,bottomStrength=.28f)
+        .scrollDecoration(chatsScroll,transparentEdges=state.effectiveListWallpaper.isNotEmpty(),bottomFade=10.dp,bottomStrength=.28f,
+            topFade=48.dp,topFadePlateau=.06f)
         .placeBackdropOverscroll(overscroll),
         state=chatsScroll,overscrollEffect=overscroll,contentPadding=PaddingValues(top=forwardingGlass.overlap,bottom=104.dp+navigationInset)) {
         if(forwarding == null) item { Box {

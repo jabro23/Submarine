@@ -170,8 +170,9 @@ fun Modifier.scrollDecoration(state: ScrollState): Modifier = scrollDecoration {
     ScrollPosition(state.canScrollBackward,state.canScrollForward,state.value/total,state.viewportSize/total,state.isScrollInProgress)
 }
 
-fun Modifier.scrollDecoration(state: LazyListState,transparentEdges: Boolean = false,bottomFade:Dp=22.dp,bottomStrength:Float=1f): Modifier =
-    scrollDecoration(transparentEdges,bottomFade,bottomStrength) {
+fun Modifier.scrollDecoration(state: LazyListState,transparentEdges: Boolean = false,bottomFade:Dp=22.dp,bottomStrength:Float=1f,
+    topFade:Dp=22.dp,topFadePlateau:Float=.44f): Modifier =
+    scrollDecoration(transparentEdges,bottomFade,bottomStrength,topFade,topFadePlateau) {
     val layout = state.layoutInfo
     val first = layout.visibleItemsInfo.firstOrNull()
     val last = layout.visibleItemsInfo.lastOrNull()
@@ -189,7 +190,8 @@ fun Modifier.scrollDecoration(state: LazyGridState): Modifier = scrollDecoration
     ScrollPosition(state.canScrollBackward,state.canScrollForward,(first?.index ?: 0)/count,((last?.index ?: 0)-(first?.index ?: 0)+1)/count,state.isScrollInProgress)
 }
 
-private fun Modifier.scrollDecoration(transparentEdges:Boolean=false,bottomFade:Dp=22.dp,bottomStrength:Float=1f,position:()->ScrollPosition):Modifier = composed {
+private fun Modifier.scrollDecoration(transparentEdges:Boolean=false,bottomFade:Dp=22.dp,bottomStrength:Float=1f,
+    topFade:Dp=22.dp,topFadePlateau:Float=.44f,position:()->ScrollPosition):Modifier = composed {
     val moving by remember { derivedStateOf { position().moving } }
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(moving) {
@@ -200,12 +202,13 @@ private fun Modifier.scrollDecoration(transparentEdges:Boolean=false,bottomFade:
     val indicator = androidx.compose.material3.MaterialTheme.colorScheme.primary
     val layer = if(transparentEdges) Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen } else Modifier
     then(layer).drawWithCache {
-    val fade = minOf(22.dp.toPx(),size.height/4)
+    val fade = minOf(topFade.toPx(),size.height/4)
     val bottomHeight=minOf(bottomFade.toPx(),size.height/4)
     val edge=if(transparentEdges) Color.Black else surface
     val clear=edge.copy(alpha=0f)
     val coveredEdge=if(transparentEdges) .44f else 0f
-    val top=Brush.verticalGradient(0f to edge,coveredEdge to edge,1f to clear,startY=0f,endY=fade)
+    val topCoveredEdge=if(transparentEdges) topFadePlateau else 0f
+    val top=Brush.verticalGradient(0f to edge,topCoveredEdge to edge,1f to clear,startY=0f,endY=fade)
     val bottomEdge=edge.copy(alpha=bottomStrength)
     val bottom=Brush.verticalGradient(0f to clear,1f-coveredEdge*bottomStrength to bottomEdge,1f to bottomEdge,startY=size.height-bottomHeight,endY=size.height)
     val blend=if(transparentEdges) BlendMode.DstOut else BlendMode.SrcOver
