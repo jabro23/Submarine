@@ -184,6 +184,7 @@ class MainActivity : ComponentActivity() {
     var forwardingFrom by remember { mutableStateOf<String?>(null) }
     var forwardingGroup by remember { mutableStateOf<String?>(null) }
     var forwardingBusy by remember { mutableStateOf(false) }
+    var forwardRecipient by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf<List<Message>?>(null) }
     var selectedMessages by remember(chat) { mutableStateOf<Set<String>>(emptySet()) }
     var media by remember { mutableStateOf<Message?>(null) }
@@ -221,11 +222,14 @@ class MainActivity : ComponentActivity() {
         tab="quick"
     }
     fun beginForward(message: List<Message>) { forwardingGroup = groupPage; groupPage = null; forwardingFrom = chat; forwarding = message; selectedMessages = emptySet(); chat = null; tab = "chats" }
-    fun cancelForward() { if(!forwardingBusy) { forwarding = null; chat = forwardingFrom; groupPage = forwardingGroup; forwardingGroup = null; forwardingFrom = null } }
+    fun cancelForward() { if(!forwardingBusy) { forwardRecipient=null; forwarding = null; chat = forwardingFrom; groupPage = forwardingGroup; forwardingGroup = null; forwardingFrom = null } }
     fun chooseRecipient(id: String) {
-        val message = forwarding
-        if(message == null) openChat(id)
-        else if(!forwardingBusy) {
+        if(forwarding==null) openChat(id)
+        else if(!forwardingBusy && forwardRecipient==null) forwardRecipient=id
+    }
+    fun confirmForward(id:String) {
+        val message=forwarding ?: return
+        if(!forwardingBusy) {
             forwardingBusy = true
             action {
             try { repo.forward(message,id); forwarding = null; forwardingFrom = null; forwardingGroup = null; if(state.groups.any {it.id==id}) groupPage=id else openChat(id); snack.showSnackbar(if(message.size==1) "Сообщение переслано" else "Переслано сообщений: ${message.size}") }
@@ -602,6 +606,7 @@ class MainActivity : ComponentActivity() {
                             else { replyReference=null; selectedFiles=emptyList(); draft="" }
                         },
                         cancelReply={replyReference=null},
+                        replyTarget=replyReference,
                         attach = { attachmentSheet = true },attachmentPickerOpen=attachmentSheet,
                         send = {
                             if(isCurrentChat && !busy && (draft.isNotBlank() || selectedFiles.isNotEmpty())) {
@@ -656,6 +661,26 @@ class MainActivity : ComponentActivity() {
         }
         }
         deletingPeer?.let { peer -> DeleteContactDialog(peer.displayName,onDismiss = { deletingPeer = null },onDelete = { history -> action { (context.applicationContext as SubmarineApp).disk.removeContact(peer.id,history); context.getSystemService(android.app.NotificationManager::class.java).cancel(peer.id,1); if(callState?.peer == peer.id) calls.end(); deletingPeer = null; editHost = null; chat = null; tab = "chats"; snack.showSnackbar("Контакт удалён") } }) }
+        forwardRecipient?.let { id ->
+            val name=state.groups.find { it.id==id }?.title ?: state.peers.find { it.id==id }?.displayName
+                ?: stringResource(LocalizedStrings.chat_list_saved_messages)
+            MediaDialogWithAction(close={ forwardRecipient=null }) { active,dismiss ->
+                Surface(Modifier.padding(24.dp).widthIn(max=400.dp).fillMaxWidth(),shape=RoundedCornerShape(24.dp),
+                    color=MaterialTheme.colorScheme.surfaceContainerHigh) {
+                    Column(Modifier.padding(22.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                        Text(stringResource(LocalizedStrings.ui_forward_confirm_title),style=MaterialTheme.typography.headlineSmall)
+                        Text(stringResource(LocalizedStrings.ui_forward_confirm_recipient,name))
+                        Text(stringResource(LocalizedStrings.ui_forward_confirm_count,forwarding?.size ?: 0))
+                        Button(onClick={ dismiss { confirmForward(id) } },enabled=active,modifier=Modifier.fillMaxWidth()) {
+                            Text(stringResource(LocalizedStrings.ui_send))
+                        }
+                        FilledTonalButton(onClick={ dismiss(null) },enabled=active,modifier=Modifier.fillMaxWidth()) {
+                            Text(stringResource(LocalizedStrings.ui_cancellation))
+                        }
+                    }
+                }
+            }
+        }
         ImportFeedback(preparing || (forwardingBusy && forwarding?.any { it.base.attachment!=null }==true),oversized,onDismiss={oversized=null},share={ file ->
             oversized=null; publicChat?.let { shareLarge(file.uri,it) }
         })

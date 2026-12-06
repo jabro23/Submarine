@@ -30,7 +30,8 @@ import app.submarine.openAttachmentExternally
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-@Composable internal fun ReplyDraftOverlay(text:String,visible:Boolean,inline:Boolean=false,modifier:Modifier=Modifier,cancel:()->Unit) {
+@Composable internal fun ReplyDraftOverlay(text:String,visible:Boolean,inline:Boolean=false,modifier:Modifier=Modifier,
+    onOpen:(()->Unit)?=null,cancel:()->Unit) {
     val reveal=remember { androidx.compose.animation.core.MutableTransitionState(false) }
     var lastText by remember { mutableStateOf("") }
     SideEffect {
@@ -60,9 +61,13 @@ import kotlinx.coroutines.launch
                     color=frostedTint(MaterialTheme.colorScheme.floatingSurface)) {
                     Row(Modifier.padding(start=13.dp,end=3.dp),verticalAlignment=Alignment.CenterVertically,
                         horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-                        Icon(Icons.AutoMirrored.Outlined.Reply,null,Modifier.size(20.dp),tint=MaterialTheme.colorScheme.primary)
-                        Text(stringResource(LocalizedStrings.ui_answer)+text.ifEmpty { lastText },Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,
-                            style=MaterialTheme.typography.labelLarge)
+                        Row(Modifier.weight(1f).then(if(onOpen!=null && visible) Modifier.clickable(onClick=onOpen) else Modifier)
+                            .heightIn(min=42.dp),verticalAlignment=Alignment.CenterVertically,
+                            horizontalArrangement=Arrangement.spacedBy(9.dp)) {
+                            Icon(Icons.AutoMirrored.Outlined.Reply,null,Modifier.size(20.dp),tint=MaterialTheme.colorScheme.primary)
+                            Text(stringResource(LocalizedStrings.ui_answer)+text.ifEmpty { lastText },maxLines=1,
+                                overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelLarge)
+                        }
                         IconButton(onClick=cancel,modifier=Modifier.size(42.dp)) {
                             Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_cancel_reply),Modifier.size(18.dp))
                         }

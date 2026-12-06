@@ -389,7 +389,7 @@ private enum class GroupSection { Chat, Info, Members }
                         } else {
                             val scroll=chatList
                             LoadOlderHistory(window,scroll)
-                            val mediaWork=rememberHistoryMediaWork(scroll)
+                            val mediaWork=rememberHistoryMediaWork(scroll,state.scrollMediaMode)
                             PinJumpEffect(pins,pinnedRows,scroll,jump={ window.jump(scroll,it,fullTimeline.size) }) { follow=false }
                             val visibleRows=rememberVisibleHistoryRows(scroll)
                             val circleIds=remember(group.lines) {
@@ -459,7 +459,7 @@ private enum class GroupSection { Chat, Info, Members }
                                 val rowVisible by remember(rowIndex,visibleRows) { derivedStateOf(structuralEqualityPolicy()) { rowIndex in visibleRows.value } }
                                 val mine=line.author==repo.identity.id
                                 fun jumpTo(id:String) {
-                                    timelineIndexes[id]?.let { index -> scope.launch { follow=false; window.jump(scroll,index,fullTimeline.size) } }
+                                    timelineIndexes[id]?.let { index -> pins.reveal(id,index) }
                                 }
                                 if(row.size>1) {
                                     val photoMessages=remember(row,group) { row.map { it.asMessage(group) } }
@@ -588,7 +588,7 @@ private enum class GroupSection { Chat, Info, Members }
                                     .animateContentSize(tween(190),alignment=Alignment.BottomCenter),
                                     horizontalAlignment=Alignment.CenterHorizontally) {
                                     ReplyDraftOverlay(replyText,visible=replyText.isNotEmpty(),inline=true,
-                                        modifier=Modifier.heightIn(min=48.dp)) { reply=null }
+                                        modifier=Modifier.heightIn(min=48.dp),onOpen=reply?.let { target -> { timelineIndexes[target.id]?.let { index -> pins.reveal(target.id,index) } } }) { reply=null }
                                     DraftAttachmentsOverlay(repo,attachments,clearAll={ if(!busy) attachments=emptyList() },
                                         busy=busy,inline=true,preparing=preparingAttachment,modifier=Modifier.heightIn(min=48.dp)) { file ->
                                         if(!busy) attachments=attachments.filterNot { it.id==file.id }

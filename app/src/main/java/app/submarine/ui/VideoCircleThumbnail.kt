@@ -244,6 +244,7 @@ internal fun Modifier.trackCircleScrollSelection(selection:CircleScrollSelection
     val frame by produceState(cachedPoster,author,file,canDecodePoster) {
         if (!canDecodePoster || value != null || lastFrame!=null || atlasPoster!=null) return@produceState
         try {
+            mediaWork?.awaitIdle()
             value = withContext(cachedMediaWorker) {
                 repo.attachmentCache.loadCirclePoster(file.sha256) {
                     if(mediaWork==null && scrolling) return@loadCirclePoster null

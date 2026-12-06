@@ -899,6 +899,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     }
     suspend fun themeMode(mode: String) { require(mode in setOf("system","light","dark")); change { it.copy(themeMode = mode) } }
     suspend fun roundedSubmarine(enabled:Boolean) = change { it.copy(roundedSubmarine=enabled) }
+    suspend fun scrollMediaMode(mode:ScrollMediaMode) = change { it.copy(scrollMediaMode=mode) }
     suspend fun setReadReceipts(enabled: Boolean) = change { it.copy(sendReadReceipts = enabled) }
     suspend fun removePeer(id: String, history: Boolean) = change { s ->
         val ids = s.events.filter { it.chatId == id }.map { it.id }.toSet()

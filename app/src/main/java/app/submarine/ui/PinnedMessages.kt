@@ -44,10 +44,18 @@ internal class PinBrowser {
     var fromList by mutableStateOf(false)
     var request by mutableIntStateOf(0)
     var highlight by mutableStateOf<String?>(null)
+    var temporaryTarget by mutableStateOf<PinnedRow?>(null)
+        private set
     fun go(row:PinnedRow,listOrigin:Boolean=fromList) {
-        fromList=listOrigin; listing=false; selected=row.id; highlight=null; request++
+        temporaryTarget=null; fromList=listOrigin; listing=false; selected=row.id; highlight=null; request++
     }
-    fun close() { selected=null; fromList=false; listing=false; highlight=null }
+    fun reveal(id:String,index:Int) {
+        close()
+        temporaryTarget=PinnedRow(id,index,"",0L,0L)
+        request++
+    }
+    fun finishReveal() { temporaryTarget=null }
+    fun close() { selected=null; fromList=false; listing=false; highlight=null; temporaryTarget=null }
     fun back():Boolean {
         if(listing) { close(); return true }
         if(selected==null) return false
@@ -59,7 +67,7 @@ internal class PinBrowser {
 
 @Composable internal fun PinJumpEffect(browser:PinBrowser,rows:List<PinnedRow>,list:LazyListState,
     jump:(suspend (Int)->Unit)?=null,stopFollowing:()->Unit) {
-    val target=rows.find { it.id==browser.selected }
+    val target=browser.temporaryTarget ?: rows.find { it.id==browser.selected }
     LaunchedEffect(browser.request,target?.id,target?.index) {
         if(target==null) { if(browser.selected!=null) browser.back(); return@LaunchedEffect }
         stopFollowing()
@@ -67,6 +75,7 @@ internal class PinBrowser {
         browser.highlight=target.id
         delay(1100)
         browser.highlight=null
+        browser.finishReveal()
     }
 }
 

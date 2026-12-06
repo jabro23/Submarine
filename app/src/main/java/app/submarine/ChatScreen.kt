@@ -49,7 +49,7 @@ import java.util.Date
 import java.util.Locale
 
 @OptIn(ExperimentalFoundationApi::class)
-@Composable internal fun ChatScreen(repo: Repository,chat: String,peer: Peer?,messages: List<Message>,link: LinkState?,draft: String,onDraft: (String)->Unit,quote: String,editing: Boolean,files: List<Attachment>,busy: Boolean,back: ()->Unit,cancel: ()->Unit,attach: ()->Unit,send: ()->Unit,call: ()->Unit,exportHistory: ()->Unit,clearHistory: ()->Unit,replySelection: ()->Unit,forwardSelection: ()->Unit,selected: Set<String>,toggle: (Message)->Unit,clearSelection: ()->Unit,deleteSelection: ()->Unit,editSelection: ()->Unit,menu: (Message)->Unit,open: (Message)->Unit,save: (Message)->Unit,info: ()->Unit,openGroup:(String)->Unit={},removeContact: ()->Unit = {},manualRead: Boolean = false,reportRead: ()->Unit = {},videoCall:()->Unit={},attachmentPickerOpen:Boolean=false,discardAttachment:(Attachment)->Unit={cancel()},onGif:((Attachment)->Unit)?=null,videoOverlay:@Composable ((String)->Boolean)->Unit={},preparing:Boolean=false,clearAttachments:()->Unit={files.forEach(discardAttachment)},readingVisible:Boolean=true,sendCircle:(suspend (Attachment)->Unit)?=null,cancelReply:()->Unit=cancel,sharedHistoryBackdrop:ScrolledBackdrop?=null,preparedHistory:PreparedChatHistory?=null,showAudioPlayer:Boolean=true) {
+@Composable internal fun ChatScreen(repo: Repository,chat: String,peer: Peer?,messages: List<Message>,link: LinkState?,draft: String,onDraft: (String)->Unit,quote: String,editing: Boolean,files: List<Attachment>,busy: Boolean,back: ()->Unit,cancel: ()->Unit,attach: ()->Unit,send: ()->Unit,call: ()->Unit,exportHistory: ()->Unit,clearHistory: ()->Unit,replySelection: ()->Unit,forwardSelection: ()->Unit,selected: Set<String>,toggle: (Message)->Unit,clearSelection: ()->Unit,deleteSelection: ()->Unit,editSelection: ()->Unit,menu: (Message)->Unit,open: (Message)->Unit,save: (Message)->Unit,info: ()->Unit,openGroup:(String)->Unit={},removeContact: ()->Unit = {},manualRead: Boolean = false,reportRead: ()->Unit = {},videoCall:()->Unit={},attachmentPickerOpen:Boolean=false,discardAttachment:(Attachment)->Unit={cancel()},onGif:((Attachment)->Unit)?=null,videoOverlay:@Composable ((String)->Boolean)->Unit={},preparing:Boolean=false,clearAttachments:()->Unit={files.forEach(discardAttachment)},readingVisible:Boolean=true,sendCircle:(suspend (Attachment)->Unit)?=null,cancelReply:()->Unit=cancel,sharedHistoryBackdrop:ScrolledBackdrop?=null,preparedHistory:PreparedChatHistory?=null,showAudioPlayer:Boolean=true,replyTarget:ReplyReference?=null) {
     val deliveryState by repo.state.collectAsStateWithLifecycle()
     val typingBelow=deliveryState.internetMessages && deliveryState.typingStatusBelowComposer
     var remoteTyping by remember(chat) { mutableStateOf(false) }
@@ -115,7 +115,7 @@ import java.util.Locale
     val position = rememberChatScrollPosition(scrollKey, remember(timeline) { timeline.map { it.key } })
     val list = position.list
     LoadOlderHistory(window,list)
-    val mediaWork=rememberHistoryMediaWork(list)
+    val mediaWork=rememberHistoryMediaWork(list,deliveryState.scrollMediaMode)
     val scrolledBackdrop=sharedHistoryBackdrop ?: rememberScrolledBackdrop()
     val obscuredEdge=with(LocalDensity.current) { scrolledBackdrop.overlap.roundToPx() }
     val pins=remember(chat) { PinBrowser() }
@@ -207,6 +207,12 @@ import java.util.Locale
     }
     LaunchedEffect(list,timeline.size) {
         list.followGrowingTail(timeline.size) { !autoScrolling && followingLatest && pins.selected==null && !pins.listing }
+    }
+    fun revealReply(reference:ReplyReference) {
+        val index=fullTimeline.indexOfFirst { entry -> entry.messages.any { it.base.messageId==reference.messageId && it.base.origin==reference.author } }
+        if(index<0) return
+        val original=fullTimeline[index].messages.first { it.base.messageId==reference.messageId && it.base.origin==reference.author }
+        pins.reveal(original.base.id,index)
     }
     PinJumpEffect(pins,navigationRows,list,jump={ window.jump(list,it,fullTimeline.size) }) { followingLatest=false }
     if (historySearch) {
@@ -371,8 +377,7 @@ import java.util.Locale
                                     val reference = message.base.replyTo
                                     val original = messages.find { it.base.messageId == reference.messageId && it.base.origin == reference.author }
                                     Surface(color = MaterialTheme.colorScheme.surfaceVariant,shape = RoundedCornerShape(14.dp),modifier = Modifier.fillMaxWidth().clickable(enabled = original != null) {
-                                        val index = fullTimeline.indexOfFirst { entry -> entry.messages.any { it.base.id == original?.base?.id } }
-                                        if(index >= 0) { followingLatest = false; chatScope.launch { window.jump(list,index,fullTimeline.size) } }
+                                        revealReply(reference)
                                     }) {
                                         Column(Modifier.padding(10.dp),verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Text(if(reference.author == repo.identity.id) "Вы" else peer?.displayName ?: stringResource(LocalizedStrings.chat_other_person),style = MaterialTheme.typography.labelMedium,color = MaterialTheme.colorScheme.primary)
@@ -461,7 +466,7 @@ import java.util.Locale
             .animateContentSize(tween(190),alignment=Alignment.BottomCenter),horizontalAlignment=Alignment.CenterHorizontally) {
             FloatingControlVisibility(editing && files.isEmpty() && !preparing) { editBadge(false) }
             ReplyDraftOverlay(quote,visible=quote.isNotEmpty() && !editing,inline=true,
-                modifier=Modifier.heightIn(min=48.dp),cancel=cancelReply)
+                modifier=Modifier.heightIn(min=48.dp),onOpen=replyTarget?.let { reference -> { revealReply(reference) } },cancel=cancelReply)
             DraftAttachmentsOverlay(repo,files,clearAll=clearAttachments,busy=busy,inline=true,preparing=preparing,
                 modifier=Modifier.heightIn(min=48.dp)) { if(!busy) discardAttachment(it) }
         }

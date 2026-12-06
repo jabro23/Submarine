@@ -456,6 +456,14 @@
     <string name="ui_select_a_file">"Select a file"</string>
     <string name="ui_select_the_recipient">"Choose a recipient"</string>
     <string name="ui_send">"Send"</string>
+    <string name="ui_forward_confirm_title">Forward messages?</string>
+    <string name="ui_forward_confirm_recipient">Recipient · %1$s</string>
+    <string name="ui_forward_confirm_count">Messages · %1$d</string>
+    <string name="ui_scroll_media">Attachments while scrolling</string>
+    <string name="ui_scroll_media_auto">Auto</string>
+    <string name="ui_scroll_media_pause">Pause during scrolling</string>
+    <string name="ui_scroll_media_play">Continue during scrolling</string>
+    <string name="ui_scroll_media_hint">Pausing defers attachment preparation and stops GIF and video circle previews until scrolling ends. Auto pauses on devices with limited memory.</string>
     <string name="ui_send_a_video_circle">"Send video message"</string>
     <string name="ui_send_over_the_disk">"Send via Yandex Disk"</string>
     <string name="ui_send_your_invitation">"Send your invitation"</string>

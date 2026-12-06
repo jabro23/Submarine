@@ -633,6 +633,17 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         SettingsHint(stringResource(LocalizedStrings.ui_if_it_is_turned_off_the_person))
 
         SettingsHeading(stringResource(LocalizedStrings.ui_warehouse))
+        Text(stringResource(LocalizedStrings.ui_scroll_media),Modifier.padding(horizontal=settingsTextInset),
+            style=MaterialTheme.typography.titleMedium)
+        val scrollMediaOptions=listOf(
+            ScrollMediaMode.AUTO to LocalizedStrings.ui_scroll_media_auto,
+            ScrollMediaMode.PAUSE to LocalizedStrings.ui_scroll_media_pause,
+            ScrollMediaMode.PLAY to LocalizedStrings.ui_scroll_media_play
+        )
+        for((mode,label) in scrollMediaOptions) {
+            RadioSetting(stringResource(label),state.scrollMediaMode==mode) { action { repo.scrollMediaMode(mode) } }
+        }
+        SettingsHint(stringResource(LocalizedStrings.ui_scroll_media_hint))
         Text(stringResource(LocalizedStrings.ui_preserving_gifs),Modifier.padding(horizontal=settingsTextInset),style=MaterialTheme.typography.titleMedium)
         RadioSetting(stringResource(LocalizedStrings.extra_in_files),!state.saveGifInCache) { action { repo.saveGifInCache(false) } }
         RadioSetting(stringResource(LocalizedStrings.extra_cash),state.saveGifInCache) { action { repo.saveGifInCache(true) } }

@@ -44,6 +44,7 @@ fun orderedShortcuts(saved:List<String>):List<ChatShortcut> =
 @Serializable enum class GarlandMotion(val title: String) {
     STEADY("Постоянный свет"), GLOW("Мягкое мерцание"), WAVE("Бегущая волна")
 }
+@Serializable enum class ScrollMediaMode { AUTO, PAUSE, PLAY }
 @Serializable data class HolidayAppearance(
     val mode: HolidayMode = HolidayMode.AUTO,
     val style: GarlandStyle = GarlandStyle.WARM,
@@ -150,6 +151,8 @@ internal fun parseNickTint(data:String?):NickTint? {
     private val detailedSubmarine: Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val roundedSubmarine: Boolean = true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val scrollMediaMode:ScrollMediaMode=ScrollMediaMode.AUTO,
     val autoNextAudio: Boolean = false,
     val repeatAudio: Boolean = false,
     val originAudioPlayer: Boolean = false,

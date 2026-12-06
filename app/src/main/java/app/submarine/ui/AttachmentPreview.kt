@@ -90,11 +90,12 @@ import java.nio.ByteBuffer
             if(!large && value!=null && initial==null && !replayRequested && !error &&
                 (!file.isGif || still || value is AnimatedImageDrawable)) return@produceState
             error = false
+            if(initial==null) mediaWork?.awaitIdle()
             if(file.isGif && !large && !still && value==null)
                 value=repo.attachmentCache.cachedGifPoster(author,file)
             val loaded = initial ?: repo.attachmentCache.load(author,file,large,still,awaitIdle={
                 if(!visibleNow) snapshotFlow { visibleNow }.first { it }
-                if(file.isGif && !still) mediaWork?.awaitIdle()
+                mediaWork?.awaitIdle()
             },
                 onDecoded={ image ->
                     withContext(Dispatchers.Main.immediate) {
@@ -116,7 +117,7 @@ import java.nio.ByteBuffer
     fun tapPreview() {
         when {
             selecting -> open()
-            animated!=null -> if(animationAllowed) { animated.stop(); animated.start() }
+            animated!=null -> if(animationAllowed && mediaWork?.idle?.value!=false) { animated.stop(); animated.start() }
             file.isGif -> if(animationAllowed && (still || error || drawable==null)) { replayRequested=true; still=false; if(error) retry++ }
             else -> open()
         }
@@ -128,7 +129,7 @@ import java.nio.ByteBuffer
         fun startIfNeeded() {
             if(animated==null || !visible || !animationAllowed || started || startJob?.isActive==true) return
             startJob=playbackScope.launch {
-                if(!replayRequested) mediaWork?.awaitIdle()
+                mediaWork?.awaitIdle()
                 if(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                     if(stoppedForVideo || playbackKey==null || repo.attachmentCache.claimGifPlayback(playbackKey) || replayRequested) {
                         animated.start()
@@ -141,8 +142,15 @@ import java.nio.ByteBuffer
         }
         startIfNeeded()
         val scrollJob=if(animated!=null && mediaWork!=null) playbackScope.launch {
+            var resumeAfterScroll=false
             mediaWork.idle.collect { settled ->
-                if(!settled) animated.stop()
+                if(!settled && animated.isRunning) {
+                    resumeAfterScroll=true
+                    animated.stop()
+                } else if(settled && resumeAfterScroll && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    resumeAfterScroll=false
+                    animated.start()
+                }
             }
         } else null
         val observer = LifecycleEventObserver { _, event ->
