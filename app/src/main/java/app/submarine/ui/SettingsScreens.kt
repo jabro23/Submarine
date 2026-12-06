@@ -769,13 +769,10 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
     Slider(displayed,{draft.value=it},onValueChangeFinished={draft.value?.let(save)},enabled=enabled,valueRange=.1f..1f)
 }
 
-@Composable internal fun BoxScope.WallpaperSystemBars(opacity:Float) {
+@Composable internal fun BoxScope.WallpaperStatusBar(opacity:Float) {
     val tint=MaterialTheme.colorScheme.surface.copy(alpha=opacity)
     val insets=WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val nav=WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(insets).glassSystemBar()
-        .background(tint))
-    Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(nav).glassSystemBar()
         .background(tint))
 }
 

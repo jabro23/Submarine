@@ -522,7 +522,7 @@ class MainActivity : ComponentActivity() {
         if(screenId!=null && conversationWallpaper.isNotEmpty()) {
             SceneWallpaper(chatWallpaper,brightness=state.conversationWallpaperBrightness("chat",conversationWallpaper.isOceanWallpaper),
                 regions=sceneBackdrop,oceanBase=conversationWallpaper.isOceanWallpaper)
-            WallpaperSystemBars(state.conversationPanelOpacity)
+            WallpaperStatusBar(state.conversationPanelOpacity)
         }
         val screenInsets=if(screenId!=null) WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
             else ScaffoldDefaults.contentWindowInsets
@@ -595,7 +595,7 @@ class MainActivity : ComponentActivity() {
                 }
                 val contactsScreen=screenChat==null && section=="chats"
                 val layoutDirection=androidx.compose.ui.platform.LocalLayoutDirection.current
-                val sectionPadding=if(contactsScreen) PaddingValues(
+                val sectionPadding=if(contactsScreen || screenChat!=null) PaddingValues(
                     start=padding.calculateStartPadding(layoutDirection),
                     top=padding.calculateTopPadding(),
                     end=padding.calculateEndPadding(layoutDirection)
@@ -628,6 +628,7 @@ class MainActivity : ComponentActivity() {
                         draft = value
                     },quote,editing != null,selectedFiles,busy,
                         back = { openChatList() },videoOverlay={ visible -> chatVideo(screenChat,visible,false) },
+                        navigationInset=padding.calculateBottomPadding(),
                         sharedHistoryBackdrop=menuHistoryBackdrop.takeIf { isCurrentChat },preparedHistory=history,
                         showAudioPlayer=screenChat==shownChat && groupPage==null,
                         readingVisible=isCurrentChat && groupPage==null && media==null && callState==null && messageMenu==null && !attachmentSheet && editHost==null && confirmDelete==null,

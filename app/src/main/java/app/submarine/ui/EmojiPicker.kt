@@ -67,7 +67,7 @@ internal object SystemEmojiCache {
     }
 }
 
-@Composable fun EmojiPicker(modifier: Modifier = Modifier,repo:app.submarine.data.Repository?=null,onGif:((app.submarine.core.Attachment)->Unit)?=null,onPick: (String)->Boolean) {
+@Composable fun EmojiPicker(modifier: Modifier = Modifier,repo:app.submarine.data.Repository?=null,onGif:((app.submarine.core.Attachment)->Unit)?=null,navigationInset:androidx.compose.ui.unit.Dp=0.dp,onPick: (String)->Boolean) {
     val context = LocalContext.current
     val history = remember { EmojiHistory(context) }
     var revision by remember { mutableIntStateOf(0) }
@@ -88,7 +88,7 @@ internal object SystemEmojiCache {
     val grid = rememberScrollState()
     LaunchedEffect(category) { grid.scrollTo(0) }
     Surface(modifier = modifier.cardBackdrop(22.dp),color = frostedTint(MaterialTheme.colorScheme.surfaceContainer),shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 22.dp,topEnd = 22.dp)) {
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().padding(bottom=navigationInset)) {
             LazyRow(contentPadding = PaddingValues(horizontal = 12.dp),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if(repo!=null) item { FilterChip(selected=gifs,onClick={gifs=!gifs},label={Text("GIF")}) }
                 items(emojiCategories.keys.toList()) { label -> FilterChip(selected = !gifs && label == category,onClick = { gifs=false; category = label },label = { Text(label) }) }

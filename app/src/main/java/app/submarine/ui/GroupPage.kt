@@ -164,7 +164,7 @@ private enum class GroupSection { Chat, Info, Members }
                 val ocean=customGroupWallpaper==null && wallpaper.isOceanWallpaper
                 SceneWallpaper(loadedWallpaper,brightness=state.conversationWallpaperBrightness("group",ocean),
                     regions=groupRegions,oceanBase=ocean)
-                WallpaperSystemBars(state.conversationPanelOpacity)
+                WallpaperStatusBar(state.conversationPanelOpacity)
             }
             val hasWallpaper=groupHasWallpaper
             val groupStatus=group?.let { state.groupStatus(it,repo.identity.id,macroClock(it.status.macroNames().isNotEmpty())) }
@@ -301,7 +301,7 @@ private enum class GroupSection { Chat, Info, Members }
                             }
                         }
                         Crossfade(section,modifier=Modifier.fillMaxSize(),animationSpec=tween(220),label="groupManagement") { management ->
-                        Column(Modifier.fillMaxSize().then(if(management==GroupSection.Chat) Modifier.windowInsetsPadding(bottomInsets) else Modifier)) {
+                        Column(Modifier.fillMaxSize()) {
                         if(management!=GroupSection.Chat) {
                             val avatarPicker=rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> if(uri!=null) run { repo.groupAvatar(group.id,uri) } }
                             val backgroundPicker=rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri-> if(uri!=null) run {repo.groupWallpaper(group.id,uri)} }
@@ -638,7 +638,7 @@ private enum class GroupSection { Chat, Info, Members }
                                     try { repo.sendGroup(group.id,outgoing,files,reply?.id); reply=null; draft=""; attachments=emptyList(); follow=true }
                                     finally { preparing=false }
                                 }
-                            },limit=3000,repo=repo,groupMacros=true,onVideoRecordingChanged={recordingCircle=it},showDraftOverlay=false,showReplyOverlay=false,panelOpacity=if(hasWallpaper) state.conversationPanelOpacity else 0f,sendCircle={file -> remindDiskSignIn(); repo.sendGroup(group.id,"",listOf(file))},preparing=preparing && oversized==null,clearAttachments={attachments=emptyList()},attachmentPickerOpen=picking,discardAttachment={ voice -> attachments=attachments.filterNot { it.id==voice.id } },onGif={attachments=(attachments+it).take(10)},attachmentInside=state.attachmentInsideComposer,attachmentInHeader=state.attachmentShortcut,scrolledBackdrop=scrolledBackdrop)
+                            },limit=3000,repo=repo,groupMacros=true,onVideoRecordingChanged={recordingCircle=it},showDraftOverlay=false,showReplyOverlay=false,panelOpacity=if(hasWallpaper) state.conversationPanelOpacity else 0f,sendCircle={file -> remindDiskSignIn(); repo.sendGroup(group.id,"",listOf(file))},preparing=preparing && oversized==null,clearAttachments={attachments=emptyList()},attachmentPickerOpen=picking,discardAttachment={ voice -> attachments=attachments.filterNot { it.id==voice.id } },onGif={attachments=(attachments+it).take(10)},attachmentInside=state.attachmentInsideComposer,attachmentInHeader=state.attachmentShortcut,scrolledBackdrop=scrolledBackdrop,navigationInset=bottomInset)
                         }
                         } }
                         val chosenId=chosen
