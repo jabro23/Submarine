@@ -70,6 +70,7 @@ fun orderedShortcuts(saved:List<String>):List<ChatShortcut> =
 @Serializable data class CallLog(val id: String,val peer: String,val incoming: Boolean,val timestamp: Long,val durationSeconds: Long,val result: String,val connected: Boolean = durationSeconds > 0)
 @Serializable enum class BubbleStyle { ROUND, CORNER, GROUPED }
 @Serializable enum class GlassStyle { CLASSIC, SOFT, MEDIUM, STRONG }
+@Serializable enum class GlassHighlight { ORIGINAL, VOLUME }
 @Serializable enum class WordmarkMode { PLAIN, GRADIENT, SOLID }
 @Serializable data class NickTint(val rgb:Int=-1,val revision:Long=0,val mode:WordmarkMode=WordmarkMode.PLAIN,val seconds:Int=8)
 internal fun NickTint.profileData(statusTime:Long?)=if(mode==WordmarkMode.PLAIN) "tint1/$revision/$rgb/${statusTime ?: 0L}"
@@ -119,6 +120,8 @@ internal fun parseNickTint(data:String?):NickTint? {
     val interfaceBlur: Float = 8f,
     val glassStyle: GlassStyle = GlassStyle.STRONG,
     val glassOutline: Boolean = true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val glassHighlight: GlassHighlight = GlassHighlight.ORIGINAL,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val contactIntroductions: Map<String, ContactIntroduction> = emptyMap(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)

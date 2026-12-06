@@ -1333,6 +1333,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     suspend fun interfaceBlurEnabled(enabled: Boolean) = change { it.copy(interfaceBlurEnabled=enabled) }
     suspend fun glassStyle(style: GlassStyle) = change { it.copy(glassStyle=style) }
     suspend fun glassOutline(enabled:Boolean) = change { it.copy(glassOutline=enabled) }
+    suspend fun glassHighlight(highlight:GlassHighlight) = change { it.copy(glassHighlight=highlight) }
     suspend fun blurMessageBubbles(enabled: Boolean) = change { it.copy(blurMessageBubbles=enabled) }
     suspend fun interfaceBlur(radius: Float) = change {
         require(radius.isFinite())

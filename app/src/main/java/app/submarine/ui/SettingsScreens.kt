@@ -386,8 +386,23 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                         RadioSetting(stringResource(label),style==option) { action { repo.glassStyle(option) } }
                     }
                     AnimatedVisibility(style!=GlassStyle.CLASSIC) {
-                        Toggle(stringResource(LocalizedStrings.glass_outline),state.glassOutline) { enabled ->
-                            action { repo.glassOutline(enabled) }
+                        Column {
+                            Toggle(stringResource(LocalizedStrings.glass_outline),state.glassOutline) { enabled ->
+                                action { repo.glassOutline(enabled) }
+                            }
+                            AnimatedVisibility(state.glassOutline) {
+                                Column {
+                                    SettingsHeading(stringResource(LocalizedStrings.glass_highlight_style))
+                                    RadioSetting(stringResource(LocalizedStrings.glass_highlight_original),
+                                        state.glassHighlight==GlassHighlight.ORIGINAL) {
+                                        action { repo.glassHighlight(GlassHighlight.ORIGINAL) }
+                                    }
+                                    RadioSetting(stringResource(LocalizedStrings.glass_highlight_volume),
+                                        state.glassHighlight==GlassHighlight.VOLUME) {
+                                        action { repo.glassHighlight(GlassHighlight.VOLUME) }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

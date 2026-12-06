@@ -28,11 +28,11 @@ internal fun VaultState.activeInterfaceBlur():Float {
 
 internal data class PanelBackdropPass(val viewport:IntSize,val bleed:Int,val effect:RenderEffect)
 private data class LensKey(val size:Size,val bleed:Int,val bend:Float,val scatter:Float,val blur:Float?,
-    val cornerRadius:Float?,val horizontalEdges:Boolean)
+    val cornerRadius:Float?,val reflections:Boolean)
 private val glassEffects=LruCache<LensKey,RenderEffect>(48)
 
 internal fun panelBackdropPass(size:Size,pixelsPerDp:Float,blurPixels:Float,style:GlassStyle,
-    minimumBlurPixels:Float=0f,cornerRadius:Float?=null,horizontalEdges:Boolean=false):PanelBackdropPass {
+    minimumBlurPixels:Float=0f,cornerRadius:Float?=null,reflections:Boolean=false):PanelBackdropPass {
     val (bend,scatter)=when(style) {
         GlassStyle.CLASSIC -> 0f to 0f
         GlassStyle.SOFT -> 4f to 0f
@@ -47,7 +47,7 @@ internal fun panelBackdropPass(size:Size,pixelsPerDp:Float,blurPixels:Float,styl
     val bleed=ceil(blurBleed+displacement+2*softness).toInt()
     val viewport=IntSize(size.width.roundToInt()+2*bleed,size.height.roundToInt()+2*bleed)
     val lens=if(style!=GlassStyle.CLASSIC && supportsLiquidGlass && size.width>0f && size.height>0f) {
-        val key=LensKey(size,bleed,displacement,softness,lensBlur,cornerRadius,horizontalEdges)
+        val key=LensKey(size,bleed,displacement,softness,lensBlur,cornerRadius,reflections)
         glassEffects.get(key) ?: runCatching { glassEffect(key) }.getOrNull()?.also { glassEffects.put(key,it) }
     } else null
     return PanelBackdropPass(viewport,bleed,lens ?: BlurEffect(blur,blur,TileMode.Decal))
@@ -61,7 +61,7 @@ private fun glassEffect(key:LensKey):RenderEffect {
     shader.setFloatUniform("bend",key.bend)
     shader.setFloatUniform("scatter",key.scatter)
     shader.setFloatUniform("cornerRadius",key.cornerRadius ?: -1f)
-    shader.setFloatUniform("horizontalEdges",if(key.horizontalEdges) 1f else 0f)
+    shader.setFloatUniform("reflections",if(key.reflections) 1f else 0f)
     val lens=android.graphics.RenderEffect.createRuntimeShaderEffect(shader,"scene")
     val blur=key.blur
     val effect=if(blur==null) lens else android.graphics.RenderEffect.createChainEffect(
@@ -76,14 +76,14 @@ private const val LIQUID_GLASS_SHADER="""
     uniform float bend;
     uniform float scatter;
     uniform float cornerRadius;
-    uniform float horizontalEdges;
+    uniform float reflections;
 
     half4 main(float2 p) {
         float2 halfSize = max(panelSize * 0.5, float2(1.0));
         float2 delta = p - float2(margin) - halfSize;
         float2 remaining = halfSize - abs(delta);
         float reach = clamp(min(halfSize.x, halfSize.y) * 0.72, 6.0, 52.0);
-        float distanceFromEdge = horizontalEdges > 0.0 ? remaining.y : min(remaining.x, remaining.y);
+        float distanceFromEdge = min(remaining.x, remaining.y);
         if (cornerRadius >= 0.0) {
             float2 q = abs(delta) - halfSize + float2(cornerRadius);
             distanceFromEdge = cornerRadius - length(max(q, float2(0.0))) - min(max(q.x, q.y), 0.0);
@@ -96,7 +96,6 @@ private const val LIQUID_GLASS_SHADER="""
         float shift = bend * (cornerRadius >= 0.0 ? clamp(1.0 - distanceFromEdge / reach, 0.0, 1.0) : rim * rim);
         float2 unit = delta / halfSize;
         float2 direction = unit / max(length(unit), 0.001);
-        if (horizontalEdges > 0.0) direction *= float2(0.14, 1.0);
         float2 samplePoint = p - direction * shift;
         half4 color = scene.eval(samplePoint);
         if (scatter > 0.0) {
@@ -106,6 +105,14 @@ private const val LIQUID_GLASS_SHADER="""
                 + scene.eval(samplePoint - float2(radius, 0.0))
                 + scene.eval(samplePoint + float2(0.0, radius))
                 + scene.eval(samplePoint - float2(0.0, radius))) * 0.15;
+        }
+        if (reflections > 0.0 && rim > 0.05 && unit.y < 0.48) {
+            // Sample the scene on the other side of the curved bevel, strongest at grazing angles.
+            float upper = 1.0 - smoothstep(-0.75, 0.48, unit.y);
+            float left = 1.0 - smoothstep(-0.7, 0.9, unit.x);
+            float specular = rim * rim * upper * mix(0.13, 0.34, left);
+            half4 reflected = scene.eval(p + direction * shift * 0.78);
+            color.rgb = mix(color.rgb, max(color.rgb, reflected.rgb * color.a), half(specular));
         }
         return color;
     }

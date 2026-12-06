@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.GlassStyle
+import app.submarine.core.GlassHighlight
 import app.submarine.core.Attachment
 import app.submarine.core.VIDEO_CIRCLE_MIME
 import app.submarine.core.newId
@@ -55,6 +56,7 @@ import app.submarine.ui.LocalBlurRadius
 import app.submarine.ui.LocalCardBackdrop
 import app.submarine.ui.LocalGlassStyle
 import app.submarine.ui.LocalGlassOutline
+import app.submarine.ui.LocalGlassHighlight
 import app.submarine.ui.LocalBlurMessageBubbles
 import app.submarine.ui.LocalJoinedMessageBackdrop
 import app.submarine.ui.LocalScrolledBackdrop
@@ -585,6 +587,62 @@ class LiquidGlassTest {
         } finally { wallpaper.recycle() }
     }
 
+    @Test fun globalVolumeHighlightLightsOneSideAndShadesTheBottomOfACard() {
+        assumeTrue(Build.VERSION.SDK_INT>=33)
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val wallpaper=Bitmap.createBitmap(64,64,Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GRAY) }
+        val highlight=mutableStateOf(GlassHighlight.ORIGINAL)
+        val enabled=mutableStateOf(true)
+        val bounds=java.util.concurrent.atomic.AtomicReference(android.graphics.Rect())
+        fun sample():List<Int> {
+            ins.waitForIdleSync()
+            val rect=bounds.get()
+            val frame=ins.uiAutomation.takeScreenshot()
+            return try {
+                listOf(
+                    Color.red(frame.getPixel(rect.left+rect.width()/5,rect.top)),
+                    Color.red(frame.getPixel(rect.right-rect.width()/5,rect.top)),
+                    Color.red(frame.getPixel(rect.left,rect.top+rect.height()/3)),
+                    Color.red(frame.getPixel(rect.right-1,rect.top+rect.height()/3)),
+                    Color.red(frame.getPixel(rect.right-rect.width()/5,rect.bottom-1))
+                )
+            } finally { frame.recycle() }
+        }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    activity.setContent {
+                        val backdrop=remember { WallpaperBackdrop() }
+                        CompositionLocalProvider(LocalCardBackdrop provides backdrop,LocalBlurRadius provides 8f,
+                            LocalGlassStyle provides GlassStyle.STRONG,LocalGlassOutline provides enabled.value,
+                            LocalGlassHighlight provides highlight.value) {
+                            Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
+                                SceneWallpaper(LoadedWallpaper(wallpaper),brightness=1f,regions=backdrop)
+                                Box(Modifier.size(176.dp,92.dp).cardBackdrop(10.dp).onGloballyPositioned {
+                                    val p=it.localToScreen(Offset.Zero)
+                                    bounds.set(android.graphics.Rect(p.x.toInt(),p.y.toInt(),p.x.toInt()+it.size.width,p.y.toInt()+it.size.height))
+                                })
+                            }
+                        }
+                    }
+                }
+                SystemClock.sleep(650)
+                val original=sample()
+                scenario.onActivity { highlight.value=GlassHighlight.VOLUME }
+                SystemClock.sleep(300)
+                val volume=sample()
+                scenario.onActivity { enabled.value=false }
+                SystemClock.sleep(300)
+                val plain=sample()
+                assertTrue("The original highlight brightens the lower-right rim",original[4]>plain[4]+3)
+                assertTrue("The new highlight is brighter at the upper left",volume[0]>volume[1]+10)
+                assertTrue("Both sides catch different amounts of light",volume[2]>volume[3]+10 && volume[3]>plain[3]+2)
+                assertTrue("The lower rim is shaded",volume[4]<plain[4]-10)
+            }
+        } finally { wallpaper.recycle() }
+    }
+
     @Test fun recordingBackdropUsesBlurAndGlassInBothRecordingModes() {
         assumeTrue(Build.VERSION.SDK_INT>=33)
         val ins=InstrumentationRegistry.getInstrumentation()
@@ -655,7 +713,9 @@ class LiquidGlassTest {
         }
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                scenario.onActivity { activity -> activity.setContent {
+                scenario.onActivity { activity ->
+                    activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    activity.setContent {
                     MaterialTheme {
                         val backdrop=remember { WallpaperBackdrop() }
                         CompositionLocalProvider(

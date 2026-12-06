@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import app.submarine.core.GlassHighlight
 import app.submarine.core.GlassStyle
 import kotlin.math.roundToInt
 
@@ -68,6 +69,10 @@ internal val LocalCardBackdrop = staticCompositionLocalOf<WallpaperBackdrop?> { 
 internal val LocalBlurRadius = staticCompositionLocalOf { 0f }
 internal val LocalBlurMessageBubbles = staticCompositionLocalOf { false }
 internal val LocalGlassOutline = staticCompositionLocalOf { true }
+internal val LocalGlassHighlight = staticCompositionLocalOf { GlassHighlight.ORIGINAL }
+
+@Composable private fun glassReflections():Boolean =
+    LocalGlassOutline.current && LocalGlassHighlight.current==GlassHighlight.VOLUME
 
 internal data class JoinedBubble(val group:String,val row:String)
 
@@ -80,6 +85,7 @@ internal class JoinedMessageGlass(val layer:GraphicsLayer) {
     var recordedOpacity=emptyList<Float>()
     var recordedDim=Color.Unspecified
     var recordedStyle:GlassStyle?=null
+    var recordedReflections=false
     var recordedBlur=0f
     var recordedDensity=0f
     var pass:PanelBackdropPass?=null
@@ -115,6 +121,7 @@ private const val joinedBackdropScale=.5f
     if(joined==null || wallpaper==null) return this
     val radius=LocalBlurRadius.current.dp
     val style=LocalGlassStyle.current
+    val reflections=glassReflections()
     return drawWithCache {
         val blur=radius.toPx()*joinedBackdropScale
         onDrawWithContent {
@@ -132,12 +139,12 @@ private const val joinedBackdropScale=.5f
                     if(bounds.width<=0f || bounds.height<=0f) continue
                     val offset=source-bounds.topLeft
                     val passChanged=bounds.size!=group.wallpaperBounds.size || style!=group.recordedStyle ||
-                        blur!=group.recordedBlur || density!=group.recordedDensity
+                        blur!=group.recordedBlur || density!=group.recordedDensity || reflections!=group.recordedReflections
                     if(passChanged || offset!=group.sourceOffset || layers!=group.recordedLayers ||
                         opacity!=group.recordedOpacity || dim!=group.recordedDim) {
                         val pass=if(passChanged || group.pass==null) {
                             panelBackdropPass(bounds.size*joinedBackdropScale,density*joinedBackdropScale,blur,style,
-                                horizontalEdges=true).also {
+                                reflections=reflections).also {
                                 group.layer.renderEffect=it.effect
                                 group.pass=it
                                 group.recordedDensity=density
@@ -156,6 +163,7 @@ private const val joinedBackdropScale=.5f
                         group.recordedOpacity=opacity
                         group.recordedDim=dim
                         group.recordedStyle=style
+                        group.recordedReflections=reflections
                         group.recordedBlur=blur
                         group.wallpaperBounds=bounds
                         group.padding=bleed/joinedBackdropScale
@@ -179,7 +187,7 @@ private const val joinedBackdropScale=.5f
         group=glass
         onDispose { backdrop.detach(joinedBubble.group,joinedBubble.row) }
     }
-    return cardBackdrop(shape,null,true,joinAbove,joinBelow,joined=group,joinedRow=joinedBubble?.row,messageShine=true)
+    return cardBackdrop(shape,null,true,joinAbove,joinBelow,joined=group,joinedRow=joinedBubble?.row)
 }
 
 @Composable internal fun messageTint(base:Color,alpha:Float=.82f):Color =
@@ -206,13 +214,13 @@ internal enum class GlassPanelEdge { TOP, BOTTOM }
 
 @Composable private fun Modifier.cardBackdrop(shape:Shape,edge:GlassPanelEdge?,showShine:Boolean,
     joinAbove:Boolean=false,joinBelow:Boolean=false,scroll:ScrolledBackdrop?=LocalScrolledBackdrop.current,
-    minimumBlur:Dp=0.dp,smoothChipEdge:Boolean=false,joined:JoinedMessageGlass?=null,joinedRow:String?=null,
-    messageShine:Boolean=false):Modifier {
+    minimumBlur:Dp=0.dp,smoothChipEdge:Boolean=false,joined:JoinedMessageGlass?=null,joinedRow:String?=null):Modifier {
     val backdrop=LocalCardBackdrop.current
     if(backdrop==null && scroll==null) return this
     val style=LocalGlassStyle.current
     val radius=LocalBlurRadius.current
     val drawShine=showShine && LocalGlassOutline.current
+    val volumeHighlight=showShine && glassReflections()
     val glassLayer=if(joined!=null || (style==GlassStyle.CLASSIC && scroll==null && minimumBlur==0.dp)) null else rememberGraphicsLayer()
     var origin by remember(backdrop,scroll) { mutableStateOf(Offset.Unspecified) }
     return onGloballyPositioned {
@@ -224,32 +232,27 @@ internal enum class GlassPanelEdge { TOP, BOTTOM }
         val shapeOutline=shape.createOutline(size,layoutDirection,this)
         val outline=Path().apply { addOutline(shapeOutline) }
         val cornerRadius=if(smoothChipEdge) (shapeOutline as? Outline.Rounded)?.roundRect?.topLeftCornerRadius?.x else null
-        val strokeWidth=if(messageShine) 1.9.dp.toPx() else 1.3.dp.toPx()
-        val softStroke=if(messageShine) Stroke(4.4.dp.toPx()) else null
-        val seamDepth=softStroke?.width ?: strokeWidth
+        val strokeWidth=if(volumeHighlight) 2.dp.toPx() else 1.3.dp.toPx()
+        val stroke=Stroke(strokeWidth)
         val seams=if((joinAbove || joinBelow) && size.width>strokeWidth) Path().apply {
             val inset=strokeWidth/2
-            if(joinAbove) addRect(Rect(inset,0f,size.width-inset,seamDepth))
-            if(joinBelow) addRect(Rect(inset,size.height-seamDepth,size.width-inset,size.height))
+            if(joinAbove) addRect(Rect(inset,0f,size.width-inset,strokeWidth))
+            if(joinBelow) addRect(Rect(inset,size.height-strokeWidth,size.width-inset,size.height))
         } else null
         val pass=glassLayer?.let {
-            panelBackdropPass(size,density,radius.dp.toPx(),style,minimumBlur.toPx(),cornerRadius,horizontalEdges=messageShine)
+            panelBackdropPass(size,density,radius.dp.toPx(),style,minimumBlur.toPx(),cornerRadius,reflections=volumeHighlight)
                 .also { pass -> it.renderEffect=pass.effect }
         }
-        val shine=if(drawShine && (pass!=null || joined!=null) && style!=GlassStyle.CLASSIC) {
+        val shine=if(drawShine && (pass!=null || joined!=null) && style!=GlassStyle.CLASSIC &&
+            size.width>0f && size.height>0f) {
             val shineOpacity=when(style) {
                 GlassStyle.CLASSIC -> 0f
                 GlassStyle.SOFT -> .22f
                 GlassStyle.MEDIUM -> .34f
                 GlassStyle.STRONG -> .46f
             }
-            val rim=if(size.height>0f) (6.dp.toPx()/size.height).coerceAtMost(.35f) else .35f
-            if(messageShine) Brush.verticalGradient(
-                0f to Color.White.copy(alpha=if(joinAbove) 0f else shineOpacity),
-                rim to Color.Transparent,
-                1f-rim to Color.Transparent,
-                1f to Color.White.copy(alpha=if(joinBelow) 0f else shineOpacity*.72f),endY=size.height
-            ) else Brush.linearGradient(listOf(Color.White.copy(alpha=shineOpacity),Color.Transparent,
+            if(volumeHighlight) volumeRim(size,shineOpacity,joinAbove,joinBelow)
+            else Brush.linearGradient(listOf(Color.White.copy(alpha=shineOpacity),Color.Transparent,
                 Color.White.copy(alpha=shineOpacity*.38f)),end=Offset(size.width,if(joinAbove || joinBelow) 0f else size.height))
         } else null
         onDrawWithContent {
@@ -286,24 +289,36 @@ internal enum class GlassPanelEdge { TOP, BOTTOM }
             drawContent()
             if(canDraw && shine!=null) {
                 if(edge==null) {
-                    val stroke=Stroke(strokeWidth)
-                    fun DrawScope.drawShineContour() {
-                        if(softStroke!=null) drawPath(outline,shine,alpha=.32f,style=softStroke)
-                        drawPath(outline,shine,style=stroke)
-                    }
                     clipPath(outline) {
-                        if(seams==null) drawShineContour()
-                        else clipPath(seams,ClipOp.Difference) { drawShineContour() }
+                        if(seams==null) drawPath(outline,shine,style=stroke)
+                        else clipPath(seams,ClipOp.Difference) { drawPath(outline,shine,style=stroke) }
                     }
                 }
                 else {
-                    val thickness=1.dp.toPx()
+                    val thickness=if(volumeHighlight) 1.5.dp.toPx() else 1.dp.toPx()
                     val y=if(edge==GlassPanelEdge.TOP) thickness/2 else size.height-thickness/2
                     drawLine(shine,Offset(0f,y),Offset(size.width,y),strokeWidth=thickness)
                 }
             }
         }
     }
+}
+
+private fun volumeRim(size:Size,opacity:Float,joinAbove:Boolean,joinBelow:Boolean):Brush {
+    // At a join, both rows use the same midpoint of the vertical lighting gradient.
+    val startLight=if(joinAbove) .33f else 0f
+    val endLight=if(joinBelow) .33f else .66f
+    val direction=Offset(.34f/size.width,(endLight-startLight)/size.height)
+    val length=direction/(direction.x*direction.x+direction.y*direction.y)
+    return Brush.linearGradient(
+        0f to Color.White.copy(alpha=opacity),
+        .28f to Color.White.copy(alpha=opacity*.64f),
+        .52f to Color.White.copy(alpha=opacity*.18f),
+        .61f to Color.Transparent,
+        .7f to Color.Black.copy(alpha=opacity*.21f),
+        1f to Color.Black.copy(alpha=opacity*.78f),
+        start=length*(-startLight),end=length*(1f-startLight)
+    )
 }
 
 private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Offset,dim:Color,sampleSize:Size=size) {

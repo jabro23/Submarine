@@ -145,7 +145,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @OptIn(ExperimentalMaterial3Api::class,ExperimentalLayoutApi::class)
-@Composable private fun Submarine(repo: Repository, transport: DirectTransport,requestedChat: String?,requestedInvitation:String?,invitationHandled:()->Unit,handledChat: () -> Unit) {
+@Composable internal fun Submarine(repo: Repository, transport: DirectTransport,requestedChat: String?,requestedInvitation:String?,invitationHandled:()->Unit,handledChat: () -> Unit) {
     val state by repo.state.collectAsStateWithLifecycle()
     var updateRequest by remember { mutableIntStateOf(0) }
     val ready by repo.ready.collectAsStateWithLifecycle()
@@ -384,6 +384,7 @@ class MainActivity : ComponentActivity() {
         LocalNickTints provides state.nickTints,LocalAudioChat provides (groupPage ?: chat),LocalActivityTimes provides activity,LocalMessageTextRight provides false,LocalLargeReactions provides state.largeReactions,
         LocalBlurRadius provides blurRadius,LocalCardBackdrop provides activeBackdrop,LocalBlurMessageBubbles provides state.blurMessageBubbles,
         LocalGlassStyle provides state.glassStyle.forDevice(),LocalGlassOutline provides state.glassOutline,
+        LocalGlassHighlight provides state.glassHighlight,
         LocalOceanWallpaperInverse provides (if(dark) state.invertDarkOceanWallpaper else state.invertLightOceanWallpaper)) {
     SubmarineTheme(dark,state.themePalette,state.fontScale,state.fontStyle,state.boldText) {
         HeldCircleHost {
@@ -543,7 +544,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }) { padding ->
-            AnimatedContent(targetState = tab, modifier = Modifier.fillMaxSize(),
+            // The outgoing conversation stays composed while settings opens. Only the list host animates sections.
+            AnimatedContent(targetState = if(screenId==null) tab else "chats", modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.TopStart,
                 transitionSpec = {
                     if(screenId==null && (initialState=="chats" || targetState=="chats")) {
