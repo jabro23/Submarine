@@ -247,7 +247,18 @@ internal fun UpdatePrompt(automatic: Boolean, manualRequest: Int) {
         else error = "Для установки разрешите обновления из Submarine."
     }
     fun skip() { if (!busy) { release = null; apk = null; progress = 0f; error = "" } }
-    FrostedAlertDialog(onDismissRequest = ::skip, title = { Text(stringResource(LocalizedStrings.ui_available_version) + update.version) },
+    UpdateReleaseDialog(update.version,update.notes,busy,progress,error,onSkip=::skip) {
+        if (context.packageManager.canRequestPackageInstalls()) install()
+        else runCatching { permission.launch(updatePermissionIntent(context)) }.onFailure { error = "Не удалось открыть настройки установки" }
+    }
+}
+
+@Composable
+internal fun UpdateReleaseDialog(version:String,notes:String,busy:Boolean,progress:Float,error:String,
+    onSkip:()->Unit,onUpdate:()->Unit) {
+    val context=LocalContext.current
+    FrostedAlertDialog(onDismissRequest = { if(!busy) onSkip() }, minimumContainerOpacity=.82f,
+        title = { Text(stringResource(LocalizedStrings.ui_available_version) + version) },
         text = { Crossfade(busy, label = "Загрузка обновления") { loading ->
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (loading) {
@@ -261,13 +272,13 @@ internal fun UpdatePrompt(automatic: Boolean, manualRequest: Int) {
                     )
                 } else {
                     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-                    if (update.notes.isBlank()) Text(stringResource(LocalizedStrings.ui_submarine_update_from_github_releases))
+                    if (notes.isBlank()) Text(stringResource(LocalizedStrings.ui_submarine_update_from_github_releases))
                     else {
                         Text(stringResource(LocalizedStrings.ui_what_s_new), style = MaterialTheme.typography.titleSmall)
                         val notesScroll=rememberScrollState()
                         val notesScope=rememberCoroutineScope()
                         Box(Modifier.fillMaxWidth()) {
-                            Text(update.notes, Modifier.fillMaxWidth().padding(end=38.dp).heightIn(max=160.dp)
+                            Text(notes, Modifier.fillMaxWidth().padding(end=38.dp).heightIn(max=160.dp)
                                 .verticalEdgeFade(notesScroll).verticalScroll(notesScroll),style=MaterialTheme.typography.bodyMedium)
                             androidx.compose.animation.AnimatedVisibility(notesScroll.canScrollForward,Modifier.align(Alignment.BottomEnd),
                                 enter=fadeIn(tween(160)),exit=fadeOut(tween(160))) {
@@ -284,14 +295,12 @@ internal fun UpdatePrompt(automatic: Boolean, manualRequest: Int) {
                         }
                         FilledTonalButton(onClick = {
                             context.getSystemService(android.content.ClipboardManager::class.java)
-                                .setPrimaryClip(android.content.ClipData.newPlainText("Submarine ${update.version}", update.notes))
+                                .setPrimaryClip(android.content.ClipData.newPlainText("Submarine $version", notes))
                             if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, "Описание скопировано", Toast.LENGTH_SHORT).show()
                         }) { Text(stringResource(LocalizedStrings.ui_copy_the_changes)) }
                     }
                 }
             }
-        } }, confirmButton = { if (!busy) SettingsActionButton(stringResource(LocalizedStrings.ui_update)) {
-            if (context.packageManager.canRequestPackageInstalls()) install()
-            else runCatching { permission.launch(updatePermissionIntent(context)) }.onFailure { error = "Не удалось открыть настройки установки" }
-        } }, dismissButton = { if (!busy) SettingsActionButton(stringResource(LocalizedStrings.ui_skip), onClick=::skip) })
+        } }, confirmButton = { if (!busy) SettingsActionButton(stringResource(LocalizedStrings.ui_update),useGlass=false,onClick=onUpdate) },
+        dismissButton = { if (!busy) SettingsActionButton(stringResource(LocalizedStrings.ui_skip),useGlass=false,onClick=onSkip) })
 }

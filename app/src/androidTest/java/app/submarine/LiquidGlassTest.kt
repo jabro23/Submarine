@@ -47,6 +47,7 @@ import app.submarine.core.newId
 import app.submarine.core.VideoPortholeStyle
 import app.submarine.ui.HeldCircleHost
 import app.submarine.ui.ImportFeedback
+import app.submarine.ui.UpdateReleaseDialog
 import app.submarine.ui.CircleScrollSelection
 import app.submarine.ui.ChatMeasurements
 import app.submarine.ui.JoinedBubble
@@ -81,6 +82,7 @@ import app.submarine.ui.rememberCircleAutoplay
 import app.submarine.ui.rememberJoinedMessageBackdrop
 import app.submarine.ui.rememberScrolledBackdrop
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertSame
@@ -691,6 +693,75 @@ class LiquidGlassTest {
                 val middleDelta=dark.indices.map { Color.red(light[it])-Color.red(dark[it]) }.sorted()[dark.size/2]
                 assertTrue("The dialog should respond to the history under it while keeping a readable tint ($middleDelta)",
                     middleDelta in 12..75)
+            }
+        } finally { wallpaper.recycle() }
+    }
+
+    @Test fun updateDialogKeepsBothActionsOpaqueOverGlass() {
+        assumeTrue(Build.VERSION.SDK_INT>=33)
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val primary=androidx.compose.ui.graphics.Color(0xff2456a9)
+        val wallpaper=Bitmap.createBitmap(64,64,Bitmap.Config.ARGB_8888).apply { eraseColor(Color.MAGENTA) }
+        val busy=mutableStateOf(false)
+        val showing=mutableStateOf(true)
+        val dark=mutableStateOf(true)
+        fun action(label:Int):android.view.accessibility.AccessibilityNodeInfo {
+            val text=ins.targetContext.getString(label)
+            fun find(node:android.view.accessibility.AccessibilityNodeInfo?):android.view.accessibility.AccessibilityNodeInfo? {
+                if(node==null) return null
+                if(node.text?.toString()==text) return node
+                for(i in 0 until node.childCount) find(node.getChild(i))?.let { return it }
+                return null
+            }
+            repeat(40) {
+                ins.uiAutomation.clearCache()
+                val node=find(ins.uiAutomation.rootInActiveWindow)
+                generateSequence(node) { it.parent }.firstOrNull { it.isClickable }?.let { return it }
+                SystemClock.sleep(50)
+            }
+            error("Missing update dialog action")
+        }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    activity.setContent {
+                        val scheme=if(dark.value) androidx.compose.material3.darkColorScheme(primary=primary)
+                            else androidx.compose.material3.lightColorScheme(primary=primary)
+                        MaterialTheme(colorScheme=scheme) {
+                            val backdrop=remember { WallpaperBackdrop() }
+                            CompositionLocalProvider(LocalCardBackdrop provides backdrop,LocalBlurRadius provides 10f,
+                                LocalGlassStyle provides GlassStyle.STRONG) {
+                                Box(Modifier.fillMaxSize()) {
+                                    SceneWallpaper(LoadedWallpaper(wallpaper),brightness=1f,regions=backdrop)
+                                    if(showing.value) UpdateReleaseDialog("0.3.2","",busy.value,.42f,"",
+                                        onSkip={showing.value=false},onUpdate={busy.value=true})
+                                }
+                            }
+                        }
+                    }
+                }
+                for(darkTheme in listOf(true,false)) {
+                    scenario.onActivity { dark.value=darkTheme }
+                    val buttons=listOf(action(R.string.ui_update),action(R.string.ui_skip))
+                    ins.waitForIdleSync()
+                    SystemClock.sleep(250)
+                    val frame=ins.uiAutomation.takeScreenshot()
+                    try {
+                        for(button in buttons) {
+                            val rect=android.graphics.Rect().also(button::getBoundsInScreen)
+                            val pixels=(rect.top until rect.bottom).map { frame.getPixel(rect.left+rect.width()/4,it) }
+                            assertTrue("The action should have a solid primary fill",pixels.count { it==0xff2456a9.toInt() }>rect.height()/4)
+                        }
+                    } finally { frame.recycle() }
+                }
+                assertTrue(action(R.string.ui_update).performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
+                ins.waitForIdleSync()
+                assertTrue(busy.value)
+                scenario.onActivity { busy.value=false }
+                assertTrue(action(R.string.ui_skip).performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
+                ins.waitForIdleSync()
+                assertFalse(showing.value)
             }
         } finally { wallpaper.recycle() }
     }
