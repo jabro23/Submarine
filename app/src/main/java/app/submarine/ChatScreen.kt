@@ -119,6 +119,7 @@ import java.util.Locale
     val mediaWork=rememberHistoryMediaWork(list,deliveryState.scrollMediaMode)
     val scrolledBackdrop=sharedHistoryBackdrop ?: rememberScrolledBackdrop()
     val overlap=if(deliveryState.conversationWallpaper.isNotEmpty() && deliveryState.conversationPanelOpacity<1f) 52.dp else 0.dp
+    val obscuredEdge=with(LocalDensity.current) { overlap.roundToPx() }
     val pins=remember(chat) { PinBrowser() }
     val marks=deliveryState.chatPins[chat].orEmpty()
     val favoriteIds=deliveryState.chatFavorites[chat].orEmpty()

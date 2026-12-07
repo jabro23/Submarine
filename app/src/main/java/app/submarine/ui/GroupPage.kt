@@ -169,6 +169,7 @@ private enum class GroupSection { Chat, Info, Members }
                 WallpaperStatusBar(state.conversationPanelOpacity)
             }
             val hasWallpaper=groupHasWallpaper
+            val overlap=if(hasWallpaper && state.conversationPanelOpacity<1f) 52.dp else 0.dp
             val groupStatus=group?.let { state.groupStatus(it,repo.identity.id,macroClock(it.status.macroNames().isNotEmpty())) }
             val groupStatusText=groupStatus?.let { macroStatusLabel(it) }.orEmpty()
             val safeInsets=WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
