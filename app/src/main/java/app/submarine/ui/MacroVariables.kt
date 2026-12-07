@@ -1,0 +1,94 @@
+package app.submarine.ui
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DataObject
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import app.submarine.R.string as Strings
+import app.submarine.core.*
+import kotlinx.coroutines.delay
+
+@Composable internal fun MacroVariablePicker(
+    state:VaultState?,
+    enabled:Boolean=true,
+    compact:Boolean=false,
+    modifier:Modifier=Modifier,
+    commands:List<ChatMacro> = emptyList(),
+    scrolledBackdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current,
+    insert:(String)->Unit
+) {
+    val values=state?.localMacroValues().orEmpty()
+    if(values.isEmpty() && commands.isEmpty()) return
+    var expanded by remember { mutableStateOf(false) }
+    val label=stringResource(if(commands.isEmpty()) Strings.macro_insert_variable else Strings.macro_insert_command_or_variable)
+    Box(modifier,contentAlignment=Alignment.Center) {
+        if(compact) IconButton(enabled=enabled,onClick={expanded=true},modifier=Modifier.size(42.dp)) {
+            Icon(Icons.Outlined.DataObject,label,Modifier.size(19.dp))
+        } else FilledTonalButton(enabled=enabled,onClick={expanded=true}) {
+            Icon(Icons.Outlined.DataObject,null,Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(label)
+        }
+        FrostedDropdownMenu(expanded,{expanded=false},fadeScrollEdges=true,scrolledBackdrop=scrolledBackdrop) {
+            for(command in commands) DropdownMenuItem(
+                text={ Text("${command.command} · ${command.name}") },
+                onClick={ expanded=false; insert(command.command) }
+            )
+            for((name,value) in values.toSortedMap()) DropdownMenuItem(
+                text={ Text("${macroToken(name)} · ${value.render() ?: "—"}",maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+                onClick={ expanded=false; insert(macroToken(name)) }
+            )
+        }
+    }
+}
+
+@Composable internal fun macroClock(enabled:Boolean):Long {
+    val now by produceState(System.currentTimeMillis(),enabled) {
+        while(enabled) {
+            value=System.currentTimeMillis()
+            delay(15_000)
+        }
+    }
+    return now
+}
+
+@Composable internal fun macroStatusLabel(status:RenderedMacroText):String = when {
+    status.unavailable -> stringResource(Strings.macro_status_unavailable,status.text)
+    status.stale -> stringResource(Strings.macro_status_stale,status.text)
+    else -> status.text
+}
+
+@Composable internal fun MacroStatusPreview(status:RenderedMacroText) {
+    var showDetails by remember { mutableStateOf(false) }
+    val label=macroStatusLabel(status)
+    if(label.isNotBlank()) Row(verticalAlignment=Alignment.CenterVertically) {
+        Text(label,Modifier.weight(1f,fill=false))
+        if(status.names.isNotEmpty()) IconButton(onClick={showDetails=true},modifier=Modifier.size(40.dp)) {
+            Icon(Icons.Outlined.Refresh,stringResource(Strings.macro_update_details),Modifier.size(18.dp))
+        }
+    }
+    if(showDetails) {
+        val time=if(status.latestUpdate==0L) stringResource(Strings.macro_no_successful_update) else {
+            val formatted=java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT)
+                .format(java.util.Date(status.latestUpdate))
+            stringResource(Strings.macro_latest_update,formatted)
+        }
+        FrostedAlertDialog(
+            onDismissRequest={showDetails=false},
+            title={Text(stringResource(Strings.macro_update_details))},
+            text={Text(time)},
+            confirmButton={FilledTonalButton(onClick={showDetails=false}) { Text(stringResource(Strings.ui_close)) }}
+        )
+    }
+}
+
+internal fun String.appendMacroToken(token:String,limit:Int):String {
+    val suffix=if(isEmpty() || last().isWhitespace()) token else " $token"
+    return if(length+suffix.length<=limit) this+suffix else this
+}

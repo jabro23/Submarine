@@ -19,7 +19,7 @@ class CallService : Service() {
         val open = PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val callId = app.calls.state.value?.id.orEmpty()
         val end = PendingIntent.getService(this,1,Intent(this,CallService::class.java).setAction("end").setData(android.net.Uri.Builder().scheme("submarine-call").authority("end").appendPath(callId).build()),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        fun notification(visible: Boolean) = NotificationCompat.Builder(this,"calls").setSmallIcon(R.drawable.ic_notification_submarine).setContentTitle("Submarine · голосовой вызов").setContentText(if(visible) "Разговор открыт в приложении" else "Нажмите, чтобы вернуться к звонку").setContentIntent(open).setOngoing(true).setSilent(true).setOnlyAlertOnce(true).apply { if(!visible) addAction(0,"Завершить",end) }.build()
+        fun notification(visible: Boolean) = NotificationCompat.Builder(this,"calls").setSmallIcon(LauncherIcons.notificationIcon(this)).setContentTitle("Submarine · голосовой вызов").setContentText(if(visible) "Разговор открыт в приложении" else "Нажмите, чтобы вернуться к звонку").setContentIntent(open).setOngoing(true).setSilent(true).setOnlyAlertOnce(true).apply { if(!visible) addAction(0,"Завершить",end) }.build()
         startForeground(2001,notification(BackgroundConnection.visible))
         observer?.cancel()
         observer = scope.launch { BackgroundConnection.visibleState.collect { getSystemService(NotificationManager::class.java).notify(2001,notification(it)) } }

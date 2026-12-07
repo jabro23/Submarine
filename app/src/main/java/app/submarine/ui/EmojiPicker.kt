@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.graphics.Color
+
 import androidx.compose.ui.res.stringResource
 import app.submarine.R.string as LocalizedStrings
 import android.content.Context
@@ -67,7 +69,7 @@ internal object SystemEmojiCache {
     }
 }
 
-@Composable fun EmojiPicker(modifier: Modifier = Modifier,repo:app.submarine.data.Repository?=null,onGif:((app.submarine.core.Attachment)->Unit)?=null,onPick: (String)->Boolean) {
+@Composable fun EmojiPicker(modifier: Modifier = Modifier,repo:app.submarine.data.Repository?=null,onGif:((app.submarine.core.Attachment)->Unit)?=null,sharedPanel:Boolean=false,onPick: (String)->Boolean) {
     val context = LocalContext.current
     val history = remember { EmojiHistory(context) }
     var revision by remember { mutableIntStateOf(0) }
@@ -87,7 +89,9 @@ internal object SystemEmojiCache {
     val currentPick by rememberUpdatedState(onPick)
     val grid = rememberScrollState()
     LaunchedEffect(category) { grid.scrollTo(0) }
-    Surface(modifier = modifier.cardBackdrop(22.dp),color = frostedTint(MaterialTheme.colorScheme.surfaceContainer),shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 22.dp,topEnd = 22.dp)) {
+    val shape=if(sharedPanel) androidx.compose.ui.graphics.RectangleShape else androidx.compose.foundation.shape.RoundedCornerShape(topStart=22.dp,topEnd=22.dp)
+    Surface(modifier=if(sharedPanel) modifier else modifier.cardBackdrop(22.dp),
+        color=if(sharedPanel) Color.Transparent else frostedTint(MaterialTheme.colorScheme.surfaceContainer),shape=shape) {
         Column(Modifier.fillMaxSize()) {
             LazyRow(contentPadding = PaddingValues(horizontal = 12.dp),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if(repo!=null) item { FilterChip(selected=gifs,onClick={gifs=!gifs},label={Text("GIF")}) }
@@ -98,7 +102,7 @@ internal object SystemEmojiCache {
                 val columns = (maxWidth.value/42f).toInt().coerceAtLeast(1)
                 // A category is bounded to about 110 glyphs. Compose its rows once;
                 // scrolling then only moves the layer, without lazy cell subcomposition.
-                Column(Modifier.fillMaxSize().scrollDecoration(grid).verticalScroll(grid).padding(8.dp)) {
+                Column(Modifier.fillMaxSize().scrollDecoration(grid,fadeEdges=false).verticalEdgeFade(grid).verticalScroll(grid).padding(8.dp)) {
                     @Composable fun section(title: String,values: List<String>) {
                         Text(title,Modifier.padding(8.dp),style = MaterialTheme.typography.labelLarge,color = MaterialTheme.colorScheme.onSurfaceVariant)
                         val rows = remember(values,columns) { values.chunked(columns) }

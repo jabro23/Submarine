@@ -72,11 +72,12 @@ internal class VoiceWaveform(val durationMs:Int) {
                 }
             }
         }
-        suspend fun load(key:String,cache:AttachmentCache?=null,bytes:suspend ()->ByteArray):VoiceWaveform {
+        suspend fun load(key:String,cache:AttachmentCache?=null,awaitIdle:suspend ()->Unit={},bytes:suspend ()->ByteArray):VoiceWaveform {
+            awaitIdle()
             cache?.readWaveform(key)?.let(::unpack)?.let {return it}
             val source=bytes()
-            val wave=embedded(source) ?: withContext(decoder) {
-                decode(source) { COLUMNS }.let { (duration,levels) ->
+            val wave=embedded(source) ?: withContext(mediaPreviewWorker) {
+                decode(source,awaitIdle,columns={ COLUMNS }).let { (duration,levels) ->
                     val peak=levels.max().coerceAtLeast(.025f)
                     VoiceWaveform((duration/1000).toInt()).apply {
                         for(i in levels.indices) this.levels[i]=sqrt(levels[i]/peak)
@@ -88,11 +89,20 @@ internal class VoiceWaveform(val durationMs:Int) {
         }
 
         suspend fun videoLevels(bytes:ByteArray):VideoAudioEnvelope = withContext(decoder) {
-            val (duration,levels)=decode(bytes) { ((it+23_999L)/24_000L).coerceIn(1L,12_000L).toInt() }
+            val (duration,levels)=decode(bytes,columns={ ((it+23_999L)/24_000L).coerceIn(1L,12_000L).toInt() })
             VideoAudioEnvelope(duration,levels)
         }
 
-        private suspend fun decode(bytes:ByteArray,columns:(Long)->Int):Pair<Long,FloatArray> {
+        internal suspend fun spectrumWindow(bytes:ByteArray,startMs:Int):Array<FloatArray> = withContext(decoder) {
+            val time=startMs*1000L
+            val analysis=AudioSpectrumWindow(time)
+            decode(bytes,columns={0},startUs=time,endUs=time+AudioSpectrumWindow.WINDOW_MS*1000L,readPcm=analysis::read)
+            analysis.bands()
+        }
+
+        private suspend fun decode(bytes:ByteArray,awaitIdle:suspend ()->Unit={},columns:(Long)->Int,
+            startUs:Long=0L,endUs:Long=Long.MAX_VALUE,
+            readPcm:((ByteBuffer,Int,Int,Long,Int,Int)->Unit)?=null):Pair<Long,FloatArray> {
             val extractor=MediaExtractor()
             try {
                 extractor.setDataSource(AudioBytes(bytes))
@@ -104,6 +114,8 @@ internal class VoiceWaveform(val durationMs:Int) {
                 val duration=format.getLong(MediaFormat.KEY_DURATION)
                 require(duration in 1..Int.MAX_VALUE.toLong()*1000)
                 val windowCount=columns(duration)
+                if(startUs>=duration) return duration to FloatArray(windowCount)
+                if(startUs>0L) extractor.seekTo(startUs,MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                 val codec=MediaCodec.createDecoderByType(checkNotNull(format.getString(MediaFormat.KEY_MIME)))
                 try {
                     codec.configure(format,null,null,0)
@@ -114,16 +126,20 @@ internal class VoiceWaveform(val durationMs:Int) {
                     val energy=DoubleArray(windowCount)
                     val counts=IntArray(windowCount)
                     val info=MediaCodec.BufferInfo()
-                    val deadline=SystemClock.elapsedRealtime()+(duration/4000).coerceIn(15_000L,120_000L)
+                    var deadline=SystemClock.elapsedRealtime()+((minOf(duration,endUs)-startUs)/4000).coerceIn(15_000L,120_000L)
                     while(SystemClock.elapsedRealtime()<deadline) {
                         currentCoroutineContext().ensureActive()
+                        val beforeWait=SystemClock.elapsedRealtime()
+                        awaitIdle()
+                        deadline+=SystemClock.elapsedRealtime()-beforeWait
                         if(!ended) {
                             val input=codec.dequeueInputBuffer(5000)
                             if(input>=0) {
                                 val buffer=checkNotNull(codec.getInputBuffer(input))
                                 val size=extractor.readSampleData(buffer,0)
-                                ended=size<0
-                                codec.queueInputBuffer(input,0,size.coerceAtLeast(0),extractor.sampleTime.coerceAtLeast(0),if(ended) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
+                                val timestamp=extractor.sampleTime
+                                ended=size<0 || timestamp>=endUs
+                                codec.queueInputBuffer(input,0,if(ended) 0 else size,timestamp.coerceAtLeast(0),if(ended) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
                                 if(!ended) extractor.advance()
                             }
                         }
@@ -138,7 +154,8 @@ internal class VoiceWaveform(val durationMs:Int) {
                         if(info.size>0) {
                             val pcm=checkNotNull(codec.getOutputBuffer(output)).order(ByteOrder.nativeOrder())
                             val frames=info.size/(channels*2)
-                            for(frame in 0 until frames step 8) {
+                            if(readPcm!=null) readPcm(pcm,info.offset,frames,info.presentationTimeUs,rate,channels)
+                            else for(frame in 0 until frames step 8) {
                                 val time=info.presentationTimeUs+frame*1_000_000L/rate
                                 val column=(time*windowCount/duration).toInt().coerceIn(0,windowCount-1)
                                 val offset=info.offset+frame*channels*2

@@ -1,0 +1,399 @@
+package app.submarine.net
+
+import android.content.Context
+import android.os.SystemClock
+import android.util.Base64
+import app.submarine.BackgroundConnection
+import app.submarine.Diagnostics
+import app.submarine.core.*
+import app.submarine.data.Repository
+import kotlinx.coroutines.*
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import org.json.JSONObject
+import org.webrtc.*
+
+internal const val INTERNET_SIGNAL_FILE="direct-link.bin"
+private const val SIGNAL_LIFETIME=90_000L
+private const val RETRY_INTERVAL=180_000L
+private const val FOCUSED_RETRY_INTERVAL=30_000L
+private const val FOCUSED_RETRY_WINDOW=60_000L
+private const val BACKGROUND_GRACE=15_000L
+private const val ICE_DISCONNECT_GRACE=5_000L
+private const val MAX_DIRECT_FRAME=30_000
+private const val IDLE_TIMEOUT=300_000L
+
+@Serializable internal data class InternetSignal(
+    val session:String,val offer:Boolean,val createdAt:Long,val sdp:String
+) {
+    fun valid(now:Long=System.currentTimeMillis()):Boolean =
+        validId(session) && createdAt in (now-SIGNAL_LIFETIME)..(now+15_000) &&
+            sdp.length in 1..24_000 && sdp.lineSequence().filter { it.startsWith("m=") }
+                .toList().let { it.size==1 && it.single().startsWith("m=application ") }
+}
+
+@Serializable private data class InternetFrame(
+    val session:String,val event:Event?=null,val receipt:String?=null,val typing:Boolean?=null
+)
+
+internal fun Event.canUseInternetMessages():Boolean = attachment==null &&
+    (kind!=Kind.GROUP || isGroupWire("meshLine") || isGroupWire("meshReaction"))
+
+/** Reuses the same event IDs, authenticated encryption and receipt path as the Disk mailbox. */
+internal class InternetMessages(
+    context:Context,private val repo:Repository,
+    private val announce:(String,InternetSignal)->Unit,
+    private val online:(String,Boolean?)->Unit
+) {
+    private val context=context.applicationContext
+    private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+    private val sessions=linkedMapOf<String,Session>()
+    private val attempts=mutableMapOf<String,Long>()
+    private val accepted=mutableMapOf<String,Pair<String,Long>>()
+    private val diskFallback=linkedMapOf<String,Long>()
+    private val sending=kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
+    internal val inTransit: kotlinx.coroutines.flow.StateFlow<Set<String>> = sending
+    private var factory:PeerConnectionFactory?=null
+    private var focus:String?=null
+    private var typingUntil=0L
+    private var backgroundSince:Long?=null
+    private var reconnectUntil=0L
+
+    fun focus(peer:String?)=scope.launch {
+        if(focus!=peer) {
+            focus?.let { sessions[it]?.sendTyping(false) }
+            focus=peer
+            typingUntil=0
+            reconnectUntil=if(peer!=null) SystemClock.elapsedRealtime()+FOCUSED_RETRY_WINDOW else 0
+        }
+        if(peer!=null) offer(peer)
+    }
+
+    suspend fun visibilityChanged(visible:Boolean)=withContext(Dispatchers.Main.immediate) {
+        val now=SystemClock.elapsedRealtime()
+        if(!visible) {
+            if(backgroundSince==null) backgroundSince=now
+            focus?.let { sessions[it]?.sendTyping(false) }
+            typingUntil=0
+            reconnectUntil=0
+            return@withContext
+        }
+        if(backgroundSince?.let { now-it>=BACKGROUND_GRACE }==true) sessions.values.toList().forEach { it.close() }
+        backgroundSince=null
+        val peer=focus ?: return@withContext
+        attempts.remove(peer)
+        reconnectUntil=now+FOCUSED_RETRY_WINDOW
+        offer(peer)
+    }
+
+    fun typing(peer:String,active:Boolean)=scope.launch {
+        if(peer!=focus) return@launch
+        typingUntil=if(active) SystemClock.elapsedRealtime()+DIRECT_TYPING_TTL_MS else 0
+        if(active) {
+            reconnectUntil=SystemClock.elapsedRealtime()+FOCUSED_RETRY_WINDOW
+            offer(peer)
+        }
+        sessions[peer]?.sendTyping(active && repo.state.value.sendTypingStatus)
+    }
+
+    /** A signal fetched during a pause should be fetched again on return. */
+    suspend fun accept(peer:String,signal:InternetSignal):Boolean = withContext(Dispatchers.Main.immediate) {
+        if(!BackgroundConnection.visible) return@withContext false
+        if(!enabled(peer) || !signal.valid()) return@withContext true
+        Diagnostics.info { "direct messages: received ${if(signal.offer) "offer" else "answer"}" }
+        val current=sessions[peer]
+        if(!signal.offer) {
+            if(current?.initiator==true && current.id==signal.session && !current.remoteSet) current.applyRemote(signal)
+            return@withContext true
+        }
+        if(accepted[peer]?.first==signal.session || current?.id==signal.session ||
+            (current?.initiator==true && !current.open && repo.identity.id<peer)) return@withContext true
+        val now=SystemClock.elapsedRealtime()
+        if(current!=null && !current.open && accepted[peer]?.second?.let { now-it<5_000 }==true) return@withContext true
+        if(current==null && sessions.size>=2) return@withContext true
+        val session=create(peer,signal.session,false) ?: return@withContext true
+        current?.close()
+        sessions[peer]=session
+        accepted[peer]=signal.session to now
+        session.applyRemote(signal)
+        true
+    }
+
+    suspend fun dispatch(peer:String,event:Event):Boolean = withContext(Dispatchers.Main.immediate) {
+        if(!BackgroundConnection.visible || !enabled(peer) || !event.canUseInternetMessages()) return@withContext false
+        val session=sessions[peer]
+        if(session==null) {
+            if(event.kind==Kind.MESSAGE) offer(peer)
+            return@withContext false
+        }
+        session.sendEvent(event)
+    }
+
+    suspend fun tick(uploaded:Set<String>)=withContext(Dispatchers.Main.immediate) {
+        val state=repo.state.value
+        val now=SystemClock.elapsedRealtime()
+        val backgroundExpired=backgroundSince?.let { now-it>=BACKGROUND_GRACE }==true
+        for(session in sessions.values.toList()) {
+            session.clearFinished(state.outbox,uploaded,now)
+            when {
+                !enabled(session.peer) || backgroundExpired -> session.close()
+                session.disconnectedAt?.let { now-it>=ICE_DISCONNECT_GRACE }==true -> session.close(reconnect=true)
+                now-session.activityAt>(if(session.open) IDLE_TIMEOUT else 35_000) -> session.close()
+            }
+        }
+        if(!state.internetMessages || !BackgroundConnection.visible) return@withContext
+        if(now<reconnectUntil) focus?.let(::offer)
+        diskFallback.entries.removeAll { it.key !in state.outbox || it.value<=now }
+        if(state.outbox.isEmpty() || sessions.values.none { it.open }) return@withContext
+        val directSessions=sessions.values.filter { it.open }.associateBy { it.peer }
+        for(event in state.events.asSequence().filter { it.id in state.outbox && it.id !in uploaded && it.canUseInternetMessages() }) {
+            directSessions[event.chatId]?.sendEvent(event)
+        }
+    }
+
+    fun stop()=scope.launch {
+        sessions.values.toList().forEach { it.close() }
+        attempts.clear()
+        diskFallback.clear()
+        backgroundSince=null
+        reconnectUntil=0
+        factory?.dispose()
+        factory=null
+    }
+
+    private fun enabled(peer:String):Boolean {
+        val state=repo.state.value
+        return state.internetMessages && state.diskUrl.isNotEmpty() &&
+            state.peers.any { it.id==peer && it.diskUrl.isNotEmpty() && it.encryptionKey.isNotEmpty() }
+    }
+
+    private fun offer(peer:String) {
+        if(!enabled(peer) || !BackgroundConnection.visible || peer in sessions || sessions.size>=2) return
+        val now=SystemClock.elapsedRealtime()
+        val interval=if(peer==focus && now<reconnectUntil) FOCUSED_RETRY_INTERVAL else RETRY_INTERVAL
+        if(attempts[peer]?.let { now-it<interval }==true) return
+        attempts[peer]=now
+        val session=create(peer,newId(),true) ?: return
+        sessions[peer]=session
+        Diagnostics.info { "direct messages: gathering ICE for offer" }
+        session.describe()
+    }
+
+    private fun create(peer:String,id:String,initiator:Boolean):Session? = try {
+        val current=factory ?: run {
+            PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())
+            PeerConnectionFactory.builder().createPeerConnectionFactory().also { factory=it }
+        }
+        Session(peer,id,initiator,current)
+    } catch(e:Exception) {
+        Diagnostics.warning { "direct messages: WebRTC initialization failed (${e.javaClass.simpleName})" }
+        null
+    } catch(e:LinkageError) {
+        Diagnostics.warning { "direct messages: WebRTC unavailable (${e.javaClass.simpleName})" }
+        null
+    }
+
+    private inner class Session(val peer:String,val id:String,val initiator:Boolean,factory:PeerConnectionFactory) {
+        private var live=true
+        var open=false
+            private set
+        var remoteSet=false
+            private set
+        var activityAt=SystemClock.elapsedRealtime()
+            private set
+        var disconnectedAt:Long?=null
+            private set
+        private var settingRemote=false
+        private var localSet=false
+        private var announced=false
+        private var typingSentAt=0L
+        private var typingSent=false
+        private val waiting=linkedMapOf<String,Long>()
+        private val connection=checkNotNull(factory.createPeerConnection(
+            PeerConnection.RTCConfiguration(listOf(
+                PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer()
+            )).apply { sdpSemantics=PeerConnection.SdpSemantics.UNIFIED_PLAN },
+            object:PeerConnection.Observer {
+                override fun onIceGatheringChange(state:PeerConnection.IceGatheringState) {
+                    if(state==PeerConnection.IceGatheringState.COMPLETE) post(::publish)
+                }
+                override fun onIceConnectionChange(state:PeerConnection.IceConnectionState) {
+                    Diagnostics.info { "direct messages: ICE $state" }
+                    post {
+                        when(state) {
+                            PeerConnection.IceConnectionState.DISCONNECTED -> {
+                                if(disconnectedAt==null) disconnectedAt=SystemClock.elapsedRealtime()
+                            }
+                            PeerConnection.IceConnectionState.CONNECTED,PeerConnection.IceConnectionState.COMPLETED -> disconnectedAt=null
+                            PeerConnection.IceConnectionState.FAILED,PeerConnection.IceConnectionState.CLOSED -> close(reconnect=true)
+                            else -> Unit
+                        }
+                    }
+                }
+                override fun onSignalingChange(state:PeerConnection.SignalingState) {}
+                override fun onIceConnectionReceivingChange(receiving:Boolean) {}
+                override fun onIceCandidate(candidate:IceCandidate) {}
+                override fun onIceCandidatesRemoved(candidates:Array<out IceCandidate>) {}
+                override fun onAddStream(stream:MediaStream) {}
+                override fun onRemoveStream(stream:MediaStream) {}
+                override fun onDataChannel(channel:DataChannel) {}
+                override fun onRenegotiationNeeded() {}
+            }))
+        private val control=CallControl(scope,connection,opened={
+            if(live) {
+                open=true
+                activityAt=SystemClock.elapsedRealtime()
+                Diagnostics.info { "direct messages: data channel opened" }
+                if(Diagnostics.enabled.value) connection.getStats { report ->
+                    val pair=report.statsMap.values.firstOrNull {
+                        it.type=="candidate-pair" && it.members["state"]=="succeeded" && it.members["nominated"]==true
+                    }
+                    fun type(key:String):String {
+                        val candidate=report.statsMap[pair?.members?.get(key)]
+                        return candidate?.members?.get("candidateType")?.toString()
+                            ?.takeIf { it in setOf("host","srflx","prflx","relay") } ?: "unknown"
+                    }
+                    Diagnostics.info { "direct messages: selected route local=${type("localCandidateId")} remote=${type("remoteCandidateId")}" }
+                }
+                online(peer,false)
+                if(focus==peer && typingUntil>activityAt && repo.state.value.sendTypingStatus) sendTyping(true)
+            }
+        },received={ payload -> scope.launch { receive(payload) } })
+
+        private fun post(action:()->Unit) { scope.launch { if(live) action() } }
+
+        fun describe() {
+            val observer=observer(created={ sdp ->
+                connection.setLocalDescription(observer(set={
+                    localSet=true
+                    if(connection.iceGatheringState()==PeerConnection.IceGatheringState.COMPLETE) publish()
+                    else scope.launch { delay(3_000); if(live) publish() }
+                }),sdp)
+            })
+            if(initiator) connection.createOffer(observer,MediaConstraints()) else connection.createAnswer(observer,MediaConstraints())
+        }
+
+        fun applyRemote(signal:InternetSignal) {
+            if(settingRemote || remoteSet) return
+            settingRemote=true
+            val type=if(signal.offer) SessionDescription.Type.OFFER else SessionDescription.Type.ANSWER
+            connection.setRemoteDescription(observer(set={
+                remoteSet=true
+                if(signal.offer) describe()
+            }),SessionDescription(type,signal.sdp))
+        }
+
+        private fun observer(created:(SessionDescription)->Unit={},set:()->Unit={})=object:SdpObserver {
+            override fun onCreateSuccess(sdp:SessionDescription)=post { created(sdp) }
+            override fun onSetSuccess()=post(set)
+            override fun onCreateFailure(reason:String)=post { close() }
+            override fun onSetFailure(reason:String)=post { close() }
+        }
+
+        private fun publish() {
+            if(!localSet || announced) return
+            val sdp=connection.localDescription?.description ?: return
+            val signal=InternetSignal(id,initiator,System.currentTimeMillis(),sdp)
+            if(!signal.valid()) { close(); return }
+            announced=true
+            Diagnostics.info { "direct messages: ICE ready, STUN candidate=${sdp.lineSequence().any { it.startsWith("a=candidate:") && " typ srflx " in it }}" }
+            announce(peer,signal)
+        }
+
+        fun sendEvent(event:Event):Boolean {
+            if(!open || event.id in diskFallback) return false
+            val now=SystemClock.elapsedRealtime()
+            waiting[event.id]?.let { sentAt ->
+                if(now-sentAt<3_000) return true
+                waiting.remove(event.id)
+                sending.value=sending.value-event.id
+                diskFallback[event.id]=now+15_000
+                return false
+            }
+            if(waiting.size>=4) return false
+            if(!send(InternetFrame(id,event=event))) return false
+            waiting[event.id]=now
+            sending.value=sending.value+event.id
+            activityAt=now
+            return true
+        }
+
+        fun clearFinished(outbox:Collection<String>,uploaded:Set<String>,now:Long) {
+            val finished=waiting.filter { (id,sentAt) -> id !in outbox || id in uploaded || now-sentAt>=3_000 }.keys
+            if(finished.isEmpty()) return
+            for(id in finished) {
+                waiting.remove(id)
+                if(id in outbox && id !in uploaded) diskFallback[id]=now+15_000
+            }
+            sending.value=sending.value-finished
+        }
+
+        fun sendTyping(active:Boolean) {
+            if(!open) return
+            val now=SystemClock.elapsedRealtime()
+            if(active==typingSent && (!active || now-typingSentAt<1_500)) return
+            if(send(InternetFrame(id,typing=active))) {
+                typingSent=active
+                typingSentAt=now
+                activityAt=now
+            }
+        }
+
+        private fun send(frame:InternetFrame):Boolean {
+            val recipient=repo.state.value.peers.find { it.id==peer } ?: return false
+            return try {
+                val plaintext=codec.encodeToString(frame).toByteArray()
+                if(plaintext.size>MAX_DIRECT_FRAME) return false
+                val content=Base64.encodeToString(repo.cloudCrypto.encrypt(recipient,plaintext),Base64.NO_WRAP)
+                control.send(JSONObject().put("sealed",content))
+            } catch(_:Exception) { false }
+        }
+
+        private suspend fun receive(payload:JSONObject) {
+            if(!live || !enabled(peer)) return
+            try {
+                val recipient=repo.state.value.peers.find { it.id==peer } ?: return
+                val content=payload.optString("sealed")
+                if(content.length !in 1..48_000) return
+                val frame=codec.decodeFromString<InternetFrame>(repo.cloudCrypto.decrypt(
+                    recipient,Base64.decode(content,Base64.NO_WRAP)).decodeToString())
+                if(frame.session!=id || !live) return
+                activityAt=SystemClock.elapsedRealtime()
+                frame.typing?.let {
+                    Diagnostics.info { "direct messages: typing ${if(it) "started" else "stopped"}" }
+                    online(peer,it)
+                }
+                frame.event?.takeIf { it.canUseInternetMessages() && it.origin==peer }?.let { event ->
+                    val receipt=repo.receive(peer,Packet(name=recipient.name,status=recipient.status,event=event))
+                    if(live && receipt!=null) send(InternetFrame(id,receipt=receipt))
+                }
+                frame.receipt?.takeIf { waiting.containsKey(it) }?.let { receipt ->
+                    repo.state.value.events.find { it.id==receipt && it.chatId==peer && it.origin==repo.identity.id &&
+                        it.id in repo.state.value.outbox }?.let { repo.acknowledge(it,app.submarine.core.MessageRoute.WEBRTC) }
+                    waiting.remove(receipt)
+                    sending.value=sending.value-receipt
+                }
+            } catch(e:CancellationException) { throw e }
+            catch(_:Exception) { /* Keep the sender's event eligible for cloud delivery. */ }
+        }
+
+        fun close(reconnect:Boolean=false) {
+            if(!live) return
+            live=false
+            if(sessions[peer]===this) {
+                sessions.remove(peer)
+                online(peer,null)
+                if(reconnect && open && peer==focus && BackgroundConnection.visible) {
+                    attempts.remove(peer)
+                    reconnectUntil=SystemClock.elapsedRealtime()+FOCUSED_RETRY_WINDOW
+                }
+            }
+            waiting.keys.forEach { diskFallback[it]=SystemClock.elapsedRealtime()+15_000 }
+            sending.value=sending.value-waiting.keys
+            waiting.clear()
+            control.close()
+            connection.close()
+            connection.dispose()
+        }
+    }
+}

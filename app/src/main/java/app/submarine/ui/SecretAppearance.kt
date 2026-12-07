@@ -142,17 +142,10 @@ internal fun readableNick(rgb:Int,background:Color):Color {
                 Slider(seconds.toFloat(),{seconds=it.roundToInt()},valueRange=2f..20f,steps=17,onValueChangeFinished={tint=tint.copy(seconds=seconds)})
             }
             if(custom) {
-                val hsv=remember { FloatArray(3).also { android.graphics.Color.colorToHSV(if(current<0) preview.toArgb() else current,it) } }
-                var hue by remember { mutableFloatStateOf(hsv[0]) }
-                var saturation by remember { mutableFloatStateOf(hsv[1]) }
-                var value by remember { mutableFloatStateOf(hsv[2]) }
-                val rgb=android.graphics.Color.HSVToColor(floatArrayOf(hue,saturation,value)) and 0xffffff
-                FrostedAlertDialog(onDismissRequest={custom=false},title={Text(stringResource(LocalizedStrings.ui_his_nick_color))},text={Column {
+                AppearanceColorDialog(stringResource(LocalizedStrings.ui_his_nick_color),
+                    if(current<0) preview.toArgb() else current,close={custom=false},apply={setTint(it);custom=false}) { rgb ->
                     Text(state.name,color=readableNick(rgb,MaterialTheme.colorScheme.surfaceContainerHigh),style=MaterialTheme.typography.titleLarge)
-                    Text(stringResource(LocalizedStrings.ui_the_hue)); Slider(hue,{hue=it},valueRange=0f..359f)
-                    Text(stringResource(LocalizedStrings.ui_saturation)); Slider(saturation,{saturation=it})
-                    Text(stringResource(LocalizedStrings.ui_brightness)); Slider(value,{value=it})
-                }},confirmButton={Button(onClick={setTint(rgb);custom=false}) {Text(stringResource(LocalizedStrings.ui_apply))}},dismissButton={TextButton(onClick={custom=false}) {Text(stringResource(LocalizedStrings.ui_cancellation))}})
+                }
             }
             Button(onClick={announcing=true; setNick(current,tint.mode,tint.seconds)},enabled=tint!=published,modifier=Modifier.fillMaxWidth()) { Text(stringResource(LocalizedStrings.ui_announce_changes)) }
             if(demonstration) FrostedAlertDialog(onDismissRequest={demonstration=false},title={Text(stringResource(LocalizedStrings.ui_this_is_what_your_nickname_looks_like))},
@@ -170,4 +163,19 @@ internal fun readableNick(rgb:Int,background:Color):Color {
         text={Text(stringResource(LocalizedStrings.ui_submarine_and_your_nickname_will_return_to))},
         confirmButton={Button(onClick={confirmReset=false; disable()}) {Text(stringResource(LocalizedStrings.ui_turn_off))}},
         dismissButton={TextButton(onClick={confirmReset=false}) {Text(stringResource(LocalizedStrings.ui_cancellation))}})
+}
+
+@Composable internal fun AppearanceColorDialog(title:String,initial:Int,close:()->Unit,apply:(Int)->Unit,preview:@Composable (Int)->Unit) {
+    val hsv=remember(initial) { FloatArray(3).also { android.graphics.Color.colorToHSV(initial,it) } }
+    var hue by remember(initial) { mutableFloatStateOf(hsv[0]) }
+    var saturation by remember(initial) { mutableFloatStateOf(hsv[1]) }
+    var value by remember(initial) { mutableFloatStateOf(hsv[2]) }
+    val rgb=android.graphics.Color.HSVToColor(floatArrayOf(hue,saturation,value)) and 0xffffff
+    FrostedAlertDialog(onDismissRequest=close,title={ Text(title) },text={ Column {
+        preview(rgb)
+        Text(stringResource(LocalizedStrings.ui_the_hue)); Slider(hue,{hue=it},valueRange=0f..359f)
+        Text(stringResource(LocalizedStrings.ui_saturation)); Slider(saturation,{saturation=it})
+        Text(stringResource(LocalizedStrings.ui_brightness)); Slider(value,{value=it})
+    } },confirmButton={ Button(onClick={apply(rgb)}) { Text(stringResource(LocalizedStrings.ui_apply)) } },
+        dismissButton={ TextButton(onClick=close) { Text(stringResource(LocalizedStrings.ui_cancellation)) } })
 }

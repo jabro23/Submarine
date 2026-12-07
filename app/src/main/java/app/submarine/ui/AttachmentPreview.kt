@@ -6,6 +6,7 @@ import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.RectF
 import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.widget.ImageView
 import android.view.ScaleGestureDetector
@@ -14,6 +15,7 @@ import android.view.ViewConfiguration
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
@@ -27,6 +29,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -40,25 +45,24 @@ import app.submarine.core.isGif
 import app.submarine.data.Repository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 
-/** Android repeatCount counts repeats AFTER the first playback: 2 means three plays. */
-const val GIF_REPEAT_COUNT = 2
-
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-@Composable fun AttachmentPreview(repo: Repository, author: String, file: Attachment, visible: Boolean = true, large: Boolean = false, messageId:String?=null, modifier: Modifier = Modifier, onLongPress: (() -> Unit)? = null, selecting: Boolean = false, save: (() -> Unit)? = null, drag: ((Float)->Unit)? = null, swipe: ((Int)->Unit)? = null, circleBubbleVisits:MutableSet<String>?=null, circleAutoplay:Boolean=false, open: () -> Unit) {
+@Composable fun AttachmentPreview(repo: Repository, author: String, file: Attachment, visible: Boolean = true, large: Boolean = false, messageId:String?=null, modifier: Modifier = Modifier, onLongPress: (() -> Unit)? = null, selecting: Boolean = false, save: (() -> Unit)? = null, drag: ((Float)->Unit)? = null, swipe: ((Int)->Unit)? = null, circleBubbleVisits:MutableSet<String>?=null, circleAutoplay:Boolean=false,circleScrolling:Boolean=false, open: () -> Unit) {
     if(!large && file.mime.startsWith("audio/")) {
         Column(modifier) {
-            AudioAttachment(repo,author,file)
+            AudioAttachment(repo,author,file,prepareWaveform=visible && LocalHistoryMediaReady.current)
 
         }
         return
     }
 
     if(!large && file.isVideoCircle) {
-        VideoCircleThumbnail(repo,author,file,modifier,visible,onLongPress,open,messageId,circleBubbleVisits,circleAutoplay)
+        VideoCircleThumbnail(repo,author,file,modifier,visible,onLongPress,open,messageId,circleBubbleVisits,circleAutoplay,circleScrolling)
         return
     }
 
@@ -68,75 +72,165 @@ const val GIF_REPEAT_COUNT = 2
     var replayRequested by remember(playbackKey) { mutableStateOf(false) }
     var retry by remember(file.id) { mutableIntStateOf(0) }
     var error by remember(file.id) { mutableStateOf(false) }
-    val initial = remember(repo,author,file.id,file.sha256,large,still) { repo.attachmentCache.peek(author,file,large,still) }
-    val fallback = remember(author,file.id,large,still) { if(large) repo.attachmentCache.peek(author,file,false,still) else null }
-    val drawable by produceState<Drawable?>(initial ?: fallback, file.id, file.sha256, author, large,still,retry) {
-        if(isImage) try {
-            error = false
-            value = (initial ?: repo.attachmentCache.load(author,file,large,still) { repo.attachmentBytes(author,file) })
-                .also {
-                    (it as? AnimatedImageDrawable)?.repeatCount = GIF_REPEAT_COUNT
-                    if(!still && it !is AnimatedImageDrawable) replayRequested=false
-                }
-        } catch(e: CancellationException) { throw e } catch(_: Exception) { error = true }
+    val initial = remember(repo,author,file,large,still) { if(isImage) repo.attachmentCache.peek(author,file,large,still) else null }
+    val fallback = remember(repo,author,file.id,file.sha256,large,still) {
+        when {
+            large && isImage -> repo.attachmentCache.peek(author,file,false,still)
+            file.isGif && !still -> repo.attachmentCache.peek(author,file,false,true)
+            else -> null
+        }
     }
+    val canPrepare=LocalHistoryMediaReady.current // Includes the next row composed by LazyColumn prefetch.
+    val visibleNow by rememberUpdatedState(visible || large)
+    val mediaWork=LocalHistoryMediaWork.current.takeUnless { large }
+    val idle=if(replayRequested) mediaWork?.idle?.collectAsState()?.value ?: true else false
+    val drawable=key(file.id,file.sha256,author,large,still) {
+    produceState<Drawable?>(initial ?: fallback,retry,canPrepare) {
+        if(isImage && (canPrepare || initial!=null)) try {
+            if(!large && value!=null && initial==null && !replayRequested && !error &&
+                (!file.isGif || still || value is AnimatedImageDrawable)) return@produceState
+            error = false
+            if(initial==null) mediaWork?.awaitIdle()
+            if(file.isGif && !large && !still && value==null)
+                value=repo.attachmentCache.cachedGifPoster(author,file)
+            val loaded = initial ?: repo.attachmentCache.load(author,file,large,still,awaitIdle={
+                if(!visibleNow) snapshotFlow { visibleNow }.first { it }
+                mediaWork?.awaitIdle()
+            },
+                onDecoded={ image ->
+                    withContext(Dispatchers.Main.immediate) {
+                        value=image
+                    }
+                }) {
+                repo.attachmentBytes(author,file)
+            }
+            value=loaded
+            if(!still && loaded !is AnimatedImageDrawable) replayRequested=false
+        } catch(e: CancellationException) { throw e } catch(_: Exception) { error = true }
+    }.value }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val animated = drawable as? AnimatedImageDrawable
+    val animationAllowed=!SharedAudio.videoPlaying && (large || (LocalHistoryMediaReady.current && !LocalPauseAttachmentAnimations.current))
+    val videoPlayingNow by rememberUpdatedState(SharedAudio.videoPlaying)
+    val playbackScope=rememberCoroutineScope()
+    var stoppedForVideo by remember(animated,playbackKey) { mutableStateOf(false) }
     fun tapPreview() {
         when {
             selecting -> open()
-            animated!=null -> { animated.stop(); animated.start() }
-            file.isGif -> if(still || error || drawable==null) { replayRequested=true; still=false; if(error) retry++ }
+            animated!=null -> if(animationAllowed && mediaWork?.idle?.value!=false) { animated.stop(); animated.start() }
+            file.isGif -> if(animationAllowed && (still || error || drawable==null)) { replayRequested=true; still=false; if(error) retry++ }
             else -> open()
         }
     }
     // No animation callbacks: Android may dispatch an end callback after unregistering it.
-    DisposableEffect(animated,lifecycle,visible,playbackKey) {
+    DisposableEffect(animated,lifecycle,visible,playbackKey,animationAllowed) {
         var started = false
+        var startJob:Job?=null
         fun startIfNeeded() {
-            if(animated==null || !visible || started || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
-            if(playbackKey==null || repo.attachmentCache.claimGifPlayback(playbackKey) || replayRequested) {
-                animated.repeatCount=GIF_REPEAT_COUNT
-                animated.start()
-                replayRequested=false
+            if(animated==null || !visible || !animationAllowed || started || startJob?.isActive==true) return
+            startJob=playbackScope.launch {
+                mediaWork?.awaitIdle()
+                if(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    if(stoppedForVideo || playbackKey==null || repo.attachmentCache.claimGifPlayback(playbackKey) || replayRequested) {
+                        animated.start()
+                        stoppedForVideo=false
+                        replayRequested=false
+                    }
+                    started=true
+                }
             }
-            started=true
         }
         startIfNeeded()
-        val observer = LifecycleEventObserver { _, event -> if(event == Lifecycle.Event.ON_PAUSE) animated?.stop() else if(event == Lifecycle.Event.ON_RESUME) startIfNeeded() }
+        val scrollJob=if(animated!=null && mediaWork!=null) playbackScope.launch {
+            var resumeAfterScroll=false
+            mediaWork.idle.collect { settled ->
+                if(!settled && animated.isRunning) {
+                    resumeAfterScroll=true
+                    animated.stop()
+                } else if(settled && resumeAfterScroll && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    resumeAfterScroll=false
+                    animated.start()
+                }
+            }
+        } else null
+        val observer = LifecycleEventObserver { _, event ->
+            if(event == Lifecycle.Event.ON_PAUSE) { startJob?.cancel(); animated?.stop() }
+            else if(event == Lifecycle.Event.ON_RESUME) startIfNeeded()
+        }
         lifecycle.addObserver(observer)
-        onDispose { animated?.stop(); lifecycle.removeObserver(observer) }
+        onDispose {
+            scrollJob?.cancel()
+            startJob?.cancel()
+            if(videoPlayingNow && animated?.isRunning==true) stoppedForVideo=true
+            animated?.stop()
+            lifecycle.removeObserver(observer)
+        }
     }
-    val fitAnimation=file.isGif || animated!=null
+    val fitAnimation=file.isGif || (mediaWork==null && animated!=null)
+    val previewDimensions=remember(repo,author,file.id,file.sha256,drawable) {
+        if(isImage && !large) repo.attachmentCache.peekPreviewDimensions(author,file) else null
+    }
+    val fixedHistoryAspect=remember(repo,author,file.id,file.sha256,mediaWork) {
+        if(mediaWork!=null && isImage) {
+            val width=previewDimensions?.width ?: drawable?.intrinsicWidth?.coerceAtLeast(1) ?: 1
+            val height=previewDimensions?.height ?: drawable?.intrinsicHeight?.coerceAtLeast(1) ?: 1
+            width.toFloat()/height
+        } else null
+    }
     val frame=when {
         large -> Modifier
         isImage -> {
-            val width=drawable?.intrinsicWidth?.coerceAtLeast(1) ?: 1
-            val height=drawable?.intrinsicHeight?.coerceAtLeast(1) ?: 1
-            Modifier.sizeIn(maxWidth=240.dp,maxHeight=340.dp).aspectRatio(width.toFloat()/height)
+            val width=previewDimensions?.width ?: drawable?.intrinsicWidth?.coerceAtLeast(1) ?: 1
+            val height=previewDimensions?.height ?: drawable?.intrinsicHeight?.coerceAtLeast(1) ?: 1
+            Modifier.sizeIn(maxWidth=240.dp,maxHeight=340.dp).aspectRatio(fixedHistoryAspect ?: (width.toFloat()/height))
         }
         else -> Modifier
     }
     Column(modifier,verticalArrangement = Arrangement.spacedBy(if(fitAnimation) 2.dp else 5.dp)) {
         val frameModifier=if(large) Modifier.fillMaxWidth().weight(1f) else frame
-        if(isImage && (drawable!=null || !error)) {
+        if(isImage && (drawable!=null || !error || previewDimensions!=null || fixedHistoryAspect!=null)) {
             val loadingTap=if(file.isGif && drawable==null) Modifier.semantics { contentDescription="Воспроизвести GIF" }
                 .combinedClickable(onClickLabel="Воспроизвести GIF",onLongClick=onLongPress,onClick=::tapPreview) else Modifier
             Box(frameModifier.clip(RoundedCornerShape(12.dp)).clipToBounds().then(loadingTap),contentAlignment=Alignment.Center) {
-                if(drawable!=null) AndroidView(factory = { context ->
-                    (if(large) ZoomImageView(context) else ImageView(context)).apply {
-                        contentDescription = if(file.isGif || animated!=null) "GIF: три повтора, нажмите для повторного запуска" else file.name
+                if(drawable==null && error && (previewDimensions!=null || fixedHistoryAspect!=null)) TextButton(onClick=::tapPreview) {
+                    Text(if(file.isGif) "Повторить загрузку GIF" else "Не удалось открыть превью")
+                }
+                val bitmap=(drawable as? BitmapDrawable)?.bitmap?.takeUnless { large }
+                if(bitmap!=null) {
+                    val image=remember(bitmap) { bitmap.asImageBitmap() }
+                    val imageAlpha=remember(playbackKey,file.id,author) {
+                        androidx.compose.animation.core.Animatable(if(initial!=null || fallback!=null || file.isGif) 1f else 0f)
                     }
+                    LaunchedEffect(imageAlpha) { imageAlpha.animateTo(1f,androidx.compose.animation.core.tween(180)) }
+                    Image(image,if(file.isGif) "GIF: нажмите для повторного запуска" else file.name,Modifier.fillMaxSize()
+                        .graphicsLayer { alpha=imageAlpha.value }
+                        .combinedClickable(onLongClick=onLongPress,onClick=::tapPreview),contentScale=ContentScale.Fit)
+                } else if(drawable!=null) AndroidView(factory = { context ->
+                    if(large) ZoomImageView(context) else ImageView(context)
+                }, onReset = if(large) null else { view ->
+                    view.animate().cancel()
+                    view.alpha=1f
+                    view.setImageDrawable(null)
+                    view.setOnClickListener(null)
+                    view.setOnLongClickListener(null)
+                    view.contentDescription=null
                 }, update = { view ->
+                    view.contentDescription=if(file.isGif || animated!=null) "GIF: нажмите для повторного запуска" else file.name
                     if(view is ZoomImageView) { view.pageSwipe = swipe; view.pageDrag=drag }
                     else view.scaleType=ImageView.ScaleType.FIT_CENTER
-                    if(view.drawable !== drawable) { if(!large) { view.alpha=0f; view.animate().alpha(1f).setDuration(180).start() }; if(view is ZoomImageView) view.replaceImage(drawable!!) else view.setImageDrawable(drawable) }
+                    if(view.drawable !== drawable) {
+                        if(!large && view.drawable==null && initial==null && fallback==null) {
+                            view.alpha=0f
+                            view.animate().alpha(1f).setDuration(180).start()
+                        }
+                        if(view is ZoomImageView) view.replaceImage(drawable!!) else view.setImageDrawable(drawable)
+                    }
                     view.setOnLongClickListener { onLongPress?.invoke(); onLongPress != null }
                     view.setOnClickListener { tapPreview() }
                 },
                     modifier = Modifier.fillMaxSize())
                 if(file.isGif) {
-                    androidx.compose.animation.AnimatedVisibility(visible=!error && (drawable==null || replayRequested),enter=fadeIn(),exit=fadeOut()) {
+                    androidx.compose.animation.AnimatedVisibility(visible=idle && visible && animationAllowed && !error && replayRequested,enter=fadeIn(),exit=fadeOut()) {
                         Surface(shape=androidx.compose.foundation.shape.CircleShape,
                             color=MaterialTheme.colorScheme.surface.copy(alpha=.88f)) {
                             CircularProgressIndicator(Modifier.padding(9.dp).size(20.dp).semantics {
@@ -144,7 +238,7 @@ const val GIF_REPEAT_COUNT = 2
                             },strokeWidth=2.dp)
                         }
                     }
-                } else if(drawable==null && !error) CircularProgressIndicator(Modifier.size(24.dp))
+                }
             }
         }
         if(!large && file.mime.startsWith("video/")) {
@@ -177,7 +271,9 @@ const val GIF_REPEAT_COUNT = 2
                 }
             }
         }
-        if(isImage && error) TextButton(onClick=::tapPreview) { Text(if(file.isGif) "Повторить загрузку GIF" else "Не удалось открыть превью") }
+        if(isImage && error && previewDimensions==null) TextButton(onClick=::tapPreview) {
+            Text(if(file.isGif) "Повторить загрузку GIF" else "Не удалось открыть превью")
+        }
     }
 }
 

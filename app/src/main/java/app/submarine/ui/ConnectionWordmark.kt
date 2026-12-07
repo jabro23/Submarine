@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.ui.res.stringResource
+import app.submarine.R.string as LocalizedStrings
 import androidx.compose.animation.core.*
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.layout.Row
@@ -50,10 +52,10 @@ import app.submarine.net.*
         ServiceAccess.UNREACHABLE -> Color(0xFFEF6B73)
     },tween(350),label = "connectionColor")
     val description = when(access) {
-        ServiceAccess.CHECKING -> "Проверяем Google и API Яндекс Диска"
-        ServiceAccess.GOOGLE -> "Google доступен"
-        ServiceAccess.DISK_ONLY -> "API Яндекс Диска отвечает; доступ к Google не подтверждён. Вход и передача файлов ещё не проверены"
-        ServiceAccess.UNREACHABLE -> "Google и API Яндекс Диска недоступны"
+        ServiceAccess.CHECKING -> stringResource(LocalizedStrings.extra_check_google_and_yandex_disk_api)
+        ServiceAccess.GOOGLE -> stringResource(LocalizedStrings.extra_google_is_available)
+        ServiceAccess.DISK_ONLY -> stringResource(LocalizedStrings.extra_yandex_drive_api_responds_google_access)
+        ServiceAccess.UNREACHABLE -> stringResource(LocalizedStrings.extra_google_and_yandex_disk_api_are)
     }
     Row(Modifier.semantics(mergeDescendants = true) { contentDescription = if(showDot) "Submarine. $description" else "Submarine" }) {
         val ink=if(mode==WordmarkMode.PLAIN) Modifier else {

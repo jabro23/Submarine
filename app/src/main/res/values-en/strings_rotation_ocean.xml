@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rotation_title">Screen rotation</string>
+    <string name="rotation_auto">Auto-rotate screen</string>
+    <string name="rotation_shortcut">Floating rotation button</string>
+    <string name="rotation_hint">Auto-rotate changes the orientation of Submarine when you turn the device. The floating button toggles this setting.</string>
+    <string name="rotation_turn_off">Turn off auto-rotate</string>
+    <string name="rotation_turn_on">Turn on auto-rotate</string>
+    <string name="ocean_wallpaper_title">Built-in AMOLED wallpaper</string>
+    <string name="ocean_wallpaper_hint">Wallpaper colors follow the selected palette. A custom photo takes priority.</string>
+    <string name="ocean_wallpaper_off">Wallpaper is off</string>
+    <string name="ocean_wallpaper_invert_light">Invert wallpaper pattern colors in light theme</string>
+    <string name="ocean_wallpaper_invert_dark">Invert wallpaper pattern colors in dark theme</string>
+</resources>

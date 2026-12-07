@@ -27,11 +27,13 @@ class YandexAuthorizationTest {
         assertFalse(YandexAuthorization.validClientId("y0__example-not-a-real-token"))
         assertTrue(YandexAuthorization.validClientId("0123456789abcdef0123456789abcdef"))
     }
-    @Test fun authorizationUsesOnlyAppFolderAndPkce() {
+    @Test fun signInRequestsDiskInformationAsOptionalAndKeepsPkce() {
         val verifier = YandexAuthorization.verifier()
         val url = YandexAuthorization.url("0123456789abcdef0123456789abcdef",verifier)
         assertTrue(url.contains("code_challenge_method=S256"))
-        assertTrue(url.contains("cloud_api%3Adisk.app_folder"))
+        val parameters=java.net.URI(url).query.split('&').associate { it.substringBefore('=') to it.substringAfter('=') }
+        assertEquals(YandexAuthorization.SCOPE,parameters["scope"])
+        assertEquals(YandexAuthorization.DISK_INFO_SCOPE,parameters["optional_scope"])
         assertFalse(url.contains(verifier)); assertFalse(url.contains("client_secret"))
     }
 }

@@ -9,6 +9,7 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -45,10 +46,12 @@ import androidx.compose.ui.unit.sp
 import app.submarine.core.ContactFolder
 import app.submarine.core.Peer
 import app.submarine.core.newId
+import app.submarine.UnreadBadge
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun ContactFolderBar(
-    folders:List<ContactFolder>,selected:String?,select:(String?)->Unit,create:()->Unit,edit:(ContactFolder)->Unit
+    folders:List<ContactFolder>,selected:String?,unread:Map<String?,Int>,redUnread:Boolean,
+    select:(String?)->Unit,create:()->Unit,edit:(ContactFolder)->Unit
 ) {
     val scroll=androidx.compose.foundation.lazy.rememberLazyListState()
     val active=folders.firstOrNull { it.id==selected }
@@ -58,33 +61,30 @@ import app.submarine.core.newId
     val compact=!expanded && optionsInset==0.dp
     val scrolledBackdrop=rememberScrolledBackdrop()
     Box(Modifier.fillMaxWidth().padding(start=15.dp,end=12.dp),contentAlignment=Alignment.CenterStart) {
-        LazyRow(Modifier.fillMaxWidth().padding(end=48.dp).captureScrolledBackdrop(scrolledBackdrop)
+        LazyRow(Modifier.fillMaxWidth().captureScrolledBackdrop(scrolledBackdrop)
             .graphicsLayer { compositingStrategy=CompositingStrategy.Offscreen }.drawWithCache {
             val rtl=layoutDirection==androidx.compose.ui.unit.LayoutDirection.Rtl
-            val overlap=optionsInset.toPx().coerceIn(0f,size.width)
-            val left=if(rtl) overlap else 0f
-            val right=if(rtl) size.width else size.width-overlap
-            val edge=minOf(14.dp.toPx(),(right-left)/2f)
-            val start=Brush.horizontalGradient(listOf(Color.Transparent,Color.Black),left,left+edge)
-            val end=Brush.horizontalGradient(listOf(Color.Black,Color.Transparent),right-edge,right)
+            val edge=minOf(14.dp.toPx(),size.width/2f)
+            val start=Brush.horizontalGradient(listOf(Color.Transparent,Color.Black),0f,edge)
+            val end=Brush.horizontalGradient(listOf(Color.Black,Color.Transparent),size.width-edge,size.width)
             onDrawWithContent {
                 drawContent()
                 if(edge>0 && (if(rtl) scroll.canScrollForward else scroll.canScrollBackward))
-                    drawRect(start,topLeft=Offset(left,0f),size=Size(edge,size.height),blendMode=BlendMode.DstIn)
+                    drawRect(start,size=Size(edge,size.height),blendMode=BlendMode.DstIn)
                 if(edge>0 && (if(rtl) scroll.canScrollBackward else scroll.canScrollForward))
-                    drawRect(end,topLeft=Offset(right-edge,0f),size=Size(edge,size.height),blendMode=BlendMode.DstIn)
+                    drawRect(end,topLeft=Offset(size.width-edge,0f),size=Size(edge,size.height),blendMode=BlendMode.DstIn)
             }
-        },state=scroll,contentPadding=PaddingValues(start=5.dp,end=5.dp+optionsInset,top=5.dp,bottom=5.dp),
+        },state=scroll,contentPadding=PaddingValues(start=5.dp,end=53.dp+optionsInset,top=5.dp,bottom=5.dp),
             horizontalArrangement=Arrangement.spacedBy(7.dp)) {
-            item("all") { FolderTile("Общий",null,selected==null,Modifier.clickable { select(null) }) }
+            item("all") { FolderTile("Общий",null,selected==null,unread[null] ?: 0,redUnread,Modifier.clickable { select(null) }) }
             items(folders,key={it.id}) { folder ->
-                FolderTile(folder.name,folder.emoji,selected==folder.id,Modifier.animateItem(placementSpec=tween(220))
-                    .combinedClickable(onClick={select(folder.id)},onLongClickLabel="Настроить папку",onLongClick={edit(folder)}))
+                FolderTile(folder.name,folder.emoji,selected==folder.id,unread[folder.id] ?: 0,redUnread,Modifier.animateItem(placementSpec=tween(220))
+                    .combinedClickable(onClick={select(folder.id)},onLongClickLabel=stringResource(LocalizedStrings.ui_set_up_a_folder),onLongClick={edit(folder)}))
             }
         }
         val shape=RoundedCornerShape(24.dp)
         Surface(modifier=Modifier.align(Alignment.CenterEnd).onSizeChanged { optionsWidth=it.width }
-            .clip(shape).cardBackdrop(shape).drawScrolledBackdrop(scrolledBackdrop.takeUnless { compact }),
+            .clip(shape).cardBackdrop(shape,scrolledBackdrop.takeUnless { compact }),
             shape=shape,color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
             Row(verticalAlignment=Alignment.CenterVertically) {
                 AnimatedVisibility(expanded,enter=expandHorizontally(tween(190),expandFrom=Alignment.End)+fadeIn(),
@@ -103,8 +103,9 @@ import app.submarine.core.newId
 @Composable private fun FolderOptionsIcon(expanded:Boolean) {
     val progress by animateFloatAsState(if(expanded) 1f else 0f,tween(190),label="folderOptionsIcon")
     val color=LocalContentColor.current
+    val description=stringResource(if(expanded) LocalizedStrings.ui_collapse_contact_categories else LocalizedStrings.ui_contact_categories)
     Canvas(Modifier.size(24.dp).semantics {
-        contentDescription=if(expanded) "Свернуть опции папок" else "Опции папок"
+        contentDescription=description
     }) {
         val half=8.dp.toPx()
         val stroke=2.dp.toPx()
@@ -120,35 +121,50 @@ import app.submarine.core.newId
     }
 }
 
-@Composable private fun FolderTile(label:String,emoji:String?,selected:Boolean,modifier:Modifier) {
+@Composable private fun FolderTile(label:String,emoji:String?,selected:Boolean,unread:Int,redUnread:Boolean,modifier:Modifier) {
     val shape=RoundedCornerShape(18.dp)
+    val badgeVisible=unread>0 && !selected
+    val endPadding by animateDpAsState(if(badgeVisible) (if(unread>99) 32.dp else 26.dp) else 12.dp,label="folderUnreadInset")
+    var lastUnread by remember { mutableIntStateOf(0) }
+    SideEffect { if(unread>0) lastUnread=unread }
     Surface(modifier=modifier.cardBackdrop(shape),shape=shape,color=frostedTint(if(selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer)) {
-        Row(Modifier.padding(start=5.dp,end=12.dp,top=5.dp,bottom=5.dp),verticalAlignment=Alignment.CenterVertically,
+        Box {
+        Row(Modifier.padding(start=5.dp,end=endPadding,top=5.dp,bottom=5.dp),verticalAlignment=Alignment.CenterVertically,
             horizontalArrangement=Arrangement.spacedBy(7.dp)) {
             Box(Modifier.size(38.dp).background(MaterialTheme.colorScheme.secondaryContainer,CircleShape),contentAlignment=Alignment.Center) {
                 if(emoji==null) Icon(Icons.Outlined.Folder,null,Modifier.size(20.dp)) else Text(emoji,fontSize=24.sp,maxLines=1)
             }
             Text(label,Modifier.widthIn(max=140.dp),maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
+        AnimatedVisibility(badgeVisible,Modifier.align(Alignment.TopEnd).padding(top=3.dp,end=4.dp),enter=fadeIn(),exit=fadeOut()) {
+            UnreadBadge(if(unread>0) unread else lastUnread,redUnread,compact=true)
+        }
+        }
     }
 }
 
 @Composable internal fun ContactFolderEditor(
-    folder:ContactFolder?,peers:List<Peer>,close:()->Unit,save:(ContactFolder)->Unit,delete:(String)->Unit
+    folder:ContactFolder?,peers:List<Peer>,close:()->Unit,save:(ContactFolder)->Unit,delete:(String)->Unit,
+    backdrop:ScrolledBackdrop?=null
 ) {
     val id=remember(folder?.id) { folder?.id ?: newId() }
     var title by remember(id) { mutableStateOf(folder?.name.orEmpty()) }
     var emoji by remember(id) { mutableStateOf(folder?.emoji ?: "📁") }
     var members by remember(id) { mutableStateOf(folder?.members.orEmpty()) }
     var confirmDelete by remember(id) { mutableStateOf(false) }
+    val shape=RoundedCornerShape(28.dp)
+    val glass=LocalBlurRadius.current>0f && (LocalCardBackdrop.current!=null || backdrop!=null)
+    val dialogBackdrop=if(glass) Modifier.cardBackdrop(shape,backdrop,minimumBlur=10.dp) else Modifier
     if(confirmDelete && folder!=null) {
         FrostedAlertDialog(onDismissRequest={confirmDelete=false},title={Text(stringResource(LocalizedStrings.ui_delete_the_folder_1_s, folder.name))},
+            shape=shape,modifier=dialogBackdrop,minimumContainerOpacity=if(glass) .70f else 0f,useWindowFrost=!glass,
             text={Text(stringResource(LocalizedStrings.ui_contacts_will_return_to_the_general_list))},
             confirmButton={Button(onClick={delete(id)}) {Text(stringResource(LocalizedStrings.ui_delete_2))}},
             dismissButton={TextButton(onClick={confirmDelete=false}) {Text(stringResource(LocalizedStrings.ui_cancellation))}})
         return
     }
     FrostedAlertDialog(onDismissRequest=close,title={Text(if(folder==null) stringResource(LocalizedStrings.ui_new_folder) else stringResource(LocalizedStrings.ui_set_up_a_folder))},
+        shape=shape,modifier=dialogBackdrop,minimumContainerOpacity=if(glass) .70f else 0f,useWindowFrost=!glass,
         text={
             val list=androidx.compose.foundation.lazy.rememberLazyListState()
             LazyColumn(Modifier.fillMaxWidth().heightIn(max=430.dp).scrollDecoration(list,transparentEdges=true),state=list,verticalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -188,7 +204,7 @@ import app.submarine.core.newId
                     }
                 }
                 if(folder!=null) item { TextButton(onClick={confirmDelete=true}) {
-                    Text(stringResource(LocalizedStrings.ui_delete_the_folder),color=MaterialTheme.colorScheme.error)
+                    Text(stringResource(LocalizedStrings.ui_delete_contact_category),color=MaterialTheme.colorScheme.error)
                 } }
             }
         },confirmButton={Button(onClick={save(ContactFolder(id,title.trim(),emoji.trim().ifBlank { "📁" },members,folder?.order.orEmpty()))},

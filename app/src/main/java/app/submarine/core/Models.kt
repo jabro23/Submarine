@@ -6,8 +6,10 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.util.UUID
 
-const val MAX_ATTACHMENT = 15 * 1024 * 1024
-const val MAX_FRAME = 21 * 1024 * 1024
+const val MAX_ATTACHMENT_MIB = 20
+const val MAX_HEADER_EQUALIZER_BLUR_DP = 12f
+const val MAX_ATTACHMENT = MAX_ATTACHMENT_MIB * 1024 * 1024
+const val MAX_FRAME = 29 * 1024 * 1024
 const val MAX_ENVELOPE = MAX_FRAME + 1024 * 1024
 const val DEFAULT_PORT = 47473
 val codec = Json { ignoreUnknownKeys = false; encodeDefaults = true }
@@ -44,11 +46,13 @@ fun orderedShortcuts(saved:List<String>):List<ChatShortcut> =
 @Serializable enum class GarlandMotion(val title: String) {
     STEADY("Постоянный свет"), GLOW("Мягкое мерцание"), WAVE("Бегущая волна")
 }
+@Serializable enum class ScrollMediaMode { AUTO, PAUSE, PLAY }
 @Serializable data class HolidayAppearance(
     val mode: HolidayMode = HolidayMode.AUTO,
     val style: GarlandStyle = GarlandStyle.WARM,
     val motion: GarlandMotion = GarlandMotion.GLOW,
-    val hat: Boolean = true
+    val hat: Boolean = true,
+    val snow: Boolean = true
 )
 @Serializable enum class VideoPortholeStyle(val title:String,val bolts:Int,val rimFraction:Float,val boltFraction:Float) {
     THIN("Тонкое",8,.11f,.032f),
@@ -67,6 +71,12 @@ fun orderedShortcuts(saved:List<String>):List<ChatShortcut> =
 )
 @Serializable data class CallLog(val id: String,val peer: String,val incoming: Boolean,val timestamp: Long,val durationSeconds: Long,val result: String,val connected: Boolean = durationSeconds > 0)
 @Serializable enum class BubbleStyle { ROUND, CORNER, GROUPED }
+@Serializable enum class GlassStyle { CLASSIC, SOFT, MEDIUM, STRONG }
+@Serializable enum class GlassHighlight { ORIGINAL, VOLUME }
+@Serializable enum class HeaderEqualizerEffect { NONE, SHIMMER, WAVE }
+@Serializable enum class ConnectionBezelRange(val minutes:Int) {
+    MINUTES_15(15), MINUTES_30(30), MINUTES_40(40), MINUTES_60(60), HOURS_2(120), HOURS_3(180)
+}
 @Serializable enum class WordmarkMode { PLAIN, GRADIENT, SOLID }
 @Serializable data class NickTint(val rgb:Int=-1,val revision:Long=0,val mode:WordmarkMode=WordmarkMode.PLAIN,val seconds:Int=8)
 internal fun NickTint.profileData(statusTime:Long?)=if(mode==WordmarkMode.PLAIN) "tint1/$revision/$rgb/${statusTime ?: 0L}"
@@ -88,14 +98,14 @@ internal fun parseNickTint(data:String?):NickTint? {
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val order:List<String> = emptyList())
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable data class VaultState(
-    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val showContactFolders:Boolean=false,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val showContactFolders:Boolean=true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val contactFolders:List<ContactFolder> = emptyList(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val wallpaperBrightness:Map<String,Float> = emptyMap(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val wallpaperPanelOpacity:Map<String,Float> = emptyMap(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val lastVideoMode:Boolean=false,
     val chatPins:Map<String,Map<String,PinMark>> = emptyMap(),
     val callsEnabled:Boolean=true,
-    val videoShortcut:Boolean=true,val answerWithCamera:Boolean=false,val voiceMessages:Boolean=true,val voiceStartVibration:Boolean=true,val showSavedChat:Boolean=true, val chatOrder:List<String> = emptyList(), val saveGifInCache:Boolean=false, val callRecordingEnabled:Boolean=false, val incomingVideoSpeaker:Boolean=false, val experimentalVideo:Boolean=true, val profileComplete:Boolean=true, val alignMessageTextRight:Boolean=false, val showActivity:Boolean=true, val groups: List<SubGroup> = emptyList(), val showPendingCount:Boolean=false, val keepOnline:Boolean=true, val backgroundPollSeconds:Int=2, val deliveryMode:String="Галочки", val name: String = "Искатель", val status: String = "На своей волне 🌊", val dark: Boolean = true, val themeMode: String = "legacy",
+    val videoShortcut:Boolean=true,val answerWithCamera:Boolean=false,val voiceMessages:Boolean=true,val voiceStartVibration:Boolean=true,val showSavedChat:Boolean=true, val chatOrder:List<String> = emptyList(), val saveGifInCache:Boolean=true, val callRecordingEnabled:Boolean=false, val incomingVideoSpeaker:Boolean=false, val experimentalVideo:Boolean=true, val profileComplete:Boolean=true, val alignMessageTextRight:Boolean=false, val showActivity:Boolean=true, val groups: List<SubGroup> = emptyList(), val showPendingCount:Boolean=false, val keepOnline:Boolean=true, val backgroundPollSeconds:Int=15, val deliveryMode:String="Пузырьки", val name: String = "Искатель", val status: String = "На своей волне 🌊", val dark: Boolean = true, val themeMode: String = "legacy",
     val fontScale: Float = 1f, val fontStyle: String = "system", val boldText: Boolean = false,
     val checkUpdatesOnLaunch: Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
@@ -114,12 +124,16 @@ internal fun parseNickTint(data:String?):NickTint? {
     val interfaceBlurEnabled: Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val interfaceBlur: Float = 8f,
+    val glassStyle: GlassStyle = GlassStyle.STRONG,
+    val glassOutline: Boolean = true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val glassHighlight: GlassHighlight = GlassHighlight.VOLUME,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val contactIntroductions: Map<String, ContactIntroduction> = emptyMap(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val attachmentInsideComposer: Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
-    val blurMessageBubbles: Boolean = false,
+    val blurMessageBubbles: Boolean = true,
     val customFontStyle: String = "", val customFontName: String = "",
     val peers: List<Peer> = emptyList(), val events: List<Event> = emptyList(),
     val outbox: List<String> = emptyList(), val delivered: Set<String> = emptySet(),
@@ -139,11 +153,31 @@ internal fun parseNickTint(data:String?):NickTint? {
     val diskHistoryContacts: Map<String,Long> = emptyMap(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val diskHistoryPending: Set<String> = emptySet(),
-    val detailedSubmarine: Boolean = true,
+    val backupTextHistory:Boolean = true,
+    val backupSentAttachments:Boolean = false,
+    // Older vaults contain this field and use strict JSON decoding.
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    private val detailedSubmarine: Boolean = true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val roundedSubmarine: Boolean = true,
+    val contactSubmarineRim:Boolean=true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val contactSubmarineTimer:Boolean=false,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val connectionBezelRange:ConnectionBezelRange=ConnectionBezelRange.MINUTES_60,
+    val contactSubmarinePorthole:Boolean=false,
+    val contactSubmarineShine:Boolean=false,
+    val conversationWallpaperAccent:Boolean=true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val scrollMediaMode:ScrollMediaMode=ScrollMediaMode.AUTO,
     val autoNextAudio: Boolean = false,
     val repeatAudio: Boolean = false,
     val originAudioPlayer: Boolean = false,
     val originCaption: OriginCaption = OriginCaption.APP_NAME,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    // Retained for strict decoding of profiles saved with the retired Origin option.
+    private val originSplitPlayer: Boolean = false,
     val extraQuickActions:Boolean = false,
     val pinShortcut:Boolean = true,
     val favoriteShortcut:Boolean = false,
@@ -151,11 +185,63 @@ internal fun parseNickTint(data:String?):NickTint? {
     val shortcutOrder:List<String> = emptyList(),
     val chatFavorites:Map<String,List<String>> = emptyMap(),
     val statusActivity:Map<String,Long> = emptyMap(),
+    val sendTypingStatus:Boolean = true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val typingStatusBelowComposer:Boolean = true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val internetMessages:Boolean = true,
+    val cacheDecryptedAttachments:Boolean = true,
+    val attachmentCacheRetentionHours:Int = 168,
+    val cleanDiskCopiesAtQuota:Boolean = true,
+    val chatMacros:List<InstalledChatMacro> = emptyList(),
+    val showComposerMacros:Boolean = true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val autoMacroEmoji:Boolean = false,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val autoMacroUnits:Boolean = false,
+    val macroSourceValues:Map<String,MacroValue> = emptyMap(),
+    val macroReceived:Map<String,Map<String,MacroValue>> = emptyMap(),
+    val macroProfiles:Map<String,MacroProfileTemplate> = emptyMap(),
+    val macroProfileRevision:Long = 0,
+    val macroDefinitionsChangedAt:Long = 0,
+    val lastMacroReplyAt:Long = 0,
+    val lastMacroStatusAt:Long = 0,
+    val showAudioPlayhead:Boolean = true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val showHeaderEqualizer:Boolean = true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val headerEqualizerColor:Int = -1,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val headerEqualizerIntensity:Float = .80f,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val headerEqualizerBlur:Float = 3f,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val headerEqualizerEffect:HeaderEqualizerEffect = HeaderEqualizerEffect.SHIMMER,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val showHeaderTrackDetails:Boolean = true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val showHeaderTrackBitrate:Boolean = false,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    @kotlinx.serialization.SerialName("telemostEnabled")
+    private val retiredMeetingOption:Boolean = true,
+    val autoRotateScreen:Boolean = false,
+    val showRotationShortcut:Boolean = false,
+    val oceanWallpaperEnabled:Boolean = true,
+    val listOceanWallpaperEnabled:Boolean = true,
+    val invertLightOceanWallpaper:Boolean = false,
+    val invertDarkOceanWallpaper:Boolean = false,
     val chatCardOpacity:Float=.70f,
+    val compactChatList:Boolean=false,
+    val showCallRoute:Boolean=false,
+    val redUnreadBadges:Boolean=false,
+    val conversationAlerts:Map<String,ConversationAlert> = emptyMap(),
+    val groupUnread:Map<String,Set<String>> = emptyMap(),
+    val messageRoutes:Map<String,MessageRoute> = emptyMap(),
     val bubbleStyle:BubbleStyle = BubbleStyle.GROUPED,
-    val mergeMinuteMessages:Boolean=true,
+    val mergeMinuteMessages:Boolean=false,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val largeReactions:Boolean=true,
     val showEachMessageTime:Boolean=true,
+    val showMessageActionLabels:Boolean=true,
     val secretAppearance:Boolean=false,
     val wordmarkMode:WordmarkMode=WordmarkMode.PLAIN,
     val wordmarkSeconds:Int=8,
@@ -165,6 +251,15 @@ internal fun parseNickTint(data:String?):NickTint? {
     val sharedFileDays:Int = 0,
     val sharedFileFolder:String = ""
 )
+internal const val OCEAN_WALLPAPER="builtin-ocean"
+internal val String.isOceanWallpaper get()=startsWith("$OCEAN_WALLPAPER/")
+internal val VaultState.conversationWallpaper get() =
+    chatWallpaper.ifEmpty { if(oceanWallpaperEnabled) "$OCEAN_WALLPAPER/$themePalette" else "" }
+internal val VaultState.effectiveListWallpaper get() =
+    listWallpaper.ifEmpty { if(listOceanWallpaperEnabled) "$OCEAN_WALLPAPER/$themePalette" else "" }
+internal fun VaultState.conversationWallpaperBrightness(screen:String,builtIn:Boolean) =
+    wallpaperBrightness[screen] ?: if(builtIn) .80f else .45f
+
 internal const val CONVERSATION_PANEL_OPACITY="conversation-panels"
 internal val VaultState.conversationPanelOpacity:Float
     get() = (wallpaperPanelOpacity[CONVERSATION_PANEL_OPACITY] ?: wallpaperPanelOpacity["chat-top"]
@@ -173,9 +268,11 @@ internal val VaultState.conversationPanelOpacity:Float
 
 @Serializable data class Invitation(val version: Int = 1, val fingerprint: String, val name: String, val hosts: List<String>, val port: Int = DEFAULT_PORT, val diskUrl: String = "", val signingKey: String = "", val encryptionKey: String = "", val signature: String = "")
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
-@Serializable data class Packet(val version: Int = 1, val name: String, val status: String, val typing: Boolean = false, val event: Event? = null, val data: String? = null, @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val avatar: String? = null, @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val call: CallSignal? = null)
+@Serializable data class Packet(val version: Int = 1, val name: String, val status: String, val typing: Boolean = false, val event: Event? = null, val data: String? = null, @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val avatar: String? = null, @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val call: CallSignal? = null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val macros:MacroPublication?=null)
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
-@Serializable data class Reply(val version: Int = 1, val ack: String? = null, val name: String, val status: String, val typing: Boolean = false, @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val avatar: String = "", @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val callAck: String? = null)
+@Serializable data class Reply(val version: Int = 1, val ack: String? = null, val name: String, val status: String, val typing: Boolean = false, @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val avatar: String = "", @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val callAck: String? = null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val macros:MacroPublication?=null)
 data class Message(val base: Event, val text: String, val edited: Boolean, val deleted: Boolean, val delivered: Boolean, val read: Boolean,
     val reactions: Map<String,String> = emptyMap(),private val localTimelineTime:Long? = null,
     val textEdited:Boolean=edited,val attachmentEdited:Boolean=false) {
@@ -236,7 +333,8 @@ fun validateEvent(event: Event) {
     require(validId(event.id) && validId(event.messageId)) { "Некорректный идентификатор" }
     require(event.revision in 0..1_000_000 && event.timestamp > 0) { "Некорректная версия" }
     if(event.kind==Kind.REACTION) require(event.text in reactionChoices || event.text.isEmpty())
-    require(event.text.length <= 16_000 && event.quote.length <= 500) { "Слишком длинное сообщение" }
+    val textLimit=if(event.isGroupWire("roster") && event.attachment==null) GROUP_ROSTER_TEXT_LIMIT else 16_000
+    require(event.text.length <= textLimit && event.quote.length <= 500) { "Слишком длинное сообщение" }
     require(event.kind == Kind.MESSAGE || event.kind == Kind.GROUP || (event.kind == Kind.EDIT && event.revision > 0) || event.attachment == null) { "Вложение допустимо только в сообщении" }
     require(event.kind != Kind.MESSAGE || event.revision == 0)
     event.attachment?.let {
@@ -265,21 +363,25 @@ fun readFrame(input: DataInputStream): String {
 }
 
 internal enum class DeliveryStage(val label:String) {
-    QUEUED("в очереди"), UPLOADED("на Диске"), DELIVERED("доставлено"), READ("прочитано"), LOCAL("локально")
+    QUEUED("в очереди"), DIRECT_IN_TRANSIT("через WebRTC"), DISK_IN_TRANSIT("отправляется через Диск"),
+    UPLOADED("на Диске"), DELIVERED("доставлено"), READ("прочитано"), LOCAL("локально")
 }
 
-internal fun deliveryStage(message:Message,self:String,uploaded:Set<String>):DeliveryStage = when {
+internal fun deliveryStage(message:Message,self:String,uploaded:Set<String>,directInTransit:Set<String> = emptySet(),diskInTransit:Set<String> = emptySet()):DeliveryStage = when {
     message.base.chatId==self -> DeliveryStage.LOCAL
     message.read -> DeliveryStage.READ
     message.delivered -> DeliveryStage.DELIVERED
     message.base.id in uploaded -> DeliveryStage.UPLOADED
+    message.base.id in diskInTransit -> DeliveryStage.DISK_IN_TRANSIT
+    message.base.id in directInTransit -> DeliveryStage.DIRECT_IN_TRANSIT
     else -> DeliveryStage.QUEUED
 }
 
-fun deliveryLabel(message:Message,self:String,uploaded:Set<String>)=deliveryStage(message,self,uploaded).label
+fun deliveryLabel(message:Message,self:String,uploaded:Set<String>,directInTransit:Set<String> = emptySet(),diskInTransit:Set<String> = emptySet())=
+    deliveryStage(message,self,uploaded,directInTransit,diskInTransit).label
 
-internal fun slowestDelivery(messages:Sequence<Message>,self:String,uploaded:Set<String>)=
-    messages.map { deliveryStage(it,self,uploaded) }.minOrNull()?.label
+internal fun slowestDelivery(messages:Sequence<Message>,self:String,uploaded:Set<String>,directInTransit:Set<String> = emptySet(),diskInTransit:Set<String> = emptySet())=
+    messages.map { deliveryStage(it,self,uploaded,directInTransit,diskInTransit) }.minOrNull()?.label
 
 internal fun orderedChatKeys(available:List<String>,preferred:List<String>):List<String> {
     val remaining=available.toMutableSet()

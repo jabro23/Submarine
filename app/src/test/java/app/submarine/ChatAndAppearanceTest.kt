@@ -1,26 +1,71 @@
 package app.submarine
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import app.submarine.core.HolidayMode
+import app.submarine.core.GlassHighlight
+import app.submarine.core.HeaderEqualizerEffect
 import app.submarine.core.VaultState
 import app.submarine.core.CONVERSATION_PANEL_OPACITY
 import app.submarine.core.conversationPanelOpacity
+import app.submarine.core.codec
 import app.submarine.net.reachabilityInterval
+import app.submarine.net.ConnectionUptime
+import app.submarine.net.ServiceAccess
 import app.submarine.ui.HistorySearchRow
 import app.submarine.ui.findHistoryRows
 import app.submarine.ui.holidayActive
 import app.submarine.ui.scrollDateLabel
 import app.submarine.ui.circleBubbleStrength
+import app.submarine.ui.joinedWallpaperSampleOrigin
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.LocalDate
 import java.util.Locale
 
 class ChatAndAppearanceTest {
+    @Test fun connectionTimeSurvivesAHandoverButResetsAfterTenSecondsOffline() {
+        val connected=ConnectionUptime().observe(ServiceAccess.GOOGLE,1000L)
+        val handover=connected.observe(ServiceAccess.CHECKING,2000L)
+            .observe(ServiceAccess.UNREACHABLE,3000L).observe(ServiceAccess.DISK_ONLY,9000L)
+        assertEquals(8000L,handover.elapsed(9000L))
+        val interrupted=handover.observe(ServiceAccess.UNREACHABLE,10_000L)
+        assertEquals(18_999L,interrupted.elapsed(19_999L))
+        assertNull(interrupted.elapsed(20_000L))
+        assertEquals(500L,interrupted.observe(ServiceAccess.GOOGLE,21_000L).elapsed(21_500L))
+    }
+
     @Test fun conversationAppearanceDefaults() {
         val settings=VaultState()
         assertTrue(settings.attachmentInsideComposer)
-        assertEquals("Галочки",settings.deliveryMode)
-        assertFalse(settings.blurMessageBubbles)
+        assertEquals("Пузырьки",settings.deliveryMode)
+        assertTrue(settings.blurMessageBubbles)
+        assertTrue(settings.contactSubmarineRim)
+        assertFalse(settings.contactSubmarinePorthole)
+        assertTrue(settings.glassOutline)
+        assertEquals(GlassHighlight.VOLUME,settings.glassHighlight)
+    }
+
+    @Test fun audioHeaderSettingsDefaultOnAndKeepExplicitChoices() {
+        val defaults=codec.decodeFromString<VaultState>("{}")
+        assertTrue(defaults.showHeaderEqualizer)
+        assertEquals(.80f,defaults.headerEqualizerIntensity)
+        assertEquals(3f,defaults.headerEqualizerBlur)
+        assertTrue(defaults.showHeaderTrackDetails)
+        assertFalse(defaults.showHeaderTrackBitrate)
+        assertEquals(HeaderEqualizerEffect.SHIMMER,defaults.headerEqualizerEffect)
+        val settings=defaults.copy(showHeaderEqualizer=false,headerEqualizerBlur=8f,
+            showHeaderTrackDetails=false,showHeaderTrackBitrate=true,headerEqualizerEffect=HeaderEqualizerEffect.WAVE)
+        assertEquals(settings,codec.decodeFromString<VaultState>(codec.encodeToString(VaultState.serializer(),settings)))
+    }
+
+    @Test fun mergedGlassKeepsItsSamplingGridFixedToTheWallpaper() {
+        val wallpaper=Offset(3f,5f)
+        val message=Rect(21f,31f,101f,151f)
+        assertEquals(Offset(21f,31f),joinedWallpaperSampleOrigin(message,wallpaper))
+        assertEquals(Offset(21f,31f),joinedWallpaperSampleOrigin(message.translate(Offset(0f,1f)),wallpaper))
+        assertEquals(Offset(21f,33f),joinedWallpaperSampleOrigin(message.translate(Offset(0f,2f)),wallpaper))
+        assertEquals(Offset(21f,29f),joinedWallpaperSampleOrigin(message.translate(Offset(0f,-1f)),wallpaper))
     }
 
     @Test fun historySearchMatchesTextAndFileNamesInNewestFirstOrder() {

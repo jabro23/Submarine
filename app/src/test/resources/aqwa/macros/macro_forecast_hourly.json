@@ -1,0 +1,15 @@
+{
+  "name": "Почасовой прогноз",
+  "description": "Источник app:/weather.json, поле hourly_text. Автообновление раз в 15 минут. Ручное обновление доступно отдельно.",
+  "variable": "forecast_hourly",
+  "command": "/wh",
+  "reply": "{{forecast_hourly}}",
+  "direct": true,
+  "groups": false,
+  "cooldownSeconds": 60,
+  "source": {
+    "file": "weather.json",
+    "field": "hourly_text",
+    "refreshSeconds": 600
+  }
+}

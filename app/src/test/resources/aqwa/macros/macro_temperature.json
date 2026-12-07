@@ -1,0 +1,15 @@
+{
+  "name": "Температура",
+  "description": "Источник app:/weather.json, поле temperature. Автообновление раз в 15 минут. Ручное обновление доступно отдельно.",
+  "variable": "temperature",
+  "command": "/temp",
+  "reply": "Температура · {{temperature}} °C",
+  "direct": true,
+  "groups": false,
+  "cooldownSeconds": 60,
+  "source": {
+    "file": "weather.json",
+    "field": "temperature",
+    "refreshSeconds": 600
+  }
+}

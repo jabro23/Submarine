@@ -13,10 +13,12 @@ internal fun WebView.observeVkChallenge(
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
     if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
         WebViewCompat.addWebMessageListener(this, "SubmarineChallenge", origins) { _, message, _, mainFrame, _ ->
-            when (message.data) {
-                "visible" -> onVisible()
-                "hidden" -> onHidden()
-                "expiredLink" -> if (mainFrame) onExpiredLink()
+            if (mainFrame) {
+                when (message.data) {
+                    "visible" -> onVisible()
+                    "hidden" -> onHidden()
+                    "expiredLink" -> onExpiredLink()
+                }
             }
         }
     }

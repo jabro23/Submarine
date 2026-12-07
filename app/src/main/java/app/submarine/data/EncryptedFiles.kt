@@ -11,6 +11,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import app.submarine.core.MAX_ATTACHMENT
+import app.submarine.core.MAX_ATTACHMENT_MIB
 
 /** Each record has an independent random GCM nonce. Names are bound as associated data. */
 class EncryptedFiles(context: Context) {
@@ -35,7 +36,7 @@ class EncryptedFiles(context: Context) {
     fun exists(name: String) = file(name).baseFile.exists() || File(file(name).baseFile.path + ".bak").exists()
     internal fun lastModified(name:String):Long = file(name).baseFile.lastModified()
     fun write(name: String, bytes: ByteArray) {
-        require(bytes.size <= if(name.startsWith("file-")) MAX_ATTACHMENT else 8 * 1024 * 1024) { "Превышен лимит записи: 15 МБ вложения или 8 МБ истории" }
+        require(bytes.size <= if(name.startsWith("file-")) MAX_ATTACHMENT else 8 * 1024 * 1024) { "Превышен лимит записи: $MAX_ATTACHMENT_MIB МБ вложения или 8 МБ истории" }
         val data = encrypt(name, bytes)
         val target = file(name); val stream = target.startWrite()
         try { stream.write(data); target.finishWrite(stream) } catch (e: Exception) { target.failWrite(stream); throw e }

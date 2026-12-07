@@ -1,0 +1,10 @@
+{
+  "name": "Время обновления погоды",
+  "description": "Переменная без команды для статуса, сообщения или другого макроса.",
+  "variable": "aqwa_time_only",
+  "source": {
+    "file": "weather.json",
+    "field": "updated",
+    "refreshSeconds": 600
+  }
+}

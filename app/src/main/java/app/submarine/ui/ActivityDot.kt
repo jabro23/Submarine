@@ -17,18 +17,25 @@ import kotlinx.coroutines.delay
 
 internal val LocalActivityTimes=compositionLocalOf<Map<String,Long>?> { null }
 
-@Composable internal fun ActivityDot(last:Long,modifier:Modifier=Modifier) {
-    var level by remember { mutableIntStateOf(-1) }
+private fun activityLevel(age:Long)=when {
+    age<RECENT_ACTIVITY_MS -> 2
+    age<IDLE_ACTIVITY_MS -> 1
+    else -> 0
+}
+
+@Composable internal fun ActivityDot(last:Long,modifier:Modifier=Modifier,animateChanges:Boolean=true) {
+    var level by remember(last) { mutableIntStateOf(activityLevel((System.currentTimeMillis()-last).coerceAtLeast(0))) }
     LaunchedEffect(last) {
         val start=last.coerceAtMost(System.currentTimeMillis())
         while(true) {
             val age=(System.currentTimeMillis()-start).coerceAtLeast(0)
-            level=when { age<RECENT_ACTIVITY_MS -> 2; age<IDLE_ACTIVITY_MS -> 1; else -> 0 }
+            level=activityLevel(age)
             if(level==0) break
             delay((if(level==2) RECENT_ACTIVITY_MS else IDLE_ACTIVITY_MS)-age)
         }
     }
-    val color by animateColorAsState(when(level) {2->Color(0xff38b86d);1->Color(0xffe3af39);0->Color(0xff879099);else->Color.Transparent},tween(600),label="activity")
+    val target=when(level) {2->Color(0xff38b86d);1->Color(0xffe3af39);else->Color(0xff879099)}
+    val color=if(animateChanges) animateColorAsState(target,tween(600),label="activity").value else target
     Box(modifier.size(14.dp).background(color,CircleShape).border(1.dp,MaterialTheme.colorScheme.surface,CircleShape).semantics {
         contentDescription=when(level) {2->"Активность за последние 5 минут";1->"Активность за последние 15 минут";else->"Нет недавней активности"}
     })

@@ -4,11 +4,16 @@ $taskRoot = Split-Path $PSScriptRoot -Parent
 $releaseBuild = $Tasks | Where-Object { $_ -match '(^|:)assembleRelease$' }
 function Get-SubmarineVersionName([hashtable]$VersionData, [int]$BuildCode) {
     $series = if ($VersionData.versionSeries) { $VersionData.versionSeries } else { '0.1' }
-    if ($series -notin @('0.1','0.2')) { throw 'Unsupported Submarine version series.' }
-    $offset = if ($series -eq '0.2') {
-        if ($VersionData.version02Base) { [int]$VersionData.version02Base } else { 407 }
-    } else { 0 }
-    if ($BuildCode -le $offset) { throw 'The Android version code must be larger than the version series offset.' }
+    $base02 = if ($VersionData.version02Base) { [int]$VersionData.version02Base } else { 407 }
+    $offset = switch ($series) {
+        '0.1' { 0 }
+        '0.2' { $base02 }
+        '0.3' { $base02 + 1000 }
+        default { throw 'Unsupported Submarine version series.' }
+    }
+    if ($BuildCode -lt $offset -or ($BuildCode -eq $offset -and $series -ne '0.3')) {
+        throw 'Invalid Android version code for the version series.'
+    }
     return "$series.$($BuildCode - $offset)"
 }
 function Assert-ReleaseTree([string]$ExpectedCommit) {
@@ -90,15 +95,19 @@ if ($buildExit -eq 0 -and $releaseBuild) {
         throw 'Expected the universal APK or the universal APK plus all four ABIs.'
     }
     $sourceName = "submarine-$releaseVersion-source.zip"
+    $macroPackageName = "submarine-$releaseVersion-macros.zip"
     $stagingDir = "$releaseDir.partial-$([guid]::NewGuid().ToString('N'))"
     New-Item -ItemType Directory -Path $stagingDir | Out-Null
     $sourceZip = Join-Path $stagingDir $sourceName
     git -c core.autocrlf=false -C $taskRoot archive "--output=$sourceZip" --format=zip "--prefix=Submarine-$releaseVersion/" $releaseCommit
     if ($LASTEXITCODE -ne 0) { throw 'Could not archive the release commit.' }
+    $macroZip = Join-Path $stagingDir $macroPackageName
+    git -c core.autocrlf=false -C $taskRoot archive "--output=$macroZip" --format=zip "--prefix=Submarine-$releaseVersion/" $releaseCommit -- docs/MACROS.md scripts/macros app/src/test/resources/macros app/src/test/resources/aqwa
+    if ($LASTEXITCODE -ne 0) { throw 'Could not archive the macro tools and examples.' }
     foreach ($apkName in $apkPaths.Keys) {
         Copy-Item -LiteralPath $apkPaths[$apkName] -Destination (Join-Path $stagingDir $apkName)
     }
-    $hashes = foreach ($name in (@($sourceName) + @($apkPaths.Keys | Sort-Object))) {
+    $hashes = foreach ($name in (@($sourceName,$macroPackageName) + @($apkPaths.Keys | Sort-Object))) {
         $hash = (Get-FileHash -LiteralPath (Join-Path $stagingDir $name) -Algorithm SHA256).Hash.ToLowerInvariant()
         "$hash  $name"
     }

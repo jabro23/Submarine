@@ -71,7 +71,9 @@ import kotlinx.coroutines.launch
                 onDismissRequest = { showPermissions = false },
                 title = { Text(stringResource(LocalizedStrings.ui_submarine_permissions)) },
                 text = {
-                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val permissionsScroll=rememberScrollState()
+                    Column(Modifier.scrollDecoration(permissionsScroll,transparentEdges=true).verticalScroll(permissionsScroll),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         results.forEach { result ->
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
@@ -106,7 +108,6 @@ import kotlinx.coroutines.launch
         YandexSetup()
         DiskHistoryRestoreSettings()
         SettingsHeading(stringResource(LocalizedStrings.ui_2_notifications_and_background_work))
-        BackgroundReceptionSettings()
         PermissionSettings {MessageNotifications.update(context,repo)}
         SettingsHeading(stringResource(LocalizedStrings.ui_microphone_camera_and_photographs))
         results.take(3).forEach { result ->

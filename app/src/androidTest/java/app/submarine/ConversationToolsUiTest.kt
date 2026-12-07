@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -21,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,14 +31,19 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.zIndex
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import app.submarine.ui.SubmarineTheme
 import app.submarine.ui.HistorySearchRow
+import app.submarine.ui.AboutScreen
 import app.submarine.ui.MessageHistorySearch
 import app.submarine.ui.MessageMenuDialog
 import app.submarine.ui.SavedGifThumbnail
@@ -66,6 +73,134 @@ import java.util.concurrent.atomic.AtomicReference
 
 class ConversationToolsUiTest {
     private val instrumentation=InstrumentationRegistry.getInstrumentation()
+
+    @Test fun submarinePortholeAndHighlightAreVisible() {
+        val rim=mutableStateOf(0)
+        val frame=AtomicReference<Rect>()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                activity.setContent { SubmarineTheme(dark=true,palette="amber") {
+                    Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
+                        app.submarine.ui.ConnectionSubmarine(app.submarine.net.ServiceAccess.GOOGLE,
+                            Modifier.size(100.dp).onGloballyPositioned {
+                                val p=it.localToScreen(Offset.Zero)
+                                frame.set(Rect(p.x.toInt(),p.y.toInt(),p.x.toInt()+it.size.width,p.y.toInt()+it.size.height))
+                            },compact=true,portholeStyle=app.submarine.core.VideoPortholeStyle.DOUBLE.takeIf { rim.value==2 },
+                            thinRim=rim.value==1,shine=rim.value==2)
+                    }
+                } }
+            }
+            fun measure():Triple<Int,Int,Int> {
+                val rect=checkNotNull(frame.get())
+                val image=instrumentation.uiAutomation.takeScreenshot()
+                try {
+                    fun at(x:Float,y:Float)=image.getPixel(rect.left+(rect.width()*x).toInt(),rect.top+(rect.height()*y).toInt())
+                    val ring=(39..61).sumOf { android.graphics.Color.red(at(it/100f,.045f)) }
+                    val highlight=(20..39).sumOf { android.graphics.Color.red(at(it/100f,.24f)) }
+                    val thin=(46..54).sumOf { android.graphics.Color.red(at(it/100f,.010f)) }
+                    return Triple(ring,highlight,thin)
+                } finally { image.recycle() }
+            }
+            instrumentation.waitForIdleSync()
+            Thread.sleep(250)
+            val before=measure()
+            scenario.onActivity { rim.value=1 }
+            Thread.sleep(250)
+            val thin=measure()
+            assertTrue("Thin rim should be visible: $before / $thin",thin.third>before.third+160)
+            scenario.onActivity { rim.value=2 }
+            Thread.sleep(400)
+            val after=measure()
+            assertTrue("Tinted rim should be visible: $before / $after",after.first>before.first+500)
+            assertTrue("Highlight should lift the scene: $before / $after",after.second>before.second+160)
+        }
+    }
+
+    @Test fun typingIndicatorCanMoveFromHeaderToAboveComposer() {
+        val context=instrumentation.targetContext
+        val root=java.io.File(context.cacheDir,"typing-placement-${newId()}").apply { mkdirs() }
+        val sandbox=object:ContextWrapper(context) { override fun getFilesDir()=root }
+        val repo=Repository(sandbox,app.submarine.net.Identity("typing-placement"))
+        val peer=Peer(id=newId(),name="Typing test",host="")
+        try {
+            runBlocking { repo.load() }
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                val label=context.getString(R.string.status_typing)
+                val link=app.submarine.net.LinkState(typingUntil=android.os.SystemClock.elapsedRealtime()+60_000)
+                scenario.onActivity { activity -> activity.setContent {
+                    MaterialTheme {
+                        ChatScreen(repo=repo,chat=peer.id,peer=peer,messages=emptyList(),link=link,
+                            draft="",onDraft={},quote="",editing=false,files=emptyList(),busy=false,
+                            back={},cancel={},attach={},send={},call={},exportHistory={},clearHistory={},
+                            replySelection={},forwardSelection={},selected=emptySet(),toggle={},clearSelection={},
+                            deleteSelection={},editSelection={},menu={},open={},save={},info={})
+                    }
+                } }
+                fun labelBounds(at:(Rect)->Boolean={true}):Rect = Rect().also(checkNotNull(await {
+                    it.isVisibleToUser && it.text?.toString()==label && at(Rect().also(it::getBoundsInScreen))
+                })::getBoundsInScreen)
+                val composer=Rect().also(checkNotNull(await { it.isEditable })::getBoundsInScreen)
+                val lower=labelBounds { it.top>composer.top-composer.height()*2 }
+                assertTrue(lower.bottom<=composer.top)
+                assertTrue(lower.left<composer.centerX())
+                runBlocking { repo.typingStatusBelowComposer(false) }
+                assertTrue(labelBounds { it.bottom<lower.top }.bottom<lower.top)
+                runBlocking { repo.typingStatusBelowComposer(true) }
+                labelBounds { it.top>composer.top-composer.height()*2 }
+                runBlocking { repo.internetMessages(false) }
+                assertTrue(labelBounds { it.bottom<lower.top }.bottom<lower.top)
+            }
+        } finally {
+            check(root.canonicalFile.parentFile==context.cacheDir.canonicalFile)
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun projectTelegramButtonsShareADesignAndOpenTheirOwnLinks() {
+        val opened=AtomicReference<String>()
+        val handler=object:UriHandler {
+            override fun openUri(uri:String) { opened.set(uri) }
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var channelText:String
+            lateinit var groupText:String
+            scenario.onActivity { activity ->
+                channelText=activity.getString(R.string.ui_telegram_channel_of_the_project)
+                groupText=activity.getString(R.string.ui_project_telegram_group)
+                activity.setContent { MaterialTheme {
+                CompositionLocalProvider(LocalUriHandler provides handler,LocalDensity provides Density(1f)) {
+                    Box(Modifier.fillMaxSize().systemBarsPadding()) {
+                        AboutScreen((activity.application as SubmarineApp).repository,{},{},{})
+                    }
+                }
+            } } }
+            fun button(label:String):AccessibilityNodeInfo? {
+                val renderedLabel=find { it.isVisibleToUser && it.text?.toString()==label } ?: return null
+                return generateSequence(renderedLabel) { it.parent }.firstOrNull { it.isClickable }
+            }
+            repeat(8) {
+                val channel=button(channelText)
+                val group=button(groupText)
+                if(channel!=null && group!=null) {
+                    val channelBounds=Rect().also(channel::getBoundsInScreen)
+                    val groupBounds=Rect().also(group::getBoundsInScreen)
+                    assertEquals(channelBounds.left,groupBounds.left)
+                    assertEquals(channelBounds.right,groupBounds.right)
+                    assertTrue(channel.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                    instrumentation.waitForIdleSync()
+                    assertEquals("https://t.me/submarinedev",opened.get())
+                    assertTrue(group.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                    instrumentation.waitForIdleSync()
+                    assertEquals("https://t.me/+ymdPGzUgqTo5ODYy",opened.get())
+                    return@use
+                }
+                find { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                Thread.sleep(350)
+            }
+            fail("Both Telegram buttons must be visible and clickable")
+        }
+    }
 
     @Test fun quickMenuSamplesTheRecordedConversation() {
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT>=31)
@@ -155,6 +290,34 @@ class ConversationToolsUiTest {
         assertEquals(0f,envelope.levelAt(4000))
     }
 
+    @Test fun headerEqualizerReadsDifferentFrequencyBandsAfterSeeking()=runBlocking<Unit> {
+        val rate=48000
+        val frames=rate*4
+        val dataSize=frames*2
+        val wav=java.nio.ByteBuffer.allocate(44+dataSize).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        wav.put("RIFF".toByteArray()).putInt(36+dataSize).put("WAVEfmt ".toByteArray()).putInt(16)
+        wav.putShort(1).putShort(1).putInt(rate).putInt(rate*2).putShort(2).putShort(16)
+        wav.put("data".toByteArray()).putInt(dataSize)
+        for(frame in 0 until frames) {
+            val ms=frame*1000/rate
+            val frequency=when {
+                ms<1200 -> 0.0
+                ms<3100 -> 187.5
+                else -> 4500.0
+            }
+            wav.putShort((15000*kotlin.math.sin(2*Math.PI*frequency*frame/rate)).toInt().toShort())
+        }
+        val track=app.submarine.data.AudioSpectrumTrack(wav.array())
+        assertTrue(track.bandsAt(0).all { it<.01f })
+        val bass=track.bandsAt(1600)
+        val treble=track.bandsAt(3300)
+        assertEquals(24,bass.size)
+        val bassPeak=bass.indices.maxBy { bass[it] }
+        assertTrue(bassPeak in 4..5)
+        assertEquals(19,treble.indices.maxBy { treble[it] })
+        assertTrue(bass[bassPeak]>.5f && treble[19]>.5f)
+    }
+
     @Test fun dialogWindowBlurFadesBeforeTheDialogIsRemoved() {
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT>=31)
         org.junit.Assume.assumeTrue(android.animation.ValueAnimator.areAnimatorsEnabled())
@@ -198,6 +361,7 @@ class ConversationToolsUiTest {
                 CompositionLocalProvider(LocalCardBackdrop provides WallpaperBackdrop(),LocalBlurRadius provides 6f) {
                     val backdrop=rememberScrolledBackdrop()
                     val scroll=rememberLazyListState(4)
+                    Box(Modifier.fillMaxSize().systemBarsPadding()) {
                     Column(Modifier.fillMaxSize().background(Color.Black).onGloballyPositioned {
                         val position=it.localToScreen(Offset.Zero)
                         frame.set(Rect(position.x.toInt(),position.y.toInt(),position.x.toInt()+it.size.width,position.y.toInt()+it.size.height))
@@ -211,6 +375,7 @@ class ConversationToolsUiTest {
                         }
                         Box(panel.drawScrolledBackdrop(backdrop))
                     }
+                    }
                 }
             } } }
             instrumentation.waitForIdleSync()
@@ -221,10 +386,14 @@ class ConversationToolsUiTest {
                 val bounds=frame.get() ?: return@repeat
                 val screenshot=instrumentation.uiAutomation.takeScreenshot()
                 try {
-                    fun red(y:Int)=android.graphics.Color.red(screenshot.getPixel(bounds.left+bounds.width()/4,y))
+                    fun red(y:Int):Int {
+                        val color=screenshot.getPixel(bounds.left+bounds.width()/4,y)
+                        return android.graphics.Color.red(color)-android.graphics.Color.green(color)
+                    }
                     if(red(bounds.top+pixels(54))>45 && red(bounds.bottom-pixels(54))>45) {
-                        assertTrue(red(bounds.top+pixels(14))<15)
-                        assertTrue(red(bounds.bottom-pixels(14))<15)
+                        val topEdge=red(bounds.top+pixels(14))
+                        val bottomEdge=red(bounds.bottom-pixels(14))
+                        assertTrue("Outer edges should have faded out: top=$topEdge, bottom=$bottomEdge",topEdge<15 && bottomEdge<15)
                         return@use
                     }
                 } finally { screenshot.recycle() }
@@ -235,6 +404,7 @@ class ConversationToolsUiTest {
 
     @Test fun wallpaperIsSharpOutsideFloatingAndComposerSurfaces()=runBlocking<Unit> {
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT>=31)
+        val dark=InstrumentationRegistry.getArguments().getString("appearanceTheme")=="dark"
         val app=instrumentation.targetContext
         val root=java.nio.file.Files.createTempDirectory(app.cacheDir.toPath(),"frosted-wallpaper-").toFile()
         val repo=Repository(object:ContextWrapper(app){override fun getFilesDir()=root})
@@ -252,7 +422,10 @@ class ConversationToolsUiTest {
             val frame=AtomicReference<Rect>()
             val previewOnly=mutableStateOf(false)
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                scenario.onActivity { activity ->
+                    // This fixture replaces AppLockGate before it can clear the startup flag.
+                    activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    activity.setContent { SubmarineTheme(dark=dark) {
                     CompositionLocalProvider(LocalCardBackdrop provides backdrop,LocalBlurRadius provides 14f) {
                         Box(Modifier.fillMaxSize().onGloballyPositioned {
                             val point=it.localToScreen(Offset.Zero)
@@ -306,8 +479,9 @@ class ConversationToolsUiTest {
 
                 val admin="a".repeat(64)
                 val group=SubGroup(newId(),admin,"Группа с обоями",setOf(repo.identity.id,admin))
-                scenario.onActivity { activity -> activity.setContent { MaterialTheme {
-                    GroupPage(repo,VaultState(groups=listOf(group),chatWallpaper=key,wallpaperBrightness=mapOf("group" to 1f)),
+                scenario.onActivity { activity -> activity.setContent { SubmarineTheme(dark=dark) {
+                    GroupPage(repo,VaultState(groups=listOf(group),chatWallpaper=key,wallpaperBrightness=mapOf("group" to 1f),
+                        themeMode=if(dark) "dark" else "light"),
                         group.id,open={},save={},forward={},close={})
                 } } }
                 var heading=checkNotNull(await { it.text?.toString()==group.title })
@@ -315,11 +489,21 @@ class ConversationToolsUiTest {
                 assertTrue(heading.performAction(AccessibilityNodeInfo.ACTION_CLICK))
                 assertNotNull(await { it.text?.toString()=="О группе" })
                 Thread.sleep(400)
+                var navigationInset=0
+                scenario.onActivity { activity ->
+                    navigationInset=activity.window.decorView.rootWindowInsets
+                        ?.getInsets(android.view.WindowInsets.Type.navigationBars())?.bottom ?: 0
+                }
                 val info=instrumentation.uiAutomation.takeScreenshot()
                 try {
                     val row=(info.height*.78).toInt()
                     val values=(info.width/4..info.width*3/4).map {android.graphics.Color.green(info.getPixel(it,row))}
                     assertTrue("Group info covered its wallpaper",values.max()-values.min()>160)
+                    if(navigationInset>0) {
+                        val insetRow=info.height-navigationInset/2-1
+                        val nav=(info.width/5..info.width*2/5).map {android.graphics.Color.green(info.getPixel(it,insetRow))}
+                        assertTrue("Group wallpaper lost its detail under system navigation",nav.max()-nav.min()>140)
+                    }
                 } finally { info.recycle() }
             }
         } finally { root.deleteRecursively() }
@@ -374,6 +558,7 @@ class ConversationToolsUiTest {
     }
 
     @Test fun keyboardKeepsComposerInReachInSavedChatDirectChatAndGroup() = runBlocking {
+        val dark=InstrumentationRegistry.getArguments().getString("appearanceTheme")=="dark"
         val app=instrumentation.targetContext
         val root=java.nio.file.Files.createTempDirectory(app.cacheDir.toPath(),"frosted-composer-").toFile()
         val repo=Repository(object:ContextWrapper(app){override fun getFilesDir()=root})
@@ -384,10 +569,11 @@ class ConversationToolsUiTest {
             for (room in listOf("saved","direct","group")) {
                 ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                     val draft=mutableStateOf("")
-                    scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                    scenario.onActivity { activity -> activity.setContent { SubmarineTheme(dark=dark) {
                         CompositionLocalProvider(LocalBlurRadius provides 8f) {
                             if(room=="group") {
-                                GroupPage(repo,VaultState(groups=listOf(group)),group.id,open={},save={},forward={},close={})
+                                GroupPage(repo,VaultState(groups=listOf(group),themeMode=if(dark) "dark" else "light"),
+                                    group.id,open={},save={},forward={},close={})
                             } else {
                                 val contact=peer.takeIf { room=="direct" }
                                 ChatScreen(repo,contact?.id ?: repo.identity.id,contact,emptyList(),null,draft.value,
@@ -413,15 +599,16 @@ class ConversationToolsUiTest {
     @Test fun loudCircleBubblesRiseAcrossTheWholeUpperArc() {
         org.junit.Assume.assumeTrue(android.animation.ValueAnimator.areAnimatorsEnabled())
         val bounds=AtomicReference<Rect>()
-        val volume=mutableStateOf(0f)
+        val volume=kotlinx.coroutines.flow.MutableStateFlow(0f)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity -> activity.setContent {
                 MaterialTheme(colorScheme=darkColorScheme(onSurface=Color.White)) {
+                    val microphone=volume.collectAsState()
                     Box(Modifier.fillMaxSize().background(Color.Black),contentAlignment=Alignment.Center) {
                         Box(Modifier.size(250.dp,330.dp).onGloballyPositioned { coordinates ->
                             val origin=coordinates.localToScreen(Offset.Zero)
                             bounds.set(Rect(origin.x.toInt(),origin.y.toInt(),origin.x.toInt()+coordinates.size.width,origin.y.toInt()+coordinates.size.height))
-                        }.videoCircleBubbles(enabled=true,circleFraction=.86f,continuous=true,audioReactive=true){volume.value})
+                        }.videoCircleBubbles(enabled=true,circleFraction=.86f,continuous=true,audioReactive=true){microphone.value})
                     }
                 }
             } }

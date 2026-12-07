@@ -14,6 +14,8 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -30,8 +32,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -41,12 +50,17 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.unit.IntOffset
+import app.submarine.core.GlassStyle
+import app.submarine.core.CircleBubbles
 import app.submarine.core.VideoPortholeStyle
 import kotlin.math.roundToInt
 
 private class HeldCircleLayer {
     var content by mutableStateOf<(@Composable ()->Unit)?>(null)
+    var backdrop by mutableStateOf<CircleRecordingBackdrop?>(null)
 }
+
+private class CircleRecordingBackdrop(val radius:Float,val style:GlassStyle,val progress:()->Float)
 
 private val LocalHeldCircleLayer=staticCompositionLocalOf<HeldCircleLayer?> { null }
 internal class PlaybackCircleLayer {
@@ -59,9 +73,37 @@ internal val LocalPlaybackCircleLayer=staticCompositionLocalOf<PlaybackCircleLay
     val playback=remember { PlaybackCircleLayer() }
     CompositionLocalProvider(LocalHeldCircleLayer provides layer,LocalPlaybackCircleLayer provides playback) {
         Box(Modifier.fillMaxSize()) {
-            content()
-            playback.content?.invoke()
+            Box(Modifier.matchParentSize().circleRecordingEffect(layer.backdrop)) {
+                content()
+                playback.content?.invoke()
+            }
             layer.content?.invoke()
+        }
+    }
+}
+
+@Composable private fun Modifier.circleRecordingEffect(backdrop:CircleRecordingBackdrop?):Modifier {
+    if(backdrop==null) return this
+    val scene=rememberGraphicsLayer()
+    val lens=rememberGraphicsLayer()
+    return drawWithCache {
+        val blur=backdrop.radius.dp.toPx()
+        val pass=panelBackdropPass(size,density,blur,backdrop.style,minimumBlurPixels=blur)
+        lens.renderEffect=pass.effect
+        val bleed=pass.bleed.toFloat()
+        onDrawWithContent {
+            val progress=backdrop.progress()
+            if(progress<=0f || size.width<=0f || size.height<=0f) {
+                drawContent()
+            } else {
+                scene.record { this@onDrawWithContent.drawContent() }
+                drawLayer(scene)
+                lens.record(this,layoutDirection,pass.viewport) {
+                    translate(bleed,bleed) { drawLayer(scene) }
+                }
+                lens.alpha=progress
+                clipRect { translate(-bleed,-bleed) { drawLayer(lens) } }
+            }
         }
     }
 }
@@ -69,19 +111,43 @@ internal val LocalPlaybackCircleLayer=staticCompositionLocalOf<PlaybackCircleLay
 @Composable internal fun VideoCircleRecording(
     porthole:VideoPortholeStyle, controls:VideoCircleControls, cameras:List<VideoCircleCamera>,
     hold:Boolean, remaining:Int, recording:Boolean, shown:Boolean, flying:Boolean, review:File?, onTexture:(SurfaceTexture)->Unit, onTextureLost:()->Unit,
-    toggleCamera:()->Unit, toggleLight:()->Unit, cancel:()->Unit, finish:()->Unit, holdControl:Offset?
+    toggleCamera:()->Unit, toggleLight:()->Unit, cancel:()->Unit, finish:()->Unit, holdControl:Offset?,
+    bubbles:CircleBubbles=CircleBubbles.OFF,amplitude:kotlinx.coroutines.flow.StateFlow<Float>?=null
 ) {
     val activity=androidx.activity.compose.LocalActivity.current
     val layer=LocalHeldCircleLayer.current
+    val radius=LocalBlurRadius.current
+    val style=LocalGlassStyle.current
+    val reveal=remember { Animatable(0f) }
+    val sceneBackdrop=remember(layer,radius,style) {
+        if(layer!=null && radius>0f) {
+            CircleRecordingBackdrop((radius*1.6f).coerceIn(16f,32f),style) { reveal.value }
+        } else null
+    }
+    DisposableEffect(layer,sceneBackdrop) {
+        if(sceneBackdrop!=null) layer?.backdrop=sceneBackdrop
+        onDispose { if(layer!=null && layer.backdrop===sceneBackdrop) layer.backdrop=null }
+    }
     val content:@Composable ()->Unit = {
+        LaunchedEffect(shown) {
+            if(shown && reveal.value==0f) withFrameNanos { }
+            reveal.animateTo(if(shown) 1f else 0f,tween(230))
+        }
+        val rimRotation=remember { Animatable(0f) }
+        val rotateRim=recording && shown && !flying
+        LaunchedEffect(rotateRim) {
+            if(rotateRim) while(true) {
+                val remainingMs=((360f-rimRotation.value)/360f*40_000).roundToInt().coerceAtLeast(1)
+                rimRotation.animateTo(360f,tween(remainingMs,easing=LinearEasing))
+                rimRotation.snapTo(0f)
+            }
+        }
         val window=(LocalView.current.parent as? DialogWindowProvider)?.window ?: activity?.window
         val original=remember(window) { window?.attributes?.screenBrightness ?: -1f }
         val frontLight=shown && review==null && controls.front && controls.light
-        val reveal=remember { androidx.compose.animation.core.Animatable(0f) }
-        LaunchedEffect(shown) { reveal.animateTo(if(shown) 1f else 0f,tween(230)) }
         var firstFrame by remember { mutableStateOf(false) }
         val pictureAlpha by animateFloatAsState(if(firstFrame) 1f else 0f,tween(220),label="Camera image")
-        val backdrop by animateColorAsState(if(frontLight) Color.White else Color.Black.copy(alpha=.75f),
+        val backdrop by animateColorAsState(if(frontLight) Color.White else Color.Black.copy(alpha=if(sceneBackdrop==null) .75f else .56f),
             tween(230),label="Video recording backdrop")
         val brightness by animateFloatAsState(if(frontLight) 1f else 0f,tween(230),label="Screen light")
         DisposableEffect(window) {
@@ -101,20 +167,26 @@ internal val LocalPlaybackCircleLayer=staticCompositionLocalOf<PlaybackCircleLay
             FilledTonalIconButton(onClick=cancel,modifier=Modifier.align(Alignment.TopEnd).graphicsLayer { alpha=reveal.value }) {
                 Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_cancel_video_recording))
             }
-            if(recording) Surface(Modifier.align(Alignment.TopCenter),shape=CircleShape,
+            if(recording) Surface(Modifier.align(Alignment.TopCenter).graphicsLayer { alpha=reveal.value },shape=CircleShape,
                 color=MaterialTheme.colorScheme.errorContainer) {
                 Text("%d:%02d".format(remaining/60,remaining%60),Modifier.padding(horizontal=16.dp,vertical=8.dp),
                     color=MaterialTheme.colorScheme.onErrorContainer,style=MaterialTheme.typography.titleMedium)
             }
             val travel=with(androidx.compose.ui.platform.LocalDensity.current) { maxHeight.toPx()*.30f }
             val sideways=with(androidx.compose.ui.platform.LocalDensity.current) { maxWidth.toPx()*.25f }
+            var bubbleBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+            val recordingLevel=if(recording && bubbles==CircleBubbles.AUDIO) amplitude?.collectAsState() else null
+            Box(Modifier.matchParentSize().videoCircleBubbles(
+                shown && !flying && bubbles!=CircleBubbles.OFF,continuous=true,
+                audioReactive=bubbles==CircleBubbles.AUDIO,toTop=true,circleBounds={bubbleBounds}
+            ) { if(!recording) 0f else if(bubbles==CircleBubbles.SUBTLE) .55f else recordingLevel?.value ?: 0f })
             Box(Modifier.align(Alignment.Center).size(side).graphicsLayer {
                 alpha=reveal.value
                 scaleX=if(flying) .38f+.62f*reveal.value else .84f+.16f*reveal.value
                 scaleY=scaleX
                 translationY=if(flying) travel*(1f-reveal.value) else 0f
                 translationX=if(flying) sideways*(1f-reveal.value) else 0f
-            }.clip(CircleShape).background(Color.Black),
+            }.onGloballyPositioned { bubbleBounds=it.boundsInWindow() }.clip(CircleShape).background(Color.Black),
                 contentAlignment=Alignment.Center) {
                 val textureReady by rememberUpdatedState(onTexture)
                 val textureLost by rememberUpdatedState(onTextureLost)
@@ -127,7 +199,7 @@ internal val LocalPlaybackCircleLayer=staticCompositionLocalOf<PlaybackCircleLay
                     }
                 } },modifier=Modifier.fillMaxSize().graphicsLayer { alpha=pictureAlpha })
                 if(!recording && review==null) CircularProgressIndicator(Modifier.size(28.dp))
-                VideoPorthole(porthole,Modifier.fillMaxSize())
+                VideoPorthole(porthole,Modifier.fillMaxSize().graphicsLayer { rotationZ=rimRotation.value })
             }
             if(review==null) Row(Modifier.align(Alignment.BottomStart).graphicsLayer { alpha=reveal.value },horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 FilledTonalIconButton(onClick=toggleCamera,enabled=cameras.size>1 && recording) {
@@ -143,7 +215,8 @@ internal val LocalPlaybackCircleLayer=staticCompositionLocalOf<PlaybackCircleLay
                 colors=IconButtonDefaults.filledIconButtonColors(containerColor=MaterialTheme.colorScheme.error,
                     contentColor=MaterialTheme.colorScheme.onError)) {
                 Icon(if(review!=null) Icons.Outlined.Send else Icons.Outlined.Stop,
-                    if(review!=null) stringResource(LocalizedStrings.ui_send_a_video_circle) else stringResource(LocalizedStrings.ui_complete_the_videotape))
+                    if(review!=null) stringResource(LocalizedStrings.ui_send_a_video_circle) else stringResource(LocalizedStrings.ui_complete_the_videotape),
+                    modifier=if(review!=null) Modifier.absoluteOffset(x=.75.dp) else Modifier)
             }
         }
             if(hold && holdControl!=null) {

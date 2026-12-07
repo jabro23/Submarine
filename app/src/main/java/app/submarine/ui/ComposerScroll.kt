@@ -3,10 +3,10 @@ package app.submarine.ui
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material3.*
@@ -34,6 +35,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -68,18 +70,6 @@ internal suspend fun LazyListState.followGrowingTail(index:Int,following:()->Boo
     }
 }
 
-private val latestButtonShadowSpace=8.dp
-
-/** Keep the shadow inside the transient animation layer without changing the button's anchor. */
-private fun Modifier.roomForLatestButtonShadow():Modifier = layout { measurable,constraints ->
-    val inset=latestButtonShadowSpace.roundToPx()
-    val extra=inset*2
-    val child=measurable.measure(constraints.offset(horizontal=extra,vertical=extra))
-    layout((child.width-extra).coerceAtLeast(0),(child.height-extra).coerceAtLeast(0)) {
-        child.placeRelative(-inset,-inset)
-    }
-}
-
 @Composable internal fun LatestMessagesButton(visible:Boolean,pending:Int,compact:Boolean,modifier:Modifier,jump:()->Unit) {
     val obstacles=LocalPlayerObstacles.current
     val expanded by androidx.compose.animation.core.animateFloatAsState(
@@ -98,15 +88,13 @@ private fun Modifier.roomForLatestButtonShadow():Modifier = layout { measurable,
     val endInset=lerp(10.dp,right,expanded)
     val startInset=lerp(0.dp,left,expanded)
     val label=if(pending>0) "К новым сообщениям · $pending" else "К последним сообщениям"
-    FloatingControlVisibility(visible,modifier.roomForLatestButtonShadow()) {
+    FloatingControlVisibility(visible,modifier) {
         DisposableEffect(obstacles) { onDispose { obstacles?.scrollBounds=null } }
-        Box(Modifier.padding(latestButtonShadowSpace)) {
-        FilledTonalButton(onClick=jump,contentPadding=PaddingValues(0.dp),
-            modifier=Modifier.height(48.dp).width(lerp(44.dp,regularWidth,expanded)).cardBackdrop(24.dp)
+        Surface(shape=CircleShape,
+            modifier=Modifier.height(48.dp).width(lerp(44.dp,regularWidth,expanded)).draftChipBackdrop(CircleShape)
+                .clickable(role=Role.Button,onClick=jump)
                 .onGloballyPositioned { obstacles?.scrollBounds=it.boundsInWindow() },
-            colors=ButtonDefaults.filledTonalButtonColors(containerColor=frostedTint(MaterialTheme.colorScheme.floatingSurface),
-                contentColor=MaterialTheme.colorScheme.onSurface),
-            elevation=ButtonDefaults.buttonElevation(defaultElevation=6.dp)) {
+            color=frostedTint(MaterialTheme.colorScheme.floatingSurface),contentColor=MaterialTheme.colorScheme.onSurface) {
             BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
                 if(pending>0 && expanded>0f) {
                     val available=(maxWidth-startInset-endInset-30.dp).coerceAtLeast(0.dp)
@@ -122,7 +110,6 @@ private fun Modifier.roomForLatestButtonShadow():Modifier = layout { measurable,
                     } else Icon(Icons.Outlined.ArrowDownward,label,Modifier.size(24.dp))
                 }
             }
-        }
         }
     }
 }

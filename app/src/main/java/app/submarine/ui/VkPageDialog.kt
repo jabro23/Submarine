@@ -12,10 +12,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import android.view.WindowManager
 
 @Composable
 internal fun VkPageDialog(compact:Boolean, close:()->Unit, actionLabel:String?, action:()->Unit,
@@ -25,7 +28,9 @@ internal fun VkPageDialog(compact:Boolean, close:()->Unit, actionLabel:String?, 
     LaunchedEffect(Unit) { visible=true }
     val opacity by animateFloatAsState(if(visible && !closing) 1f else 0f,tween(180),label="vkPageVisibility",
         finishedListener={ if(closing && it==0f) close() })
-    Dialog(onDismissRequest={closing=true},properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
+    Dialog(onDismissRequest={closing=true},properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=true)) {
+        val dialogWindow=(LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect { dialogWindow?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING) }
         BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding(),contentAlignment=Alignment.Center) {
             val width by animateDpAsState(if(compact) minOf(420.dp,(maxWidth-24.dp).coerceAtLeast(1.dp)) else maxWidth,tween(240),label="vkPageWidth")
             val height by animateDpAsState(if(compact) minOf(440.dp,maxHeight) else maxHeight,tween(240),label="vkPageHeight")

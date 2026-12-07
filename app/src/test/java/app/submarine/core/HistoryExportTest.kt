@@ -20,8 +20,8 @@ class HistoryExportTest {
         assertTrue(text.contains("Сообщение удалено"))
         assertEquals(2,messages(restored,"peer","self").size)
     }
-    @Test fun fifteenMegabyteAttachmentFitsWireEnvelope() {
-        val file = Attachment(newId(),"photo.jpg","image/jpeg",15*1024*1024,"a".repeat(64))
+    @Test fun twentyMegabyteAttachmentFitsWireEnvelope() {
+        val file = Attachment(newId(),"photo.jpg","image/jpeg",20*1024*1024,"a".repeat(64))
         validateEvent(Event(chatId = "peer",origin = "self",attachment = file))
         assertTrue((file.size.toLong()+2)/3*4+100_000 < MAX_FRAME)
         assertThrows(IllegalArgumentException::class.java) {

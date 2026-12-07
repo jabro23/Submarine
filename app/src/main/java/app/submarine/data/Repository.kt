@@ -1,15 +1,20 @@
 package app.submarine.data
 
+import android.graphics.Bitmap
+
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
+import app.submarine.BuildConfig
 import app.submarine.core.*
 import app.submarine.net.Identity
 import app.submarine.net.digest
 import app.submarine.net.LINK_PREVIEW_MIME
 import app.submarine.net.firstWebLink
 import app.submarine.net.makeLinkPreview
+import app.submarine.net.TextHistoryEntry
+import app.submarine.net.isTextHistoryEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,7 +24,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import java.net.NetworkInterface
 
-class AttachmentTooLarge(val uri:Uri,val filename:String):IllegalArgumentException("«$filename» превышает лимит 15 МБ")
+class AttachmentTooLarge(val uri:Uri,val filename:String):IllegalArgumentException("«$filename» превышает лимит $MAX_ATTACHMENT_MIB МБ")
 
 class Repository(private val context: Context, identity: Identity = Identity()) {
     val attachmentCache by lazy { AttachmentCache(context) }
@@ -33,8 +38,11 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     // Keep an immediately visible value while the single writer commits edits in order.
     private val draftValues=mutableMapOf<String,String>()
     private val draftWriter=java.util.concurrent.Executors.newSingleThreadExecutor()
-    @Synchronized fun draft(key:String):String=draftValues.getOrPut(key) {
-        if(files.exists(key)) files.read(key).toString(Charsets.UTF_8) else ""
+    @Synchronized internal fun cachedDraft(key:String):String?=draftValues[key]
+    internal suspend fun draft(key:String):String=withContext(Dispatchers.IO) {
+        cachedDraft(key)?.let { return@withContext it }
+        val restored=if(files.exists(key)) files.read(key).toString(Charsets.UTF_8) else ""
+        synchronized(this@Repository) { draftValues.getOrPut(key) { restored } }
     }
     @Synchronized fun saveDraft(key:String,text:String) {
         if(draftValues[key]==text) return
@@ -53,17 +61,30 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     val failure = MutableStateFlow<String?>(null)
     suspend fun load() = withContext(Dispatchers.IO) {
         try { mutex.withLock {
-            if(files.exists("profile-install")) installProfile(codec.decodeFromString<TransferProfile>(files.read("profile-install").toString(Charsets.UTF_8)))
             if(files.exists("profile-signer")) identity=Identity(restored=app.submarine.net.TransferSigner(codec.decodeFromString(files.read("profile-signer").toString(Charsets.UTF_8))))
-            val saved=history.load() ?: VaultState(profileComplete=false)
+            val saved=history.load()
+            val installing=files.exists("profile-install")
+            var installed=false
+            if(installing) {
+                // A profile archive may only replace an empty profile. Load history first so a
+                // stale install file can never overwrite an existing vault.
+                if(saved==null || (!saved.profileComplete && saved.peers.isEmpty() && saved.events.isEmpty())) {
+                    installProfile(codec.decodeFromString<TransferProfile>(files.read("profile-install").toString(Charsets.UTF_8)))
+                    installed=true
+                } else {
+                    files.delete("profile-install")
+                }
+            }
+            val current=if(installed) mutable.value else saved ?: VaultState(profileComplete=false)
             // Older versions saved the imported signer before starting the restored profile.
-            val cutoff=if(saved.diskHistoryCutoff==0L && saved.diskPath.isNotEmpty())
+            val cutoff=if(current.diskHistoryCutoff==0L && current.diskPath.isNotEmpty())
                 files.lastModified("profile-signer").coerceIn(0L,System.currentTimeMillis())
-                else saved.diskHistoryCutoff
-            val migrated=saved.copy(alignMessageTextRight=false,
-                contactVkInvites=if(saved.acceptVkInvites) saved.contactVkInvites else emptyMap(),
+                else current.diskHistoryCutoff
+            val migrated=current.copy(alignMessageTextRight=false,
+                contactVkInvites=if(current.acceptVkInvites) current.contactVkInvites else emptyMap(),
                 diskHistoryCutoff=cutoff)
-            if(migrated!=saved) history.save(migrated)
+            if(migrated!=current) history.save(migrated)
+            runCatching { attachmentCache.warmPreviewDimensions() }
             mutable.value=migrated
             ready.value=true
         } }
@@ -81,10 +102,119 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         }
     }
     suspend fun checkUpdatesOnLaunch(enabled: Boolean) = change { it.copy(checkUpdatesOnLaunch = enabled) }
+    suspend fun cacheDecryptedAttachments(enabled: Boolean) {
+        change { it.copy(cacheDecryptedAttachments=enabled) }
+        if(!enabled) attachmentCache.clearOriginals()
+    }
+    suspend fun attachmentCacheRetentionHours(hours: Int) = change {
+        require(hours in attachmentCacheRetentionOptions)
+        it.copy(attachmentCacheRetentionHours=hours)
+    }
+    suspend fun cleanDiskCopiesAtQuota(enabled:Boolean) = change { it.copy(cleanDiskCopiesAtQuota=enabled) }
+    suspend fun importChatMacro(uri:Uri):String {
+        val macro=withContext(Dispatchers.IO) {
+            val bytes=context.contentResolver.openInputStream(uri)?.use { input ->
+                val output=java.io.ByteArrayOutputStream()
+                val buffer=ByteArray(1024)
+                while(true) {
+                    val count=input.read(buffer)
+                    if(count<0) break
+                    macroRequire(output.size()+count<=8192,MacroProblem.LIMIT)
+                    output.write(buffer,0,count)
+                }
+                output.toByteArray()
+            } ?: throw MacroFailure(MacroProblem.INVALID_JSON)
+            parseMacroDefinition(bytes.decodeToString())
+        }
+        val entry=InstalledChatMacro(macro,id=newId())
+        change { state ->
+            macroRequire(state.chatMacros.none { macro.command.isNotEmpty() && it.definition.command==macro.command },MacroProblem.DUPLICATE_COMMAND)
+            macroRequire(state.chatMacros.none { macro.variable!=null && it.definition.variable==macro.variable },MacroProblem.DUPLICATE_VARIABLE)
+            macroRequire(state.chatMacros.size<20,MacroProblem.LIMIT)
+            state.copy(chatMacros=state.chatMacros+entry)
+        }
+        return entry.key
+    }
+    suspend fun enableChatMacro(key:String,enabled:Boolean)=change { state ->
+        state.copy(chatMacros=state.chatMacros.map { if(it.key==key) it.copy(enabled=enabled) else it },
+            macroDefinitionsChangedAt=System.currentTimeMillis()).markMacroStatusChanged(state)
+    }
+    suspend fun removeChatMacro(key:String)=change { state ->
+        val macros=state.chatMacros.filterNot { it.key==key }
+        val sources=macros.mapNotNull { it.definition.source?.cacheKey }.toSet()
+        state.copy(chatMacros=macros,macroSourceValues=state.macroSourceValues.filterKeys { it in sources },
+            macroDefinitionsChangedAt=System.currentTimeMillis()).markMacroStatusChanged(state)
+    }
+
+    suspend fun setMacroVariable(key:String,variable:String?)=change { state ->
+        macroRequire(variable==null || state.chatMacros.none { it.key!=key && it.definition.variable==variable },MacroProblem.DUPLICATE_VARIABLE)
+        val macros=state.chatMacros.map {
+            if(it.key!=key) it else it.copy(definition=it.definition.copy(variable=variable).also(ChatMacro::validate))
+        }
+        state.copy(chatMacros=macros,macroDefinitionsChangedAt=System.currentTimeMillis())
+    }
+
+    internal suspend fun updateMacroFile(file:String,requested:Set<String>,fields:Map<String,String>,now:Long)=change { state ->
+        val values=state.macroSourceValues.toMutableMap()
+        val macros=state.chatMacros.map { entry ->
+            val source=entry.definition.source
+            if(source==null || source.file!=file || source.field !in requested) return@map entry
+            val value=fields[source.field]
+            val prior=values[source.cacheKey] ?: MacroValue(number=entry.number)
+            values[source.cacheKey]=if(value==null) prior.copy(checkedAt=maxOf(now,prior.updatedAt),failed=true)
+                else macroSample(value,now)
+            if(value==null) entry else entry.copy(number=value.takeIf(::validMacroNumber))
+        }
+        state.copy(chatMacros=macros,macroSourceValues=values)
+    }
+
+    internal suspend fun publishMacroNumbers()=change { state ->
+        val now=System.currentTimeMillis()
+        if(now-state.lastMacroStatusAt<MACRO_STATUS_INTERVAL_MS) return@change state
+        val updated=state.chatMacros.map { entry ->
+            if(!entry.enabled) entry else entry.copy(publishedNumber=entry.number,
+                publishedText=entry.definition.source?.let { state.macroSourceValues[it.cacheKey]?.text })
+        }
+        if(updated==state.chatMacros) state else state.copy(chatMacros=updated).markMacroStatusChanged(state)
+    }
+
+    private fun VaultState.markMacroStatusChanged(previous:VaultState):VaultState {
+        if(renderLegacyStatus(status)==previous.renderLegacyStatus(previous.status)) return this
+        val now=System.currentTimeMillis()
+        return copy(lastMacroStatusAt=now,
+            macroProfileRevision=if(macroProfileRevision>0) maxOf(now,macroProfileRevision+1) else 0)
+    }
+
+    private fun queueMacroReply(state:VaultState,chat:String,text:String,timestamp:Long,group:SubGroup?=null):VaultState {
+        val now=System.currentTimeMillis()
+        val macro=matchingMacro(state,text,group!=null,timestamp,now) ?: return state
+        val reply=state.renderMacroReply(macro)?.take(if(group==null) 16_000 else 3_000) ?: return state
+        val updated=if(group==null) append(state,Event(chatId=chat,origin=identity.id,timestamp=state.nextMessageTime(chat),text=reply))
+            else if(BuildConfig.GROUP_BOT) enqueueGroupMessage(state,group,GroupWire("say",chat,reply),null)
+            else adminAction(state,group,identity.id,GroupWire("say",chat,reply))
+        if(updated===state) return state
+        return updated.copy(lastMacroReplyAt=now,chatMacros=updated.chatMacros.map {
+            if(it.key==macro.key) it.copy(lastReplyAt=now) else it
+        })
+    }
     suspend fun chatCardOpacity(value:Float)=change { it.copy(chatCardOpacity=value.coerceIn(.2f,1f)) }
+    suspend fun compactChatList(enabled:Boolean)=change { it.copy(compactChatList=enabled) }
+    suspend fun showCallRoute(enabled:Boolean)=change { it.copy(showCallRoute=enabled) }
+    suspend fun redUnreadBadges(enabled:Boolean)=change { it.copy(redUnreadBadges=enabled) }
+    suspend fun conversationAlert(id:String,update:(ConversationAlert)->ConversationAlert)=change { state ->
+        if(state.peers.none { it.id==id } && state.groups.none { it.id==id }) return@change state
+        val next=update(state.conversationAlerts[id] ?: ConversationAlert())
+        state.copy(conversationAlerts=if(next==ConversationAlert()) state.conversationAlerts-id else state.conversationAlerts+(id to next))
+    }
+    suspend fun seeGroupMessages(id:String,ids:Set<String>)=change { state ->
+        val previous=state.groupUnread[id] ?: return@change state
+        val remaining=previous-ids
+        if(previous==remaining) state else state.copy(groupUnread=if(remaining.isEmpty()) state.groupUnread-id else state.groupUnread+(id to remaining))
+    }
     suspend fun showActivity(enabled:Boolean)=change { it.copy(showActivity=enabled) }
     suspend fun bubbleStyle(style:BubbleStyle)=change { it.copy(bubbleStyle=style) }
     suspend fun showEachMessageTime(enabled:Boolean)=change { it.copy(showEachMessageTime=enabled) }
+    suspend fun showMessageActionLabels(enabled:Boolean)=change { it.copy(showMessageActionLabels=enabled) }
     suspend fun mergeMinuteMessages(enabled:Boolean)=change { it.copy(mergeMinuteMessages=enabled) }
     suspend fun largeReactions(enabled:Boolean)=change { it.copy(largeReactions=enabled) }
     suspend fun unlockAppearance()=change { if(it.secretAppearance) it else it.copy(secretAppearance=true,wordmarkMode=WordmarkMode.GRADIENT) }
@@ -113,6 +243,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         val bytes=attachmentCache.gifBytes(hash)
         check(digest(bytes)==hash)
         val attachment=Attachment(newId(),"Анимация.gif","image/gif",bytes.size,hash)
+        attachmentCache.indexImageHeader(identity.id,attachment,bytes)
         files.write("file-${identity.id}-${attachment.id}",bytes)
         attachment
     }
@@ -121,6 +252,25 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     suspend fun experimentalVideo(enabled:Boolean)=change {it.copy(experimentalVideo=enabled)}
     suspend fun showPendingCount(enabled:Boolean)=change { it.copy(showPendingCount=enabled) }
     suspend fun keepOnline(enabled:Boolean)=change { it.copy(keepOnline=enabled) }
+    suspend fun sendTypingStatus(enabled:Boolean)=change { it.copy(sendTypingStatus=enabled) }
+    suspend fun typingStatusBelowComposer(enabled:Boolean)=change { it.copy(typingStatusBelowComposer=enabled) }
+    suspend fun internetMessages(enabled:Boolean)=change { it.copy(internetMessages=enabled) }
+    suspend fun showAudioPlayhead(enabled:Boolean)=change { it.copy(showAudioPlayhead=enabled) }
+    suspend fun showHeaderEqualizer(enabled:Boolean)=change { it.copy(showHeaderEqualizer=enabled) }
+    suspend fun headerEqualizerColor(rgb:Int)=change { it.copy(headerEqualizerColor=rgb.coerceIn(-1,0xffffff)) }
+    suspend fun headerEqualizerIntensity(value:Float)=change { it.copy(headerEqualizerIntensity=value.coerceIn(0f,1f)) }
+    suspend fun headerEqualizerBlur(value:Float)=change { it.copy(headerEqualizerBlur=value.coerceIn(0f,MAX_HEADER_EQUALIZER_BLUR_DP)) }
+    suspend fun headerEqualizerEffect(effect:HeaderEqualizerEffect)=change { it.copy(headerEqualizerEffect=effect) }
+    suspend fun showHeaderTrackDetails(enabled:Boolean)=change { it.copy(showHeaderTrackDetails=enabled) }
+    suspend fun showHeaderTrackBitrate(enabled:Boolean)=change { it.copy(showHeaderTrackBitrate=enabled) }
+    suspend fun autoRotateScreen(enabled:Boolean)=change { it.copy(autoRotateScreen=enabled) }
+    suspend fun showRotationShortcut(enabled:Boolean)=change { it.copy(showRotationShortcut=enabled) }
+    suspend fun oceanWallpaperEnabled(list:Boolean,enabled:Boolean)=change {
+        if(list) it.copy(listOceanWallpaperEnabled=enabled) else it.copy(oceanWallpaperEnabled=enabled)
+    }
+    suspend fun invertOceanWallpaper(dark:Boolean,enabled:Boolean)=change {
+        if(dark) it.copy(invertDarkOceanWallpaper=enabled) else it.copy(invertLightOceanWallpaper=enabled)
+    }
     suspend fun backgroundPollSeconds(seconds:Int)=change { require(seconds in listOf(2,15,60)); it.copy(backgroundPollSeconds=seconds) }
     @Volatile var onlineAt=0L
         private set
@@ -142,6 +292,18 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         it.copy(attachmentInsideComposer=enabled,attachmentShortcut=it.attachmentShortcut && !enabled)
     }
     suspend fun showContactFolders(value:Boolean)=change { it.copy(showContactFolders=value) }
+    suspend fun showComposerMacros(value:Boolean)=change { it.copy(showComposerMacros=value) }
+    suspend fun showMacroCommandInComposer(key:String,value:Boolean)=change { state ->
+        state.copy(chatMacros=state.chatMacros.map { if(it.key==key) it.copy(showCommandInComposer=value) else it })
+    }
+    suspend fun autoMacroEmoji(value:Boolean)=change { state ->
+        if(state.autoMacroEmoji==value) state else state.copy(autoMacroEmoji=value,
+            macroDefinitionsChangedAt=maxOf(System.currentTimeMillis(),state.macroDefinitionsChangedAt+1)).markMacroStatusChanged(state)
+    }
+    suspend fun autoMacroUnits(value:Boolean)=change { state ->
+        if(state.autoMacroUnits==value) state else state.copy(autoMacroUnits=value,
+            macroDefinitionsChangedAt=maxOf(System.currentTimeMillis(),state.macroDefinitionsChangedAt+1)).markMacroStatusChanged(state)
+    }
     suspend fun saveContactFolder(folder:ContactFolder)=change { state ->
         require(folder.name.trim().length in 1..36 && folder.emoji.length in 1..24)
         require(state.contactFolders.size<30 || state.contactFolders.any { it.id==folder.id })
@@ -198,7 +360,9 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     }
     private fun putGroup(s:VaultState,g:SubGroup)=s.copy(groups=s.groups.filterNot { it.id==g.id }+g)
     private fun groupSend(s:VaultState,to:String,w:GroupWire,file:Attachment?=null):VaultState {
-        require(s.peers.any { it.id==to })
+        require(s.peers.any { it.id==to } ||
+            (w.op=="meshLine" || w.op=="meshReaction") &&
+            s.groups.any { it.id==w.group && it.groupDiskPeer(identity.id,to)!=null })
         val event=Event(chatId=to,origin=identity.id,kind=Kind.GROUP,attachment=file,text=codec.encodeToString(GroupWire.serializer(),w.forTransport()))
         val queued=append(s,event)
         if(w.op!="say" && w.op!="leave") return queued
@@ -219,16 +383,172 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         return GroupWire("roster",g.id,value=g.status,members=g.members,version=version,author=codec.encodeToString(names))
     }
 
-    suspend fun groupContact(id:String,target:String,accept:Boolean)=change { state ->
+    private fun hasGroupLinks(s:VaultState,g:SubGroup):Boolean =
+        !g.closed && !g.invited && identity.id in g.members && g.members.size>1 && s.diskUrl.isNotEmpty() &&
+            (g.members-identity.id).all { id -> hasGroupLink(s,g,id) }
+
+    private fun hasGroupLink(s:VaultState,g:SubGroup,id:String):Boolean {
+        val contact=s.peers.find { it.id==id }
+        return contact?.hasGroupDiskKeys() ?: (g.groupDiskPeer(identity.id,id)!=null)
+    }
+
+    private fun directGroupReady(s:VaultState,g:SubGroup):Boolean =
+        hasGroupLinks(s,g) && g.deliveryRoster?.let { it.members==g.members && it.active && identity.id in it.ready }==true
+
+    internal suspend fun prepareGroupDelivery(id:String)=change { state ->
+        val group=state.groups.find { it.id==id } ?: return@change state
+        prepareGroupDelivery(state,group)
+    }
+
+    internal suspend fun prepareGroupDeliveries()=change { state ->
+        state.groups.fold(state) { next,group -> prepareGroupDelivery(next,group) }
+    }
+
+    private fun prepareGroupDelivery(s:VaultState,g:SubGroup):VaultState {
+        val next=advertiseGroupRoute(s,g)
+        return prepareGroupRoster(next,next.groups.first { it.id==g.id })
+    }
+
+    private fun advertiseGroupRoute(s:VaultState,g:SubGroup):VaultState {
+        if(BuildConfig.GROUP_BOT || g.closed || g.invited || identity.id !in g.members || g.members.size<3 ||
+            g.admin==identity.id || s.diskUrl.isEmpty() || s.peers.none { it.id==g.admin && it.hasGroupDiskKeys() }) return s
+        val signature=digest((s.diskUrl+"\n"+g.members.sorted().joinToString("\n")).toByteArray())
+        if(g.transportAdvertisement==signature) return s
+        val signed=encodeInvitationLink(cloudCrypto.invitation(s.name,s.diskUrl))
+        val next=putGroup(s,g.copy(transportAdvertisement=signature))
+        return groupSend(next,g.admin,GroupWire("meshRoute",g.id,signed,members=g.members,version=System.currentTimeMillis()))
+    }
+
+    private fun receiveGroupRoute(s:VaultState,g:SubGroup,peer:String,w:GroupWire):VaultState {
+        if(BuildConfig.GROUP_BOT || g.invited || identity.id !in g.members || peer !in g.members ||
+            w.members!=g.members || w.version !in 1..(System.currentTimeMillis()+86_400_000L)) return s
+        if(w.op=="meshRoute") {
+            if(g.admin!=identity.id || peer==identity.id) return s
+        } else if(peer!=g.admin || g.admin==identity.id) return s
+        val author=if(w.op=="meshRoute") peer else w.author
+        if(author !in g.members || author==identity.id || author==g.admin ||
+            w.version<=(g.transportRelays[author] ?: 0L)) return s
+        val signed=runCatching { parseInvitation(w.value) }.getOrNull()
+            ?.takeIf { it.fingerprint==author && it.version==2 } ?: return s
+        val updated=g.copy(transportInvitations=g.transportInvitations+(author to signed),
+            transportRelays=g.transportRelays+(author to w.version))
+        var next=putGroup(s,updated)
+        if(w.op=="meshRoute") {
+            for(recipient in g.members-identity.id-author) {
+                if(s.peers.any { it.id==recipient }) next=groupSend(next,recipient,w.copy(op="meshRouteRelay",author=author))
+            }
+        }
+        return prepareGroupRoster(next,updated)
+    }
+
+    private fun prepareGroupRoster(s:VaultState,g:SubGroup):VaultState {
+        if(!hasGroupLinks(s,g)) return s
+        if(g.admin!=identity.id || g.deliveryRoster?.members==g.members) return announceGroupDelivery(s,g)
+        val roster=GroupDeliveryRoster(g.version+1,g.members)
+        val group=g.copy(version=roster.version,deliveryRoster=roster)
+        val proposed=(g.members-identity.id).fold(putGroup(s,group)) { next,peer ->
+            groupSend(next,peer,GroupWire("meshRoster",g.id,members=roster.members,version=roster.version))
+        }
+        return announceGroupDelivery(proposed,group)
+    }
+
+    private fun announceGroupDelivery(s:VaultState,g:SubGroup):VaultState {
+        if(BuildConfig.GROUP_BOT) return s
+        val roster=g.deliveryRoster ?: return s
+        if(roster.members!=g.members || identity.id in roster.ready || !hasGroupLinks(s,g)) return s
+        val updated=g.copy(deliveryRoster=roster.copy(ready=roster.ready+identity.id))
+        val local=putGroup(s,updated)
+        if(g.admin==identity.id) return activateGroupDelivery(local,updated)
+        return groupSend(local,g.admin,GroupWire("meshReady",g.id,members=roster.members,version=roster.version))
+    }
+
+    private fun activateGroupDelivery(s:VaultState,g:SubGroup):VaultState {
+        val roster=g.deliveryRoster ?: return s
+        if(g.admin!=identity.id || roster.active || !roster.ready.containsAll(roster.members)) return s
+        return (g.members-identity.id).fold(putGroup(s,g.copy(deliveryRoster=roster.copy(active=true)))) { next,peer ->
+            groupSend(next,peer,GroupWire("meshActive",g.id,members=roster.members,version=roster.version))
+        }
+    }
+
+    private fun receiveGroupDelivery(s:VaultState,g:SubGroup,peer:String,w:GroupWire):VaultState {
+        if(w.version !in 1 until Long.MAX_VALUE-1 || w.members.size !in 2..GROUP_SIZE_LIMIT ||
+            identity.id !in w.members || g.admin !in w.members || peer !in w.members) return s
+        val current=g.deliveryRoster
+        val roster=when(w.op) {
+            "meshReady" -> {
+                if(g.admin!=identity.id || current==null || w.version!=current.version || w.members!=current.members ||
+                    w.members!=g.members || peer in current.ready) return s
+                current.copy(ready=current.ready+peer)
+            }
+            else -> {
+                if(peer!=g.admin || w.version<g.version || w.version<(current?.version ?: 0L)) return s
+                val compatible=current?.takeIf { it.version==w.version && it.members==w.members }
+                if(current?.version==w.version && compatible==null) return s
+                (compatible ?: GroupDeliveryRoster(w.version,w.members)).let {
+                    if(w.op=="meshActive") it.copy(active=true) else it
+                }
+            }
+        }
+        val group=g.copy(deliveryRoster=roster)
+        val updated=putGroup(s,group)
+        return if(w.op=="meshReady") activateGroupDelivery(updated,group) else announceGroupDelivery(updated,group)
+    }
+
+    private fun discardQueuedMeshForRemoved(s:VaultState,group:SubGroup,members:Set<String>):VaultState {
+        val removed=group.members-members
+        if(removed.isEmpty()) return s
+        val canceled=s.events.asSequence().filter {
+            it.id in s.outbox && it.chatId in removed && (it.isGroupWire("meshLine") || it.isGroupWire("meshReaction"))
+        }.filter { runCatching { codec.decodeFromString<GroupWire>(it.text).group }.getOrNull()==group.id }.map { it.id }.toSet()
+        return if(canceled.isEmpty()) s else s.copy(outbox=s.outbox-canceled)
+    }
+
+    private fun enqueueGroupMessage(s:VaultState,g:SubGroup,wire:GroupWire,file:Attachment?):VaultState {
+        if(!directGroupReady(s,g)) return if(g.admin==identity.id) adminAction(s,g,identity.id,wire,file)
+            else groupSend(s,g.admin,wire,file)
+        val time=maxOf(System.currentTimeMillis(),(g.lines.lastOrNull()?.time ?: 0L)+1)
+        val row=GroupLine(newId(),identity.id,s.name,wire.value,time,file,album=wire.albumPart(file))
+        val ref=g.lines.find { it.id==wire.author && !it.system }?.let {
+            ReplyReference(it.id,it.author,it.text.take(500),it.attachment?.name.orEmpty())
+        }
+        val packet=GroupWire("meshLine",g.id,value=ref?.let { codec.encodeToString(it) }.orEmpty(),line=row,
+            version=requireNotNull(g.deliveryRoster).version,author=wire.author)
+        val local=addDirectGroupLine(s,g,row,ref,wire.author=="forwarded")
+        return (g.members-identity.id).fold(local) { current,to -> groupSend(current,to,packet,file) }
+    }
+
+    private fun addDirectGroupLine(s:VaultState,g:SubGroup,row:GroupLine,reply:ReplyReference?,forwarded:Boolean):VaultState {
+        if(g.lines.any { it.id==row.id }) return s
+        val rows=(g.lines+row).sortedWith(compareBy<GroupLine> { it.time }.thenBy { it.id }).takeLast(2000)
+        return putGroup(s,g.copy(lines=rows,directLines=(g.directLines+row.id).intersect(rows.map { it.id }.toSet()),
+            replies=if(reply==null) g.replies else g.replies+(row.id to reply),
+            forwardedLines=if(forwarded) g.forwardedLines+row.id else g.forwardedLines))
+    }
+
+    suspend fun groupContact(id:String,target:String,accept:Boolean,requestDigest:String?=null)=change { state ->
         val group=state.groups.first { it.id==id }
         require(!group.closed && target!=identity.id && target in group.members && identity.id in group.members)
         require(state.peers.none { it.id==target } && target!=group.admin)
-        val next=if(accept) addGroupContact(state,target,group.contactRequests.getValue(target)) else state
+        val next=if(accept) {
+            val request=group.contactRequests.getValue(target)
+            require(requestDigest==null || digest(request.encodeToByteArray())==requestDigest)
+            addGroupContact(state,target,request)
+        } else state
         val updated=if(accept) group.copy(contactRequests=group.contactRequests-target,requestedContacts=group.requestedContacts-target)
             else group.copy(requestedContacts=group.requestedContacts+target)
         val link=invitation()
         require(state.diskUrl.isNotEmpty() || addresses().isNotEmpty()) { "Для прямого приглашения подключитесь к локальной сети" }
         groupSend(putGroup(next,updated),group.admin,GroupWire(if(accept) "contactAccept" else "contactAsk",id,value=link,author=target))
+    }
+
+    suspend fun declineGroupContact(id:String,target:String,requestDigest:String?=null)=change { state ->
+        val group=state.groups.first { it.id==id }
+        require(identity.id in group.members && target in group.pendingContactApplicants(state.peers.mapTo(hashSetOf()) { it.id }) &&
+            target!=group.admin && target!=identity.id)
+        val request=group.contactRequests.getValue(target)
+        require(requestDigest==null || digest(request.encodeToByteArray())==requestDigest)
+        val updated=group.copy(contactRequests=group.contactRequests-target)
+        groupSend(putGroup(state,updated),group.admin,GroupWire("contactDecline",id,author=target))
     }
 
     private fun addGroupContact(state:VaultState,actor:String,link:String):VaultState {
@@ -349,7 +669,8 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         if(chat==identity.id) next else groupSend(next,chat,GroupWire("directPin",id,value=active.toString(),version=order))
     }
     suspend fun createGroup(title:String,targets:Set<String>)=change { s ->
-        require(title.trim().length in 1..64 && targets.size in 1..32)
+        require(title.trim().length in 1..64 && targets.isNotEmpty() && targets.size<GROUP_SIZE_LIMIT &&
+            identity.id !in targets)
         val g=SubGroup(newId(),identity.id,title.trim(),setOf(identity.id),targets)
         sendGroupInvitations(putGroup(s,g),g,targets)
     }
@@ -358,7 +679,9 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         require(group.admin==identity.id && !group.closed && !group.invited)
         val new=targets-group.members-group.pending
         require(new.all { id -> state.peers.any { it.id==id } })
-        require(group.members.size+group.pending.size+new.size<=33) { "В группе может быть до 33 участников" }
+        require(group.members.size+group.pending.size+new.size<=GROUP_SIZE_LIMIT) {
+            context.getString(app.submarine.R.string.ui_the_group_will_reach_the_limit_of)
+        }
         if(new.isEmpty()) return@change state
         val updated=group.copy(pending=group.pending+new)
         sendGroupInvitations(putGroup(state,updated),updated,new)
@@ -373,8 +696,20 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
 
     suspend fun groupAction(id:String,op:String,value:String="",target:String="")=change { s ->
         val g=s.groups.first { it.id==id }; check(!g.closed)
+        if(op=="join" && (!g.invited || s.groupJoinRequested(g,identity.id))) return@change s
         require(op!="editLine" || g.lines.none { it.id==target && it.attachment?.isVideoCircle==true })
-        val w=GroupWire(op,id,value,author=target)
+        val w=GroupWire(op,id,if(op=="say" || op=="editLine") s.snapshotMessage(value) else value,author=target)
+        if(op=="say") return@change enqueueGroupMessage(s,g,w,null)
+        if(op=="react" && directGroupReady(s,g) && target in g.directLines) {
+            require(value in reactionChoices && g.lines.any { it.id==target })
+            val selected=toggleReaction(g.reactions[target]?.get(identity.id),value)
+            val revision=maxOf(System.currentTimeMillis(),(g.directReactionVersions["$target/${identity.id}"] ?: 0L)+1)
+            val packet=GroupWire("meshReaction",g.id,value=selected,members=setOf(requireNotNull(g.deliveryRoster).version.toString()),
+                version=revision,author=target)
+            return@change (g.members-identity.id).fold(applyDirectGroupReaction(s,g,identity.id,packet)) { next,peer ->
+                groupSend(next,peer,packet)
+            }
+        }
         if(identity.id==g.admin) adminAction(s,g,identity.id,w) else {
             require(op in setOf("join","leave","say","react","editLine","removeLine","pin"))
             val optimistic=if(op=="react") {
@@ -387,6 +722,13 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             } else s
             groupSend(optimistic,g.admin,w)
         }
+    }
+
+    internal suspend fun acceptGroupInvitation(admin:String,groupId:String,messageId:String) = change { state ->
+        val invite=messages(state,admin,identity.id).firstOrNull { it.base.id==messageId }
+            ?.let { state.pendingGroupInvitation(it,identity.id) }
+        require(invite?.id==groupId && invite.admin==admin)
+        groupSend(state,admin,GroupWire("join",groupId))
     }
     suspend fun removeGroupLines(id:String,ids:Set<String>,everyone:Boolean=true)=change { s ->
         val g=s.groups.first { it.id==id }
@@ -403,26 +745,28 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     }
     suspend fun sendGroup(id:String,text:String,attachments:List<Attachment>,replyTo:String?=null) {
         require(attachments.size<=10)
-        val outgoing=if(attachments.isEmpty()) listOfNotNull(linkAttachment(text)) else attachments
+        val message=state.value.snapshotMessage(text)
+        val outgoing=if(attachments.isEmpty()) listOfNotNull(linkAttachment(message)) else attachments
         val album=if(attachments.count { it.isAlbumPhoto() }>1) newId() else null
         change { state ->
         val group=state.groups.first { it.id==id }
-        require(!group.closed && identity.id in group.members && text.length<=3000 && (text.isNotBlank() || attachments.isNotEmpty()))
+        require(!group.closed && identity.id in group.members && message.length<=3000 && (message.isNotBlank() || attachments.isNotEmpty()))
         val parts:List<Attachment?> = outgoing.ifEmpty { listOf(null) }
         parts.foldIndexed(state) { index,current,file ->
             val membership=if(album!=null && file.isAlbumPhoto()) setOf(GroupAlbumPart(album,index).wireToken()) else emptySet()
-            val packet=GroupWire("say",id,if(index==0) text else "",members=membership,author=if(index==0) replyTo.orEmpty() else "")
-            if(identity.id==group.admin) adminAction(current,current.groups.first { it.id==id },identity.id,packet,file)
-            else groupSend(current,group.admin,packet,file)
+            val packet=GroupWire("say",id,if(index==0) message else "",members=membership,author=if(index==0) replyTo.orEmpty() else "")
+            enqueueGroupMessage(current,current.groups.first { it.id==id },packet,file)
         }
     }
     }
     private fun adminAction(s:VaultState,g:SubGroup,actor:String,w:GroupWire,file:Attachment?=null,lineId:String?=null):VaultState {
         if(g.closed) return s
-        if(w.op=="contactAsk" || w.op=="contactAccept") {
+        if(w.op=="contactAsk" || w.op=="contactAccept" || w.op=="contactDecline") {
             val target=w.author
             if(actor !in g.members || target !in g.members || target==actor || target==identity.id || s.peers.none { it.id==target }) return s
-            if(runCatching { parseInvitation(w.value).fingerprint }.getOrNull()!=actor) return s
+            if(w.op=="contactDecline") {
+                if(w.value.isNotEmpty()) return s
+            } else if(runCatching { parseInvitation(w.value).fingerprint }.getOrNull()!=actor) return s
             return groupSend(s,target,w.copy(author=actor))
         }
         var next=g
@@ -486,19 +830,26 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             row.memberEvent(w.op)?.let { next=next.copy(lines=(next.lines+it).takeLast(2000)) }
             GroupWire("memberEvent",g.id,value=w.op,line=row,version=v)
         } else null
+        if(next.members!=g.members) next=next.copy(deliveryRoster=null,
+            transportInvitations=next.transportInvitations.filterKeys { it in next.members },
+            transportRelays=emptyMap(),transportAdvertisement="")
         var result=(recipients-identity.id).filter { id -> s.peers.any { it.id==id } }
-            .fold(putGroup(s,next.copy(version=v))) { acc,id ->
+            .fold(putGroup(discardQueuedMeshForRemoved(s,g,next.members),next.copy(version=v))) { acc,id ->
                 groupSend(acc,id,event,if(event.op in setOf("line","wallpaper","avatar")) file else null)
             }
         if(notice!=null) {
             for(id in next.members-identity.id) if(s.peers.any { it.id==id }) result=groupSend(result,id,notice)
         }
+        if(next.members!=g.members) result=prepareGroupDelivery(result,result.groups.first { it.id==g.id })
         if(w.op!="join") return result
         var joined=if(next.wallpaper!=null) groupSend(result,actor,GroupWire("wallpaper",g.id,version=next.wallpaperVersion),next.wallpaper) else result
         if(next.avatar!=null) joined=groupSend(joined,actor,GroupWire("avatar",g.id,version=next.avatarVersion),next.avatar)
         for(line in next.lines) {
             val pin=next.pins[line.id]?.takeIf { it.active } ?: continue
             val label=if(line.id in next.forwardedLines) "forwarded" else ""
+            if(line.id in next.directLines && line.author!=identity.id) line.attachment?.let {
+                files.write("file-${identity.id}-${it.id}",files.read("file-${line.author}-${it.id}"))
+            }
             joined=groupSend(joined,actor,GroupWire("line",g.id,line=line,version=v,author=label),line.attachment)
             joined=groupSend(joined,actor,GroupWire("pinState",g.id,"true",version=pin.order,author=line.id))
         }
@@ -510,7 +861,17 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             if(it.id!=id) it else change.text?.let { text -> it.copy(text=text) }
         },reactions=if(change.text==null) g.reactions-id else g.reactions)
     }
-    private fun receiveGroup(s:VaultState,peer:String,e:Event):VaultState {
+
+    private fun applyDirectGroupReaction(s:VaultState,g:SubGroup,peer:String,w:GroupWire):VaultState {
+        if(w.author !in g.directLines || w.version !in 1 until Long.MAX_VALUE-1 ||
+            w.value.length>512 || w.value.reactionSet().joinToString(" ")!=w.value) return s
+        val key="${w.author}/$peer"
+        if(w.version<=(g.directReactionVersions[key] ?: 0L)) return s
+        val reactions=g.reactions[w.author].orEmpty()
+        return putGroup(s,g.copy(directReactionVersions=g.directReactionVersions+(key to w.version),
+            reactions=g.reactions+(w.author to if(w.value.isEmpty()) reactions-peer else reactions+(peer to w.value))))
+    }
+    private fun receiveGroup(s:VaultState,peer:String,e:Event,historyTime:Long?=null):VaultState {
         val w=codec.decodeFromString(GroupWire.serializer(),e.text); require(validId(w.group))
         if(w.op=="directPin") {
             val active=w.value.toBooleanStrictOrNull() ?: return s
@@ -523,12 +884,52 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             val invited=putGroup(s,SubGroup(w.group,peer,w.value,setOf(peer),invited=true))
             return s.events.asSequence().filter { it.kind==Kind.GROUP && it.origin==peer && it.id!=e.id }
                 .filter { val pending=codec.decodeFromString<GroupWire>(it.text); pending.group==w.group && pending.op!="invite" }
-                .fold(invited) { acc,event -> receiveGroup(acc,peer,event) }
+                .fold(invited) { acc,event -> receiveGroup(acc,peer,event,historyTime) }
         }
         if(g.closed) return s
-        if(g.admin==identity.id) return adminAction(s,g,peer,w,if(w.op=="say") e.attachment else null,groupLineId(e))
+        if(w.op=="meshRoute" || w.op=="meshRouteRelay") {
+            if(historyTime!=null || e.attachment!=null) return s
+            if(w.op=="meshRouteRelay" && peer==g.admin && (g.invited || w.members.any { it !in g.members })) {
+                // The administrator's membership event may be delivered after this route.
+                if(System.currentTimeMillis()-e.timestamp in 0..300_000L) error("Ожидаем список участников группы")
+            }
+            return receiveGroupRoute(s,g,peer,w)
+        }
+        if(w.op=="meshRoster" || w.op=="meshReady" || w.op=="meshActive") {
+            if(historyTime!=null) return s
+            return receiveGroupDelivery(s,g,peer,w)
+        }
+        if(w.op=="meshLine" || w.op=="meshReaction") {
+            if(g.invited || identity.id !in g.members || peer !in g.members || !hasGroupLink(s,g,peer)) return s
+            val epoch=if(w.op=="meshLine") w.version else w.members.singleOrNull()?.toLongOrNull() ?: return s
+            if(epoch !in 1 until Long.MAX_VALUE-1) return s
+            if(historyTime==null && epoch>(g.deliveryRoster?.version ?: g.version)) error("Ожидаем список участников группы")
+            if(w.op=="meshReaction") {
+                if(e.attachment!=null) return s
+                if(w.author !in g.directLines && validId(w.author) && w.author !in g.lineChanges)
+                    error("Ожидаем сообщение для реакции")
+                return applyDirectGroupReaction(s,g,peer,w)
+            }
+            val row=w.line?.takeIf { validId(it.id) && it.author==peer && it.name.length in 1..32 &&
+                it.attachment==e.attachment && it.text.length<=3000 && (it.text.isNotBlank() || e.attachment!=null) &&
+                it.time>0L && !it.system } ?: return s
+            val ref=if(validId(w.author)) runCatching { codec.decodeFromString<ReplyReference>(w.value) }.getOrNull()
+                ?.takeIf { it.messageId==w.author && it.excerpt.length<=500 && it.attachmentName.length<=180 } else null
+            val local=row.copy(time=minOf(row.time,historyTime ?: System.currentTimeMillis()),album=w.albumPart(row.attachment))
+            return addDirectGroupLine(s,g,local,ref,w.author=="forwarded")
+        }
+        if(g.admin==identity.id) {
+            if(historyTime==null) return adminAction(s,g,peer,w,if(w.op=="say") e.attachment else null,groupLineId(e))
+            return restoreGroupRequest(s,g,peer,e,w,historyTime)
+        }
         if(peer!=g.admin) return s
+        if(w.op=="contactDecline") {
+            if(historyTime!=null || g.invited || identity.id !in g.members || w.author !in g.members ||
+                w.author !in g.requestedContacts || w.value.isNotEmpty() || e.attachment!=null) return s
+            return putGroup(s,g.copy(requestedContacts=g.requestedContacts-w.author))
+        }
         if(w.op=="contactAsk" || w.op=="contactAccept") {
+            if(historyTime!=null) return s
             val actor=w.author
             if(identity.id !in g.members || actor !in g.members || actor==identity.id || s.peers.any { it.id==actor }) return s
             if(runCatching { parseInvitation(w.value).fingerprint }.getOrNull()!=actor) return s
@@ -547,7 +948,16 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                 putGroup(s,g.copy(avatar=e.attachment,avatarVersion=w.version)) else s
             "wallpaper" -> if(w.version>g.wallpaperVersion && (e.attachment==null || e.attachment.mime=="image/jpeg")) putGroup(s,g.copy(wallpaper=e.attachment,wallpaperVersion=w.version)) else s
             "status" -> if(w.version>g.statusVersion && w.value.length<=80) putGroup(s,g.copy(status=w.value,statusVersion=w.version)) else s
-            "roster" -> if(w.version<=g.version) s else putGroup(s,g.copy(status=if(w.version>=g.statusVersion) w.value.take(80) else g.status,statusVersion=maxOf(w.version,g.statusVersion),memberNames=runCatching { codec.decodeFromString<Map<String,String>>(w.author) }.getOrDefault(g.memberNames).filter { (id,name) -> id in w.members && name.length in 1..32 },requestedContacts=g.requestedContacts.intersect(w.members),contactRequests=g.contactRequests.filterKeys { it in w.members },members=w.members,invited=false,closed=identity.id !in w.members,version=w.version))
+            "roster" -> if(w.version<=g.version || w.version>=Long.MAX_VALUE-1 ||
+                w.members.size !in 1..GROUP_SIZE_LIMIT || g.admin !in w.members ||
+                w.members.any { it.length!=64 || it.any { char -> char !in 'a'..'f' && char !in '0'..'9' } }) s else {
+                val updated=g.copy(status=if(w.version>=g.statusVersion) w.value.take(80) else g.status,statusVersion=maxOf(w.version,g.statusVersion),memberNames=runCatching { codec.decodeFromString<Map<String,String>>(w.author) }.getOrDefault(g.memberNames).filter { (id,name) -> id in w.members && name.length in 1..32 },requestedContacts=g.requestedContacts.intersect(w.members),contactRequests=g.contactRequests.filterKeys { it in w.members },members=w.members,invited=false,closed=identity.id !in w.members,version=w.version,
+                    deliveryRoster=g.deliveryRoster?.takeIf { it.version>=w.version && it.members==w.members },
+                    transportInvitations=g.transportInvitations.filterKeys { it in w.members },
+                    transportAdvertisement=g.transportAdvertisement.takeIf { w.members==g.members }.orEmpty(),
+                    transportRelays=if(w.members==g.members) g.transportRelays else emptyMap())
+                prepareGroupDelivery(putGroup(discardQueuedMeshForRemoved(s,g,w.members),updated),updated)
+            }
             "delete" -> putGroup(s,g.copy(closed=true,lines=emptyList(),reactions=emptyMap()))
             "editLine","removeLine" -> putGroup(s,changeGroupLine(g,w.author,GroupLineChange(w.version,w.value.takeIf { w.op=="editLine" })))
             "line" -> w.line?.takeIf { validId(it.id) && it.attachment==e.attachment && it.text.length<=3000 && (it.id in g.pendingLineIds || g.lines.none { l->l.id==it.id }) }?.let {
@@ -580,12 +990,44 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             else -> s
         }
     }
-    suspend fun profile(name: String, status: String) {
+
+    private fun restoreGroupRequest(s:VaultState,group:SubGroup,peer:String,event:Event,wire:GroupWire,time:Long):VaultState {
+        if(peer !in group.members) return s
+        if(wire.op=="say") {
+            val id=groupLineId(event)
+            if(group.lines.any { it.id==id } || group.lineChanges[id]?.let { it.text==null }==true ||
+                wire.value.length>3000 || (wire.value.isBlank() && event.attachment==null)) return s
+            val name=group.memberNames[peer] ?: s.peers.firstOrNull { it.id==peer }?.displayName ?: peer.take(8)
+            val line=GroupLine(id,peer,name,group.lineChanges[id]?.text ?: wire.value,minOf(event.timestamp,time),
+                event.attachment,album=wire.albumPart(event.attachment))
+            val lines=(group.lines+line).sortedBy { it.time }.takeLast(2000)
+            val reply=group.lines.firstOrNull { it.id==wire.author && !it.system }?.let {
+                ReplyReference(it.id,it.author,it.text.take(500),it.attachment?.name.orEmpty())
+            }
+            return putGroup(s,group.copy(lines=lines,
+                replies=if(reply==null) group.replies else group.replies+(id to reply),
+                forwardedLines=if(wire.author=="forwarded") group.forwardedLines+id else group.forwardedLines))
+        }
+        if(wire.op!="editLine" && wire.op!="removeLine") return s
+        val line=group.lines.firstOrNull { it.id==wire.author && it.author==peer } ?: return s
+        if(wire.op=="editLine" && (wire.value.length>3000 || (wire.value.isBlank() && line.attachment==null))) return s
+        if(line.time>time) return s
+        // Historical requests have no authoritative group revision. Never promote one above a live change.
+        if((group.lineChanges[line.id]?.version ?: 0L)>0L) return s
+        val text=wire.value.takeIf { wire.op=="editLine" }
+        val lines=group.lines.mapNotNull { if(it.id!=line.id) it else text?.let { value -> it.copy(text=value) } }
+        return putGroup(s,group.copy(lines=lines,lineChanges=group.lineChanges+(line.id to GroupLineChange(0L,text)),
+            reactions=if(text==null) group.reactions-line.id else group.reactions))
+    }
+    suspend fun profile(name: String, status: String, avatar:String?=null) {
         require(name.trim().length in 1..32 && status.length <= 80)
         change { state ->
-            val activity=if(status==state.status) state.statusActivity else
-                state.statusActivity+(identity.id to System.currentTimeMillis())
-            state.copy(name=name.trim(),status=status,statusActivity=activity)
+            val now=System.currentTimeMillis()
+            val dynamic=state.macroProfileRevision>0 || status.macroNames().isNotEmpty() || state.status.macroNames().isNotEmpty()
+            val changed=status!=state.status
+            state.copy(name=name.trim(),status=status,avatar=avatar ?: state.avatar,
+                statusActivity=if(changed && !dynamic) state.statusActivity+(identity.id to now) else state.statusActivity,
+                macroProfileRevision=if(changed && dynamic) maxOf(now,state.macroProfileRevision+1) else state.macroProfileRevision)
         }
     }
     internal suspend fun avatarImage(uri:Uri?):String = if(uri == null) "" else withContext(Dispatchers.IO) {
@@ -608,10 +1050,76 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         change { it.copy(avatar = avatar) }
     }
     suspend fun finishProfile(name:String,status:String,photo:Uri?) {
+        finishProfileWithAvatar(name,status,avatarImage(photo))
+    }
+
+    internal suspend fun finishProfileWithAvatar(name:String,status:String,avatar:String) {
         require(name.trim().length in 1..32 && status.length<=80)
-        val avatar=avatarImage(photo)
         change { check(!it.profileComplete);it.copy(name=name.trim(),status=status.trim(),avatar=avatar,profileComplete=true) }
     }
+    internal suspend fun exportRouterBot(uri:Uri,groupId:String,password:CharArray)=withContext(Dispatchers.IO) {
+        try {
+            check(BuildConfig.GROUP_BOT)
+            val token=app.submarine.net.YandexAccount(context).accessToken()
+            val profile=mutex.withLock {
+                val s=mutable.value
+                val group=s.groups.firstOrNull {
+                    it.id==groupId && !it.invited && !it.closed && identity.id in it.members && identity.id!=it.admin
+                } ?: error("Дождитесь подтверждения вступления в группу")
+                val admin=s.peers.firstOrNull { it.id==group.admin && it.diskUrl.isNotBlank() && it.encryptionKey.isNotBlank() }
+                    ?: error("Сначала обменяйтесь приглашениями с администратором")
+                require(app.submarine.net.PostQuantumCloud.importPublic(Base64.decode(admin.encryptionKey,Base64.NO_WRAP))==null) {
+                    "Для бота нужен обычный QR администратора"
+                }
+                check(s.profileComplete && s.diskUrl.isNotBlank() && s.diskPath.isNotBlank())
+                check(!directGroupReady(s,group)) { "Добавьте бота в группу заново, чтобы включить доставку через администратора" }
+                cloudCrypto.publicKey()
+                val bitmap=Bitmap.createBitmap(128,128,Bitmap.Config.ARGB_8888)
+                val icon=try {
+                    val drawable=checkNotNull(context.getDrawable(app.submarine.R.mipmap.ic_launcher_bot))
+                    drawable.setBounds(0,0,bitmap.width,bitmap.height)
+                    drawable.draw(android.graphics.Canvas(bitmap))
+                    val encoded=java.io.ByteArrayOutputStream()
+                    check(bitmap.compress(Bitmap.CompressFormat.PNG,100,encoded))
+                    Base64.encodeToString(encoded.toByteArray(),Base64.NO_WRAP)
+                } finally { bitmap.recycle() }
+                RouterBotProfile(identity.id,identity.transferable(),files.read("cloud-key-v1"),
+                    s.name,s.status,icon,admin.copy(avatar=""),ProfileGroup(group),s.diskPath,token,System.currentTimeMillis(),s.avatar,s.diskUrl)
+            }
+            try {
+                checkNotNull(context.contentResolver.openOutputStream(uri,"wt")).use { ProfileArchive.writeBot(profile,password,it) }
+            } finally { profile.cloud.fill(0); profile.signer.secret.fill(0) }
+        } finally { password.fill('0') }
+    }
+
+    internal suspend fun importRouterBot(uri:Uri,password:CharArray)=withContext(Dispatchers.IO) {
+        try {
+            check(BuildConfig.GROUP_BOT)
+            val saved=checkNotNull(context.contentResolver.openInputStream(uri)) { "Файл недоступен" }.use {
+                ProfileArchive.readBot(password,it)
+            }
+            try {
+                require(!saved.group.invited && saved.group.admin==saved.admin.id && saved.identity!=saved.admin.id &&
+                    saved.identity in saved.group.members && saved.identity==Identity(restored=app.submarine.net.TransferSigner(saved.signer)).id)
+                require(saved.diskPath.startsWith("app:/submarine-") && validId(saved.diskPath.removePrefix("app:/submarine-")))
+                val url=saved.diskUrl.ifBlank {
+                    try { app.submarine.net.YandexAccount(context).botDiskUrl(saved.diskPath,saved.token) }
+                    catch(e:Exception) {
+                        throw IllegalStateException("Старый файл не содержит адрес папки. Нужен свежий экспорт из прежней сборки с действующим входом.",e)
+                    }
+                }
+                val profile=TransferProfile(saved.signer,saved.cloud,saved.name,saved.status,saved.avatar,
+                    listOf(saved.admin),saved.diskPath,url,exportedAt=saved.exportedAt,groups=listOf(saved.group))
+                mutex.withLock {
+                    check(ready.value && !mutable.value.profileComplete && mutable.value.peers.isEmpty())
+                    validateProfile(profile)
+                    files.write("profile-install",codec.encodeToString(profile).toByteArray())
+                    installProfile(profile)
+                }
+            } finally { saved.cloud.fill(0); saved.signer.secret.fill(0) }
+        } finally { password.fill('0') }
+    }
+
     suspend fun exportProfile(uri:Uri,password:CharArray)=withContext(Dispatchers.IO) {
         try {
             val profile=mutex.withLock {
@@ -620,9 +1128,11 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                 cloudCrypto.publicKey()
                 val pqFile=app.submarine.net.PostQuantumCloud.PRIVATE_KEY_FILE
                 TransferProfile(identity.transferable(),files.read("cloud-key-v1"),s.name,s.status,s.avatar,s.peers.map {it.copy(avatar="")},s.diskPath,s.diskUrl,
-                    if(files.exists(pqFile)) files.read(pqFile) else null,System.currentTimeMillis())
+                    if(files.exists(pqFile)) files.read(pqFile) else null,System.currentTimeMillis(),
+                    s.groups.filter { !it.closed && (it.invited || identity.id in it.members) }.map(::ProfileGroup))
             }
             checkNotNull(context.contentResolver.openOutputStream(uri,"wt")) {"Не удалось открыть файл для записи"}.use { ProfileArchive.write(profile,password,it) }
+            profile.groups.size
         } finally {password.fill('0')}
     }
     suspend fun importProfile(uri:Uri,password:CharArray)=withContext(Dispatchers.IO) {
@@ -637,10 +1147,19 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         } finally {password.fill('0')}
     }
     private fun validateProfile(p:TransferProfile) {
-        require(p.name.trim().length in 1..32 && p.status.length<=80 && p.avatar.length<=65_536 && p.contacts.size<=50)
+        require(p.name.trim().length in 1..32 && p.status.length<=80 && p.avatar.length<=65_536 && p.contacts.size<=CONTACT_LIMIT)
         val restored=Identity(restored=app.submarine.net.TransferSigner(p.signer))
         require(p.contacts.all { it.id.matches(Regex("[a-f0-9]{64}")) && it.id!=restored.id && it.port in 1..65535 && (it.diskUrl.isEmpty() || app.submarine.net.validPublicDiskUrl(it.diskUrl)) })
         require(p.contacts.distinctBy {it.id}.size==p.contacts.size)
+        val identityPattern=Regex("[a-f0-9]{64}")
+        require(p.groups.distinctBy { it.id }.size==p.groups.size && p.groups.all { group ->
+            validId(group.id) && group.title.length in 1..64 && group.status.length<=80 &&
+                group.version>=0 && group.statusVersion>=0 && group.admin in group.members &&
+                (group.invited || restored.id in group.members) && group.members.size+group.pending.size<=GROUP_SIZE_LIMIT &&
+                group.pending.none { it in group.members } &&
+                (group.members+group.pending).all(identityPattern::matches) &&
+                group.memberNames.all { (id,name) -> id in group.members && name.length in 1..32 }
+        }) { "Некорректный список групп в файле профиля" }
         require(p.diskPath.isEmpty() || validId(p.diskPath.removePrefix("app:/submarine-")) && p.diskPath.startsWith("app:/submarine-"))
         require(p.diskUrl.isEmpty() || p.diskPath.isNotEmpty() && app.submarine.net.validPublicDiskUrl(p.diskUrl))
         require(p.cloud.size in 1..8192)
@@ -655,7 +1174,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         val restored=Identity(restored=app.submarine.net.TransferSigner(p.signer))
         val now=System.currentTimeMillis()
         val cutoff=if(p.diskPath.isEmpty()) 0L else p.exportedAt.takeIf { it in 1..now } ?: now
-        val next=VaultState(name=p.name,status=p.status,avatar=p.avatar,peers=p.contacts,
+        val next=VaultState(name=p.name,status=p.status,avatar=p.avatar,peers=p.contacts,groups=p.groups.map(ProfileGroup::restore),
             diskPath=p.diskPath,diskUrl=p.diskUrl,diskHistoryCutoff=cutoff)
         files.write("profile-signer",codec.encodeToString(p.signer).toByteArray())
         files.write("cloud-key-v1",p.cloud)
@@ -713,7 +1232,18 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         Unit
     }
     suspend fun themeMode(mode: String) { require(mode in setOf("system","light","dark")); change { it.copy(themeMode = mode) } }
-    suspend fun detailedSubmarine(enabled: Boolean) = change { it.copy(detailedSubmarine = enabled) }
+    suspend fun roundedSubmarine(enabled:Boolean) = change { it.copy(roundedSubmarine=enabled) }
+    suspend fun contactSubmarineRim(enabled:Boolean)=change {
+        it.copy(contactSubmarineRim=enabled,contactSubmarineTimer=!enabled && it.contactSubmarineTimer)
+    }
+    suspend fun contactSubmarineTimer(enabled:Boolean)=change {
+        it.copy(contactSubmarineTimer=enabled,contactSubmarineRim=!enabled && it.contactSubmarineRim)
+    }
+    suspend fun connectionBezelRange(range:ConnectionBezelRange)=change { it.copy(connectionBezelRange=range) }
+    suspend fun contactSubmarinePorthole(enabled:Boolean)=change { it.copy(contactSubmarinePorthole=enabled) }
+    suspend fun contactSubmarineShine(enabled:Boolean)=change { it.copy(contactSubmarineShine=enabled) }
+    suspend fun conversationWallpaperAccent(enabled:Boolean)=change { it.copy(conversationWallpaperAccent=enabled) }
+    suspend fun scrollMediaMode(mode:ScrollMediaMode) = change { it.copy(scrollMediaMode=mode) }
     suspend fun setReadReceipts(enabled: Boolean) = change { it.copy(sendReadReceipts = enabled) }
     suspend fun removePeer(id: String, history: Boolean) = change { s ->
         val ids = s.events.filter { it.chatId == id }.map { it.id }.toSet()
@@ -779,17 +1309,26 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     }
     suspend fun wallpaperBytes(key: String): ByteArray = withContext(Dispatchers.IO) { require(key.startsWith("wallpaper-")); files.read(key) }
     fun addresses(): List<String> = runCatching { NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }.flatMap { it.inetAddresses.toList() }.filter { !it.isLoopbackAddress && !it.isLinkLocalAddress && it.hostAddress?.contains(':') == false }.mapNotNull { it.hostAddress }.distinct() }.getOrDefault(emptyList())
+    internal fun supportsPostQuantumInvitation(): Boolean = app.submarine.net.PostQuantumCloud.supportsInvitation(files)
+
     fun invitation(postQuantum: Boolean = false): String {
         require(!postQuantum || state.value.diskUrl.isNotEmpty()) { "Для постквантового приглашения подключите Яндекс Диск" }
-        val value = if(state.value.diskUrl.isNotEmpty()) cloudCrypto.invitation(state.value.name,state.value.diskUrl,postQuantum) else Invitation(fingerprint = identity.id, name = state.value.name, hosts = addresses())
-        return "submarine://invite/" + Base64.encodeToString(codec.encodeToString(value).toByteArray(), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        val value = if(state.value.diskUrl.isNotEmpty()) cloudCrypto.invitation(state.value.name,state.value.diskUrl,postQuantum)
+            else app.submarine.net.signedDirectInvitation(identity,state.value.name,addresses())
+        return encodeInvitationLink(value)
     }
-    fun parseInvitation(input: String): Invitation {
-        require(input.startsWith("submarine://invite/") && input.length < 10_000) { "Нужна ссылка-приглашение Submarine" }
-        val value = codec.decodeFromString<Invitation>(Base64.decode(input.removePrefix("submarine://invite/"), Base64.URL_SAFE).toString(Charsets.UTF_8))
+    fun parseInvitation(input: String, requireSupportedTransport: Boolean = false): Invitation {
+        val value=decodeInvitationLink(input)
         require(value.version in 1..3 && value.fingerprint.matches(Regex("[a-f0-9]{64}")) && value.fingerprint != identity.id && value.name.length in 1..32 && value.port in 1..65535 && value.hosts.size <= 16) { "Приглашение некорректно или принадлежит вам" }
+        if(requireSupportedTransport) requireInvitationTransport(value)
         if(value.version >= 2) require(app.submarine.net.verifyCloudInvitation(value)) { "Подпись или ключ приглашения Диска не подтверждены" }
+        if(value.version == 1 && value.signature.isNotEmpty()) require(app.submarine.net.verifyDirectInvitation(value)) { "Подпись прямого приглашения не подтверждена" }
         return value
+    }
+    private fun requireInvitationTransport(invite:Invitation) {
+        require(invite.version!=3 || app.submarine.net.PostQuantumCloud.isSupported) {
+            context.getString(app.submarine.R.string.invite_xwing_unsupported)
+        }
     }
     suspend fun configureDisk(path:String,url:String)=change { state ->
         if(path.isEmpty()) state.copy(diskPath="",diskUrl="",diskHistoryCutoff=0L,
@@ -805,6 +1344,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         })
     }
     private fun withPeer(state:VaultState,invite:Invitation,host:String):VaultState {
+        requireInvitationTransport(invite)
         if(invite.version >= 2) require(app.submarine.net.verifyCloudInvitation(invite))
         else require(host.isNotBlank() && host.length <= 253 && host.none { it.isWhitespace() || it in "/\\?#@" }) { "Введите IP-адрес или имя узла без протокола" }
         val existing=state.peers.find { it.id==invite.fingerprint }
@@ -812,7 +1352,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             val existingKey=Base64.decode(existing.encryptionKey,Base64.DEFAULT)
             require(app.submarine.net.PostQuantumCloud.importPublic(existingKey)==null) { "Для этого контакта уже используется X-Wing" }
         }
-        require(state.peers.size<50 || existing!=null)
+        require(state.peers.size<CONTACT_LIMIT || existing!=null)
         val peer=(existing ?: Peer(invite.fingerprint,invite.name,host)).copy(name=invite.name,host=host,port=invite.port,diskUrl=invite.diskUrl,signingKey=invite.signingKey,encryptionKey=invite.encryptionKey)
         return state.copy(peers=if(existing==null) state.peers+peer else state.peers.map { if(it.id==peer.id) peer else it })
     }
@@ -820,7 +1360,6 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     private fun append(s: VaultState, e: Event): VaultState {
         validateEvent(e)
         s.events.find { it.id == e.id }?.let { existing -> require(existing == e) { "Конфликт идентификаторов" }; return s }
-        require(s.events.size < 20_000) { "Достигнут лимит истории (20 000 событий)" }
         return s.copy(events = s.events + e, outbox = if (e.chatId != identity.id && e.origin == identity.id) s.outbox + e.id else s.outbox)
     }
     private suspend fun linkAttachment(text:String):Attachment? {
@@ -835,12 +1374,13 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     }
     suspend fun send(chat: String, text: String, quote: String = "", forwarded: Boolean = false, attachment: Attachment? = null, replyTo: ReplyReference? = null) {
         require(text.isNotBlank() || attachment != null)
-        val outgoing=attachment ?: if(!forwarded) linkAttachment(text) else null
-        change { s -> require(chat == identity.id || s.peers.any { it.id == chat }); append(s, Event(chatId = chat, origin = identity.id, timestamp = s.nextMessageTime(chat), text = text.trim(), quote = quote.take(500), forwarded = forwarded, attachment = outgoing, replyTo = replyTo)) }
+        val message=if(forwarded) text.trim() else state.value.snapshotMessage(text.trim())
+        val outgoing=attachment ?: if(!forwarded) linkAttachment(message) else null
+        change { s -> require(chat == identity.id || s.peers.any { it.id == chat }); append(s, Event(chatId = chat, origin = identity.id, timestamp = s.nextMessageTime(chat), text = message, quote = quote.take(500), forwarded = forwarded, attachment = outgoing, replyTo = replyTo)) }
     }
     suspend fun edit(message:Message,text:String,file:Attachment?=null) {
         require(message.base.attachment?.isVideoCircle!=true)
-        mutate(message,Kind.EDIT,text.trim(),file?.takeIf { it!=message.base.attachment })
+        mutate(message,Kind.EDIT,state.value.snapshotMessage(text.trim()),file?.takeIf { it!=message.base.attachment })
     }
     suspend fun sendAlbum(chat: String, text: String, quote: String, attachments: List<Attachment>, replyTo: ReplyReference? = null) {
         require(attachments.size in 1..10)
@@ -849,11 +1389,19 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             require(chat == identity.id || initial.peers.any { it.id == chat })
             val timestamp = initial.nextMessageTime(chat)
             attachments.foldIndexed(initial) { index,s,file -> append(s,Event(chatId = chat,origin = identity.id,timestamp = timestamp+index,
-                text = if(index == 0) text.trim() else "",quote = if(index == 0) quote.take(500) else "",attachment = file,albumId = album,replyTo = if(index == 0) replyTo else null)) }
+                text = if(index == 0) initial.snapshotMessage(text.trim()) else "",quote = if(index == 0) quote.take(500) else "",attachment = file,albumId = album,replyTo = if(index == 0) replyTo else null)) }
         }
     }
     suspend fun delete(message: Message) = mutate(message, Kind.DELETE, "")
     suspend fun recordCall(log: CallLog) = change { s -> s.copy(callHistory = (s.callHistory.filterNot { it.id == log.id }+log)) }
+    internal suspend fun recordMissedCall(log:CallLog):Boolean {
+        var inserted=false
+        change { state ->
+            if(!state.callsEnabled || state.peers.none { it.id==log.peer } || state.callHistory.any { it.id==log.id }) state
+            else state.copy(callHistory=state.callHistory+log).also { inserted=true }
+        }
+        return inserted
+    }
     suspend fun clearHistory(chat: String) = change { s ->
         s.copy(chatFavorites=s.chatFavorites-chat,hiddenMessages = s.hiddenMessages + s.events.filter { it.chatId == chat && it.kind == Kind.MESSAGE }.map { it.id },callHistory = s.callHistory.filterNot { it.peer == chat })
     }
@@ -894,7 +1442,15 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         if(unread.isEmpty()) return
         change { s -> unread.fold(s.copy(seen = s.seen + unread.map { it.id })) { next, event -> if(!s.sendReadReceipts || next.events.any { it.chatId == chat && it.origin == identity.id && it.kind == Kind.READ && it.messageId == event.messageId }) next else append(next, Event(chatId = chat, origin = identity.id, messageId = event.messageId, kind = Kind.READ, targetAuthor = chat)) } }
     }
-    suspend fun acknowledge(event: Event) = change { it.copy(outbox = it.outbox - event.id, delivered = it.delivered + event.id) }
+    suspend fun acknowledge(event: Event,route:MessageRoute?=null) = acknowledge(listOf(event),route)
+
+    internal suspend fun acknowledge(events:List<Event>,route:MessageRoute?) = change { state ->
+        val ids=events.mapTo(hashSetOf()) { it.id }
+        val routes=if(route==null) state.messageRoutes else state.messageRoutes+events.asSequence()
+            .filter { it.id in state.outbox && (it.kind==Kind.MESSAGE || it.kind==Kind.GROUP) }
+            .associate { it.id to route }
+        state.copy(outbox=state.outbox-ids,delivered=state.delivered+ids,messageRoutes=routes)
+    }
     internal suspend fun receiveNickTint(peer:String,tint:NickTint) {
         change { state ->
             require(state.peers.any { it.id==peer })
@@ -922,10 +1478,51 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     }
 
     internal suspend fun completeDiskHistoryRestore()=change { it.copy(diskHistoryPending=emptySet()) }
+    internal suspend fun backupTextHistory(enabled:Boolean)=change { it.copy(backupTextHistory=enabled) }
+    internal suspend fun backupSentAttachments(enabled:Boolean)=change { it.copy(backupSentAttachments=enabled) }
+
+    internal suspend fun restoreDiskHistoryBatch(peer:String,entries:List<TextHistoryEntry>,attachmentBytes:ByteArray?=null):Int = receiveMutex.withLock {
+        val self=identity.id
+        val attached=if(attachmentBytes==null) null else entries.single().event.also { check(it.origin==self && it.kind!=Kind.GROUP) }
+        entries.forEach { entry ->
+            val event=entry.event
+            validateEvent(event)
+            require(event.chatId==peer && event.origin in setOf(peer,self) && (event==attached || event.isTextHistoryEvent()) && entry.time>0)
+        }
+        if(attached!=null) {
+            val attachment=requireNotNull(attached.attachment)
+            val bytes=requireNotNull(attachmentBytes)
+            require(bytes.size==attachment.size && digest(bytes)==attachment.sha256)
+            val existing=state.value.events.firstOrNull { it.id==attached.id }
+            require(existing==null || existing==attached) { "Конфликт идентификаторов" }
+            require(state.value.events.none { it.origin==self && it.attachment?.id==attachment.id && it.attachment.sha256!=attachment.sha256 })
+            if(state.value.peers.any { it.id==peer } && !hasIntactVaultAttachment(self,attachment)) withContext(Dispatchers.IO) {
+                files.write("file-$self-${attachment.id}",bytes)
+                attachmentCache.indexImageHeader(self,attachment,bytes)
+            }
+        }
+        var restored=0
+        change { state ->
+            if(state.peers.none { it.id==peer }) return@change state
+            val known=state.events.mapTo(hashSetOf()) { it.id }
+            val missing=entries.filter { known.add(it.event.id) }
+            val incoming=missing.filter { it.event.kind==Kind.MESSAGE && it.event.origin==peer }
+            restored=missing.count { it.event.kind==Kind.MESSAGE }
+            state.copy(events=state.events+missing.map { it.event },seen=state.seen+incoming.map { it.event.id },
+                delivered=state.delivered+missing.filter { it.event.origin==self }.map { it.event.id },
+                localTimelineTimes=state.localTimelineTimes+incoming.associate { it.event.id to it.time })
+        }
+        restored
+    }
 
     suspend fun receive(peer: String, packet: Packet, historyPublishedAt:Long?=null): String? = receiveMutex.withLock {
-        require(state.value.peers.any { it.id == peer }) { "Контакт удалён" }
+        val contact=state.value.peers.any { it.id==peer }
+        if(!contact && !state.value.allowsScopedGroupEvent(identity.id,peer,packet.event)) return@withLock null
         require(packet.version == 1 && packet.name.length in 1..32 && packet.status.length <= 80)
+        if(contact && historyPublishedAt==null && packet.macros!=null) {
+            receiveMacroPublication(peer,packet.macros)
+            if(packet.event==null && packet.call==null && packet.data==MACRO_PUBLICATION_PACKET) return@withLock null
+        }
         val incoming = packet.event?.copy(chatId = peer, origin = peer)
         incoming?.let { validateEvent(it); if(it.kind == Kind.READ) require(it.targetAuthor == identity.id) }
         if(incoming != null && state.value.events.any { it.id == incoming.id && it.origin != peer }) error("Конфликт идентификаторов")
@@ -936,7 +1533,10 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                 require(encoded.length <= MAX_ATTACHMENT * 4 / 3 + 8)
                 val bytes = Base64.decode(encoded, Base64.NO_WRAP)
                 require(bytes.size == attachment.size && digest(bytes) == attachment.sha256) { "Вложение повреждено" }
-                withContext(Dispatchers.IO) { files.write("file-${peer}-${attachment.id}", bytes) }
+                withContext(Dispatchers.IO) {
+                    files.write("file-${peer}-${attachment.id}",bytes)
+                    attachmentCache.indexImageHeader(peer,attachment,bytes)
+                }
                 if(attachment.mime=="audio/x-submarine-voice") VoiceWaveform.embedded(bytes)?.let {attachmentCache.storeWaveform(attachment.sha256,it.pack())}
             }
         }
@@ -950,7 +1550,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         val snapshot=state.value
         val profileChanged = snapshot.peers.any { it.id == peer && (it.name != packet.name || (acceptsStatus(snapshot) && it.status != packet.status) || (packet.avatar != null && it.avatar != packet.avatar)) }
         if(incoming != null || profileChanged || statusTime>(snapshot.statusActivity[peer] ?: 0L) || (tint?.revision ?: 0)>(snapshot.nickTints[peer]?.revision ?: 0)) change { state ->
-            require(state.peers.any { it.id==peer })
+            if(state.peers.none { it.id==peer } && !state.allowsScopedGroupEvent(identity.id,peer,incoming)) return@change state
             val activity=if(statusTime>(state.statusActivity[peer] ?: 0L)) state.statusActivity+(peer to statusTime) else state.statusActivity
             val tints=if(tint!=null && tint.revision>(state.nickTints[peer]?.revision ?: 0)) state.nickTints+(peer to tint) else state.nickTints
             val updated=if(historyPublishedAt!=null) state else state.copy(nickTints=tints,statusActivity=activity,peers=state.peers.map { if(it.id==peer) it.copy(name=packet.name,status=if(acceptsStatus(state)) packet.status else it.status,avatar=packet.avatar ?: it.avatar) else it })
@@ -961,9 +1561,13 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                     localTimelineTimes=updated.localTimelineTimes+(incoming.id to minOf(incoming.timestamp,historyPublishedAt))
                 ) else updated.placeIncomingMessage(incoming,System.currentTimeMillis())
             val received=append(positioned,incoming)
-            if(incoming.kind!=Kind.GROUP || received===updated) return@change received
+            if(received===positioned || historyPublishedAt!=null && incoming.kind!=Kind.GROUP) return@change received
+            if(incoming.kind==Kind.MESSAGE && incoming.attachment==null && !incoming.forwarded) {
+                return@change queueMacroReply(received,peer,incoming.text,incoming.timestamp)
+            }
+            if(incoming.kind!=Kind.GROUP) return@change received
             val wire=codec.decodeFromString<GroupWire>(incoming.text)
-            if(wire.op=="contactIntro") return@change receiveIntroduction(received,state,peer,incoming)
+            if(wire.op=="contactIntro") return@change if(historyPublishedAt==null) receiveIntroduction(received,state,peer,incoming) else received
             val group=state.groups.find { it.id==wire.group }
             val file=incoming.attachment
             val localEvent=if(file!=null && wire.op=="say" && group?.admin==identity.id && !group.closed && peer in group.members) {
@@ -971,10 +1575,42 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                 files.write("file-${identity.id}-${copy.id}",files.read("file-$peer-${file.id}"))
                 incoming.copy(attachment=copy)
             } else incoming
-            receiveGroup(received,peer,localEvent)
+            val appliedGroup=receiveGroup(received,peer,localEvent,historyPublishedAt)
+            val applied=if(historyPublishedAt==null && wire.op in setOf("say","line","meshLine")) {
+                val joined=appliedGroup.groups.find { it.id==wire.group && !it.invited && !it.closed }
+                val lineId=if(wire.op=="say") groupLineId(incoming) else wire.line?.id
+                val newLine=joined?.lines?.any { it.id==lineId && !it.system && it.author!=identity.id }==true &&
+                    group?.lines?.none { it.id==lineId }==true
+                if(newLine && joined!=null && lineId!=null) {
+                    val retained=joined.lines.mapTo(hashSetOf()) { it.id }
+                    appliedGroup.copy(groupUnread=appliedGroup.groupUnread+
+                        (joined.id to (appliedGroup.groupUnread[joined.id].orEmpty().intersect(retained)+lineId)))
+                } else appliedGroup
+            } else appliedGroup
+            if(BuildConfig.GROUP_BOT && group!=null && group.admin!=identity.id) {
+                if(historyPublishedAt!=null || file!=null || wire.author=="forwarded" ||
+                    wire.op !in setOf("line","meshLine") || group.invited || group.closed) return@change applied
+                val joined=applied.groups.find { it.id==group.id && identity.id in it.members } ?: return@change applied
+                val row=joined.lines.find { it.id==wire.line?.id && !it.system && it.author!=identity.id && it.author in joined.members }
+                    ?: return@change applied
+                if(group.lines.any { it.id==row.id }) return@change applied
+                return@change queueMacroReply(applied,joined.id,row.text,minOf(row.time,incoming.timestamp),joined)
+            }
+            if(historyPublishedAt!=null || wire.op !in setOf("say","meshLine") || file!=null || wire.author=="forwarded") return@change applied
+            val managed=applied.groups.find { it.id==wire.group && it.admin==identity.id && !it.closed } ?: return@change applied
+            val lineId=if(wire.op=="meshLine") wire.line?.id else groupLineId(incoming)
+            val text=managed.lines.firstOrNull { it.id==lineId && it.author==peer }?.text ?: return@change applied
+            queueMacroReply(applied,managed.id,text,incoming.timestamp,managed)
         }
         incoming?.id
     }
+    internal suspend fun receiveMacroPublication(peer:String,publication:MacroPublication) {
+        val snapshot=state.value
+        val now=System.currentTimeMillis()
+        if(snapshot.acceptMacroPublication(peer,identity.id,publication,now)==snapshot) return
+        change { it.acceptMacroPublication(peer,identity.id,publication,now) }
+    }
+
     suspend fun peerProfile(peer: String, name: String, status: String, avatar: String = "") {
         require(name.length in 1..32 && status.length <= 80 && avatar.length <= 65_536)
         val current = state.value.peers.find { it.id == peer } ?: return
@@ -991,11 +1627,25 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         val header=if(bytes.size>=6) String(bytes,0,6,Charsets.US_ASCII) else ""
         val mime=if(header=="GIF89a" || header=="GIF87a") "image/gif" else resolver.getType(uri)?.take(100) ?: "application/octet-stream"
         val item = Attachment(newId(), name, mime, bytes.size, digest(bytes))
+        attachmentCache.indexImageHeader(identity.id,item,bytes)
         files.write("file-${identity.id}-${item.id}", bytes); item
     }
     suspend fun attachmentBytes(author: String, attachment: Attachment): ByteArray = withContext(Dispatchers.IO) {
-        val bytes = files.read("file-${author}-${attachment.id}")
-        require(bytes.size == attachment.size && digest(bytes) == attachment.sha256); bytes
+        val key = "file-${author}-${attachment.id}"
+        fun decrypt(): ByteArray {
+            val bytes = files.read(key)
+            require(bytes.size == attachment.size && digest(bytes) == attachment.sha256)
+            return bytes
+        }
+        if(!state.value.cacheDecryptedAttachments || !files.exists(key)) return@withContext decrypt()
+        attachmentCache.original(author,attachment,{ state.value.attachmentCacheRetentionHours },
+            { state.value.cacheDecryptedAttachments },::decrypt)
+    }
+    internal suspend fun hasIntactVaultAttachment(author:String,attachment:Attachment):Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val bytes=files.read("file-$author-${attachment.id}")
+            bytes.size==attachment.size && digest(bytes)==attachment.sha256
+        }.getOrDefault(false)
     }
     suspend fun cancelOutgoing(id:String) = change { s ->
         val event=s.events.find { it.id==id && it.origin==identity.id && it.kind==Kind.MESSAGE && it.id in s.outbox } ?: return@change s
@@ -1047,8 +1697,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                         setOf(GroupAlbumPart(album,position).wireToken())
                     } else emptySet()
                     val wire=GroupWire("say",chat,message.text,members=members,author="forwarded")
-                    if(destination.admin==identity.id) adminAction(state,state.groups.first { it.id==chat },identity.id,wire,file)
-                    else groupSend(state,destination.admin,wire,file)
+                    enqueueGroupMessage(state,state.groups.first { it.id==chat },wire,file)
                 }
             }
         } catch(e:Exception) {
@@ -1071,13 +1720,16 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     suspend fun circleBubbles(value: CircleBubbles) = change { it.copy(circleBubbles = value) }
     suspend fun holidayAppearance(update: (HolidayAppearance) -> HolidayAppearance) = change { it.copy(holiday = update(it.holiday)) }
     suspend fun interfaceBlurEnabled(enabled: Boolean) = change { it.copy(interfaceBlurEnabled=enabled) }
+    suspend fun glassStyle(style: GlassStyle) = change { it.copy(glassStyle=style) }
+    suspend fun glassOutline(enabled:Boolean) = change { it.copy(glassOutline=enabled) }
+    suspend fun glassHighlight(highlight:GlassHighlight) = change { it.copy(glassOutline=true,glassHighlight=highlight) }
     suspend fun blurMessageBubbles(enabled: Boolean) = change { it.copy(blurMessageBubbles=enabled) }
     suspend fun interfaceBlur(radius: Float) = change {
         require(radius.isFinite())
         it.copy(interfaceBlur=radius.coerceIn(0f,24f))
     }
     internal suspend fun importVideoCircle(file:java.io.File):Attachment=withContext(Dispatchers.IO) {
-        require(file.length() in 1..MAX_ATTACHMENT.toLong()) { "Видеокружок превышает 15 МБ" }
+        require(file.length() in 1..MAX_ATTACHMENT.toLong()) { "Видеокружок превышает $MAX_ATTACHMENT_MIB МБ" }
         val bytes=file.readBytes()
         val item=Attachment(newId(),"Видеокружок.mp4",VIDEO_CIRCLE_MIME,bytes.size,digest(bytes))
         files.write("file-${identity.id}-${item.id}",bytes)

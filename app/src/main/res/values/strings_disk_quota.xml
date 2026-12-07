@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="disk_quota_title">Место на Яндекс Диске</string>
+    <string name="disk_quota_used">Занято %1$s из %2$s</string>
+    <string name="disk_quota_free">Свободно %1$s</string>
+    <string name="disk_quota_near">Яндекс Диск почти заполнен</string>
+    <string name="disk_quota_full">Яндекс Диск заполнен. Отправка через Диск приостановлена до освобождения места.</string>
+    <string name="disk_quota_no_copies">Места всё ещё мало. Подходящих копий могло не остаться. Проверьте личные файлы в Яндекс Диске.</string>
+    <string name="disk_quota_clean_title">Очищать старые облачные копии при нехватке места</string>
+    <string name="disk_quota_clean_hint">Удаляются облачные копии доставленных вами вложений без текста, цитат и ответов, если они старше 30 дней и целиком хранятся на этом телефоне. Удалённые пакеты больше не восстановятся с Диска.</string>
+    <string name="disk_quota_phone_hint">Очистка кеша телефона выполняется отдельно в настройках безопасности.</string>
+    <string name="disk_quota_check">Обновить данные</string>
+    <string name="disk_quota_clean">Очистить облачные копии</string>
+    <string name="disk_quota_open">Открыть Яндекс Диск</string>
+    <string name="disk_quota_view">Посмотреть место</string>
+    <string name="disk_quota_error">Не удалось проверить место на Диске</string>
+    <string name="disk_quota_cleanup_error">Не удалось завершить очистку облачных копий</string>
+    <string name="disk_quota_removed">Удалено облачных копий за проверку: %1$d</string>
+    <string name="disk_quota_none">Подходящих облачных копий нет</string>
+    <string name="disk_quota_allow_info">Разрешить просмотр занятого места</string>
+    <string name="disk_quota_scope_hint">Для просмотра места нужно отдельное разрешение. При ошибке invalid_scope владелец Submarine должен добавить cloud_api:disk.info к существующему приложению в кабинете Яндекс OAuth. Затем запросите доступ ещё раз и используйте новый код.</string>
+    <string name="disk_quota_app_title">Файлы Submarine на Диске</string>
+    <string name="disk_quota_app_partial">Не менее %1$s</string>
+    <string name="disk_quota_app_error">Не удалось подсчитать объём файлов Submarine</string>
+    <string name="disk_quota_app_stale">Показан объём с предыдущей проверки</string>
+    <string name="disk_quota_app_hint">Учитываются папки обмена и файлы, отправленные ссылками через Submarine.</string>
+</resources>

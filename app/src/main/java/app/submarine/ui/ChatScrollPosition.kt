@@ -10,8 +10,75 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal data class ChatScrollPosition(val list: LazyListState, val openedAtEnd: Boolean)
+
+@Composable internal fun rememberVisibleHistoryRows(list:LazyListState):State<IntRange> = remember(list) {
+    derivedStateOf(structuralEqualityPolicy()) {
+        val rows=list.layoutInfo.visibleItemsInfo
+        val first=rows.firstOrNull()?.index ?: 0
+        val last=rows.lastOrNull()?.index ?: -1
+        first..last
+    }
+}
+
+private const val HISTORY_WINDOW_SIZE=96
+
+internal class HistoryWindow(initial:Int) {
+    var first by mutableIntStateOf(initial)
+        private set
+
+    fun prepend(list:LazyListState) {
+        val next=(first-HISTORY_WINDOW_SIZE).coerceAtLeast(0)
+        if(next==first) return
+        val index=list.firstVisibleItemIndex+first-next
+        val offset=list.firstVisibleItemScrollOffset
+        first=next
+        list.requestScrollToItem(index,offset)
+    }
+
+    suspend fun jump(list:LazyListState,index:Int,size:Int,shortAnimation:Boolean=false) {
+        val start=first.coerceAtMost((size-1).coerceAtLeast(0))
+        if(index<start) {
+            first=(index-HISTORY_WINDOW_SIZE/2).coerceAtLeast(0)
+            withTimeoutOrNull(500) { snapshotFlow { list.layoutInfo.totalItemsCount }.first { it>=size-first } }
+            list.scrollToItem(index-first)
+        } else if(shortAnimation) list.animateNearbyHistoryJump(index-start)
+        else list.animateScrollToItem(index-start)
+    }
+}
+
+/** Keep distant jumps from measuring and drawing a long run of intermediate rows. */
+internal suspend fun LazyListState.animateNearbyHistoryJump(index:Int) {
+    val visible=layoutInfo.visibleItemsInfo
+    val first=visible.firstOrNull()?.index ?: firstVisibleItemIndex
+    val last=visible.lastOrNull()?.index ?: first
+    when {
+        index>last+6 -> scrollToItem(index-2)
+        index<first-6 -> scrollToItem((index+2).coerceAtMost(layoutInfo.totalItemsCount-1))
+    }
+    animateScrollToItem(index)
+}
+
+@Composable internal fun rememberHistoryWindow(id:String,keys:List<String>):HistoryWindow {
+    val context=LocalContext.current
+    return remember(id) {
+        val anchor=context.getSharedPreferences("chat-scroll",Context.MODE_PRIVATE).getString("$id.key",null)
+        val index=if(anchor==null) -1 else keys.indexOf(anchor)
+        HistoryWindow(minOf((keys.size-HISTORY_WINDOW_SIZE).coerceAtLeast(0),
+            if(index<0) keys.size else (index-HISTORY_WINDOW_SIZE/2).coerceAtLeast(0)))
+    }
+}
+
+@Composable internal fun LoadOlderHistory(window:HistoryWindow,list:LazyListState) {
+    LaunchedEffect(window,list) {
+        snapshotFlow { window.first>0 && list.layoutInfo.totalItemsCount>0 &&
+            !list.isScrollInProgress && list.firstVisibleItemIndex<=12 }.collect { atBeginning ->
+            if(atBeginning) window.prepend(list)
+        }
+    }
+}
 
 @Composable internal fun rememberChatScrollPosition(id: String, keys: List<String>): ChatScrollPosition = key(id) {
     val context = LocalContext.current
@@ -48,8 +115,7 @@ internal data class ChatScrollPosition(val list: LazyListState, val openedAtEnd:
     val alpha=remember(list) { Animatable(0f) }
     LaunchedEffect(list) {
         snapshotFlow { list.layoutInfo.visibleItemsInfo.isNotEmpty() }.first { it }
-        withFrameNanos { }
-        alpha.animateTo(1f,tween(150))
+        alpha.animateTo(1f,tween(100))
     }
     return graphicsLayer { this.alpha=alpha.value }
 }

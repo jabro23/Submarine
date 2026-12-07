@@ -16,6 +16,39 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class RepositoryFeatureTest {
+    @Test fun importedMacroQueuesOneReplyAndSkipsHistory() = runBlocking {
+        val app=InstrumentationRegistry.getInstrumentation().targetContext
+        val directory=File(app.cacheDir,"macro-test-${UUID.randomUUID()}").apply { mkdirs() }
+        val context=object:ContextWrapper(app) { override fun getFilesDir()=directory }
+        try {
+            val repo=Repository(context).also { it.load() }
+            val peer="a".repeat(64)
+            repo.addPeer(Invitation(fingerprint=peer,name="Macro fixture",hosts=listOf("127.0.0.1")),"127.0.0.1")
+            val json=File(directory,"ping.json").apply {
+                writeText("""{"name":"Check","command":"/ping","reply":"Ready","cooldownSeconds":60}""")
+            }
+            repo.importChatMacro(android.net.Uri.fromFile(json))
+            suspend fun command(event:Event,history:Long?=null) =
+                repo.receive(peer,Packet(name="Macro fixture",status="",event=event),history)
+            fun event()=Event(chatId=peer,origin=peer,text="/ping")
+            command(event())
+            assertTrue(repo.state.value.outbox.isEmpty())
+            repo.enableChatMacro("/ping",true)
+            command(event(),System.currentTimeMillis())
+            assertTrue(repo.state.value.outbox.isEmpty())
+            val live=event()
+            command(live)
+            command(live)
+            command(event())
+            val replies=repo.state.value.events.filter { it.origin==repo.identity.id }
+            assertEquals(listOf("Ready"),replies.map { it.text })
+            assertEquals(listOf(replies.single().id),repo.state.value.outbox)
+        } finally {
+            directory.deleteRecursively()
+        }
+        Unit
+    }
+
     @Test fun movingAndDeletingFoldersPreservesTheContact() = runBlocking {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(app.cacheDir,"folders-test-${UUID.randomUUID()}").apply { mkdirs() }
@@ -81,8 +114,8 @@ class RepositoryFeatureTest {
             val bitmap = Bitmap.createBitmap(16,16,Bitmap.Config.ARGB_8888)
             image.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }; bitmap.recycle()
             val repo = Repository(context); repo.load(); assertTrue(repo.ready.value)
-            assertTrue(repo.state.value.mergeMinuteMessages)
-            assertEquals("Галочки",repo.state.value.deliveryMode)
+            assertFalse(repo.state.value.mergeMinuteMessages)
+            assertEquals("Пузырьки",repo.state.value.deliveryMode)
             assertEquals(BubbleStyle.GROUPED,repo.state.value.bubbleStyle)
             val originalName="Снимок — вечер 01.png"
             val uri = FileProvider.getUriForFile(app,app.packageName+".files",image,originalName)

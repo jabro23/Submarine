@@ -59,16 +59,22 @@ internal fun releaseTagVersion(tag:String):String? {
     return version.takeIf { releaseVersionCode(it)!=null }
 }
 
-private val releaseVersionPattern=Regex("""0\.([12])\.([1-9]\d*)""")
+private val releaseVersionPattern=Regex("""0\.([1-9]\d*)\.(0|[1-9]\d*)""")
 
 internal fun releaseVersionCode(version:String):Int? {
     val match=releaseVersionPattern.matchEntire(version) ?: return null
-    val patch=match.groupValues[2].toIntOrNull() ?: return null
-    val offset=if(match.groupValues[1]=="2") BuildConfig.VERSION_0_2_BASE else 0
-    return (offset.toLong()+patch).takeIf { it<=Int.MAX_VALUE }?.toInt()
+    val series=(match.groupValues[1].toIntOrNull()?.toLong() ?: return null)
+    val patch=(match.groupValues[2].toIntOrNull()?.toLong() ?: return null)
+    if(series<3L && patch==0L) return null
+    val offset=when(series) {
+        1L -> 0L
+        2L -> BuildConfig.VERSION_0_2_BASE.toLong()
+        else -> BuildConfig.VERSION_0_2_BASE.toLong()+(series-2L)*1000L
+    }
+    return (offset+patch).takeIf { it<=Int.MAX_VALUE }?.toInt()
 }
 
-private data class Release(val version: String, val code: Int, val url: String, val size: Long, val digest: String, val notes: String)
+internal data class Release(val version: String, val code: Int, val url: String, val size: Long, val digest: String, val notes: String)
 
 private fun connection(url: String) = (URL(url).openConnection() as HttpURLConnection).apply {
     connectTimeout = 10000
@@ -177,8 +183,8 @@ private suspend fun download(context: Context, release: Release, progress: suspe
         val pm = context.packageManager
         val archive = pm.getPackageArchiveInfo(file.path, PackageManager.GET_SIGNING_CERTIFICATES)
         val installed = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-        require(archive != null && archive.packageName == context.packageName && archive.longVersionCode == release.code.toLong()
-            && archive.longVersionCode > installed.longVersionCode) { "Версия или пакет APK не совпадает" }
+        require(archive != null && archive.packageName == context.packageName &&
+            archive.versionName == release.version && archive.longVersionCode > installed.longVersionCode) { "Версия или пакет APK не совпадает" }
         val signers = installed.signingInfo?.apkContentsSigners?.toSet().orEmpty()
         require(signers.isNotEmpty() && signers == archive.signingInfo?.apkContentsSigners?.toSet()) { "Подпись APK не совпадает" }
         file
@@ -187,7 +193,8 @@ private suspend fun download(context: Context, release: Release, progress: suspe
 }
 
 @Composable
-internal fun UpdatePrompt(automatic: Boolean, manualRequest: Int) {
+internal fun UpdatePrompt(automatic: Boolean, manualRequest: Int, presentationReady:Boolean,
+    checkRelease:suspend (String)->Release?=::latest) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var launch by remember(automatic) { mutableIntStateOf(0) }
@@ -207,7 +214,7 @@ internal fun UpdatePrompt(automatic: Boolean, manualRequest: Int) {
         val manual = manualRequest > handled
         if (!manual && (!automatic || foregroundRequest == 0 || release != null)) return@LaunchedEffect
         try {
-            release = latest(if (manual) "manual" else "foreground")
+            release = checkRelease(if (manual) "manual" else "foreground")
             if (manual && release == null) Toast.makeText(context, "Установлена актуальная версия", Toast.LENGTH_SHORT).show()
         } catch (e: CancellationException) {
             throw e
@@ -241,7 +248,19 @@ internal fun UpdatePrompt(automatic: Boolean, manualRequest: Int) {
         else error = "Для установки разрешите обновления из Submarine."
     }
     fun skip() { if (!busy) { release = null; apk = null; progress = 0f; error = "" } }
-    FrostedAlertDialog(onDismissRequest = ::skip, title = { Text(stringResource(LocalizedStrings.ui_available_version) + update.version) },
+    if(!presentationReady) return
+    UpdateReleaseDialog(update.version,update.notes,busy,progress,error,onSkip=::skip) {
+        if (context.packageManager.canRequestPackageInstalls()) install()
+        else runCatching { permission.launch(updatePermissionIntent(context)) }.onFailure { error = "Не удалось открыть настройки установки" }
+    }
+}
+
+@Composable
+internal fun UpdateReleaseDialog(version:String,notes:String,busy:Boolean,progress:Float,error:String,
+    onSkip:()->Unit,onUpdate:()->Unit) {
+    val context=LocalContext.current
+    FrostedAlertDialog(onDismissRequest = { if(!busy) onSkip() }, minimumContainerOpacity=.82f,
+        title = { Text(stringResource(LocalizedStrings.ui_available_version) + version) },
         text = { Crossfade(busy, label = "Загрузка обновления") { loading ->
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (loading) {
@@ -255,13 +274,13 @@ internal fun UpdatePrompt(automatic: Boolean, manualRequest: Int) {
                     )
                 } else {
                     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-                    if (update.notes.isBlank()) Text(stringResource(LocalizedStrings.ui_submarine_update_from_github_releases))
+                    if (notes.isBlank()) Text(stringResource(LocalizedStrings.ui_submarine_update_from_github_releases))
                     else {
                         Text(stringResource(LocalizedStrings.ui_what_s_new), style = MaterialTheme.typography.titleSmall)
                         val notesScroll=rememberScrollState()
                         val notesScope=rememberCoroutineScope()
                         Box(Modifier.fillMaxWidth()) {
-                            Text(update.notes, Modifier.fillMaxWidth().padding(end=38.dp).heightIn(max=160.dp)
+                            Text(notes, Modifier.fillMaxWidth().padding(end=38.dp).heightIn(max=160.dp)
                                 .verticalEdgeFade(notesScroll).verticalScroll(notesScroll),style=MaterialTheme.typography.bodyMedium)
                             androidx.compose.animation.AnimatedVisibility(notesScroll.canScrollForward,Modifier.align(Alignment.BottomEnd),
                                 enter=fadeIn(tween(160)),exit=fadeOut(tween(160))) {
@@ -278,14 +297,12 @@ internal fun UpdatePrompt(automatic: Boolean, manualRequest: Int) {
                         }
                         FilledTonalButton(onClick = {
                             context.getSystemService(android.content.ClipboardManager::class.java)
-                                .setPrimaryClip(android.content.ClipData.newPlainText("Submarine ${update.version}", update.notes))
+                                .setPrimaryClip(android.content.ClipData.newPlainText("Submarine $version", notes))
                             if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, "Описание скопировано", Toast.LENGTH_SHORT).show()
                         }) { Text(stringResource(LocalizedStrings.ui_copy_the_changes)) }
                     }
                 }
             }
-        } }, confirmButton = { if (!busy) SettingsActionButton(stringResource(LocalizedStrings.ui_update)) {
-            if (context.packageManager.canRequestPackageInstalls()) install()
-            else runCatching { permission.launch(updatePermissionIntent(context)) }.onFailure { error = "Не удалось открыть настройки установки" }
-        } }, dismissButton = { if (!busy) SettingsActionButton(stringResource(LocalizedStrings.ui_skip), ::skip) })
+        } }, confirmButton = { if (!busy) SettingsActionButton(stringResource(LocalizedStrings.ui_update),useGlass=false,onClick=onUpdate) },
+        dismissButton = { if (!busy) SettingsActionButton(stringResource(LocalizedStrings.ui_skip),useGlass=false,onClick=onSkip) })
 }

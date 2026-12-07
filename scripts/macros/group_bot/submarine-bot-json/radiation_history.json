@@ -1,0 +1,13 @@
+{
+  "name": "История показаний",
+  "command": "/radh",
+  "reply": "{value}",
+  "direct": false,
+  "groups": true,
+  "cooldownSeconds": 60,
+  "source": {
+    "file": "radiation.json",
+    "field": "history_text",
+    "refreshSeconds": 300
+  }
+}

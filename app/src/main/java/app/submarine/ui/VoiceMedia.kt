@@ -28,6 +28,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.boundsInRoot
@@ -45,10 +46,12 @@ import app.submarine.data.Repository
 import kotlinx.coroutines.*
 import java.io.File
 
-@Composable internal fun AudioAttachment(repo:Repository,author:String,file:Attachment,onDiscard:(()->Unit)?=null,modifier:Modifier=Modifier)=key(author,file.id) {
+@Composable internal fun AudioAttachment(repo:Repository,author:String,file:Attachment,onDiscard:(()->Unit)?=null,modifier:Modifier=Modifier,prepareWaveform:Boolean=true)=key(author,file.id) {
     val context=LocalContext.current.applicationContext
     val chat=LocalAudioChat.current
     val active=SharedAudio.author==author && SharedAudio.fileId==file.id
+    val settings=repo.state.collectAsState()
+    val showPlayhead by remember(settings) { derivedStateOf { settings.value.showAudioPlayhead } }
     val playing=active && SharedAudio.playing
     val ready=active && SharedAudio.ready
     val duration=if(ready) SharedAudio.duration else 0
@@ -56,9 +59,13 @@ import java.io.File
     val error=active && SharedAudio.failed
     if(onDiscard!=null) DisposableEffect(author,file.id) { onDispose { if(SharedAudio.author==author && SharedAudio.fileId==file.id) SharedAudio.close() } }
     val initialWave=remember(repo,file.sha256) {repo.attachmentCache.peekWaveform(file.sha256)?.let(VoiceWaveform::unpack)}
-    val waveform by produceState<VoiceWaveform?>(initialWave,repo,author,file.sha256) {
+    val mediaWork=LocalHistoryMediaWork.current
+    val waveform by produceState<VoiceWaveform?>(initialWave,repo,author,file.sha256,prepareWaveform) {
+        if(!prepareWaveform || value!=null) return@produceState
         try {
-            value=VoiceWaveform.load(file.sha256,repo.attachmentCache) { repo.attachmentBytes(author,file) }
+            value=VoiceWaveform.load(file.sha256,repo.attachmentCache,awaitIdle={ mediaWork?.awaitIdle() }) {
+                repo.attachmentBytes(author,file)
+            }
         } catch(e:CancellationException){throw e} catch(_:Exception){ /* Keep the seekable baseline. */ }
     }
     val total=if(duration>0) duration else waveform?.durationMs ?: 0
@@ -95,7 +102,8 @@ import java.io.File
                 LaunchedEffect(image) { if(image!=null) reveal.animateTo(1f,androidx.compose.animation.core.tween(230)) }
                 Box(contentAlignment=Alignment.Center) {
                     val ink=MaterialTheme.colorScheme.primary
-                    androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(18.dp).padding(horizontal=8.dp)) {
+                    val playheadColor=MaterialTheme.colorScheme.onSurface
+                    androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(24.dp).padding(horizontal=8.dp)) {
                         val step=size.width/VoiceWaveform.COLUMNS
                         val stroke=(step*.62f).coerceAtMost(4.dp.toPx())
                         val progress=if(total>0) position.toFloat()/total else 0f
@@ -103,13 +111,14 @@ import java.io.File
                             val x=(i+.5f)*step
                             val actual=image?.levels?.get(i) ?: 0f
                             val level=.08f+(actual-.08f)*reveal.value
-                            val half=(size.height-stroke).coerceAtLeast(0f)*level*0.5f
+                            val half=(size.height-6.dp.toPx()-stroke).coerceAtLeast(0f)*level*0.5f
                             val alpha=if((i+.5f)/VoiceWaveform.COLUMNS<=progress) 1f else .3f+.18f*reveal.value
                             drawLine(ink.copy(alpha=alpha),
                                 androidx.compose.ui.geometry.Offset(x,size.height/2-half),
                                 androidx.compose.ui.geometry.Offset(x,size.height/2+half+.01f),
                                 strokeWidth=stroke,cap=androidx.compose.ui.graphics.StrokeCap.Round)
                         }
+                        if(showPlayhead && total>0) drawAudioPlayhead(progress,playheadColor)
                     }
                 val clear=androidx.compose.ui.graphics.Color.Transparent
                 Slider(modifier=Modifier.height(if(compactVoice) 36.dp else 48.dp),
@@ -131,12 +140,14 @@ private enum class RecordGesture { Tap, Switch, Cancel }
 
 @Composable internal fun VoiceRecordButton(
     repo:Repository,allowVoice:Boolean,allowCircle:Boolean,canSend:Boolean,send:()->Unit,
-    attach:(Attachment)->Unit,extraWidth:Dp,inputHeight:Dp,sendCircle:(suspend (Attachment)->Unit)?=null,onRecording:(Boolean)->Unit
+    attach:(Attachment)->Unit,extraWidth:Dp,inputHeight:Dp,sendCircle:(suspend (Attachment)->Unit)?=null,
+    onVideoRecording:(Boolean)->Unit={},onRecording:(Boolean)->Unit
 ) {
     val context=LocalContext.current
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     val view=androidx.compose.ui.platform.LocalView.current
     val recordingChange by rememberUpdatedState(onRecording)
+    val videoRecordingChange by rememberUpdatedState(onVideoRecording)
     val latest by rememberUpdatedState(attach)
     val deliverCircle by rememberUpdatedState(sendCircle)
     val tap by rememberUpdatedState { if(canSend) send() }
@@ -163,6 +174,7 @@ private enum class RecordGesture { Tap, Switch, Cancel }
     var showCamera by remember { mutableStateOf(false) }
     var flying by remember { mutableStateOf(false) }
     var recordControl by remember { mutableStateOf<Offset?>(null) }
+    val videoAmplitude=remember { kotlinx.coroutines.flow.MutableStateFlow(0f) }
     fun switchMode() {
         preferVideo=!preferVideo
         val choice=preferVideo
@@ -197,11 +209,16 @@ private enum class RecordGesture { Tap, Switch, Cancel }
             else arrayOf(Manifest.permission.RECORD_AUDIO)
         val missing=required.filter { ContextCompat.checkSelfPermission(context,it)!=PackageManager.PERMISSION_GRANTED }
         if(missing.isNotEmpty()) { request.launch(missing.toTypedArray()); return }
+        val capturingVideo=video
         capture=scope.launch {
             val file=File.createTempFile(if(video) "circle-" else "voice-",if(video) ".mp4" else ".m4a",context.cacheDir)
             try {
                 seconds=0
                 recordingChange(true)
+                if(capturingVideo) {
+                    SharedAudio.videoCapture(true)
+                    videoRecordingChange(true)
+                }
                 suspend fun waitUntilRelease(stop:CompletableDeferred<Boolean>,limit:Int,recorder:MediaRecorder?=null,peaks:MutableList<Pair<Int,Int>>?=null):Boolean {
                     started=SystemClock.elapsedRealtime()
                     if(repo.state.value.voiceStartVibration) view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
@@ -231,7 +248,8 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                         android.view.Surface.ROTATION_270 -> 270
                         else -> 0
                     }
-                    val saved=recordVideoCircle(context,texture,rotation,file,cameras,controls) {
+                    val meter=videoAmplitude.takeIf { repo.state.value.circleBubbles==app.submarine.core.CircleBubbles.AUDIO }
+                    val saved=recordVideoCircle(context,texture,rotation,file,cameras,controls,meter) {
                         waitUntilRelease(stop,VIDEO_CIRCLE_SECONDS)
                     }
                     if(saved) {
@@ -286,6 +304,10 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                 videoStop=null
                 started=0
                 recordingChange(false)
+                if(capturingVideo) {
+                    SharedAudio.videoCapture(false)
+                    videoRecordingChange(false)
+                }
                 file.delete()
             }
         }
@@ -378,7 +400,7 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                         if(reviewFile!=null) reviewDecision?.complete(false)
                         else { showCamera=false; scope.launch { delay(240); capture?.cancel() } }
                     },finish={ if(reviewFile!=null) reviewDecision?.complete(true) else videoStop?.complete(true) },
-                    holdControl=recordControl)
+                    holdControl=recordControl,bubbles=mediaSettings.circleBubbles,amplitude=videoAmplitude)
             } else if(modePopup) {
                 val gap=with(androidx.compose.ui.platform.LocalDensity.current) {8.dp.roundToPx()}
                 val popupPosition=remember(gap) { object:PopupPositionProvider {
@@ -389,12 +411,17 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                 } }
                 Popup(popupPosition,properties=PopupProperties(focusable=false)) {
                     AnimatedVisibility(modeHint,enter=fadeIn()+scaleIn(initialScale=.9f),exit=fadeOut()+scaleOut(targetScale=.9f)) {
-                        Surface(modifier=Modifier.cardBackdrop(16.dp),shape=RoundedCornerShape(16.dp),shadowElevation=4.dp,
-                            color=frostedTint(MaterialTheme.colorScheme.primaryContainer)) {
-                            Row(Modifier.padding(horizontal=14.dp,vertical=9.dp),verticalAlignment=Alignment.CenterVertically,
-                                horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                                Icon(if(video) Icons.Outlined.Videocam else Icons.Outlined.Mic,null,Modifier.size(18.dp))
-                                Text(if(video) stringResource(LocalizedStrings.ui_video_message) else stringResource(LocalizedStrings.ui_voice_message),style=MaterialTheme.typography.labelLarge)
+                        CompositionLocalProvider(LocalScrolledBackdrop provides null) {
+                            val shape=RoundedCornerShape(16.dp)
+                            val glass=LocalCardBackdrop.current!=null
+                            val backdrop=if(glass) Modifier.clip(shape).cardBackdrop(shape) else Modifier
+                            Surface(modifier=backdrop,shape=shape,shadowElevation=if(glass) 0.dp else 4.dp,
+                                color=frostedTint(MaterialTheme.colorScheme.primaryContainer)) {
+                                Row(Modifier.padding(horizontal=14.dp,vertical=9.dp),verticalAlignment=Alignment.CenterVertically,
+                                    horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                    Icon(if(video) Icons.Outlined.Videocam else Icons.Outlined.Mic,null,Modifier.size(18.dp))
+                                    Text(if(video) stringResource(LocalizedStrings.ui_video_message) else stringResource(LocalizedStrings.ui_voice_message),style=MaterialTheme.typography.labelLarge)
+                                }
                             }
                         }
                     }

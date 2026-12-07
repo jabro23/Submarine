@@ -1,0 +1,13 @@
+{
+  "name": "Погода сейчас",
+  "command": "/w",
+  "reply": "{value}",
+  "direct": false,
+  "groups": true,
+  "cooldownSeconds": 60,
+  "source": {
+    "file": "weather.json",
+    "field": "text",
+    "refreshSeconds": 600
+  }
+}

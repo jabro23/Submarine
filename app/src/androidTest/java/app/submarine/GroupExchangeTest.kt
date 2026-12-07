@@ -11,14 +11,284 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.*
 import app.submarine.data.Repository
+import app.submarine.data.ProfileArchive
+import app.submarine.data.ProfileGroup
+import app.submarine.data.RouterBotProfile
 import app.submarine.net.Identity
+import app.submarine.net.DirectTransport
+import app.submarine.net.DiskTransport
+import app.submarine.net.GroupBlobKey
+import app.submarine.net.TextHistoryEntry
+import app.submarine.net.digest
 import app.submarine.ui.GroupPage
+import app.submarine.ui.GroupComposeState
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 
 class GroupExchangeTest {
+    @Test fun groupAllowsOneHundredMembersAndRejectsAnExtraInvitation() = runBlocking {
+        val app=InstrumentationRegistry.getInstrumentation().targetContext
+        val root=kotlin.io.path.createTempDirectory(app.cacheDir.toPath(),"group-capacity-").toFile()
+        val aliases=mutableListOf<String>()
+        suspend fun client(name:String):Repository {
+            val directory=File(root,name).apply { mkdir() }
+            val alias="group-capacity-${newId()}".also(aliases::add)
+            return Repository(object:ContextWrapper(app) {
+                override fun getFilesDir()=directory
+                override fun getDatabasePath(name:String)=File(directory,name)
+            },Identity(alias)).also { it.load(); it.finishProfile(name,"",null) }
+        }
+        try {
+            val admin=client("Admin")
+            val guest=client("Guest")
+            val targets=List(GROUP_SIZE_LIMIT-1) { digest("guest-$it".encodeToByteArray()) }.toSet()
+            val contacts=targets+guest.identity.id
+            for(id in contacts) admin.addPeer(Invitation(fingerprint=id,name="Member",hosts=listOf("localhost")),"localhost")
+            guest.addPeer(Invitation(fingerprint=admin.identity.id,name="Admin",hosts=listOf("localhost")),"localhost")
+            assertTrue(runCatching { admin.createGroup("Over capacity",contacts) }.isFailure)
+            admin.createGroup("Capacity",targets)
+            val group=admin.state.value.groups.single()
+            assertEquals(GROUP_SIZE_LIMIT,group.members.size+group.pending.size)
+            assertTrue(runCatching { admin.inviteGroupMembers(group.id,setOf(guest.identity.id)) }.isFailure)
+
+            suspend fun deliver(wire:GroupWire) {
+                val event=Event(kind=Kind.GROUP,chatId=guest.identity.id,origin=admin.identity.id,
+                    text=codec.encodeToString(GroupWire.serializer(),wire))
+                guest.receive(admin.identity.id,Packet(name="Admin",status="",event=event))
+            }
+            deliver(GroupWire("invite",group.id,"Capacity"))
+            val members=(targets-targets.first())+guest.identity.id+admin.identity.id
+            val names=members.associateWith { "\"".repeat(32) }
+            val roster=GroupWire("roster",group.id,members=members,version=1,author=codec.encodeToString(names))
+            assertTrue(codec.encodeToString(GroupWire.serializer(),roster).length>16_000)
+            deliver(roster)
+            assertEquals(members,guest.state.value.groups.single().members)
+            assertEquals(names,guest.state.value.groups.single().memberNames)
+            deliver(roster.copy(version=2,members=members+targets.first()))
+            assertEquals(GROUP_SIZE_LIMIT,guest.state.value.groups.single().members.size)
+        } finally {
+            check(root.canonicalFile.parentFile==app.cacheDir.canonicalFile)
+            root.deleteRecursively()
+            java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null); aliases.forEach(::deleteEntry) }
+        }
+    }
+
+    @Test fun negotiatedGroupDeliverySendsFilesAndReactionsWithoutAdminRelay() = runBlocking {
+        val app=InstrumentationRegistry.getInstrumentation().targetContext
+        val root=kotlin.io.path.createTempDirectory(app.cacheDir.toPath(),"group-delivery-").toFile()
+        val aliases=mutableListOf<String>()
+        suspend fun client(name:String):Repository {
+            val directory=File(root,name).apply { mkdirs() }
+            val alias="group-delivery-${newId()}".also(aliases::add)
+            return Repository(object:ContextWrapper(app){
+                override fun getFilesDir()=directory
+                override fun getDatabasePath(name:String)=File(directory,name)
+            },Identity(alias)).also {
+                it.load()
+                it.finishProfile(name,"",null)
+                it.configureDisk("app:/submarine-${newId()}","https://disk.yandex.ru/d/test-$name")
+            }
+        }
+        fun outgoing(from:Repository,to:Repository,op:String):Event = from.state.value.events.last {
+            it.origin==from.identity.id && it.chatId==to.identity.id && it.isGroupWire(op)
+        }
+        suspend fun deliver(from:Repository,to:Repository,op:String):String? {
+            val event=outgoing(from,to,op)
+            val data=event.attachment?.let { Base64.encodeToString(from.attachmentBytes(from.identity.id,it),Base64.NO_WRAP) }
+            return to.receive(from.identity.id,Packet(name=from.state.value.name,status="",event=event,data=data))
+        }
+        try {
+            val admin=client("Admin")
+            val alice=client("Alice")
+            val bob=client("Bob")
+            for(member in listOf(alice,bob)) {
+                admin.addPeer(admin.parseInvitation(member.invitation()),"")
+                member.addPeer(member.parseInvitation(admin.invitation()),"")
+            }
+            admin.createGroup("Test",setOf(alice.identity.id,bob.identity.id))
+            val group=admin.state.value.groups.single().id
+            for(member in listOf(alice,bob)) {
+                deliver(admin,member,"invite")
+                if(member===alice) {
+                    val notice=admin.state.value.events.last {
+                        it.kind==Kind.MESSAGE && it.chatId==alice.identity.id && groupInvitationPreview(it.text)?.id==group
+                    }
+                    alice.receive(admin.identity.id,Packet(name=admin.state.value.name,status="",event=notice))
+                    val invitation=messages(alice.state.value,admin.identity.id,alice.identity.id).single { it.base.id==notice.id }
+                    assertEquals(group,alice.state.value.pendingGroupInvitation(invitation,alice.identity.id)?.id)
+                    assertTrue(runCatching { alice.acceptGroupInvitation(bob.identity.id,group,notice.id) }.isFailure)
+                    alice.acceptGroupInvitation(admin.identity.id,group,notice.id)
+                    assertNull(alice.state.value.pendingGroupInvitation(invitation,alice.identity.id))
+                    assertTrue(runCatching { alice.acceptGroupInvitation(admin.identity.id,group,notice.id) }.isFailure)
+                    alice.groupAction(group,"join")
+                    assertEquals(1,alice.state.value.events.count { it.origin==alice.identity.id && it.isGroupWire("join") })
+                } else member.groupAction(group,"join")
+                deliver(member,admin,"join")
+            }
+            // The new offer can arrive before the familiar membership packet.
+            deliver(admin,alice,"meshRoster")
+            for(member in listOf(alice,bob)) deliver(admin,member,"roster")
+            deliver(admin,bob,"meshRoster")
+            alice.sendGroup(group,"Legacy until all members confirm",emptyList())
+            assertNotNull(outgoing(alice,admin,"say"))
+            suspend fun enableBotCommand(client:Repository) {
+                val definition=File(root,"group-bot.json")
+                definition.writeText(codec.encodeToString(ChatMacro.serializer(),
+                    ChatMacro("Проверка","/botcheck","☢️ Проверка\n\n12 мкР/ч",direct=false,groups=true)))
+                client.enableChatMacro(client.importChatMacro(android.net.Uri.fromFile(definition)),true)
+            }
+            if(BuildConfig.GROUP_BOT) {
+                enableBotCommand(bob)
+                deliver(alice,admin,"say")
+                deliver(admin,bob,"line")
+                assertFalse(bob.state.value.events.any { it.origin==bob.identity.id && it.isGroupWire("say") })
+                alice.sendGroup(group,"/botcheck",emptyList())
+                deliver(alice,admin,"say")
+                deliver(admin,bob,"line")
+                deliver(admin,bob,"line")
+                val replies=bob.state.value.events.filter { it.origin==bob.identity.id && it.isGroupWire("say") }
+                assertEquals(1,replies.size)
+                assertEquals("☢️ Проверка\n\n12 мкР/ч",codec.decodeFromString<GroupWire>(replies.single().text).value)
+                assertFalse(bob.state.value.events.any { it.origin==bob.identity.id && it.isGroupWire("meshReady") })
+                val photo=File(root,"bot-avatar.png")
+                val bitmap=Bitmap.createBitmap(2,2,Bitmap.Config.ARGB_8888)
+                try {
+                    bitmap.eraseColor(android.graphics.Color.CYAN)
+                    photo.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it)) }
+                } finally { bitmap.recycle() }
+                val avatar=bob.avatarImage(android.net.Uri.fromFile(photo))
+                bob.profile("Bob","",avatar)
+                assertEquals(avatar,bob.state.value.avatar)
+                val joined=bob.state.value.groups.single()
+                val fixture=RouterBotProfile(bob.identity.id,bob.identity.transferable(),byteArrayOf(-1,1),
+                    bob.state.value.name,"","dGVzdC1pY29u",bob.state.value.peers.first { it.id==admin.identity.id },
+                    ProfileGroup(joined),bob.state.value.diskPath,"test-token-not-a-credential",System.currentTimeMillis(),bob.state.value.avatar)
+                File(app.cacheDir,"bot-format-test.sbot").outputStream().use {
+                    ProfileArchive.writeBot(fixture,"format-test-2026".toCharArray(),it)
+                }
+                return@runBlocking
+            }
+            val impostor=GroupWire("meshRouteRelay",group,alice.invitation(),members=admin.state.value.groups.single().members,
+                version=System.currentTimeMillis(),author=bob.identity.id)
+            alice.receive(admin.identity.id,Packet(name="Admin",status="",event=Event(chatId=alice.identity.id,
+                origin=admin.identity.id,kind=Kind.GROUP,text=codec.encodeToString(GroupWire.serializer(),impostor))))
+            assertNull(alice.state.value.groups.single().groupDiskPeer(alice.identity.id,bob.identity.id))
+            for(member in listOf(alice,bob)) deliver(member,admin,"meshRoute")
+            for(member in listOf(alice,bob)) deliver(admin,member,"meshRouteRelay")
+            for(member in listOf(alice,bob)) deliver(member,admin,"meshReady")
+            for(member in listOf(alice,bob)) deliver(admin,member,"meshActive")
+            assertEquals(listOf(admin.identity.id),alice.state.value.peers.map { it.id })
+            assertEquals(listOf(admin.identity.id),bob.state.value.peers.map { it.id })
+            val bobRoute=alice.state.value.groupDiskPeers(alice.identity.id).single { it.id==bob.identity.id }
+            val aliceRoute=bob.state.value.groupDiskPeers(bob.identity.id).single { it.id==alice.identity.id }
+            val privateEvent=Event(origin=alice.identity.id,chatId=bob.identity.id,text="Personal message outside group")
+            assertNull(bob.receive(alice.identity.id,Packet(name="Alice",status="",event=privateEvent)))
+            assertFalse(bob.state.value.events.any { it.id==privateEvent.id })
+            val encrypted=alice.cloudCrypto.encrypt(bobRoute,byteArrayOf(1,2,3))
+            assertArrayEquals(byteArrayOf(1,2,3),bob.cloudCrypto.decrypt(aliceRoute,encrypted))
+
+            val mailbox=DiskParallelDeliveryTest.MemoryMailbox(listOf(admin,alice,bob)
+                .associate { it.state.value.diskUrl to it.state.value.diskPath })
+            val aliceContext=object:ContextWrapper(app){override fun getFilesDir()=File(root,"Alice")}
+            val bobContext=object:ContextWrapper(app){override fun getFilesDir()=File(root,"Bob")}
+            val aliceTransport=DiskTransport(aliceContext,alice,DirectTransport(alice),mailbox)
+            val bobTransport=DiskTransport(bobContext,bob,DirectTransport(bob),mailbox)
+            try {
+                for((sender,text) in listOf(alice to "Alice without admin",bob to "Bob without admin")) {
+                    sender.sendGroup(group,text,emptyList())
+                }
+                kotlinx.coroutines.withTimeout(20_000) {
+                    repeat(5) {
+                        aliceTransport.syncOnce()
+                        bobTransport.syncOnce()
+                    }
+                }
+                assertTrue(bob.state.value.groups.single().lines.any { it.text=="Alice without admin" })
+                assertTrue(alice.state.value.groups.single().lines.any { it.text=="Bob without admin" })
+                assertFalse(admin.state.value.groups.single().lines.any { it.text.endsWith("without admin") })
+                assertFalse(outgoing(alice,bob,"meshLine").id in alice.state.value.outbox)
+                assertFalse(outgoing(bob,alice,"meshLine").id in bob.state.value.outbox)
+            } finally {
+                aliceTransport.stopAndJoin()
+                bobTransport.stopAndJoin()
+            }
+
+            val source=File(root,"group-file.txt").apply { writeText("One encrypted group attachment") }
+            val attachment=alice.importFile(android.net.Uri.fromFile(source))
+            alice.sendGroup(group,"Without the administrator",listOf(attachment))
+            val toBob=outgoing(alice,bob,"meshLine")
+            val toAdmin=outgoing(alice,admin,"meshLine")
+            val wire=codec.decodeFromString<GroupWire>(toBob.text)
+            assertEquals(wire.line?.id,codec.decodeFromString<GroupWire>(toAdmin.text).line?.id)
+            assertNotEquals(toBob.id,toAdmin.id)
+            val lineId=requireNotNull(wire.line).id
+            val key=GroupBlobKey.create()
+            val ciphertext=key.encrypt(group,lineId,alice.identity.id,attachment,source.readBytes())
+            assertArrayEquals(source.readBytes(),key.decrypt(group,lineId,alice.identity.id,attachment,ciphertext))
+            assertThrows(Exception::class.java) { key.decrypt(group,newId(),alice.identity.id,attachment,ciphertext) }
+            assertThrows(Exception::class.java) { GroupBlobKey.create().decrypt(group,lineId,alice.identity.id,attachment,ciphertext) }
+            assertEquals(toBob.id,deliver(alice,bob,"meshLine"))
+            assertEquals(toBob.id,deliver(alice,bob,"meshLine"))
+            val remote=bob.state.value.groups.single().lines.single { it.id==lineId }
+            assertArrayEquals(source.readBytes(),bob.attachmentBytes(remote.attachmentOwner(bob.state.value.groups.single()),remote.attachment!!))
+            assertTrue(admin.state.value.groups.single().lines.none { it.id==lineId })
+
+            bob.groupAction(group,"react","👍",lineId)
+            deliver(bob,alice,"meshReaction")
+            deliver(bob,alice,"meshReaction")
+            assertEquals("👍",alice.state.value.groups.single().reactions[lineId]?.get(bob.identity.id))
+
+            admin.groupAction(group,"kick",bob.identity.id)
+            deliver(admin,alice,"roster")
+            assertFalse(toBob.id in alice.state.value.outbox)
+            assertFalse(alice.state.value.groupDiskPeers(alice.identity.id).any { it.id==bob.identity.id })
+            alice.sendGroup(group,"Fallback during roster change",emptyList())
+            assertEquals("Fallback during roster change",codec.decodeFromString<GroupWire>(outgoing(alice,admin,"say").text).value)
+        } finally {
+            check(root.canonicalFile.parentFile==app.cacheDir.canonicalFile)
+            root.deleteRecursively()
+            java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null); aliases.forEach(::deleteEntry) }
+        }
+    }
+
+    @Test fun profileArchiveRestoresAdminGroupWithoutMessages() = runBlocking {
+        val app=InstrumentationRegistry.getInstrumentation().targetContext
+        val root=kotlin.io.path.createTempDirectory(app.cacheDir.toPath(),"group-profile-").toFile()
+        suspend fun client(label:String):Repository {
+            val directory=File(root,label).apply { mkdirs() }
+            val context=object:ContextWrapper(app) { override fun getFilesDir()=directory }
+            return Repository(context,Identity("group-profile-"+label)).also { it.load() }
+        }
+        try {
+            val admin=client("admin")
+            val member=client("member")
+            admin.finishProfile("Admin","",null)
+            member.finishProfile("Member","",null)
+            admin.configureDisk("app:/submarine-${newId()}","https://disk.yandex.ru/d/test-admin")
+            member.configureDisk("app:/submarine-${newId()}","https://disk.yandex.ru/d/test-member")
+            admin.addPeer(admin.parseInvitation(member.invitation()),"")
+            admin.createGroup("Archived group",setOf(member.identity.id))
+            val id=admin.state.value.groups.single().id
+            admin.sendGroup(id,"Text before export",emptyList())
+            val file=File(root,"profile.submarine")
+            val uri=android.net.Uri.fromFile(file)
+            assertEquals(1,admin.exportProfile(uri,"test password".toCharArray()))
+            val restored=client("restore")
+            restored.importProfile(uri,"test password".toCharArray())
+            val reopened=client("restore")
+            val group=reopened.state.value.groups.single()
+            assertEquals(id,group.id)
+            assertEquals(reopened.identity.id,group.admin)
+            assertEquals(setOf(member.identity.id),group.pending)
+            assertTrue(group.lines.isEmpty())
+        } finally {
+            check(root.canonicalFile.parentFile==app.cacheDir.canonicalFile)
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun contactRequestBetweenTwoMembersGoesThroughAdmin() = runBlocking {
         val app=InstrumentationRegistry.getInstrumentation().targetContext
         val root=File(app.cacheDir,"group-contact-"+newId()).apply { mkdirs() }
@@ -65,15 +335,94 @@ class GroupExchangeTest {
             assertEquals(listOf("Пользователь «bob» присоединился к группе."),
                 alice.state.value.groups.single().lines.filter { it.system }.map { it.text })
             assertEquals("bob",alice.state.value.groups.single().memberNames[bob.identity.id])
+            val historicalTime=System.currentTimeMillis()-60_000
+            val historical=Event(chatId=admin.identity.id,origin=alice.identity.id,kind=Kind.GROUP,timestamp=historicalTime,
+                text=codec.encodeToString(GroupWire.serializer(),GroupWire("say",group,"A previously delivered line")))
+            val outbox=admin.state.value.outbox
+            val rosterVersion=admin.state.value.groups.single().version
+            admin.receive(alice.identity.id,Packet(name="alice",status="",event=historical),historicalTime+1000)
+            admin.receive(alice.identity.id,Packet(name="alice",status="",event=historical),historicalTime+1000)
+            assertEquals(outbox,admin.state.value.outbox)
+            assertEquals(rosterVersion,admin.state.value.groups.single().version)
+            assertEquals(historicalTime,admin.state.value.groups.single().lines.single { it.text=="A previously delivered line" }.time)
+            val sent=Event(chatId=alice.identity.id,origin=admin.identity.id,text="Sent directly",timestamp=historicalTime)
+            val received=Event(chatId=alice.identity.id,origin=alice.identity.id,text="Received directly",timestamp=historicalTime+1)
+            val backup=listOf(TextHistoryEntry(sent,sent.timestamp),TextHistoryEntry(received,received.timestamp))
+            assertEquals(2,admin.restoreDiskHistoryBatch(alice.identity.id,backup))
+            assertEquals(0,admin.restoreDiskHistoryBatch(alice.identity.id,backup))
+            assertEquals(outbox,admin.state.value.outbox)
+            assertTrue(sent.id in admin.state.value.delivered)
+            assertTrue(received.id in admin.state.value.seen)
+            val bytes="document from the backup".encodeToByteArray()
+            val file=Attachment(newId(),"note.txt","text/plain",bytes.size,digest(bytes))
+            val sentFile=Event(chatId=alice.identity.id,origin=admin.identity.id,attachment=file,timestamp=historicalTime+2)
+            val fileBackup=listOf(TextHistoryEntry(sentFile,sentFile.timestamp))
+            assertTrue(runCatching { admin.restoreDiskHistoryBatch(alice.identity.id,fileBackup,ByteArray(bytes.size)) }.isFailure)
+            assertEquals(1,admin.restoreDiskHistoryBatch(alice.identity.id,fileBackup,bytes))
+            assertArrayEquals(bytes,admin.attachmentBytes(admin.identity.id,file))
+            assertEquals(outbox,admin.state.value.outbox)
             alice.groupContact(group,bob.identity.id,false)
             deliver(alice,admin,"contactAsk")
             deliver(admin,bob,"contactAsk")
             assertTrue(bob.state.value.peers.none { it.id==alice.identity.id })
+            val pending=bob.state.value.groups.single()
+            assertEquals(listOf(alice.identity.id),pending.pendingContactApplicants(setOf(admin.identity.id)))
+            assertEquals("alice",pending.contactApplicantName(alice.identity.id))
+            bob.sendGroup(group,"Message to edit",emptyList())
+            val editable=bob.state.value.groups.single().lines.last()
+            val composer=GroupComposeState()
+            val automation=InstrumentationRegistry.getInstrumentation().uiAutomation
+            fun nodes(node:android.view.accessibility.AccessibilityNodeInfo?):Sequence<android.view.accessibility.AccessibilityNodeInfo> = sequence {
+                if(node!=null) {
+                    yield(node)
+                    for(i in 0 until node.childCount) yieldAll(nodes(node.getChild(i)))
+                }
+            }
+            fun awaitLabel(label:String):android.view.accessibility.AccessibilityNodeInfo {
+                repeat(80) {
+                    nodes(automation.rootInActiveWindow).firstOrNull { it.text?.contains(label)==true }?.let { return it }
+                    android.os.SystemClock.sleep(100)
+                }
+                error("Missing group request label: $label. Visible labels: "+
+                    nodes(automation.rootInActiveWindow).mapNotNull { it.text }.joinToString())
+            }
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent {
+                    MaterialTheme {
+                        val state=bob.state.collectAsState().value
+                        GroupPage(bob,state,group,open={},save={},forward={},composer=composer,close={})
+                    }
+                } }
+                val requestTitle=app.getString(R.string.group_contact_request_from,"alice")
+                val beforeEdit=android.graphics.Rect().also(awaitLabel(requestTitle)::getBoundsInScreen)
+                scenario.onActivity { composer.startEdit(editable) }
+                awaitLabel(app.getString(R.string.ui_modify_the_communication))
+                val cancel=awaitLabel(app.getString(R.string.ui_cancellation))
+                assertTrue(generateSequence(cancel) { it.parent }.first { it.isClickable }
+                    .performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
+                val label=awaitLabel(requestTitle)
+                assertEquals(beforeEdit,android.graphics.Rect().also(label::getBoundsInScreen))
+                val clickable=generateSequence(label) { it.parent }.first { it.isClickable }
+                assertTrue(clickable.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
+                awaitLabel(app.getString(R.string.group_accept_request))
+                awaitLabel(app.getString(R.string.group_decline_contact_request))
+            }
+            assertTrue(runCatching { bob.declineGroupContact(group,alice.identity.id,"stale-request") }.isFailure)
+            bob.declineGroupContact(group,alice.identity.id)
+            deliver(bob,admin,"contactDecline")
+            deliver(admin,alice,"contactDecline")
+            assertFalse(alice.identity.id in bob.state.value.groups.single().contactRequests)
+            assertFalse(bob.identity.id in alice.state.value.groups.single().requestedContacts)
+            assertTrue(bob.state.value.peers.none { it.id==alice.identity.id })
+            alice.groupContact(group,bob.identity.id,false)
+            deliver(alice,admin,"contactAsk")
+            deliver(admin,bob,"contactAsk")
             bob.groupContact(group,alice.identity.id,true)
             deliver(bob,admin,"contactAccept")
             deliver(admin,alice,"contactAccept")
             assertTrue(alice.state.value.peers.any { it.id==bob.identity.id })
             assertTrue(bob.state.value.peers.any { it.id==alice.identity.id })
+            assertTrue(bob.state.value.groups.single().pendingContactApplicants(bob.state.value.peers.map { it.id }.toSet()).isEmpty())
             alice.groupAction(group,"leave")
             deliver(alice,admin,"leave")
             deliver(admin,bob,"roster")

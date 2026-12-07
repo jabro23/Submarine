@@ -37,7 +37,8 @@ import app.submarine.data.Repository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-@Composable fun ProfileWelcome(repo:Repository, openRestoredConnection:()->Unit={}, offerSetup:(Boolean)->Unit) {
+@Composable fun ProfileWelcome(repo:Repository,openRestoredConnection:()->Unit={},
+    onImportBusyChanged:(Boolean)->Unit={},offerSetup:(Boolean)->Unit) {
     val scope=rememberCoroutineScope()
     var creating by rememberSaveable {mutableStateOf(false)}
     var name by rememberSaveable {mutableStateOf("")}
@@ -75,7 +76,7 @@ import kotlinx.coroutines.launch
                         Icon(Icons.AutoMirrored.Outlined.ArrowForward,null)
                     }
                     Spacer(Modifier.height(10.dp))
-                    ProfileTransferButton(repo,importing=true,onRestored={
+                    ProfileTransferButton(repo,importing=true,onImportBusyChanged=onImportBusyChanged,onRestored={
                         if(repo.state.value.diskPath.isNotEmpty()) openRestoredConnection()
                     })
                 }
@@ -121,12 +122,12 @@ import kotlinx.coroutines.launch
 }
 
 @Composable internal fun RestoredConnectionOffer(onClose:(Boolean)->Unit) {
-    var openSetup by remember { mutableStateOf(false) }
-    MediaDialogWithAction(close={ onClose(openSetup) }) { active,dismiss ->
-        Surface(Modifier.padding(horizontal=24.dp),shape=RoundedCornerShape(28.dp),
+    BackHandler { onClose(false) }
+    Box(Modifier.fillMaxSize().systemBarsPadding().padding(24.dp),contentAlignment=Alignment.Center) {
+        Surface(Modifier.widthIn(max=460.dp).fillMaxWidth(),shape=RoundedCornerShape(28.dp),
             color=MaterialTheme.colorScheme.surfaceContainerHigh) {
             Column(
-                Modifier.widthIn(max=420.dp).verticalScroll(rememberScrollState()).padding(24.dp),
+                Modifier.verticalScroll(rememberScrollState()).padding(24.dp),
                 verticalArrangement=Arrangement.spacedBy(14.dp)
             ) {
                 Surface(shape=RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.primaryContainer) {
@@ -138,12 +139,12 @@ import kotlinx.coroutines.launch
                     color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(stringResource(LocalizedStrings.restore_disk_after_profile),
                     color=MaterialTheme.colorScheme.onSurfaceVariant)
-                Button(onClick={ openSetup=true; dismiss(null) },enabled=active,
+                Button(onClick={ onClose(true) },
                     modifier=Modifier.fillMaxWidth().heightIn(min=52.dp)) {
                     Text(stringResource(LocalizedStrings.ui_open_quick_setup),Modifier.weight(1f))
                     Icon(Icons.AutoMirrored.Outlined.ArrowForward,null)
                 }
-                FilledTonalButton(onClick={ dismiss(null) },enabled=active,modifier=Modifier.fillMaxWidth()) {
+                FilledTonalButton(onClick={ onClose(false) },modifier=Modifier.fillMaxWidth()) {
                     Text(stringResource(LocalizedStrings.ui_later))
                 }
             }
@@ -151,8 +152,10 @@ import kotlinx.coroutines.launch
     }
 }
 
-@Composable fun ProfileTransferButton(repo:Repository,importing:Boolean=false,onRestored:()->Unit={}) {
+@Composable fun ProfileTransferButton(repo:Repository,importing:Boolean=false,
+    onImportBusyChanged:(Boolean)->Unit={},onRestored:()->Unit={}) {
     val scope=rememberCoroutineScope()
+    val context=androidx.compose.ui.platform.LocalContext.current
     var uri by rememberSaveable {mutableStateOf<Uri?>(null)}
     var busy by remember {mutableStateOf(false)}
     val feedback=LocalSettingsFeedback.current
@@ -171,7 +174,8 @@ import kotlinx.coroutines.launch
         var password by remember(file) {mutableStateOf("")}
         var confirm by remember(file) {mutableStateOf("")}
         val options=KeyboardOptions(keyboardType=KeyboardType.Password)
-        FrostedAlertDialog(onDismissRequest={if(!busy) uri=null},title={Text(if(importing) stringResource(LocalizedStrings.ui_restore_profile) else stringResource(LocalizedStrings.ui_protect_the_profile_file))},text={
+        FrostedAlertDialog(onDismissRequest={if(!busy) uri=null},minimumContainerOpacity=if(importing) .82f else 0f,
+            title={Text(if(importing) stringResource(LocalizedStrings.ui_restore_profile) else stringResource(LocalizedStrings.ui_protect_the_profile_file))},text={
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 Text(if(importing) stringResource(LocalizedStrings.ui_enter_the_password_from_the_file_after) else stringResource(LocalizedStrings.ui_the_file_will_have_keys_contacts_name))
                 OutlinedTextField(password,{password=it},enabled=!busy,singleLine=true,label={Text(if(importing) stringResource(LocalizedStrings.ui_file_password) else stringResource(LocalizedStrings.ui_password_from_10_characters))},keyboardOptions=options,visualTransformation=PasswordVisualTransformation())
@@ -179,16 +183,25 @@ import kotlinx.coroutines.launch
                 if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
             }
-        },confirmButton={TextButton(enabled=!busy && password.isNotEmpty() && (importing || password.length>=10 && password==confirm),onClick={
+        },confirmButton={Button(shape=RoundedCornerShape(16.dp),
+            enabled=!busy && password.isNotEmpty() && (importing || password.length>=10 && password==confirm),onClick={
             val key=password.toCharArray()
             busy=true;error=""
+            if(importing) onImportBusyChanged(true)
             scope.launch {
                 try {
-                    if(importing) repo.importProfile(file,key) else repo.exportProfile(file,key)
+                    if(importing) repo.importProfile(file,key) else {
+                        val groups=repo.exportProfile(file,key)
+                        feedback(context.getString(app.submarine.R.string.profile_export_saved_groups,groups),true)
+                    }
                     uri=null
-                    if(importing) onRestored() else feedback("Профиль и ключи сохранены",true)
+                    if(importing) onRestored()
                 } catch(e:CancellationException) {throw e} catch(e:Exception){error=e.localizedMessage?.takeIf {it.isNotBlank()} ?: "Не удалось обработать файл"}
-                finally {key.fill('0');busy=false}
+                finally {
+                    key.fill('0')
+                    busy=false
+                    if(importing) onImportBusyChanged(false)
+                }
             }
         }) {Text(if(importing) stringResource(LocalizedStrings.ui_restore) else stringResource(LocalizedStrings.ui_save))}},dismissButton={TextButton(enabled=!busy,onClick={uri=null}) {Text(stringResource(LocalizedStrings.ui_cancellation))}})
     }

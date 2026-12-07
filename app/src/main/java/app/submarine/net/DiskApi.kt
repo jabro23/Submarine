@@ -28,15 +28,26 @@ internal fun diskRetryDelayMillis(header: String?, nowMillis: Long): Long {
     return date?.let { (it.toEpochMilli() - nowMillis).coerceIn(1000, 3_600_000) } ?: 30_000
 }
 
-class DiskApi(private val account: YandexAccount) {
+internal interface DiskMailbox {
+    suspend fun mkdir(path: String)
+    suspend fun uploadSmall(path: String, bytes: ByteArray)
+    suspend fun upload(path: String, bytes: ByteArray)
+    suspend fun list(publicUrl: String, path: String, onFile: (String, String) -> Unit = { _, _ -> }): List<String>
+    suspend fun listRecentCalls(publicUrl:String,path:String,cutoff:Long,onFile:(String,String)->Unit) =
+        list(publicUrl,path) { name,modified -> if(name.startsWith("call-")) onFile(name,modified) }
+    suspend fun download(publicUrl: String, path: String, maxBytes: Int = app.submarine.core.MAX_ENVELOPE): ByteArray
+}
+
+internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
     private val partRequests = Semaphore(4)
+    private val requests = Semaphore(6)
     private val rateLimitedUntil = AtomicLong()
     private val base = "https://cloud-api.yandex.net/v1/disk"
     private fun query(params: Map<String,String>) = params.entries.joinToString("&") { URLEncoder.encode(it.key,"UTF-8")+"="+URLEncoder.encode(it.value,"UTF-8") }
     suspend fun api(method: String,endpoint: String,params: Map<String,String>,authorized: Boolean = true,allowConflict: Boolean = false,body: JSONObject? = null): JSONObject {
         checkRateLimit()
         val token = if(authorized) account.accessToken() else null
-        return withContext(Dispatchers.IO) {
+        return requests.withPermit { withContext(Dispatchers.IO) {
             checkRateLimit()
             val connection = URL("$base$endpoint?${query(params)}").openConnection() as HttpsURLConnection
             try {
@@ -53,18 +64,65 @@ class DiskApi(private val account: YandexAccount) {
                 if(code !in 200..299) throw DiskHttpException(code, when(code) { 401 -> "Диск: войдите в аккаунт заново"; 403 -> "Диск: недостаточно прав для этой операции"; else -> "Диск: HTTP $code" })
                 connection.inputStream.use { input -> val bytes = bounded(input,1_048_576); if(bytes.isEmpty()) JSONObject() else JSONObject(bytes.toString(Charsets.UTF_8)) }
             } finally { connection.disconnect() }
-        }
+        } }
     }
 
     internal fun rateLimitRemainingMillis(): Long =
         (rateLimitedUntil.get() - SystemClock.elapsedRealtime()).coerceAtLeast(0)
+
+    suspend fun quota():DiskQuota {
+        val data=api("GET","",mapOf("fields" to "total_space,used_space"))
+        val total=data.getLong("total_space")
+        val used=data.getLong("used_space")
+        require(total>0 && used>=0)
+        return DiskQuota(total,used)
+    }
+
+    internal suspend fun appUsage():DiskAppUsage = countDiskAppUsage { path,offset ->
+        val embedded=try {
+            api("GET","/resources",mapOf(
+                "path" to path,"limit" to "200","offset" to offset.toString(),"sort" to "name",
+                "fields" to "_embedded.total,_embedded.items.name,_embedded.items.type,_embedded.items.size"
+            )).getJSONObject("_embedded")
+        } catch(e:DiskHttpException) {
+            if(e.status==404 && path!="app:/") return@countDiskAppUsage DiskUsagePage(emptyList(),0)
+            throw e
+        }
+        val items=embedded.getJSONArray("items")
+        DiskUsagePage(List(items.length()) { index ->
+            val item=items.getJSONObject(index)
+            DiskUsageEntry(item.getString("name"),item.getString("type")=="dir",
+                item.optLong("size",-1).takeIf { it>=0 })
+        },embedded.getInt("total"))
+    }
+
+    internal suspend fun macroFields(file:String,fields:Set<String>):app.submarine.core.MacroFields {
+        app.submarine.core.macroRequire(app.submarine.core.validMacroFilename(file),app.submarine.core.MacroProblem.SOURCE_FILE)
+        val href=macroDiskRequest("link") {
+            if(!account.isSignedIn()) throw app.submarine.core.MacroFailure(app.submarine.core.MacroProblem.AUTHORIZATION,"link")
+            loadAqwaDownloadLink(file) { path ->
+                try {
+                    api("GET","/resources/download",mapOf("path" to path)).getString("href").also {
+                        android.util.Log.d("SubmarineAqwa","Link $path: HTTP 2xx")
+                    }
+                } catch(e:DiskHttpException) {
+                    android.util.Log.d("SubmarineAqwa","Link $path: HTTP ${e.status}")
+                    throw e
+                }
+            }
+        }
+        val bytes=macroDiskRequest("download") { transfer(href,null,128*1024) }
+        val result=app.submarine.core.parseMacroFields(bytes,fields)
+        android.util.Log.d("SubmarineAqwa","Download $file: HTTP 2xx, ${result.values.size} fields, ${result.errors.size} invalid or missing")
+        return result
+    }
 
     private fun checkRateLimit() {
         if (rateLimitRemainingMillis() > 0) throw rateLimitError()
     }
 
     private fun rateLimitError() = DiskHttpException(429, "Диск: слишком много запросов, повторим позже")
-    suspend fun mkdir(path: String) {
+    override suspend fun mkdir(path: String) {
         require(path.startsWith("app:/submarine-"))
         // Existing parent folders can report 423 while a descendant operation is running.
         try {
@@ -82,7 +140,7 @@ class DiskApi(private val account: YandexAccount) {
     suspend fun publicMetadata(url: String,path: String,offset: Int = 0) = api("GET","/public/resources",mapOf("public_key" to url,"path" to path,"limit" to "100","offset" to "$offset","sort" to "-modified"),false)
     // Small encrypted control packets use directory names: no download-host dependency.
     // Names contain only HPKE ciphertext, never plaintext, tokens, or keys.
-    suspend fun uploadSmall(path: String,bytes: ByteArray) {
+    override suspend fun uploadSmall(path: String,bytes: ByteArray) {
         require(bytes.size <= 16_384)
         val encoded = android.util.Base64.encodeToString(bytes,android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING)
         val root = path.removeSuffix(".bin")+".meta"
@@ -107,7 +165,7 @@ class DiskApi(private val account: YandexAccount) {
     suspend fun downloadSmall(url: String,path: String): ByteArray {
         val names = mutableSetOf<String>()
         var offset = 0
-        while(offset < 10000) {
+        while(true) {
             val items = publicMetadata(url,path,offset).getJSONObject("_embedded").getJSONArray("items")
             for(i in 0 until items.length()) names.add(items.getJSONObject(i).getString("name"))
             val commits=names.filter { it.startsWith("done_") }
@@ -134,7 +192,7 @@ class DiskApi(private val account: YandexAccount) {
         }
         error("Диск: пакет ещё загружается")
     }
-    suspend fun upload(path: String,bytes: ByteArray) {
+    override suspend fun upload(path: String,bytes: ByteArray) {
         require(path.startsWith("app:/submarine-") && bytes.size <= app.submarine.core.MAX_ENVELOPE)
         val href = api("GET","/resources/upload",mapOf("path" to path,"overwrite" to "true")).getString("href")
         try { transfer(href,bytes) }
@@ -201,7 +259,13 @@ class DiskApi(private val account: YandexAccount) {
         } catch(e: IllegalStateException) { if(e !is DiskHttpException || e.status != 404) throw e }
     }
 
-    suspend fun list(publicUrl: String,path: String,onFile:(String,String)->Unit={ _,_ -> }): List<String> {
+    override suspend fun list(publicUrl:String,path:String,onFile:(String,String)->Unit):List<String> =
+        listFiles(publicUrl,path,null,onFile)
+
+    override suspend fun listRecentCalls(publicUrl:String,path:String,cutoff:Long,onFile:(String,String)->Unit):List<String> =
+        listFiles(publicUrl,path,cutoff,onFile)
+
+    private suspend fun listFiles(publicUrl:String,path:String,callCutoff:Long?,onFile:(String,String)->Unit):List<String> {
         require(validPublicDiskUrl(publicUrl))
         val result = mutableListOf<String>(); var offset = 0
         while(offset < 10000) {
@@ -209,20 +273,37 @@ class DiskApi(private val account: YandexAccount) {
             val items = response.getJSONObject("_embedded").getJSONArray("items")
             for(i in 0 until items.length()) {
                 val item = items.getJSONObject(i); val name = item.optString("name")
-                if((item.optString("type") == "file" || (item.optString("type") == "dir" && name.endsWith(".meta"))) && name.matches(Regex("(?:ack-|call-[012]-|call-)?[a-f0-9-]{36}\\.(bin|meta)")) && item.optLong("size") <= app.submarine.core.MAX_ENVELOPE) { result.add(name); onFile(name,item.optString("modified")) }
+                val modified=item.optString("modified")
+                if(callCutoff!=null) {
+                    val time=runCatching { java.time.OffsetDateTime.parse(modified).toInstant().toEpochMilli() }.getOrNull()
+                    if(time!=null && time<callCutoff) return result
+                    if(!name.startsWith("call-")) continue
+                }
+                val controlFile=name==MACRO_VALUES_FILE || name==INTERNET_SIGNAL_FILE
+                if((item.optString("type") == "file" || (item.optString("type") == "dir" && name.endsWith(".meta"))) && (controlFile || name.matches(Regex("(?:ack-|call-[012]-|call-|capabilities-)?[a-f0-9-]{36}\\.(bin|meta)"))) && item.optLong("size") <= app.submarine.core.MAX_ENVELOPE) {
+                    result.add(name)
+                    val checksum=if(controlFile) item.optString("md5") else ""
+                    onFile(name,if(checksum.isEmpty()) modified else "$modified/$checksum")
+                }
             }
-            if(items.length() < 100) return result
+            if(items.length() < 100) break
             offset += items.length()
         }
-        error("Достигнут лимит транспортной папки. Нужна очистка подтверждённых файлов.")
+        return result
     }
-    suspend fun download(publicUrl: String,path: String): ByteArray {
+    override suspend fun download(publicUrl: String,path: String,maxBytes:Int): ByteArray {
         require(validPublicDiskUrl(publicUrl))
         if(path.endsWith(".meta")) return downloadSmall(publicUrl,path)
         val href = api("GET","/public/resources/download",mapOf("public_key" to publicUrl,"path" to path),false).getString("href")
-        return transfer(href,null)
+        return transfer(href,null,maxBytes)
     }
-    private suspend fun transfer(href: String,bytes: ByteArray?): ByteArray = withContext(Dispatchers.IO) {
+
+    internal suspend fun downloadHistory(path:String,maxBytes:Int):ByteArray {
+        val href=api("GET","/resources/download",mapOf("path" to path)).getString("href")
+        return transfer(href,null,maxBytes)
+    }
+    private suspend fun transfer(href: String,bytes: ByteArray?,downloadLimit:Int=app.submarine.core.MAX_ENVELOPE): ByteArray = requests.withPermit { withContext(Dispatchers.IO) {
+        checkRateLimit()
         var address = href
         repeat(4) {
             val url = URL(address)
@@ -234,13 +315,13 @@ class DiskApi(private val account: YandexAccount) {
                 val code = connection.responseCode
                 if(bytes == null && code in listOf(301,302,303,307,308)) { address = URL(url,connection.getHeaderField("Location") ?: error("Нет адреса загрузки")).toString() }
                 else {
-                    check(code in 200..299) { "Не удалось передать файл: HTTP $code" }
-                    return@withContext connection.inputStream.use { bounded(it,if(bytes == null) app.submarine.core.MAX_ENVELOPE else 65536) }
+                    if(code !in 200..299) throw DiskHttpException(code,"Не удалось передать файл: HTTP $code")
+                    return@withContext connection.inputStream.use { bounded(it,if(bytes == null) downloadLimit else 65536) }
                 }
             } finally { connection.disconnect() }
         }
         error("Слишком много перенаправлений Диска")
-    }
+    } }
     private fun bounded(input: java.io.InputStream,limit: Int): ByteArray {
         val output = java.io.ByteArrayOutputStream(); val buffer = ByteArray(16384)
         while(true) { val n = input.read(buffer); if(n < 0) break; check(output.size()+n <= limit) { "Слишком большой ответ Диска" }; output.write(buffer,0,n) }

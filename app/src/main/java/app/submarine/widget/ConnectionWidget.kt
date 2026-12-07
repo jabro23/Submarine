@@ -12,7 +12,6 @@ import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
-import app.submarine.ui.drawSimpleSubmarine
 import app.submarine.ui.drawDetailedSubmarine
 import app.submarine.MainActivity
 import app.submarine.R
@@ -48,18 +47,16 @@ internal object WidgetState {
     }
     fun layout(c:Context,id:Int)=prefs(c).getInt("layout-$id",if(prefs(c).getBoolean("button",true)) 0 else 1)
     private var kelp:Pair<androidx.compose.ui.graphics.ImageBitmap,androidx.compose.ui.graphics.ImageBitmap>?=null
-    private fun boat(c:Context,depth:Int,light:Float,phase:Float,color:Int,detailed:Boolean):Bitmap {
+    private fun boat(c:Context,depth:Int,light:Float,phase:Float,color:Int,rounded:Boolean):Bitmap {
         val image=Bitmap.createBitmap(128,128,Bitmap.Config.ARGB_8888)
         val canvas=Canvas(image)
         val paint=Paint(Paint.ANTI_ALIAS_FLAG)
         val scene=Bitmap.createBitmap(128,128,Bitmap.Config.ARGB_8888)
         CanvasDrawScope().draw(Density(1f),LayoutDirection.Ltr,androidx.compose.ui.graphics.Canvas(scene.asImageBitmap()),Size(128f,128f)) {
             val dive=(depth/17f).coerceIn(0f,1f)
-            if(detailed) {
-                val layers=kelp ?: (BitmapFactory.decodeResource(c.resources,R.drawable.submarine_kelp_far).asImageBitmap() to
+            val layers=kelp ?: (BitmapFactory.decodeResource(c.resources,R.drawable.submarine_kelp_far).asImageBitmap() to
                     BitmapFactory.decodeResource(c.resources,R.drawable.submarine_kelp_near).asImageBitmap()).also { kelp=it }
-                drawDetailedSubmarine(phase,dive,light,layers.first,layers.second)
-            } else drawSimpleSubmarine(phase,dive,light)
+            drawDetailedSubmarine(phase,dive,light,layers.first,layers.second,rounded=rounded)
         }
         paint.shader=BitmapShader(scene,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP)
         canvas.drawCircle(64f,64f,62f,paint)
@@ -72,21 +69,21 @@ internal object WidgetState {
         val manager=AppWidgetManager.getInstance(c)
         val p=prefs(c)
         for(id in ids(c)) {
-            val views=layoutViews(c,id,layout(c,id),p.getBoolean("detailed-$id",true),p.getInt("motion",1),
+            val views=layoutViews(c,id,layout(c,id),p.getBoolean("rounded-$id",true),p.getInt("motion",1),
                 access,level,light,refreshing=refreshing)
             manager.updateAppWidget(id,views)
         }
     }
 
-    fun layoutViews(c:Context,id:Int,style:Int,detailed:Boolean,motionMode:Int,access:ServiceAccess,
+    fun layoutViews(c:Context,id:Int,style:Int,rounded:Boolean,motionMode:Int,access:ServiceAccess,
                     level:Int=depth(access),light:Float=if(access==ServiceAccess.DISK_ONLY) 1f else 0f,
                     lightCard:Boolean=prefs(c).getBoolean("lightCard-$id",false),refreshing:Boolean=false):RemoteViews {
         val p=prefs(c)
         val (label,color)=when(if(refreshing) ServiceAccess.CHECKING else access) {
-            ServiceAccess.GOOGLE -> "Интернет доступен" to 0xff56c98b.toInt()
-            ServiceAccess.DISK_ONLY -> "Только Диск" to 0xffffb347.toInt()
-            ServiceAccess.UNREACHABLE -> "Нет доступа" to 0xffef6b73.toInt()
-            ServiceAccess.CHECKING -> "Проверка связи" to 0xffa4b1b8.toInt()
+            ServiceAccess.GOOGLE -> c.getString(R.string.widget_internet) to 0xff56c98b.toInt()
+            ServiceAccess.DISK_ONLY -> c.getString(R.string.widget_disk_only) to 0xffffb347.toInt()
+            ServiceAccess.UNREACHABLE -> c.getString(R.string.widget_no_access) to 0xffef6b73.toInt()
+            ServiceAccess.CHECKING -> c.getString(R.string.widget_checking) to 0xffa4b1b8.toInt()
         }
         val flags=PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         val refresh=PendingIntent.getBroadcast(c,2,Intent(c,ConnectionWidget::class.java).setAction("submarine.widget.REFRESH"),flags)
@@ -104,7 +101,7 @@ internal object WidgetState {
             views.setTextColor(R.id.network_label,Color.parseColor(if(lightCard) "#102930" else "#FFFFFF"))
             views.setTextColor(R.id.network_time,Color.parseColor(if(lightCard) "#365660" else "#B9C9CF"))
             views.setTextViewText(R.id.network_label,label)
-            views.setTextViewText(R.id.network_time,if(time==0L) "Submarine" else "Проверено "+android.text.format.DateFormat.getTimeFormat(c).format(java.util.Date(time)))
+            views.setTextViewText(R.id.network_time,if(time==0L) "Submarine" else c.getString(R.string.widget_checked_at,android.text.format.DateFormat.getTimeFormat(c).format(java.util.Date(time))))
             views.setInt(R.id.widget_back,"setImageAlpha",255*(100-p.getInt("transparency",10))/100)
             views.setOnClickPendingIntent(R.id.widget_root,action ?: launch)
             views.setViewVisibility(R.id.widget_controls,if(style==0) View.VISIBLE else View.GONE)
@@ -113,7 +110,7 @@ internal object WidgetState {
             views.setOnClickPendingIntent(R.id.widget_refresh_large,refresh)
             views.setOnClickPendingIntent(R.id.widget_settings,settings)
         }
-        val hint=when(tap) { "refresh" -> "Обновить статус"; "open" -> "Открыть приложение"; else -> "Настройки виджета" }
+        val hint=when(tap) { "refresh" -> c.getString(R.string.widget_refresh_status); "open" -> c.getString(R.string.widget_launch); else -> c.getString(R.string.widget_open_settings) }
         views.setViewVisibility(R.id.widget_refreshing,if(refreshing) View.VISIBLE else View.GONE)
         views.setContentDescription(R.id.widget_scene,"$label. $hint")
         views.setOnClickPendingIntent(R.id.widget_scene,action ?: settings)
@@ -123,11 +120,11 @@ internal object WidgetState {
             val motion=RemoteViews(c.packageName,R.layout.widget_motion)
             repeat(8) { i ->
                 val frame=RemoteViews(c.packageName,R.layout.widget_frame)
-                frame.setImageViewBitmap(R.id.frame_image,boat(c,level,light,i/8f,color,detailed))
+                frame.setImageViewBitmap(R.id.frame_image,boat(c,level,light,i/8f,color,rounded))
                 motion.addView(R.id.waves,frame)
             }
             views.addView(R.id.motion_host,motion)
-        } else views.setImageViewBitmap(R.id.boat,boat(c,level,light,0f,color,detailed))
+        } else views.setImageViewBitmap(R.id.boat,boat(c,level,light,0f,color,rounded))
         return views
 
     }
@@ -142,7 +139,7 @@ class ConnectionWidget:AppWidgetProvider() {
     }
     override fun onDeleted(c:Context,ids:IntArray) {
         val editor=WidgetState.prefs(c).edit()
-        ids.forEach { editor.remove("layout-$it").remove("detailed-$it").remove("tap-$it").remove("lightCard-$it") }; editor.apply()
+        ids.forEach { editor.remove("layout-$it").remove("rounded-$it").remove("tap-$it").remove("lightCard-$it") }; editor.apply()
     }
     override fun onDisabled(c:Context) {
         val scheduler=c.getSystemService(JobScheduler::class.java)

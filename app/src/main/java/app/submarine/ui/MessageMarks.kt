@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.material.icons.outlined.Language
+
 import androidx.compose.ui.res.stringResource
 import app.submarine.R.string as LocalizedStrings
 import androidx.compose.animation.core.*
@@ -13,6 +15,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
@@ -64,11 +67,15 @@ import app.submarine.core.*
 @Composable fun DeliveryMark(label:String, mode:String,style:androidx.compose.ui.text.TextStyle=MaterialTheme.typography.labelSmall) {
     val read = label == "прочитано"
     val pending = label == "в очереди"
+    val direct = label == "через WebRTC"
+    val diskSending = label == "отправляется через Диск"
     val uploaded = label == "на Диске"
     val displayed = when(label) {
         "прочитано" -> stringResource(LocalizedStrings.delivery_read)
         "в очереди" -> stringResource(LocalizedStrings.delivery_pending)
         "на Диске" -> stringResource(LocalizedStrings.delivery_uploaded)
+        "через WebRTC" -> stringResource(LocalizedStrings.delivery_direct_in_transit)
+        "отправляется через Диск" -> stringResource(LocalizedStrings.delivery_disk_in_transit)
         "локально" -> stringResource(LocalizedStrings.delivery_local)
         "доставлено" -> stringResource(LocalizedStrings.delivery_delivered)
         else -> label
@@ -77,17 +84,28 @@ import app.submarine.core.*
     if(mode == "Расширенный" || label == "локально") {
         Text(displayed,maxLines=1,softWrap=false,style=style)
     } else if(mode == "Пузырьки") {
-        val opacity = if(pending) rememberInfiniteTransition(label="delivery").animateFloat(
+        val opacity = if(direct || diskSending) rememberInfiniteTransition(label="delivery").animateFloat(
             initialValue=0.35f,targetValue=1f,animationSpec=infiniteRepeatable(tween(1000),RepeatMode.Reverse),label="opacity") else remember { mutableFloatStateOf(1f) }
-        Box(Modifier.size(9.dp).semantics { contentDescription=displayed }.alpha(opacity.value).background(when { read -> Color(0xff329de3); pending -> Color.Gray; uploaded -> Color(0xffd69c22); else -> green },CircleShape))
+        val color=when {
+            read -> green
+            pending -> Color.Gray
+            uploaded || diskSending -> Color(0xffd69c22)
+            else -> Color(0xff29b6f6)
+        }
+        Box(Modifier.size(9.dp).semantics { contentDescription=displayed }.alpha(opacity.value).background(color,CircleShape))
     } else {
         val size = with(LocalDensity.current) { MaterialTheme.typography.labelSmall.lineHeight.toDp().coerceAtMost(16.dp) }
-        val color=if(read) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-        if(pending || uploaded) Canvas(Modifier.size(size).semantics { contentDescription=displayed }) {
+        val color=when {
+            read -> green
+            diskSending -> Color(0xffd69c22)
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+        }
+        if(direct) Icon(Icons.Outlined.Language,displayed,Modifier.size(size),tint=Color(0xff29b6f6))
+        else if(pending || uploaded || diskSending) Canvas(Modifier.size(size).semantics { contentDescription=displayed }) {
             val side = this.size.minDimension * (if (pending) 0.90f else 0.94f)
             val x=(this.size.width-side)/2
             val y=(this.size.height-side)/2
-            if(pending) {
+            if(pending || diskSending) {
                 val stroke=side*0.13f
                 drawCircle(color,radius=side*0.425f,center=Offset(x+side/2,y+side/2),style=androidx.compose.ui.graphics.drawscope.Stroke(stroke))
                 val center=Offset(x+side/2,y+side/2)
@@ -116,8 +134,11 @@ private val LocalMenuAction=staticCompositionLocalOf<((()->Unit)->Unit)?> { null
     historyBackdrop:ScrolledBackdrop?,content:@Composable ColumnScope.()->Unit) {
     MediaDialogWithAction(close) { _,dismiss ->
         val shape=androidx.compose.foundation.shape.RoundedCornerShape(28.dp)
-        Surface(modifier=Modifier.cardBackdrop(shape).drawScrolledBackdrop(historyBackdrop,shape),
-            shape=shape,color=frostedTint(MaterialTheme.colorScheme.surfaceContainer)) {
+        val surface=MaterialTheme.colorScheme.surfaceContainer
+        val contrast=if(surface.luminance()<.5f) Color.Black else Color.White
+        val tint=if(LocalCardBackdrop.current!=null) lerp(surface,contrast,.18f).copy(alpha=.80f) else surface
+        Surface(modifier=Modifier.cardBackdrop(shape,historyBackdrop,minimumBlur=10.dp),
+            shape=shape,color=tint) {
             Column(Modifier.widthIn(max=320.dp).verticalScroll(rememberScrollState()).padding(12.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Text(title,Modifier.weight(1f).padding(start=4.dp),style=MaterialTheme.typography.titleMedium)
@@ -151,8 +172,9 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
 @Composable fun ReactionPicker(selected:String?=null,pick:(String)->Unit) {
     val emojiStyle=if(LocalLargeReactions.current) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium
     val runAction=LocalMenuAction.current
+    val scroll=rememberLazyListState()
     Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(20.dp),color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHighest)) {
-        LazyRow(Modifier.fillMaxWidth(),contentPadding=PaddingValues(4.dp),horizontalArrangement=Arrangement.spacedBy(2.dp)) {
+        LazyRow(Modifier.fillMaxWidth().horizontalEdgeFade(scroll),state=scroll,contentPadding=PaddingValues(horizontal=10.dp,vertical=4.dp),horizontalArrangement=Arrangement.spacedBy(2.dp)) {
             items(reactionChoices,key={it}) { emoji ->
                 Surface(onClick={if(runAction==null) pick(emoji) else runAction { pick(emoji) }},shape=CircleShape,color=if(emoji in selected.reactionSet()) MaterialTheme.colorScheme.primaryContainer else Color.Transparent) {
                     Box(Modifier.sizeIn(minWidth=40.dp,minHeight=44.dp),contentAlignment=Alignment.Center) { Text(emoji,style=emojiStyle) }
@@ -296,6 +318,11 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
     }
 }
 
+@Composable private fun DirectDeliveryIcon() {
+    Icon(Icons.Outlined.Language,stringResource(LocalizedStrings.direct_transfer),Modifier.size(12.dp),
+        tint=MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
 @OptIn(ExperimentalLayoutApi::class,ExperimentalAnimatableApi::class)
 @Composable internal fun MessageBubbleContent(
     modifier:Modifier,
@@ -305,19 +332,20 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
     mode:String,
     mine:Boolean=delivery!=null,
     edited:Boolean=false,
-    reflow:Boolean=false,
     reactionsBelowMedia:Boolean=false,
     showFooterTime:Boolean=true,
     runWidth:Int=0,
     naturalWidth:((Int)->Unit)?=null,
-    minimumWidth:((Int)->Unit)?=null,
     saveGif:(()->Unit)?=null,
     floatingMetadata:Boolean=false,
+    directDelivery:Boolean=false,
     reactions:(@Composable ()->Unit)?=null,
     body:@Composable ColumnScope.()->Unit
 ) {
     if(floatingMetadata) {
-        Column(modifier.padding(horizontal=4.dp).animateContentSize(tween(225)),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+        // Keep the padding inside the animated clip so the focused porthole can grow into it.
+        Column(Modifier.animateContentSize(tween(225)).then(modifier).padding(horizontal=4.dp),
+            verticalArrangement=Arrangement.spacedBy(4.dp)) {
             Column(verticalArrangement=Arrangement.spacedBy(spacing),content=body)
             FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp),verticalArrangement=Arrangement.spacedBy(4.dp),
                 modifier=Modifier.align(if(mine) Alignment.End else Alignment.Start)) {
@@ -326,6 +354,7 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
                     Text(stringResource(LocalizedStrings.ui_edited),style=MaterialTheme.typography.labelSmall)
                 }
                 if(timestamp!=null || delivery!=null) CircleMetadata {
+                    if(directDelivery) DirectDeliveryIcon()
                     if(delivery!=null && mode=="Расширенный") {
                         DeliveryMark(delivery,mode)
                         if(timestamp!=null) Text("·",style=MaterialTheme.typography.labelSmall)
@@ -342,8 +371,11 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
     val style=MaterialTheme.typography.labelSmall
     val statusWidth=if(extended && timestamp!=null) {
         val measurer=rememberTextMeasurer()
-        with(LocalDensity.current) { remember(measurer,style) {
-            listOf("в очереди","на Диске","доставлено","прочитано","локально").maxOf { measurer.measure(it,style).size.width }
+        val labels=listOf(stringResource(LocalizedStrings.delivery_pending),stringResource(LocalizedStrings.delivery_direct_in_transit),
+            stringResource(LocalizedStrings.delivery_disk_in_transit),stringResource(LocalizedStrings.delivery_uploaded),
+            stringResource(LocalizedStrings.delivery_delivered),stringResource(LocalizedStrings.delivery_read))
+        with(LocalDensity.current) { remember(measurer,style,labels) {
+            labels.maxOf { measurer.measure(it,style).size.width }
         }.toDp() }
     } else 0.dp
     val scope=rememberCoroutineScope()
@@ -358,6 +390,7 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
     androidx.compose.ui.layout.Layout(modifier=modifier.clipToBounds(),content={
         Column(verticalArrangement=Arrangement.spacedBy(spacing),content=body)
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
+            if(directDelivery) DirectDeliveryIcon()
             if(extended && timestamp==null) Text(delivery!!,style=style)
             else if(extended) {
                 Box(Modifier.widthIn(min=statusWidth),contentAlignment=Alignment.CenterEnd) { DeliveryMark(delivery!!,mode,style) }
@@ -377,8 +410,8 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
     }) { children,constraints ->
         val padding=8.dp.roundToPx()
         val inner=constraints.copy(minWidth=0,minHeight=0,maxWidth=(constraints.maxWidth-padding*2).coerceAtLeast(0))
-        val target=if(reflow && runWidth>0) (runWidth-padding*2).coerceIn(0,inner.maxWidth) else inner.maxWidth
-        val content=children[0].measure(inner.copy(maxWidth=target))
+        // A joined run can widen the painted bubble, but cannot change the measured text.
+        val content=children[0].measure(inner)
         val clock=children[1].measure(inner)
         val edit=if(edited) children[2].measure(inner) else null
         val gap=4.dp.roundToPx()
@@ -386,7 +419,6 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
         val editWidth=edit?.let { it.width+gap } ?: 0
         val stackedEdit=editWidth+clock.width>inner.maxWidth
         val footerWidth=if(stackedEdit) maxOf(editWidth-gap,clock.width) else editWidth+clock.width
-        minimumWidth?.invoke((padding*2+footerWidth).coerceIn(constraints.minWidth,constraints.maxWidth))
         val bodyWidth=maxOf(content.width,footerWidth,(constraints.minWidth-2*padding).coerceAtLeast(0))
         val actionLimit=when {
             reactionsBelowMedia -> bodyWidth
@@ -396,8 +428,7 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
         val action=if(saveGif!=null || reactions!=null) children.last().measure(inner.copy(maxWidth=minOf(inner.maxWidth,actionLimit))) else null
         val reactionRowWidth=action?.let { it.width+if(inline) gap+clock.width else 0 } ?: 0
         val measured=(padding*2+maxOf(content.width,footerWidth,reactionRowWidth)).coerceIn(constraints.minWidth,constraints.maxWidth)
-        if(reflow) naturalWidth?.invoke(maxOf(measured,padding*2+children[0].maxIntrinsicWidth(inner.maxHeight).coerceAtMost(inner.maxWidth)).coerceAtMost(constraints.maxWidth))
-        else naturalWidth?.invoke(measured)
+        naturalWidth?.invoke(measured)
         val width=maxOf(measured,runWidth.coerceAtMost(constraints.maxWidth))
         val top=content.height+if(showTime) spacing.roundToPx() else 0
         val reactionGap=if(inline && reactions!=null) 9.dp.roundToPx() else 0

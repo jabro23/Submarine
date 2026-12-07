@@ -11,10 +11,11 @@ import android.hardware.camera2.CaptureRequest
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
-import android.os.Looper
+import android.os.HandlerThread
 import android.util.Size
 import android.view.Surface
 import kotlinx.coroutines.*
+import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.flow.*
 import java.io.File
 import kotlin.coroutines.resumeWithException
@@ -44,10 +45,26 @@ internal suspend fun recordVideoCircle(
     file: File,
     cameras: List<VideoCircleCamera>,
     controls: StateFlow<VideoCircleControls>,
+    amplitude: kotlinx.coroutines.flow.MutableStateFlow<Float>?,
     recording: suspend () -> Boolean
+): Boolean {
+    val thread=HandlerThread("Submarine video circle").apply { start() }
+    val handler=Handler(thread.looper)
+    return try {
+        withContext(handler.asCoroutineDispatcher()) {
+            captureVideoCircle(context,texture,rotation,file,cameras,controls,amplitude,recording,handler)
+        }
+    } finally { thread.quitSafely() }
+}
+
+@SuppressLint("MissingPermission")
+@Suppress("DEPRECATION")
+private suspend fun captureVideoCircle(
+    context: Context, texture: SurfaceTexture, rotation: Int, file: File,
+    cameras: List<VideoCircleCamera>, controls: StateFlow<VideoCircleControls>,amplitude:kotlinx.coroutines.flow.MutableStateFlow<Float>?,
+    recording: suspend () -> Boolean, handler: Handler
 ): Boolean = coroutineScope {
     val manager = context.getSystemService(CameraManager::class.java)
-    val handler = Handler(Looper.getMainLooper())
     val recorder = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(context) else MediaRecorder()
     val side=480
     try {
@@ -103,10 +120,22 @@ internal suspend fun recordVideoCircle(
                 withTimeout(4500) { initialReady.await() }
                 recorder.start()
                 renderer.saving=true
-                val userStop=async { recording() }
-                val save=kotlinx.coroutines.selects.select<Boolean> {
-                    userStop.onAwait { it }
-                    renderFailure.onAwait { throw it }
+                val meter=amplitude?.let { level -> launch {
+                    while(isActive) {
+                        level.value=((runCatching { recorder.maxAmplitude }.getOrDefault(0)-450)/9_500f).coerceIn(0f,1f)
+                        delay(65)
+                    }
+                } }
+                val userStop=async(Dispatchers.Main.immediate) { recording() }
+                val save=try {
+                    kotlinx.coroutines.selects.select<Boolean> {
+                        userStop.onAwait { it }
+                        renderFailure.onAwait { throw it }
+                    }
+                } finally {
+                    meter?.cancel()
+                    amplitude?.value=0f
+                    userStop.cancel()
                 }
                 renderer.saving=false
                 if(save) recorder.stop()

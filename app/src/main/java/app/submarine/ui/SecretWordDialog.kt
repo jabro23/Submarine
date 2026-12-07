@@ -24,6 +24,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import app.submarine.BuildConfig
 import app.submarine.data.Repository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -42,7 +43,7 @@ import kotlinx.coroutines.launch
     fun dismiss() { keyboard?.hide(); transition.targetState=false }
     fun submit() {
         if(saving || !transition.targetState) return
-        if(word!="Aqwa") { unlocked=false; word=""; dismiss(); return }
+        if(word!=BuildConfig.APPEARANCE_UNLOCK_WORD) { unlocked=false; word=""; dismiss(); return }
         saving=true
         scope.launch {
             try { repo.unlockAppearance(); unlocked=true; dismiss() }

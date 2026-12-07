@@ -1,0 +1,13 @@
+{
+  "name": "Прогноз по дням",
+  "command": "/wd",
+  "reply": "{value}",
+  "direct": false,
+  "groups": true,
+  "cooldownSeconds": 60,
+  "source": {
+    "file": "weather.json",
+    "field": "daily_text",
+    "refreshSeconds": 600
+  }
+}

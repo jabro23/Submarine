@@ -1,0 +1,10 @@
+{
+  "name": "Доступность сервиса сборки",
+  "description": "Переменная для статуса. Можно использовать вместе с {{build_queue}}.",
+  "variable": "build_service",
+  "source": {
+    "file": "builds.json",
+    "field": "service_state",
+    "refreshSeconds": 600
+  }
+}

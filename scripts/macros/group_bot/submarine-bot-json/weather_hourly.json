@@ -1,0 +1,13 @@
+{
+  "name": "Почасовой прогноз",
+  "command": "/wh",
+  "reply": "{value}",
+  "direct": false,
+  "groups": true,
+  "cooldownSeconds": 60,
+  "source": {
+    "file": "weather.json",
+    "field": "hourly_text",
+    "refreshSeconds": 600
+  }
+}

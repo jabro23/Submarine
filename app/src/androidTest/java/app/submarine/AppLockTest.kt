@@ -20,20 +20,55 @@ class AppLockTest {
    if(node.text?.toString() == text) return true
    return (0 until node.childCount).any { has(node.getChild(it),text) }
   }
+  suspend fun waitForText(text:String,visible:Boolean) = withTimeout(5_000) {
+   while(has(ins.uiAutomation.rootInActiveWindow,text)!=visible) delay(50)
+  }
   try {
-   val lock = AppLock(context); lock.load(); lock.setPassword("","ui-fixture-password"); lock.lockNow()
+   val initial = AppLock(context); initial.load(); initial.setPassword("","ui-fixture-password")
+   val lock = AppLock(context); lock.load()
    androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-    scenario.onActivity { activity -> activity.setContent { app.submarine.ui.AppLockGate(lock) { androidx.compose.material3.Text("PRIVATE-FIXTURE") } } }
-    Thread.sleep(700)
+    var blockedTitle=""
+    scenario.onActivity { activity ->
+     blockedTitle=activity.getString(R.string.ui_app_blocked)
+     activity.setContent { app.submarine.ui.AppLockGate(lock) { androidx.compose.material3.Text("PRIVATE-FIXTURE") } }
+    }
+    waitForText(blockedTitle,true)
     assertFalse(has(ins.uiAutomation.rootInActiveWindow,"PRIVATE-FIXTURE"))
-    assertTrue(has(ins.uiAutomation.rootInActiveWindow,"Приложение заблокировано"))
-    lock.unlock("ui-fixture-password"); Thread.sleep(500)
-    assertTrue(has(ins.uiAutomation.rootInActiveWindow,"PRIVATE-FIXTURE"))
-    withContext(Dispatchers.Main) { lock.screenOff(); lock.screenOn() }; Thread.sleep(500)
+    lock.unlock("ui-fixture-password")
+    waitForText("PRIVATE-FIXTURE",true)
+    withContext(Dispatchers.Main) { lock.screenOff(); lock.screenOn() }
+    waitForText("PRIVATE-FIXTURE",false)
+    waitForText(blockedTitle,true)
     assertFalse(has(ins.uiAutomation.rootInActiveWindow,"PRIVATE-FIXTURE"))
     scenario.onActivity { assertTrue(it.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0) }
    }
   } finally { check(root.canonicalFile.parentFile == target.cacheDir.canonicalFile); root.deleteRecursively() }
+ }
+
+ @Test fun pinLocksOnFreshLoadAndReplacesPasswordOnlyAfterVerification() = runBlocking<Unit> {
+  val app=InstrumentationRegistry.getInstrumentation().targetContext
+  val root=kotlin.io.path.createTempDirectory(app.cacheDir.toPath(),"lock-pin-").toFile()
+  val context=object:ContextWrapper(app) { override fun getFilesDir()=root }
+  try {
+   val initial=AppLock(context); initial.load()
+   assertTrue(runCatching { initial.setPin("","123") }.isFailure)
+   assertTrue(runCatching { initial.setPin("","12ab") }.isFailure)
+   initial.setPassword("","original-password")
+   assertTrue(runCatching { initial.setPin("wrong","0427") }.isFailure)
+   initial.setPin("original-password","0427")
+   val restarted=AppLock(context); restarted.load()
+   assertTrue(restarted.state.value.locked)
+   assertEquals(4,restarted.state.value.pinLength)
+   assertTrue(runCatching { restarted.unlock("original-password") }.isFailure)
+   restarted.unlock("0427")
+   assertFalse(restarted.state.value.locked)
+   restarted.setPassword("0427","replacement-password")
+   val restored=AppLock(context); restored.load()
+   assertEquals(0,restored.state.value.pinLength)
+   assertTrue(restored.state.value.locked)
+   restored.unlock("replacement-password")
+   assertFalse(restored.state.value.locked)
+  } finally { check(root.canonicalFile.parentFile==app.cacheDir.canonicalFile); root.deleteRecursively() }
  }
 
  @Test fun passwordPersistenceTimeoutAndThrottle() = runBlocking<Unit> {

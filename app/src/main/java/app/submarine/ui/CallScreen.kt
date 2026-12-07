@@ -18,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -42,7 +43,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalSharedTransitionApi::class)
-@Composable fun CallScreen(call: CallState,peer: Peer?,controller: CallController,recordingEnabled:Boolean,videoEnabled:Boolean,avatar: @Composable ()->Unit) {
+@Composable fun CallScreen(call: CallState,peer: Peer?,controller: CallController,recordingEnabled:Boolean,videoEnabled:Boolean,openDiskSignIn:(()->Unit)?=null,avatar: @Composable ()->Unit) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var requested by remember(call.id) { mutableStateOf(false) }
@@ -102,10 +103,27 @@ import kotlinx.coroutines.launch
     fun closeAnimated() { if(!closing) { closing = true; closeScope.launch { delay(300); controller.dismiss() } } }
     LaunchedEffect(call.id,call.phase,call.turnFailure) { if(call.phase == CallPhase.ENDED && !call.turnFailure) { delay(3000); closeAnimated() } }
     Dialog(onDismissRequest = { if(call.phase == CallPhase.ENDED) closeAnimated() },properties = DialogProperties(usePlatformDefaultWidth = false,decorFitsSystemWindows = false)) {
+        SettingsFeedbackHost(noticeModifier=Modifier.statusBarsPadding()) {
+        val feedback=LocalSettingsFeedback.current
+        val remindDiskSignIn=rememberDiskSignInReminder(openDiskSignIn?.let { open -> {
+            val current=controller.state.value
+            if(current?.id==call.id && current.phase!=CallPhase.ACTIVE) {
+                controller.end()
+                controller.dismiss()
+            }
+            open()
+        } })
+        LaunchedEffect(call.id) {
+            if(!call.incoming && call.phase in setOf(CallPhase.PERMISSION,CallPhase.OUTGOING)) remindDiskSignIn()
+        }
+        val vkReadyMessage=stringResource(LocalizedStrings.vk_turn_ready)
         val attempt=call.authorizationAttempt
         if(attempt!=null && call.verificationPage!=null) {
             key(attempt) { VkTurnSettings(authorizationPage=call.verificationPage,
-                onAuthorized={ controller.authorizationSucceeded(call.id,attempt,it) },
+                onAuthorized={
+                    controller.authorizationSucceeded(call.id,attempt,it)
+                    feedback(vkReadyMessage,true)
+                },
                 onAuthorizationError={ controller.authorizationFailed(call.id,attempt,it) },
                 onClose={ controller.cancelAuthorization(call.id,attempt) }) }
         }
@@ -149,11 +167,17 @@ import kotlinx.coroutines.launch
                 VideoCallScreen(if(showingVideo) call else lastVideo,controller,::enableCamera,{inviting=true},pingModifier,avatar)
             } else
             Column(Modifier.fillMaxSize().systemBarsPadding().padding(28.dp),horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.spacedBy(22.dp)) {
-                Spacer(Modifier.weight(1f))
                 val heading=when(call.phase) { CallPhase.INCOMING -> if(call.videoRequest) "Входящий видеовызов" else "Входящий звонок"; CallPhase.OUTGOING -> if(call.videoRequest) "Исходящий видеовызов" else "Исходящий звонок"; CallPhase.ACTIVE -> "На связи"; CallPhase.ENDED -> "Звонок завершён"; else -> "Подключение" }
-                Crossfade(heading,animationSpec=androidx.compose.animation.core.tween(260),label="callHeading") { title ->
-                    Text(title,style=MaterialTheme.typography.titleLarge)
+                AnimatedContent(
+                    heading,Modifier.fillMaxWidth().padding(top=8.dp),contentAlignment=Alignment.Center,
+                    transitionSpec={
+                        (fadeIn() + slideInVertically { it/3 }) togetherWith
+                            (fadeOut() + slideOutVertically { -it/3 })
+                    },label="callHeading"
+                ) { title ->
+                    Text(title,Modifier.fillMaxWidth(),textAlign=TextAlign.Center,style=MaterialTheme.typography.titleLarge)
                 }
+                Spacer(Modifier.weight(1f))
                 if(call.member!=null) {
                     Row(horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically) {
                         listOf("Вы",peer?.displayName ?: "Собеседник",call.member.name).forEach { name ->
@@ -173,18 +197,29 @@ import kotlinx.coroutines.launch
                     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant,LocalAvatarShape.current),contentAlignment = Alignment.Center) { avatar() }
                 }
                 Text(if(call.member!=null) stringResource(LocalizedStrings.ui_group_call) else peer?.displayName ?: "Собеседник",Modifier.nickShimmer(peer?.id?.takeIf {call.member==null}),color=nickColor(peer?.id?.takeIf {call.member==null}),style = MaterialTheme.typography.headlineMedium)
-                Text(if(call.phase == CallPhase.PERMISSION && micGranted && !call.awaitingVk) stringResource(LocalizedStrings.ui_preparing_the_connection) else call.detail,style = MaterialTheme.typography.bodyMedium)
+                val detail=if(call.phase == CallPhase.PERMISSION && micGranted && !call.awaitingVk)
+                    stringResource(LocalizedStrings.ui_preparing_the_connection)
+                else call.detail.replace(Regex("""(\d+)\s+(секунд[ау]?|seconds?)\b""",RegexOption.IGNORE_CASE),"$1\u00A0$2")
+                if(call.awaitingVk && attempt==null) {
+                    Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+                        color=MaterialTheme.colorScheme.surfaceContainerHigh) {
+                        Text(detail,Modifier.padding(horizontal=16.dp,vertical=12.dp),
+                            textAlign=androidx.compose.ui.text.style.TextAlign.Center,
+                            style=MaterialTheme.typography.bodyMedium.copy(lineBreak=androidx.compose.ui.text.style.LineBreak.Paragraph))
+                    }
+                } else Text(detail,style=MaterialTheme.typography.bodyMedium)
                 androidx.compose.animation.AnimatedVisibility(call.phase==CallPhase.ACTIVE,
                     enter=expandVertically(animationSpec=androidx.compose.animation.core.tween(340),expandFrom=Alignment.Top)+fadeIn(),
                     exit=shrinkVertically(animationSpec=androidx.compose.animation.core.tween(260),shrinkTowards=Alignment.Top)+fadeOut()) {
                     Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(22.dp)) {
                     val seconds = ((now-call.connectedAt)/1000).coerceAtLeast(0)
                     Text("%02d:%02d".format(seconds/60,seconds%60),style = MaterialTheme.typography.headlineLarge)
-                    Row(pingModifier.widthIn(min=240.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment = Alignment.CenterVertically) {
+                    Row(pingModifier.align(Alignment.CenterHorizontally),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
                         Text(stringResource(LocalizedStrings.ui_delay),maxLines=1,softWrap=false)
                         Text(call.rttMs?.let { "$it мс" } ?: "—",Modifier.wrapContentWidth(),maxLines=1,softWrap=false,fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
                         Box(Modifier.size(9.dp).background(when { call.rttMs == null -> Color.Gray; call.rttMs < 200 -> Color(0xFF56C98B); call.rttMs < 700 -> Color(0xFFFFBF57); else -> Color(0xFFEF6B73) },CircleShape))
                     }
+                    call.iceRoute?.let { CallRouteDetails(it) }
                     if(call.inviting) Text(stringResource(LocalizedStrings.ui_we_re_waiting_for_a_participant))
                     if(recordingEnabled || call.recording) OutlinedButton(onClick=controller::toggleRecording) {
                         Text(if(call.recording) stringResource(LocalizedStrings.ui_stop_recording) else stringResource(LocalizedStrings.ui_record_the_conversation))
@@ -214,7 +249,9 @@ import kotlinx.coroutines.launch
                     }
                 }
                 if(call.awaitingVk && attempt==null) {
-                    if(call.needsVkSetup && call.verificationPage==null) {
+                    if(call.needsVkLogin) {
+                        FilledTonalButton(onClick={ controller.openAuthorization(call.id, call.verificationPage ?: app.submarine.net.VK_MOBILE_LOGIN) }) { Text(stringResource(LocalizedStrings.ui_vk_sign_in)) }
+                    } else if(call.needsVkSetup && call.verificationPage==null) {
                         val status by (context.applicationContext as app.submarine.SubmarineApp).vkTurn.state.collectAsState()
                         var edit by remember(call.id) { mutableStateOf(false) }
                         var link by remember(call.id,status.link) { mutableStateOf(status.link) }
@@ -253,6 +290,7 @@ import kotlinx.coroutines.launch
                 inviting=false
                 controller.invite(id)
             }
+        }
         }
     }
 }

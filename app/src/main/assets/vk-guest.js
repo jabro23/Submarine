@@ -21,12 +21,53 @@
   const signalChallenge = () => {
     try { SubmarineLab.postMessage(JSON.stringify({kind:'challenge'})); } catch (_) {}
   };
+  const signalLogin = stage => {
+    try { SubmarineLab.postMessage(JSON.stringify({kind:'login',stage,url:location.href})); } catch (_) {}
+  };
   if (/captcha/i.test(location.pathname)) signalChallenge();
-  if (window !== top || !location.pathname.startsWith('/call/join/')) return;
+  const topFrame = window === top;
   const visible = item => item.getClientRects().length && !item.disabled;
+  // VK may ask for an SMS code, the last digits of a caller number, a password or a QR scan.
+  // Signal the stage to the native dialog without reading any field values or secrets.
+  let loginAnnounced = false;
+  const detectLogin = () => {
+    if (loginAnnounced) return;
+    const text = ((document.body && document.body.innerText) || '').slice(0, 12000);
+    let stage = '';
+    if (/(qr[- ]?код|куар|отсканир)/i.test(text)) stage = 'qr';
+    else if (/(последн[а-яё]*\s+(6|шесть)\s*цифр|номер\s+звонящего)/i.test(text)) stage = 'digits';
+    else if (/(код\s+из\s+(смс|sms)|sms[- ]?код|код\s+подтверждения)/i.test(text)) stage = 'sms';
+    else if (/(войти\s+в\s+vk|вход\s+в\s+vk|вход\s+без\s+пароля|авториз)/i.test(text)) stage = 'login';
+    else {
+      const fields = [...document.querySelectorAll('input')].filter(visible);
+      if (fields.some(i => /(код|code|sms|смс|телефон|phone|пароль|password|номер)/i.test(
+          (i.placeholder || '') + ' ' + (i.getAttribute('aria-label') || '') + ' ' + (i.name || '')))) stage = 'login';
+    }
+    if (!stage) return;
+    loginAnnounced = true;
+    signalLogin(stage);
+  };
+  setTimeout(detectLogin, 250);
+  document.addEventListener('DOMContentLoaded', detectLogin);
+  new MutationObserver(detectLogin).observe(document, {childList:true,subtree:true,attributes:true});
+  if (!topFrame || !location.pathname.startsWith('/call/join/')) return;
   let attempts = 0;
+  const joinLabel = /^(присоединиться(?: к звонку)?|join(?: (?:the )?call)?)$/i;
+  const challengeVisible = () => [...document.querySelectorAll('iframe')].some(frame =>
+    /captcha|challenge/i.test(frame.src + ' ' + frame.title) && visible(frame));
   const timer = setInterval(() => {
     if (window.submarineManual || ++attempts > 45) { clearInterval(timer); return; }
+    if (loginAnnounced || challengeVisible()) return;
+    if (window.submarineSignedIn) {
+      const join = [...document.querySelectorAll('button,[role="button"]')].find(button => {
+        if (!visible(button) || button.matches(':disabled,[aria-disabled="true"]')) return false;
+        if (!joinLabel.test((button.getAttribute('aria-label') || button.textContent).trim())) return false;
+        const bounds = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(bounds.left + bounds.width/2, bounds.top + bounds.height/2));
+      });
+      if (join) { clearInterval(timer); join.click(); }
+      return;
+    }
     const input = [...document.querySelectorAll('input')].find(i =>
       visible(i) && /ваше имя|your name/i.test(i.placeholder || i.getAttribute('aria-label') || ''));
     if (!input) return;
@@ -37,7 +78,7 @@
       input.dispatchEvent(new Event('change',{bubbles:true}));
     }
     const join = [...document.querySelectorAll('button,[role=button]')].find(b =>
-      visible(b) && /^(присоединиться|join)$/i.test(b.textContent.trim()));
+      visible(b) && !b.matches(':disabled,[aria-disabled="true"]') && joinLabel.test(b.textContent.trim()));
     if (join && input.value) { clearInterval(timer); join.click(); }
   }, 350);
   // Observe VK's challenge without changing hit testing or the page layout.

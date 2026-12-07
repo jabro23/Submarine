@@ -66,10 +66,10 @@ private val taps=linkedMapOf("refresh" to "Обновить статус","open"
     }
 }
 
-@Composable private fun Preview(id:Int,style:Int,detailed:Boolean,motion:Int,lightCard:Boolean,transparency:Int,checked:Long) {
+@Composable private fun Preview(id:Int,style:Int,rounded:Boolean,motion:Int,lightCard:Boolean,transparency:Int,checked:Long) {
     val context=LocalContext.current
-    val views=remember(id,style,detailed,motion,checked,lightCard) {
-        WidgetState.layoutViews(context,id,style,detailed,motion,WidgetState.access(context),lightCard=lightCard)
+    val views=remember(id,style,rounded,motion,checked,lightCard) {
+        WidgetState.layoutViews(context,id,style,rounded,motion,WidgetState.access(context),lightCard=lightCard)
     }
     Box(Modifier.fillMaxWidth().height(100.dp).clip(RoundedCornerShape(22.dp))
         .background(Brush.linearGradient(listOf(Color(0xff517580),Color(0xff163846)))),contentAlignment=Alignment.Center) {
@@ -102,7 +102,7 @@ class WidgetSettings:ComponentActivity() {
             var minutes by rememberSaveable { mutableIntStateOf(p.getInt("minutes",60)) }
             var style by rememberSaveable { mutableIntStateOf(WidgetState.layout(this,id)) }
             var lightCard by rememberSaveable { mutableStateOf(p.getBoolean("lightCard-$id",false)) }
-            var detailed by rememberSaveable { mutableStateOf(p.getBoolean("detailed-$id",true)) }
+            var rounded by rememberSaveable { mutableStateOf(p.getBoolean("rounded-$id",true)) }
             var motion by rememberSaveable { mutableIntStateOf(p.getInt("motion",1)) }
             var transparency by rememberSaveable { mutableFloatStateOf(p.getInt("transparency",10).toFloat()) }
             var tap by rememberSaveable { mutableStateOf(p.getString("tap-$id",if(style==3) "settings" else "open")!!) }
@@ -120,14 +120,14 @@ class WidgetSettings:ComponentActivity() {
                 Crossfade(tab,Modifier.weight(1f),label="Widget settings page") { page ->
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
                         verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                        Preview(id,style,detailed,motion,lightCard,transparency.roundToInt(),checked)
+                        Preview(id,style,rounded,motion,lightCard,transparency.roundToInt(),checked)
                         Surface(shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.surfaceContainer) {
                             Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
                                 if(page==0) {
                                     Options("Вид на рабочем столе",styles,style) { style=it }
                                     if(style==3) Text(stringResource(LocalizedStrings.ui_submarine_and_status_point_on_a_transparent),style=MaterialTheme.typography.bodySmall)
                                     if(style!=3) Options("Фон карточки",listOf("Тёмный","Светлый"),if(lightCard) 1 else 0) { lightCard=it==1 }
-                                    Options("Подлодка",listOf("Упрощённая","Детализированная"),if(detailed) 1 else 0) { detailed=it==1 }
+                                    Options("Подлодка",listOf(stringResource(R.string.ui_submarine_rounded),stringResource(R.string.ui_submarine_pixel)),if(rounded) 0 else 1) { rounded=it==0 }
                                     HorizontalDivider()
                                     Options("При нажатии на виджет",taps.values.toList(),taps.keys.indexOf(tap)) { tap=taps.keys.elementAt(it) }
                                 } else {
@@ -146,7 +146,7 @@ class WidgetSettings:ComponentActivity() {
                 }
                 Surface(shadowElevation=4.dp) {
                     Button(onClick={
-                        p.edit().putInt("minutes",minutes).putInt("layout-$id",style).putBoolean("detailed-$id",detailed)
+                        p.edit().putInt("minutes",minutes).putInt("layout-$id",style).putBoolean("rounded-$id",rounded)
                             .putBoolean("lightCard-$id",lightCard).putString("tap-$id",tap).putInt("motion",motion).putInt("transparency",transparency.roundToInt()).apply()
                         WidgetState.schedule(this@WidgetSettings); WidgetState.draw(this@WidgetSettings); finish()
                     },modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp)) { Text(stringResource(LocalizedStrings.ui_save)) }

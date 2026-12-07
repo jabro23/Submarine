@@ -4,6 +4,7 @@ import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.test.core.app.ActivityScenario
@@ -15,6 +16,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.positionInWindow
 import android.os.SystemClock
 import android.view.MotionEvent
@@ -22,6 +26,8 @@ import androidx.compose.ui.unit.dp
 import app.submarine.ui.rememberChatMeasurements
 import app.submarine.ui.PlayerObstacles
 import app.submarine.ui.LocalPlayerObstacles
+import app.submarine.ui.MessageBubbleContent
+import app.submarine.ui.SelectionHeaderExtension
 import androidx.compose.runtime.CompositionLocalProvider
 import app.submarine.data.Repository
 import kotlinx.coroutines.runBlocking
@@ -29,6 +35,72 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 class ChatSelectionLayoutTest {
+ @Test fun selectionPanelLeavesRoomAboveItAndPublishesItsBounds() {
+  val selected=mutableStateOf(1)
+  val obstacles=PlayerObstacles()
+  var headerBottom=0f
+  var expectedGap=0f
+  ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+   scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+    val density=LocalDensity.current
+    Column {
+     Box(Modifier.fillMaxWidth().height(64.dp).onGloballyPositioned {
+      headerBottom=it.boundsInWindow().bottom
+      expectedGap=with(density) { 6.dp.toPx() }
+     })
+     CompositionLocalProvider(LocalPlayerObstacles provides obstacles) {
+      SelectionHeaderExtension(selected.value,3,1,{},{}) {}
+     }
+    }
+   } } }
+   Thread.sleep(450)
+   scenario.onActivity {
+    val panel=checkNotNull(obstacles.selectionBounds)
+    assertTrue(kotlin.math.abs(panel.top-headerBottom-expectedGap)<=1f)
+    assertTrue(panel.bottom>panel.top)
+    selected.value=0
+   }
+   Thread.sleep(450)
+   scenario.onActivity { assertNull(obstacles.selectionBounds) }
+  }
+ }
+
+ @Test fun changingTheGroupedBubbleWidthDoesNotReflowTheMessageText() {
+  val joined=mutableStateOf(false)
+  val bubbleWidths=mutableListOf<Int>()
+  val textConstraints=mutableListOf<Int>()
+  val lineBreaks=mutableListOf<List<Int>>()
+  ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+   scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+    val expanded=with(LocalDensity.current) { 268.dp.roundToPx() }
+    MessageBubbleContent(Modifier.widthIn(max=268.dp).onGloballyPositioned { bubbleWidths.add(it.size.width) },
+     4.dp,"12:45",null,"Галочки",showFooterTime=!joined.value,runWidth=if(joined.value) expanded else 0) {
+     Text("Длинная фраза проверяет, как переносится текст при объединении соседних сообщений.",
+      Modifier.layout { measurable,constraints ->
+       textConstraints.add(constraints.maxWidth)
+       val text=measurable.measure(constraints)
+       layout(text.width,text.height) { text.placeRelative(0,0) }
+      }.widthIn(max=150.dp),onTextLayout={ result ->
+       lineBreaks.add((0 until result.lineCount).map { result.getLineEnd(it) })
+      })
+    }
+   } } }
+   Thread.sleep(420)
+   repeat(3) {
+    scenario.onActivity { joined.value=true }
+    Thread.sleep(290)
+    scenario.onActivity { joined.value=false }
+    Thread.sleep(290)
+   }
+   scenario.onActivity {
+    assertTrue(bubbleWidths.toSet().size>1)
+    assertEquals(1,textConstraints.toSet().size)
+    assertTrue(lineBreaks.first().size>1)
+    assertEquals(1,lineBreaks.toSet().size)
+   }
+  }
+ }
+
  @Test fun latestMessagesButtonWidensWithoutMovingItsRightEdge() {
   org.junit.Assume.assumeTrue(android.animation.ValueAnimator.areAnimatorsEnabled())
   val compact=mutableStateOf(true)
@@ -92,12 +164,75 @@ class ChatSelectionLayoutTest {
   } finally { preferences.edit().remove(key).commit() }
  }
 
+ @Test fun circleRecordingPausesAudioAndKeepsItsPosition() = runBlocking<Unit> {
+  val target=InstrumentationRegistry.getInstrumentation().targetContext
+  val root=kotlin.io.path.createTempDirectory(target.cacheDir.toPath(),"circle-audio-").toFile()
+  val context=object:ContextWrapper(target){ override fun getFilesDir()=root }
+  val audio=app.submarine.ui.SharedAudio
+  val video=Any()
+  try {
+   val repo=Repository(context).also { it.load() }
+   val size=160_000
+   val pcm=java.nio.ByteBuffer.allocate(size+44).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+    put("RIFF".toByteArray()); putInt(size+36); put("WAVEfmt ".toByteArray()); putInt(16)
+    putShort(1); putShort(1); putInt(8000); putInt(16000); putShort(2); putShort(16)
+    put("data".toByteArray()); putInt(size)
+   }.array()
+   val track=Attachment(newId(),"silence.wav","audio/wav",pcm.size,app.submarine.net.digest(pcm))
+   app.submarine.data.EncryptedFiles(context).write("file-${repo.identity.id}-${track.id}",pcm)
+   ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+    try {
+     scenario.onActivity { audio.play(it,repo,repo.identity.id,track,null) }
+     Thread.sleep(800)
+     var pausedAt=0
+     scenario.onActivity {
+      assertTrue(audio.playing)
+      audio.videoCapture(true)
+      pausedAt=audio.position
+      audio.toggle()
+     }
+     Thread.sleep(300)
+     scenario.onActivity {
+      assertFalse(audio.playing)
+      assertEquals(pausedAt,audio.position)
+      assertEquals(track.id,audio.fileId)
+      audio.videoCapture(false)
+      assertFalse(audio.playing)
+      audio.toggle()
+      assertTrue(audio.playing)
+      audio.videoPlayback(video,true)
+      val videoPause=audio.position
+      audio.videoPlayback(Any(),false)
+      audio.toggle()
+      assertFalse(audio.playing)
+      assertEquals(videoPause,audio.position)
+      assertEquals(track.id,audio.fileId)
+      audio.videoPlayback(video,false)
+      assertFalse(audio.playing)
+      audio.toggle()
+      assertTrue(audio.playing)
+     }
+    } finally { scenario.onActivity { audio.videoCapture(false); audio.videoPlayback(video,false); audio.close() } }
+   }
+  } finally {
+   check(root.canonicalFile.parentFile==target.cacheDir.canonicalFile)
+   root.deleteRecursively()
+  }
+ }
+
  @Test fun audioPlayerSlidesDownWhenEditBadgeCloses() = runBlocking<Unit> {
   val target=InstrumentationRegistry.getInstrumentation().targetContext
   val root=kotlin.io.path.createTempDirectory(target.cacheDir.toPath(),"player-motion").toFile()
   val context=object:ContextWrapper(target){override fun getFilesDir()=root}
   val obstacles=PlayerObstacles()
   val frames=mutableListOf<Float>()
+  val home=mutableStateOf(false)
+  val settled=mutableStateOf(true)
+  val incomingAtEnd=mutableStateOf(false)
+  val groupOpen=mutableStateOf(false)
+  val travel=app.submarine.ui.AudioMiniPlayerTravel()
+  val overlay=app.submarine.ui.AudioMiniPlayerOverlay()
+  val horizontalFrames=mutableListOf<Float>()
   try {
    val repo=Repository(context).also { it.load() }
    val pcm=java.nio.ByteBuffer.allocate(1644).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
@@ -110,12 +245,33 @@ class ChatSelectionLayoutTest {
    ActivityScenario.launch(MainActivity::class.java).use { scenario ->
     try {
      scenario.onActivity { activity ->
-      activity.setContent { CompositionLocalProvider(LocalPlayerObstacles provides obstacles) {
-       app.submarine.ui.ChatAudioMiniPlayer(false)
+      activity.setContent { CompositionLocalProvider(LocalPlayerObstacles provides obstacles,
+          app.submarine.ui.LocalAudioMiniPlayerTravel provides travel,
+          app.submarine.ui.LocalAudioMiniPlayerOverlay provides overlay) {
+       Box(Modifier.fillMaxSize()) {
+        if(home.value) app.submarine.ui.AudioMiniPlayerHomeAnchor(overlay,
+            Modifier.align(androidx.compose.ui.Alignment.BottomEnd),settled=settled.value)
+        else app.submarine.ui.ChatAudioMiniPlayer(incomingAtEnd.value,visible=settled.value)
+        app.submarine.ui.AudioMiniPlayerLayer(overlay,positionEnabled=!groupOpen.value)
+       }
+       if(groupOpen.value) {
+        val groupOverlay=androidx.compose.runtime.remember {
+         app.submarine.ui.AudioMiniPlayerOverlay(overlay.anchor?.let { target ->
+          target.copy(screenPosition=travel.lastPosition ?: target.screenPosition)
+         })
+        }
+        androidx.compose.ui.window.Dialog(onDismissRequest={groupOpen.value=false}) {
+         Box(Modifier.fillMaxSize()) { app.submarine.ui.AudioMiniPlayerLayer(groupOverlay,groupWindow=true) }
+        }
+       }
        androidx.compose.runtime.LaunchedEffect(track.id) { app.submarine.ui.SharedAudio.play(activity,repo,repo.identity.id,track,null) }
        val view=androidx.compose.ui.platform.LocalView.current
        androidx.compose.runtime.DisposableEffect(view) {
-        val listen=android.view.ViewTreeObserver.OnPreDrawListener { obstacles.audioBounds?.let { frames.add(it.top) }; true }
+        val listen=android.view.ViewTreeObserver.OnPreDrawListener {
+         obstacles.audioBounds?.let { frames.add(it.top) }
+         travel.lastPosition?.let { horizontalFrames.add(it.x) }
+         true
+        }
         view.viewTreeObserver.addOnPreDrawListener(listen)
         onDispose { view.viewTreeObserver.removeOnPreDrawListener(listen) }
        }
@@ -130,6 +286,71 @@ class ChatSelectionLayoutTest {
       val first=frames.first(); val last=requireNotNull(obstacles.audioBounds).top
       assertTrue(last>first+100)
       assertTrue("Expected intermediate player positions",frames.distinct().count { it>first+1 && it<last-1 }>=2)
+     }
+     for(next in listOf(true,false)) {
+      scenario.onActivity { horizontalFrames.clear(); horizontalFrames+=requireNotNull(travel.lastPosition).x; home.value=next }
+      Thread.sleep(500)
+      scenario.onActivity {
+       val start=horizontalFrames.first()
+       val end=requireNotNull(travel.lastPosition).x
+       assertTrue("The two screen anchors must be distinct",kotlin.math.abs(start-end)>20f)
+       assertTrue("The player should travel between the two screen anchors",
+        horizontalFrames.distinct().count { it>minOf(start,end)+1 && it<maxOf(start,end)-1 }>=2)
+      }
+     }
+     scenario.onActivity { incomingAtEnd.value=true }
+     Thread.sleep(400)
+     var topOfChat=androidx.compose.ui.geometry.Offset.Unspecified
+     scenario.onActivity {
+      assertTrue(requireNotNull(obstacles.audioBounds).top < obstacles.viewport.top+2f)
+      topOfChat=requireNotNull(travel.lastPosition)
+      settled.value=false
+      home.value=true
+     }
+     Thread.sleep(200)
+     scenario.onActivity {
+      assertEquals(topOfChat,travel.lastPosition)
+      assertTrue(requireNotNull(obstacles.audioBounds).top < obstacles.viewport.top+2f)
+      horizontalFrames.clear()
+      settled.value=true
+     }
+     Thread.sleep(400)
+     scenario.onActivity {
+      val homePosition=requireNotNull(travel.lastPosition)
+      assertTrue(homePosition.x>topOfChat.x && homePosition.y>topOfChat.y)
+      assertTrue(horizontalFrames.any { it>topOfChat.x+1f && it<homePosition.x-1f })
+      settled.value=false
+      home.value=false
+     }
+     Thread.sleep(200)
+     scenario.onActivity { assertTrue(requireNotNull(travel.lastPosition).x>topOfChat.x); settled.value=true }
+     Thread.sleep(400)
+     scenario.onActivity { assertEquals(topOfChat,travel.lastPosition) }
+     var beforeGroup=androidx.compose.ui.geometry.Offset.Unspecified
+     scenario.onActivity {
+      beforeGroup=requireNotNull(travel.lastPosition)
+      settled.value=false
+      home.value=true
+      groupOpen.value=true
+     }
+     Thread.sleep(400)
+     scenario.onActivity {
+      assertTrue(travel.groupWindowOwnsPlayer)
+      assertEquals(beforeGroup,travel.lastPosition)
+      settled.value=true
+     }
+     Thread.sleep(150)
+     scenario.onActivity {
+      assertEquals(beforeGroup,travel.lastPosition)
+      horizontalFrames.clear()
+      groupOpen.value=false
+     }
+     Thread.sleep(400)
+     scenario.onActivity {
+      assertFalse(travel.groupWindowOwnsPlayer)
+      val destination=requireNotNull(travel.lastPosition)
+      assertTrue(destination.x>beforeGroup.x && destination.y>beforeGroup.y)
+      assertTrue(horizontalFrames.any { it>beforeGroup.x+1f && it<destination.x-1f })
      }
     } finally { scenario.onActivity { app.submarine.ui.SharedAudio.close() } }
    }

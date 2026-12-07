@@ -1,0 +1,15 @@
+{
+  "name": "История радиации",
+  "description": "Источник app:/radiation.json, поле history_text. Автообновление раз в 15 минут. Ручное обновление доступно отдельно.",
+  "variable": "rad_history",
+  "command": "/rh",
+  "reply": "{{rad_history}}",
+  "direct": true,
+  "groups": false,
+  "cooldownSeconds": 60,
+  "source": {
+    "file": "radiation.json",
+    "field": "history_text",
+    "refreshSeconds": 300
+  }
+}

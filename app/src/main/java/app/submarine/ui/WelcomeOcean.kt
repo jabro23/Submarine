@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -58,14 +59,20 @@ import kotlin.math.sin
             val cycle=phase.value
             val bob=sin(cycle*Math.PI*2).toFloat()
             val scale=minOf(w/116f,h/70f)
-            val x=center.x-30*scale
+            val x=center.x-36*scale
             val y=center.y-23*scale+bob*scale
             for(i in 0..6) {
                 val t=(i/7f+cycle)%1f
                 drawCircle(mint.copy(alpha=.45f*(1-t)),scale*(.5f+t*.6f),
                     Offset(x+3*scale-t*22*scale,y+(25-9*t*t)*scale))
             }
-            drawPixelSubmarine(scale,x,y,.8f)
+            withTransform({
+                translate(x,y)
+                scale(scale,scale,Offset.Zero)
+                rotate(2.2f*bob,Offset(37f,25f))
+            }) {
+                drawRoundedSubmarine((cycle*2*Math.PI).toFloat(),.8f)
+            }
         }
         Row(Modifier.align(Alignment.TopStart).padding(start=20.dp,top=14.dp),verticalAlignment=Alignment.Bottom) {
             Text("submarine",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold,color=Color.White)

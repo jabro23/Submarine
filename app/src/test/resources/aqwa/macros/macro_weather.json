@@ -1,0 +1,15 @@
+{
+  "name": "Погода",
+  "description": "Источник app:/weather.json, поле text. Автообновление раз в 15 минут. Ручное обновление доступно отдельно.",
+  "variable": "weather",
+  "command": "/w",
+  "reply": "{{weather}}",
+  "direct": true,
+  "groups": false,
+  "cooldownSeconds": 60,
+  "source": {
+    "file": "weather.json",
+    "field": "text",
+    "refreshSeconds": 600
+  }
+}

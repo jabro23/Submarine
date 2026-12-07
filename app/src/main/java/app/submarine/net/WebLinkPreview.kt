@@ -26,6 +26,39 @@ internal fun firstWebLink(text:String):String? {
 
 private data class Page(val location:URL,val type:String,val bytes:ByteArray)
 
+internal fun blockedPreviewAddress(address:InetAddress):Boolean {
+    if(address.isAnyLocalAddress || address.isLoopbackAddress || address.isLinkLocalAddress ||
+        address.isSiteLocalAddress || address.isMulticastAddress) return true
+    val bytes=address.address
+    fun ipv4Blocked(part:ByteArray):Boolean {
+        val a=IntArray(4) { part[it].toInt() and 0xff }
+        return a[0]==0 || a[0]==10 || a[0]==127 || a[0]>=224 ||
+            (a[0]==100 && a[1] in 64..127) ||
+            (a[0]==169 && a[1]==254) ||
+            (a[0]==172 && a[1] in 16..31) ||
+            (a[0]==192 && a[1]==168) ||
+            (a[0]==198 && a[1] in 18..19) ||
+            (a[0]==192 && a[1]==0 && (a[2]==0 || a[2]==2)) ||
+            (a[0]==198 && a[1]==51 && a[2]==100) ||
+            (a[0]==203 && a[1]==0 && a[2]==113)
+    }
+    if(bytes.size==4) return ipv4Blocked(bytes)
+    if(bytes.size==16) {
+        val first=bytes[0].toInt() and 0xff
+        // IPv4-mapped (::ffff:0:0/96) and IPv4-compatible (::/96) addresses must be checked
+        // as IPv4; Java may otherwise report isSiteLocalAddress=false for them.
+        if(bytes.take(10).all { it==0.toByte() } && bytes[10]==0xff.toByte() && bytes[11]==0xff.toByte())
+            return ipv4Blocked(bytes.copyOfRange(12,16))
+        if(bytes.take(12).all { it==0.toByte() } && bytes.drop(12).any { it!=0.toByte() })
+            return ipv4Blocked(bytes.copyOfRange(12,16))
+        if((first and 0xfe)==0xfc) return true // unique local fc00::/7
+        if(first==0xff) return true // multicast
+        if(first==0xfe && (bytes[1].toInt() and 0xc0)==0x80) return true // link-local fe80::/10
+        if(first==0x20 && bytes[1]==0x01.toByte() && bytes[2]==0x0d.toByte() && bytes[3]==0xb8.toByte()) return true // documentation
+    }
+    return false
+}
+
 /** Scope every TLS connection for a preview to the addresses checked for this redirect. */
 private class PreviewTls(private val delegate:SSLSocketFactory,private val addresses:Set<InetAddress>):SSLSocketFactory() {
     override fun getDefaultCipherSuites()=delegate.defaultCipherSuites
@@ -47,7 +80,7 @@ private fun fetch(url:URL,limit:Int,deadline:Long):Page? {
         val budget=(deadline-android.os.SystemClock.elapsedRealtime()).coerceAtMost(2200).toInt()
         if(budget<=0 || current.protocol!="https" || current.port !in listOf(-1,443) || current.userInfo!=null) return null
         val addresses=InetAddress.getAllByName(current.host)
-        if(addresses.isEmpty() || addresses.any { a -> a.isAnyLocalAddress || a.isLoopbackAddress || a.isSiteLocalAddress || a.isLinkLocalAddress || a.isMulticastAddress || (a.address.size==16 && (a.address[0].toInt() and 0xfe)==0xfc) }) return null
+        if(addresses.isEmpty() || addresses.any(::blockedPreviewAddress)) return null
         val connection=current.openConnection() as HttpsURLConnection
         try {
             connection.sslSocketFactory=PreviewTls(connection.sslSocketFactory,addresses.toSet())

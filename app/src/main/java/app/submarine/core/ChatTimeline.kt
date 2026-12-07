@@ -34,7 +34,8 @@ data class ChatTimelineEntry(val messages: List<Message> = emptyList(),val call:
 }
 
 /** A true entry shares its upper edge with the preceding item. Calls have no author here. */
-internal inline fun <T> minuteJoins(items:List<T>,author:(T)->String?,time:(T)->Long,width:(T)->Int={1},forwarded:(T)->Boolean={false}):BooleanArray {
+internal inline fun <T> minuteJoins(items:List<T>,author:(T)->String?,time:(T)->Long,
+    forwarded:(T)->Boolean={false},width:(T)->Int={1}):BooleanArray {
     val joins=BooleanArray(items.size)
     var previous:String?=null
     var previousForwarded=false
@@ -45,13 +46,13 @@ internal inline fun <T> minuteJoins(items:List<T>,author:(T)->String?,time:(T)->
         val sender=author(item)
         val isForwarded=forwarded(item)
         val stamp=time(item)
-        val w=width(item)
-        val minWidth=minOf(narrow,w)
-        val maxWidth=maxOf(wide,w)
-        joins[index]=sender!=null && sender==previous && isForwarded==previousForwarded && stamp>=first && stamp/60_000L==first/60_000L &&
-            minWidth>0 && minWidth.toLong()*100>=maxWidth.toLong()*85
+        val measured=width(item)
+        val minWidth=minOf(narrow,measured)
+        val maxWidth=maxOf(wide,measured)
+        joins[index]=sender!=null && sender==previous && isForwarded==previousForwarded && stamp>=first &&
+            stamp/60_000L==first/60_000L && minWidth>0 && minWidth*3L>=maxWidth*2L
         if(joins[index]) { narrow=minWidth; wide=maxWidth }
-        else { first=stamp; narrow=w; wide=w }
+        else { first=stamp; narrow=measured; wide=measured }
         previous=sender
         previousForwarded=isForwarded
     }

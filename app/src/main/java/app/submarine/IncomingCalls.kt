@@ -9,11 +9,13 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.text.format.DateUtils
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.*
 import androidx.core.app.NotificationCompat
+import app.submarine.core.CallLog
 import app.submarine.net.CallPhase
 import app.submarine.net.CallState
 
@@ -64,7 +66,10 @@ class IncomingCalls(private val app: SubmarineApp) {
     private var notifiedName: String? = null
     private var overlayName: String? = null
     private val windows = app.getSystemService(WindowManager::class.java)
-    fun overlayEnabled() = app.getSharedPreferences("alerts",0).getBoolean("call_overlay",false)
+    fun overlayEnabled(): Boolean {
+        val preferences=app.getSharedPreferences("alerts",0)
+        return preferences.getBoolean("call_overlay",Settings.canDrawOverlays(app) && !preferences.getBoolean("call_fullscreen",false))
+    }
     fun setOverlayEnabled(value: Boolean) = setPresentationMode("call_overlay","call_fullscreen",value)
     private fun setPresentationMode(key: String,other: String,value: Boolean) {
         app.getSharedPreferences("alerts",0).edit().putBoolean(key,value).apply { if(value) putBoolean(other,false) }.apply()
@@ -90,6 +95,33 @@ class IncomingCalls(private val app: SubmarineApp) {
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         .setData(Uri.parse("submarine://call/${call.id}/${if(answer) "answer" else "open"}"))
         .apply { if(answer) { putExtra("answerCall",call.id); putExtra("answerGrant",answerToken(call.id)) } }
+    internal fun postMissed(call:CallLog) {
+        val policy=app.repository.state.value.conversationAlerts[call.peer]
+        if(policy?.suppress(System.currentTimeMillis())==true) return
+        val manager=app.getSystemService(NotificationManager::class.java)
+        if(!manager.areNotificationsEnabled()) return
+        val silent=policy?.silent==true || !AlertSettings.enabled(app,"call_sound")
+        val channel=NotificationChannel(
+            if(silent) "missed-calls-silent" else "missed-calls",
+            app.getString(R.string.missed_call_channel),NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            if(silent) setSound(null,null)
+        }
+        manager.createNotificationChannel(channel)
+        val stamp=DateUtils.formatDateTime(app,call.timestamp,
+            DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_MONTH)
+        val open=Intent(app,MainActivity::class.java).setData(Uri.parse("submarine://missed/"+call.id))
+            .putExtra("chat",call.peer).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val notification=NotificationCompat.Builder(app,channel.id)
+            .setSmallIcon(LauncherIcons.notificationIcon(app))
+            .setContentTitle(app.getString(R.string.missed_call_title)).setContentText(stamp)
+            .setWhen(call.timestamp).setShowWhen(true)
+            .setCategory(NotificationCompat.CATEGORY_MISSED_CALL).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setContentIntent(PendingIntent.getActivity(app,0,open,PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+            .setAutoCancel(true).setOnlyAlertOnce(true).build()
+        runCatching { manager.notify("missed-call/"+call.id,2005,notification) }
+    }
+
     fun update(call: CallState?) {
         val manager = app.getSystemService(NotificationManager::class.java)
         if(call?.phase != CallPhase.INCOMING) { answerGrant=null; releaseDisplayLock(); manager.cancel(2002); notifiedId = null; stopRinging(); hideOverlay(); return }
@@ -117,7 +149,7 @@ class IncomingCalls(private val app: SubmarineApp) {
             val answer = PendingIntent.getActivity(app,2003,activityIntent(call,true),flags)
             val decline = PendingIntent.getBroadcast(app,2004,Intent(app,CallActionReceiver::class.java).setAction("decline").setData(Uri.parse("submarine://call/${call.id}/decline")).putExtra("callId",call.id),flags)
             val notification = NotificationCompat.Builder(app,AlertSettings.channel(app,true))
-                .setSmallIcon(R.drawable.ic_notification_submarine).setContentTitle(name).setContentText(if(call.videoRequest) "Входящий видеовызов" else "Входящий звонок")
+                .setSmallIcon(LauncherIcons.notificationIcon(app)).setContentTitle(name).setContentText(if(call.videoRequest) "Входящий видеовызов" else "Входящий звонок")
                 .setStyle(NotificationCompat.BigTextStyle().bigText(if(call.videoRequest) "Входящий видеовызов" else "Входящий звонок"))
                 .addAction(R.drawable.ic_notification_submarine,"Отклонить",decline)
                 .addAction(R.drawable.ic_notification_submarine,"Ответить",answer)

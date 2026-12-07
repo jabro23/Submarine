@@ -1,6 +1,8 @@
 package app.submarine
 
 import android.content.ContextWrapper
+import android.os.Bundle
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
@@ -9,13 +11,70 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.*
 import app.submarine.data.Repository
+import app.submarine.net.DirectTransport
+import app.submarine.net.YandexAccount
 import app.submarine.ui.EmojiHistory
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
+import org.junit.Assume.assumeFalse
 import org.junit.Test
 import java.io.File
 
 class ChatInteractionTest {
+    @Test fun diskSignInNoticeOpensQuickSetupFromAnOutgoingChat() = runBlocking {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val app=ins.targetContext
+        assumeFalse(YandexAccount(app).isSignedIn())
+        val storage=kotlin.io.path.createTempDirectory(app.cacheDir.toPath(),"disk-sign-in-").toFile()
+        val context=object:ContextWrapper(app) { override fun getFilesDir()=storage }
+        val repo=Repository(context)
+        val transport=DirectTransport(repo,listenPort=0)
+        fun find(node:AccessibilityNodeInfo?,predicate:(AccessibilityNodeInfo)->Boolean):AccessibilityNodeInfo? {
+            if(node==null || predicate(node)) return node
+            for(index in 0 until node.childCount) find(node.getChild(index),predicate)?.let { return it }
+            return null
+        }
+        fun await(predicate:(AccessibilityNodeInfo)->Boolean):AccessibilityNodeInfo {
+            repeat(80) {
+                if(android.os.Build.VERSION.SDK_INT>=33) ins.uiAutomation.clearCache()
+                find(ins.uiAutomation.rootInActiveWindow,predicate)?.let { return it }
+                SystemClock.sleep(100)
+            }
+            error("Expected screen element did not appear")
+        }
+        fun click(node:AccessibilityNodeInfo) {
+            val button=generateSequence(node) { it.parent }.first { it.isClickable }
+            assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        }
+        try {
+            repo.load()
+            repo.finishProfile("Fixture","",null)
+            repo.checkUpdatesOnLaunch(false)
+            val contact=Invitation(fingerprint=newId(),name="Sign-in fixture",hosts=listOf("127.0.0.1"),port=1)
+            repo.addPeer(contact,"127.0.0.1")
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent {
+                    Submarine(repo,transport,contact.fingerprint,null,{},{})
+                } }
+                val editor=await { it.isEditable }
+                assertTrue(editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,"Local test message")
+                }))
+                val send=app.getString(R.string.ui_send)
+                click(await { it.contentDescription?.toString()?.startsWith(send)==true && it.isEnabled })
+                val signIn=app.getString(R.string.disk_sign_in_open_action)
+                click(await { it.text?.toString()==signIn })
+                val quickSetup=app.getString(R.string.ui_quick_setup)
+                await { it.text?.toString()==quickSetup }
+                assertEquals(1,repo.state.value.outbox.size)
+            }
+        } finally {
+            transport.stop()
+            check(storage.canonicalFile.parentFile==app.cacheDir.canonicalFile)
+            storage.deleteRecursively()
+        }
+    }
+
     @Test fun emojiHistoryRemembersRecentAndFrequent() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "emoji-test-${newId()}"

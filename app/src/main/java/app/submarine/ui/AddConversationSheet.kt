@@ -11,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 
@@ -24,11 +25,23 @@ import androidx.compose.ui.unit.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun AddConversationSheet(close:()->Unit,contact:()->Unit,group:()->Unit) {
-    ModalBottomSheet(onDismissRequest=close,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
-        Column(Modifier.fillMaxWidth().padding(start=20.dp,end=20.dp,bottom=24.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-            Text(stringResource(LocalizedStrings.ui_start_communicating),style=MaterialTheme.typography.headlineSmall,modifier=Modifier.padding(bottom=6.dp))
-            MenuOption(Icons.Outlined.PersonAdd,"Добавить контакт","QR-код или ссылка-приглашение",contact)
-            MenuOption(Icons.Outlined.Groups,"Создать группу","Пригласить людей из контактов",group)
+    val shape=BottomSheetDefaults.ExpandedShape
+    ModalBottomSheet(
+        onDismissRequest=close,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
+        shape=shape,containerColor=Color.Transparent,dragHandle=null,
+        contentWindowInsets={ WindowInsets(0,0,0,0) }
+    ) {
+        Surface(
+            modifier=Modifier.fillMaxWidth().cardBackdrop(shape),
+            shape=shape,color=frostedTint(BottomSheetDefaults.ContainerColor,.52f)
+        ) {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(start=20.dp,end=20.dp,bottom=24.dp),
+                verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) { BottomSheetDefaults.DragHandle() }
+                Text(stringResource(LocalizedStrings.ui_start_communicating),style=MaterialTheme.typography.headlineSmall,modifier=Modifier.padding(bottom=6.dp))
+                MenuOption(Icons.Outlined.PersonAdd,"Добавить контакт","QR-код или ссылка-приглашение",contact)
+                MenuOption(Icons.Outlined.Groups,"Создать группу","Пригласить людей из контактов",group)
+            }
         }
     }
 }
@@ -38,7 +51,8 @@ import androidx.compose.ui.unit.dp
         Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
             Surface(shape=RoundedCornerShape(14.dp),color=MaterialTheme.colorScheme.primaryContainer) { Icon(icon,null,Modifier.padding(11.dp),tint=MaterialTheme.colorScheme.onPrimaryContainer) }
             Column(Modifier.weight(1f)) {
-                Text(title,style=MaterialTheme.typography.titleMedium)
+                Text(title,style=MaterialTheme.typography.titleMedium,color=androidx.compose.ui.graphics.lerp(
+                    MaterialTheme.colorScheme.onSurface,MaterialTheme.colorScheme.primary,.48f*LocalConversationAccentStrength.current))
                 Text(detail,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Icon(Icons.Outlined.ChevronRight,null)

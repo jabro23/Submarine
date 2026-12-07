@@ -14,16 +14,23 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 object BackgroundConnection {
     val active = MutableStateFlow(false)
     val status = MutableStateFlow("Фоновая связь остановлена")
     val visibleState = MutableStateFlow(false)
+    internal val diskOnly = MutableStateFlow(false)
     var visible: Boolean
         get() = visibleState.value
         set(value) { visibleState.value = value }
-    fun enabled(context: Context) = context.getSharedPreferences("background-connection",Context.MODE_PRIVATE).getBoolean("enabled",true)
+    fun enabled(context: Context) = !BuildConfig.GROUP_BOT &&
+        context.getSharedPreferences("background-connection",Context.MODE_PRIVATE).getBoolean("enabled",false)
     fun setEnabled(context: Context,value: Boolean) {
+        if(value) DiskSyncJob.setEconomy(context,null)
         context.getSharedPreferences("background-connection",Context.MODE_PRIVATE).edit().putBoolean("enabled",value).apply()
         if(value) start(context) else {
             active.value = false; status.value = "Фоновая связь выключена"
@@ -38,32 +45,39 @@ object BackgroundConnection {
         catch(_: Exception) { active.value = false; status.value = "Android не разрешил фоновую связь. Откройте приложение и разрешите работу без ограничений батареи." }
     }
     fun releaseTransportIfUnused(app: SubmarineApp) {
-        if(!visible && !active.value && app.calls.state.value?.phase !in listOf(CallPhase.ACTIVE,CallPhase.OUTGOING,CallPhase.CONNECTING,CallPhase.INCOMING,CallPhase.PERMISSION)) app.transport.stop()
+        if(!visible && (!active.value || diskOnly.value) && !callRequiresTransport(app.calls.state.value?.phase)) app.transport.stop()
     }
+
+    internal fun callRequiresTransport(phase:CallPhase?):Boolean =
+        phase!=null && phase!=CallPhase.ENDED
 }
 
 /** Persistent reception/signaling for a messenger whose pull-only transport has no push service. */
 class ConnectionService: Service() {
     private val scope = CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private var connection: Job? = null
-    private var wakeLock: PowerManager.WakeLock? = null
     private lateinit var notice: NotificationCompat.Builder
     private var lastNetworkStatus: String? = null
+    private var lastNoticeIcon=0
     private var restrictedNetwork: Network? = null
     private var diskAvailable = false
     private var nextDiskCheck = 0L
     private var diskCheck: Job? = null
     private lateinit var connectivity: ConnectivityManager
     private val networkCallback = object: ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) { scope.launch { updateWakeLock() } }
-        override fun onLost(network: Network) { scope.launch { updateWakeLock() } }
-        override fun onCapabilitiesChanged(network: Network,capabilities: NetworkCapabilities) { scope.launch { updateWakeLock() } }
+        override fun onAvailable(network: Network) {
+            scope.launch {
+                updateNetworkStatus()
+                if(BackgroundConnection.active.value) (application as SubmarineApp).disk.networkChanged()
+            }
+        }
+        override fun onLost(network: Network) { scope.launch { updateNetworkStatus() } }
+        override fun onCapabilitiesChanged(network: Network,capabilities: NetworkCapabilities) { scope.launch { updateNetworkStatus() } }
     }
     override fun onCreate() {
         super.onCreate()
         connectivity = getSystemService(ConnectivityManager::class.java)
         connectivity.registerDefaultNetworkCallback(networkCallback)
-        wakeLock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Submarine:message-reception").apply { setReferenceCounted(false) }
     }
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onStartCommand(intent: Intent?,flags: Int,startId: Int): Int {
@@ -73,20 +87,42 @@ class ConnectionService: Service() {
         manager.createNotificationChannel(NotificationChannel("background-connection","Фоновая связь",NotificationManager.IMPORTANCE_LOW).apply { setSound(null,null); enableVibration(false) })
         val open = PendingIntent.getActivity(this,3102,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val stop = PendingIntent.getService(this,3103,Intent(this,ConnectionService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        notice = NotificationCompat.Builder(this,"background-connection").setSmallIcon(R.drawable.ic_notification_submarine).setGroup("submarine-background").setCategory(NotificationCompat.CATEGORY_SERVICE).setContentTitle("Submarine · в фоне").setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setSilent(true).addAction(0,"Выключить",stop)
+        lastNoticeIcon=LauncherIcons.notificationIcon(this)
+        notice = NotificationCompat.Builder(this,"background-connection").setSmallIcon(lastNoticeIcon).setGroup("submarine-background").setCategory(NotificationCompat.CATEGORY_SERVICE).setContentTitle("Submarine · в фоне").setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setSilent(true).addAction(0,"Выключить",stop)
         lastNetworkStatus = networkStatus()
         val notification = notice.setContentText(lastNetworkStatus).build()
         try {
             if(Build.VERSION.SDK_INT >= 34) startForeground(3102,notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) else startForeground(3102,notification)
         } catch(_: Exception) { BackgroundConnection.active.value = false; BackgroundConnection.status.value = "Не удалось запустить фоновую связь. Проверьте ограничения Android."; stopSelf(); return START_NOT_STICKY }
         BackgroundConnection.active.value = true; BackgroundConnection.status.value = "Фоновая работа · ${lastNetworkStatus.orEmpty()}"
-        updateWakeLock()
+        updateNetworkStatus()
         if(connection?.isActive != true) connection = scope.launch {
             val app = application as SubmarineApp
             app.repository.ready.first { it }
-            app.transport.start()
-            launch { app.repository.state.collect { updateWakeLock() } }
-            while(isActive) { updateWakeLock(); delay(120_000) }
+            launch {
+                combine(BackgroundConnection.visibleState,BackgroundConnection.diskOnly,
+                    app.calls.state.map { BackgroundConnection.callRequiresTransport(it?.phase) }.distinctUntilChanged()) { visible,restricted,inCall ->
+                    restricted && !visible && !inCall
+                }.distinctUntilChanged().collectLatest { onlyDisk ->
+                    if(!onlyDisk) app.transport.start()
+                    else {
+                        app.transport.stop()
+                        var nextFullSync=SystemClock.elapsedRealtime()+60_000L
+                        while(isActive) {
+                            val now=SystemClock.elapsedRealtime()
+                            withTimeoutOrNull(7_500L) { app.disk.pollRecentCalls() }
+                            if(now>=nextFullSync) {
+                                withTimeoutOrNull(8_000L) { app.disk.syncOnce() }
+                                nextFullSync=now+60_000L
+                            }
+                            val interval=app.repository.state.value.backgroundPollSeconds.coerceIn(10,15)*1000L
+                            delay((now+interval-SystemClock.elapsedRealtime()).coerceAtLeast(1_000L))
+                        }
+                    }
+                }
+            }
+            launch { LauncherIcons.changes.collect { updateNetworkNotice() } }
+            while(isActive) { delay(120_000); updateNetworkStatus() }
         }
         return START_STICKY
     }
@@ -104,15 +140,18 @@ class ConnectionService: Service() {
 
     private fun updateNetworkNotice() {
         if(!BackgroundConnection.active.value) return
+        BackgroundConnection.diskOnly.value=restrictedNetwork!=null && connectivity.activeNetwork==restrictedNetwork && diskAvailable
         val network = networkStatus()
-        if(network != lastNetworkStatus) {
+        val icon=LauncherIcons.notificationIcon(this)
+        if(network != lastNetworkStatus || icon!=lastNoticeIcon) {
             lastNetworkStatus = network
+            lastNoticeIcon=icon
             BackgroundConnection.status.value = "Фоновая работа · $network"
-            getSystemService(NotificationManager::class.java).notify(3102,notice.setContentText(network).build())
+            getSystemService(NotificationManager::class.java).notify(3102,notice.setSmallIcon(icon).setContentText(network).build())
         }
     }
 
-    private fun updateWakeLock() {
+    private fun updateNetworkStatus() {
         if(!BackgroundConnection.active.value || !::notice.isInitialized) return
         val network = connectivity.activeNetwork
         val capabilities = connectivity.getNetworkCapabilities(network)
@@ -133,16 +172,11 @@ class ConnectionService: Service() {
             }
         }
         updateNetworkNotice()
-        val state = (application as SubmarineApp).repository.state.value
-        val connected = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-        // No busy wake lock while offline, unconfigured, or without contacts.
-        val needed = connected && state.diskUrl.isNotEmpty() && state.peers.isNotEmpty()
-        if(needed) wakeLock?.acquire(300_000L) else wakeLock?.let { if(it.isHeld) it.release() }
     }
     override fun onDestroy() {
         scope.cancel(); runCatching { connectivity.unregisterNetworkCallback(networkCallback) }
-        wakeLock?.let { if(it.isHeld) it.release() }
         BackgroundConnection.active.value = false
+        BackgroundConnection.diskOnly.value=false
         BackgroundConnection.status.value = if(BackgroundConnection.enabled(this)) "Фоновая связь остановлена системой; откройте приложение для возобновления" else "Фоновая связь выключена"
         BackgroundConnection.releaseTransportIfUnused(application as SubmarineApp)
         super.onDestroy()

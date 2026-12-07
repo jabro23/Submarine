@@ -1,9 +1,19 @@
 package app.submarine.core
 
+import app.submarine.net.VkTurnStatus
 import org.junit.Assert.*
 import org.junit.Test
 
 class SharedVkInviteTest {
+    @Test fun sharingIsLimitedToSelectedRecipientsOfOutgoingOffers() {
+        val status = VkTurnStatus(sharing = true, shareWith = setOf("trusted"))
+        assertTrue(status.sharesOnOffer("trusted", CallSignalKind.OFFER, incoming = false))
+        assertFalse(status.sharesOnOffer("other", CallSignalKind.OFFER, incoming = false))
+        assertFalse(status.sharesOnOffer("trusted", CallSignalKind.ANSWER, incoming = false))
+        assertFalse(status.sharesOnOffer("trusted", CallSignalKind.OFFER, incoming = true))
+        assertFalse(status.copy(sharing = false).sharesOnOffer("trusted", CallSignalKind.OFFER, incoming = false))
+    }
+
     @Test fun onlyOutgoingOfferCarriesInvitationThroughExistingPacketField() {
         val invite=SharedVkInvite(8,"https://vk.ru/call/join/example_1234")
         val offer=CallSignal(callId=newId(),kind=CallSignalKind.OFFER,sharedInvite=invite)

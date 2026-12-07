@@ -20,9 +20,9 @@ object AlertSettings {
     fun maxCallBrightness(context: Context) = context.getSharedPreferences("alerts",0).getBoolean(MAX_CALL_BRIGHTNESS,false)
     fun showMessageContent(context: Context) = context.getSharedPreferences("alerts",0).getBoolean("message_preview",true)
     fun enabled(context: Context,key: String) = context.getSharedPreferences("alerts",0).getBoolean(key,true)
-    fun channel(context: Context,call: Boolean): String {
+    fun channel(context: Context,call: Boolean,withoutSound:Boolean=false): String {
         val prefix = if(call) "call" else "message"
-        val sound = enabled(context,"${prefix}_sound"); val vibration = enabled(context,"${prefix}_vibration")
+        val sound = !withoutSound && enabled(context,"${prefix}_sound"); val vibration = enabled(context,"${prefix}_vibration")
         val id = "${prefix}_alerts_${sound}_${vibration}"
         val channel = NotificationChannel(id,if(call) "Входящие звонки" else "Входящие сообщения",NotificationManager.IMPORTANCE_HIGH)
         channel.enableVibration(vibration)
@@ -33,9 +33,14 @@ object AlertSettings {
     }
 }
 @Composable fun AlertPreferences() {
-    val context = LocalContext.current
     Column {
         SoundOptions(listOf("call_sound" to "Звук звонков","call_vibration" to "Вибрация звонков","message_sound" to "Звук сообщений","message_vibration" to "Вибрация сообщений"))
+    }
+}
+
+@Composable internal fun NotificationPrivacyPreferences() {
+    val context = LocalContext.current
+    Column {
         app.submarine.ui.SettingsHeading(stringResource(LocalizedStrings.ui_confidentiality_of_notices))
         Spacer(Modifier.height(12.dp))
         var preview by remember { mutableStateOf(AlertSettings.showMessageContent(context)) }

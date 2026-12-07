@@ -1,0 +1,23 @@
+name: Submarine
+options:
+  deploymentTarget:
+    iOS: "18.0"
+targets:
+  Submarine:
+    type: application
+    platform: iOS
+    sources: [Submarine]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.submarine.ios
+        SWIFT_VERSION: "5.0"
+        CURRENT_PROJECT_VERSION: 1
+        MARKETING_VERSION: "0.1"
+    info:
+      path: Submarine-Info.plist
+      properties:
+        NSCameraUsageDescription: Камера считывает QR-код приглашения Submarine.
+        UILaunchScreen: {}
+        CFBundleURLTypes:
+          - CFBundleURLName: app.submarine.invitation
+            CFBundleURLSchemes: [submarine]

@@ -1,0 +1,12 @@
+{
+  "name": "Очередь сборок",
+  "description": "Показывает количество сборок в очереди. Можно вызвать командой или вставить значение в статус.",
+  "command": "/buildqueue",
+  "variable": "build_queue",
+  "reply": "В очереди сборок · {{build_queue}}",
+  "source": {
+    "file": "builds.json",
+    "field": "queued",
+    "refreshSeconds": 300
+  }
+}

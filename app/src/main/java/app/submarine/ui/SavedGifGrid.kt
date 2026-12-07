@@ -33,12 +33,14 @@ import kotlin.math.roundToInt
     var revision by remember { mutableIntStateOf(0) }
     var remove by remember {mutableStateOf<String?>(null)}
     var loading by remember {mutableStateOf(false)}
+    val scroll=rememberLazyGridState()
     val hashes by produceState<List<String>?>(null,repo,revision) { value=repo.attachmentCache.savedGifs() }
     fun error() { android.widget.Toast.makeText(context,"GIF недоступна",android.widget.Toast.LENGTH_SHORT).show(); revision++ }
     when {
         hashes==null -> Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) { CircularProgressIndicator() }
         hashes.orEmpty().isEmpty() -> Box(Modifier.fillMaxSize().padding(20.dp),contentAlignment=Alignment.Center) { SettingsHint(stringResource(LocalizedStrings.ui_here_will_appear_gifs_which_you_saved)) }
-        else -> LazyVerticalGrid(GridCells.Adaptive(88.dp),contentPadding=PaddingValues(8.dp),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+        else -> LazyVerticalGrid(GridCells.Adaptive(88.dp),modifier=Modifier.fillMaxSize().verticalEdgeFade(scroll),state=scroll,
+            contentPadding=PaddingValues(8.dp),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
             items(hashes.orEmpty(),key={it}) { hash ->
                 val bitmap by produceState<Bitmap?>(null,repo,hash) {
                     value=withContext(Dispatchers.IO) {
