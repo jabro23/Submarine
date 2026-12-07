@@ -1123,6 +1123,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     suspend fun themeMode(mode: String) { require(mode in setOf("system","light","dark")); change { it.copy(themeMode = mode) } }
     suspend fun roundedSubmarine(enabled:Boolean) = change { it.copy(roundedSubmarine=enabled) }
     suspend fun contactSubmarineRim(enabled:Boolean)=change { it.copy(contactSubmarineRim=enabled) }
+    suspend fun contactSubmarinePorthole(enabled:Boolean)=change { it.copy(contactSubmarinePorthole=enabled) }
     suspend fun contactSubmarineShine(enabled:Boolean)=change { it.copy(contactSubmarineShine=enabled) }
     suspend fun conversationWallpaperAccent(enabled:Boolean)=change { it.copy(conversationWallpaperAccent=enabled) }
     suspend fun scrollMediaMode(mode:ScrollMediaMode) = change { it.copy(scrollMediaMode=mode) }

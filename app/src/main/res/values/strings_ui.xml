@@ -155,7 +155,9 @@
     <string name="ui_conversation_1_s">"Разговор · %1$s"</string>
     <string name="ui_copy">"Копировать"</string>
     <string name="ui_show_message_action_labels">"Подписи действий с сообщениями"</string>
-    <string name="ui_submarine_porthole">"Ободок иллюминатора"</string>
+    <string name="ui_submarine_porthole">"Ободок субмарины"</string>
+    <string name="ui_submarine_rim_thin">"Тонкий ободок"</string>
+    <string name="ui_submarine_rim_porthole">"Иллюминатор"</string>
     <string name="ui_submarine_shine">"Блик на круге субмарины"</string>
     <string name="ui_wallpaper_accent">"Акцент из обоев"</string>
     <string name="ui_copy_the_changes">"Скопировать изменения"</string>

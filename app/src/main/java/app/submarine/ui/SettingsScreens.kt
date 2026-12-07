@@ -422,6 +422,16 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         Text(stringResource(LocalizedStrings.ui_opacity_1_s, ((1f-opacity)*100).roundToInt()))
         Slider(value=1f-opacity,onValueChange={opacity=1f-it},onValueChangeFinished={action { repo.chatCardOpacity(opacity) }},valueRange=0f..0.8f)
         Toggle(stringResource(LocalizedStrings.ui_submarine_porthole),state.contactSubmarineRim) { enabled -> action { repo.contactSubmarineRim(enabled) } }
+        AnimatedVisibility(state.contactSubmarineRim) {
+            Column {
+                RadioSetting(stringResource(LocalizedStrings.ui_submarine_rim_thin),!state.contactSubmarinePorthole) {
+                    action { repo.contactSubmarinePorthole(false) }
+                }
+                RadioSetting(stringResource(LocalizedStrings.ui_submarine_rim_porthole),state.contactSubmarinePorthole) {
+                    action { repo.contactSubmarinePorthole(true) }
+                }
+            }
+        }
         Toggle(stringResource(LocalizedStrings.ui_submarine_shine),state.contactSubmarineShine) { enabled -> action { repo.contactSubmarineShine(enabled) } }
         SettingsHeading(stringResource(LocalizedStrings.ui_the_shape_of_message_bubbles))
         for((style,label) in listOf(BubbleStyle.ROUND to stringResource(LocalizedStrings.extra_rounded),BubbleStyle.CORNER to stringResource(LocalizedStrings.extra_with_a_corner),BubbleStyle.GROUPED to stringResource(LocalizedStrings.extra_by_author))) {

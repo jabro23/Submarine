@@ -19,6 +19,8 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import app.submarine.data.customFontFile
 
+internal val LocalConversationAccentStrength=androidx.compose.runtime.staticCompositionLocalOf { 0f }
+
 @Composable internal fun ConversationWallpaperTheme(wallpaper:LoadedWallpaper?,enabled:Boolean,dark:Boolean,
     content:@Composable ()->Unit) {
     val bitmap=wallpaper?.bitmap?.takeIf { enabled }
@@ -32,8 +34,16 @@ import app.submarine.data.customFontFile
     val accent by androidx.compose.animation.animateColorAsState(target,label="Wallpaper accent")
     val tint by androidx.compose.animation.core.animateFloatAsState(if(target==base.primary) 0f else 1f,label="Wallpaper tint")
     val container=lerp(base.secondaryContainer,lerp(base.surface,accent,if(dark) .24f else .16f),tint)
+    fun tinted(color:Color,amount:Float)=lerp(color,accent,amount*tint)
     MaterialTheme(colorScheme=base.copy(primary=accent,secondary=accent,tertiary=accent,surfaceTint=accent,
-        primaryContainer=lerp(base.primaryContainer,container,tint),secondaryContainer=container),content=content)
+        primaryContainer=lerp(base.primaryContainer,container,tint),secondaryContainer=container,
+        surface=tinted(base.surface,.12f),surfaceContainerLowest=tinted(base.surfaceContainerLowest,.08f),
+        surfaceContainerLow=tinted(base.surfaceContainerLow,.12f),surfaceContainer=tinted(base.surfaceContainer,.15f),
+        surfaceContainerHigh=tinted(base.surfaceContainerHigh,.18f),surfaceContainerHighest=tinted(base.surfaceContainerHighest,.21f),
+        surfaceVariant=tinted(base.surfaceVariant,.16f),onSurfaceVariant=tinted(base.onSurfaceVariant,.26f),
+        outline=tinted(base.outline,.32f),outlineVariant=tinted(base.outlineVariant,.23f))) {
+        CompositionLocalProvider(LocalConversationAccentStrength provides tint,content=content)
+    }
 }
 
 private fun wallpaperHue(bitmap:android.graphics.Bitmap):Float? {

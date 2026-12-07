@@ -118,7 +118,10 @@ import java.util.Locale
     LoadOlderHistory(window,list)
     val mediaWork=rememberHistoryMediaWork(list,deliveryState.scrollMediaMode)
     val scrolledBackdrop=sharedHistoryBackdrop ?: rememberScrolledBackdrop()
-    val overlap=if(deliveryState.conversationWallpaper.isNotEmpty() && deliveryState.conversationPanelOpacity<1f) 52.dp else 0.dp
+    val overlap=conversationPanelOverlap(deliveryState.conversationWallpaper.isNotEmpty() && deliveryState.conversationPanelOpacity<1f)
+    val shallowOverlap=overlap>0.dp && overlap<52.dp
+    val headerEdge=remember(chat) { ConversationHeaderEdge() }
+    val bubbleShadeEdge=headerEdge.takeIf { overlap>0.dp }
     val obscuredEdge=with(LocalDensity.current) { overlap.roundToPx() }
     val pins=remember(chat) { PinBrowser() }
     val marks=deliveryState.chatPins[chat].orEmpty()
@@ -231,7 +234,7 @@ import java.util.Locale
     }
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.zIndex(1f)) {
-        Row(Modifier.fillMaxWidth().glassConversationPanel(GlassPanelEdge.BOTTOM,scrolledBackdrop,boundaryShade=overlap>0.dp).background(MaterialTheme.colorScheme.surface.copy(alpha=if(deliveryState.conversationWallpaper.isNotEmpty()) deliveryState.conversationPanelOpacity else 1f)).padding(8.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().measureConversationHeader(headerEdge).glassConversationPanel(GlassPanelEdge.BOTTOM,scrolledBackdrop,boundaryShade=overlap>0.dp).background(MaterialTheme.colorScheme.surface.copy(alpha=if(deliveryState.conversationWallpaper.isNotEmpty()) deliveryState.conversationPanelOpacity else 1f)).padding(8.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             IconButton(onClick = { if(!pins.back()) back() }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack,stringResource(LocalizedStrings.ui_get_back)) }; Avatar(peer?.displayName ?: stringResource(LocalizedStrings.chat_list_saved_messages),peer == null,peer?.avatar.orEmpty(),actor=peer?.id,previewEnabled=true)
             Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).clickable(onClick=info).padding(horizontal=4.dp)) {
                 ChatHeaderName(peer?.displayName ?: stringResource(LocalizedStrings.chat_list_saved_messages),Modifier.nickShimmer(peer?.id),color=nickColor(peer?.id))
@@ -304,7 +307,10 @@ import java.util.Locale
         CompositionLocalProvider(LocalPauseAttachmentAnimations provides recordingCircle,LocalHistoryMediaWork provides mediaWork,
             LocalCircleScrollSelection provides circleScrollSelection,LocalJoinedMessageBackdrop provides joinedBackdrop) {
          LazyColumn(Modifier.fillMaxSize().underlapScrollPanels(overlap).placeBackdropOverscroll(historyOverscroll).recordJoinedMessageBackdrop(joinedBackdrop).captureScrolledBackdrop(scrolledBackdrop)
-            .trackCircleScrollSelection(circleScrollSelection).revealMeasuredHistory(list).followComposer(list).scrollDecoration(list,transparentEdges=deliveryState.conversationWallpaper.isNotEmpty()),
+            .trackCircleScrollSelection(circleScrollSelection).revealMeasuredHistory(list).followComposer(list)
+            .scrollDecoration(list,transparentEdges=deliveryState.conversationWallpaper.isNotEmpty(),
+                topFade=if(shallowOverlap) overlap else 22.dp,bottomFade=if(shallowOverlap) overlap else 22.dp,
+                topFadePlateau=if(shallowOverlap) 0f else .44f,bottomFadePlateau=if(shallowOverlap) 0f else .44f),
             state=list,overscrollEffect=historyOverscroll,contentPadding=PaddingValues(horizontal=16.dp,vertical=16.dp+overlap)) {
             itemsIndexed(timeline,key = { _,entry -> entry.key },contentType={ _,entry ->
                 when {
@@ -341,7 +347,7 @@ import java.util.Locale
                     if(run==null && group.size>1) measurements.natural[entry.key]=it.width
                 }
                 val record:((Int)->Unit)?=if(run!=null || group.size==1) { width -> measurements.natural[entry.key]=width } else null
-                if(group.size > 1) AlbumBubble(repo,group,rowVisible,menu,open,toggle,save,selected,uploaded,deliveryState.deliveryMode,bubbleShape,measure,runWidth,record,showTimes=!tightBottom,lastTimeOnly=tightTop,highlight=pins.highlight,commonDelivery=commonDelivery ?: if(mine) slowestDelivery(group.asSequence(),repo.identity.id,uploaded) else null,joinAbove=joinAbove,joinBelow=joinBelow,joinedBubble=joinedBubble)
+                if(group.size > 1) AlbumBubble(repo,group,rowVisible,menu,open,toggle,save,selected,uploaded,deliveryState.deliveryMode,bubbleShape,measure,runWidth,record,showTimes=!tightBottom,lastTimeOnly=tightTop,highlight=pins.highlight,commonDelivery=commonDelivery ?: if(mine) slowestDelivery(group.asSequence(),repo.identity.id,uploaded) else null,joinAbove=joinAbove,joinBelow=joinBelow,joinedBubble=joinedBubble,headerEdge=bubbleShadeEdge)
                 else {
                 val message = group.single()
                 val bareCircle=!message.deleted && message.base.attachment?.isVideoCircle==true
@@ -355,7 +361,7 @@ import java.util.Locale
                         mine -> MaterialTheme.colorScheme.secondaryContainer
                         else -> MaterialTheme.colorScheme.surfaceContainer
                     }
-                    val bubbleBackdrop=if(bareCircle) Modifier else Modifier.messageBackdrop(bubbleShape,joinAbove,joinBelow,joinedBubble)
+                    val bubbleBackdrop=if(bareCircle) Modifier else Modifier.messageHeaderShade(bubbleShadeEdge,bubbleShape).messageBackdrop(bubbleShape,joinAbove,joinBelow,joinedBubble)
                     Surface(shape = bubbleShape,border = if(message.base.id in selected) BorderStroke(1.5.dp,MaterialTheme.colorScheme.primary) else null,color = messageTint(background),modifier = measure.widthIn(max = 290.dp).then(bubbleBackdrop).clip(bubbleShape).flashPin(pins.highlight==message.base.id).combinedClickable(
                         interactionSource=null,indication=messageIndication,onClick = { if(selected.isNotEmpty()) toggle(message) else menu(message) },onLongClick = { toggle(message) })) {
                         val gifMessage = !message.deleted && message.base.attachment?.isGif==true

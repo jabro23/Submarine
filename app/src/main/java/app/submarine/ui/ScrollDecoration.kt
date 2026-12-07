@@ -51,6 +51,42 @@ internal val LocalScrolledBackdrop=staticCompositionLocalOf<ScrolledBackdrop?> {
 
 internal val ScrolledBackdrop?.overlap get()=if(this==null) 0.dp else 52.dp
 
+@Composable internal fun conversationPanelOverlap(transparent:Boolean):Dp =
+    when {
+        !transparent -> 0.dp
+        LocalBlurRadius.current>0f && LocalGlassStyle.current!=app.submarine.core.GlassStyle.CLASSIC -> 52.dp
+        else -> 26.dp
+    }
+
+internal class ConversationHeaderEdge {
+    var bottom by mutableFloatStateOf(Float.NaN)
+}
+
+internal fun Modifier.measureConversationHeader(edge:ConversationHeaderEdge):Modifier =
+    onGloballyPositioned { edge.bottom=it.localToScreen(Offset(0f,it.size.height.toFloat())).y }
+
+@Composable internal fun Modifier.messageHeaderShade(edge:ConversationHeaderEdge?,shape:Shape):Modifier {
+    if(edge==null) return this
+    var top by remember { mutableFloatStateOf(Float.NaN) }
+    return onGloballyPositioned { top=it.localToScreen(Offset.Zero).y }.drawWithCache {
+        val feather=9.dp.toPx()
+        val shade=Brush.verticalGradient(listOf(Color.Black,Color.Transparent),startY=0f,endY=feather)
+        val outline=Path().apply { addOutline(shape.createOutline(size,layoutDirection,this@drawWithCache)) }
+        onDrawWithContent {
+            drawContent()
+            val crossing=edge.bottom-top
+            if(crossing>0f && crossing<size.height) {
+                val opacity=(minOf(crossing,size.height-crossing)/feather).coerceIn(0f,1f)*.10f
+                clipPath(outline) {
+                    translate(top=crossing) {
+                        drawRect(shade,size=Size(size.width,minOf(feather,size.height-crossing)),alpha=opacity)
+                    }
+                }
+            }
+        }
+    }
+}
+
 /** Give each edge room behind its panel while preserving the visible viewport height. */
 internal fun Modifier.underlapScrollPanels(backdrop:ScrolledBackdrop?,bottom:Boolean=true):Modifier =
     underlapScrollPanels(backdrop.overlap,bottom)
@@ -138,7 +174,7 @@ internal fun Modifier.captureScrolledBackdrop(backdrop:ScrolledBackdrop?):Modifi
 
 internal fun Modifier.horizontalEdgeFade(scroll:ScrollableState):Modifier = scrollEdgeFade(scroll,vertical=false)
 
-internal fun Modifier.verticalEdgeFade(scroll:ScrollState):Modifier = scrollEdgeFade(scroll,vertical=true)
+internal fun Modifier.verticalEdgeFade(scroll:ScrollableState):Modifier = scrollEdgeFade(scroll,vertical=true)
 
 private fun Modifier.scrollEdgeFade(scroll:ScrollableState,vertical:Boolean):Modifier = composed {
     val start by animateFloatAsState(if(scroll.canScrollBackward) 1f else 0f,tween(160),label="shortcutStart")
@@ -147,35 +183,34 @@ private fun Modifier.scrollEdgeFade(scroll:ScrollableState,vertical:Boolean):Mod
         val length=if(vertical) size.height else size.width
         val edge=minOf(12.dp.toPx(),length/2)
         val rtl=!vertical && layoutDirection==androidx.compose.ui.unit.LayoutDirection.Rtl
-        fun gradient(alpha:Float,atStart:Boolean):Brush {
-            val solid=Color.Black.copy(alpha=alpha)
-            val colors=if(atStart) listOf(solid,Color.Transparent) else listOf(Color.Transparent,solid)
+        fun gradient(atStart:Boolean):Brush {
+            val colors=if(atStart) listOf(Color.Black,Color.Transparent) else listOf(Color.Transparent,Color.Black)
             val from=if(atStart) 0f else length-edge
             val to=if(atStart) edge else length
             return if(vertical) Brush.verticalGradient(colors,from,to) else Brush.horizontalGradient(colors,from,to)
         }
-        val first=if(rtl) end else start
-        val last=if(rtl) start else end
-        val leading=gradient(first,true)
-        val trailing=gradient(last,false)
+        val leading=gradient(true)
+        val trailing=gradient(false)
         onDrawWithContent {
+            val first=if(rtl) end else start
+            val last=if(rtl) start else end
             drawContent()
-            if(edge>0 && first>0) drawRect(leading,blendMode=BlendMode.DstOut)
-            if(edge>0 && last>0) drawRect(trailing,blendMode=BlendMode.DstOut)
+            if(edge>0 && first>0) drawRect(leading,alpha=first,blendMode=BlendMode.DstOut)
+            if(edge>0 && last>0) drawRect(trailing,alpha=last,blendMode=BlendMode.DstOut)
         }
     }
 }
 
 private data class ScrollPosition(val before: Boolean,val after: Boolean,val start: Float,val extent: Float,val moving: Boolean)
 
-fun Modifier.scrollDecoration(state: ScrollState): Modifier = scrollDecoration {
+fun Modifier.scrollDecoration(state: ScrollState,fadeEdges:Boolean=true): Modifier = scrollDecoration(fadeEdges=fadeEdges) {
     val total = (state.maxValue.toLong() + state.viewportSize).coerceAtLeast(1).toFloat()
     ScrollPosition(state.canScrollBackward,state.canScrollForward,state.value/total,state.viewportSize/total,state.isScrollInProgress)
 }
 
 fun Modifier.scrollDecoration(state: LazyListState,transparentEdges: Boolean = false,bottomFade:Dp=22.dp,bottomStrength:Float=1f,
-    topFade:Dp=22.dp,topFadePlateau:Float=.44f): Modifier =
-    scrollDecoration(transparentEdges,bottomFade,bottomStrength,topFade,topFadePlateau) {
+    topFade:Dp=22.dp,topFadePlateau:Float=.44f,bottomFadePlateau:Float=.44f): Modifier =
+    scrollDecoration(transparentEdges,bottomFade,bottomStrength,topFade,topFadePlateau,bottomFadePlateau) {
     val layout = state.layoutInfo
     val first = layout.visibleItemsInfo.firstOrNull()
     val last = layout.visibleItemsInfo.lastOrNull()
@@ -194,7 +229,8 @@ fun Modifier.scrollDecoration(state: LazyGridState): Modifier = scrollDecoration
 }
 
 private fun Modifier.scrollDecoration(transparentEdges:Boolean=false,bottomFade:Dp=22.dp,bottomStrength:Float=1f,
-    topFade:Dp=22.dp,topFadePlateau:Float=.44f,position:()->ScrollPosition):Modifier = composed {
+    topFade:Dp=22.dp,topFadePlateau:Float=.44f,bottomFadePlateau:Float=.44f,fadeEdges:Boolean=true,
+    position:()->ScrollPosition):Modifier = composed {
     val moving by remember { derivedStateOf { position().moving } }
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(moving) {
@@ -209,7 +245,7 @@ private fun Modifier.scrollDecoration(transparentEdges:Boolean=false,bottomFade:
     val bottomHeight=minOf(bottomFade.toPx(),size.height/4)
     val edge=if(transparentEdges) Color.Black else surface
     val clear=edge.copy(alpha=0f)
-    val coveredEdge=if(transparentEdges) .44f else 0f
+    val coveredEdge=if(transparentEdges) bottomFadePlateau else 0f
     val topCoveredEdge=if(transparentEdges) topFadePlateau else 0f
     val top=Brush.verticalGradient(0f to edge,topCoveredEdge to edge,1f to clear,startY=0f,endY=fade)
     val bottomEdge=edge.copy(alpha=bottomStrength)
@@ -218,8 +254,8 @@ private fun Modifier.scrollDecoration(transparentEdges:Boolean=false,bottomFade:
     onDrawWithContent {
     drawContent()
     val p=position()
-    if(fade>0 && p.before) drawRect(top,size=Size(size.width,fade),blendMode=blend)
-    if(bottomHeight>0 && p.after) drawRect(bottom,topLeft=Offset(0f,size.height-bottomHeight),size=Size(size.width,bottomHeight),blendMode=blend)
+    if(fadeEdges && fade>0 && p.before) drawRect(top,size=Size(size.width,fade),blendMode=blend)
+    if(fadeEdges && bottomHeight>0 && p.after) drawRect(bottom,topLeft=Offset(0f,size.height-bottomHeight),size=Size(size.width,bottomHeight),blendMode=blend)
     if(alpha > 0f && (p.before || p.after) && size.height > 0) {
         val inset = 8.dp.toPx()
         val track = (size.height-inset*2).coerceAtLeast(1f)

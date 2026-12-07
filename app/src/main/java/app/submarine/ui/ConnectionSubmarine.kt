@@ -4,6 +4,7 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.draw.clip
@@ -11,7 +12,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.res.imageResource
 import app.submarine.R
 import androidx.compose.ui.semantics.contentDescription
@@ -20,10 +26,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import app.submarine.net.ServiceAccess
+import app.submarine.core.VideoPortholeStyle
 
 /** Animate depth and light inside the fixed-size scene. */
 @Composable fun ConnectionSubmarine(access: ServiceAccess, modifier: Modifier = Modifier, compact:Boolean=false,rounded:Boolean=true,
-    portholeRim:Boolean=true,shine:Boolean=false) {
+    portholeStyle:VideoPortholeStyle?=null,thinRim:Boolean=false,shine:Boolean=false) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val depth = remember { Animatable(0f) }
     val light = remember { Animatable(0f) }
@@ -51,16 +58,31 @@ import app.submarine.net.ServiceAccess
         ServiceAccess.UNREACHABLE -> "Субмарина под водой, связь не подтверждена"
         ServiceAccess.CHECKING -> "Субмарина ожидает проверки связи"
     }
-    val rim=if(!portholeRim) Modifier else if(compact) Modifier.border(2.dp,
-        androidx.compose.ui.graphics.Brush.linearGradient(listOf(MaterialTheme.colorScheme.primary.copy(alpha=.65f),Color(0xFF36535E),Color(0xFF102A36))),CircleShape)
-        else Modifier.border(1.dp,Color(0xFF36535E),CircleShape)
+    val rim=when {
+        thinRim -> Modifier.border(1.5.dp,MaterialTheme.colorScheme.primary.copy(alpha=.74f),CircleShape)
+        !compact -> Modifier.border(1.dp,Color(0xFF36535E),CircleShape)
+        else -> Modifier
+    }
     val sceneModifier=modifier.clip(CircleShape).background(Color(0xFF102A36)).then(rim).semantics { contentDescription=description }
     val far = ImageBitmap.imageResource(R.drawable.submarine_kelp_far)
     val near = ImageBitmap.imageResource(R.drawable.submarine_kelp_near)
-    Canvas(sceneModifier) {
-        drawDetailedSubmarine(phase.value,depth.value,light.value,far,near,compact,rounded)
-        if(shine) drawRect(androidx.compose.ui.graphics.Brush.radialGradient(
-            listOf(Color.White.copy(alpha=.22f),Color.Transparent),
-            center=androidx.compose.ui.geometry.Offset(size.width*.28f,size.height*.12f),radius=size.width*.62f))
+    val glint by animateFloatAsState(if(shine) 1f else 0f,tween(220),label="Submarine glass highlight")
+    Box(sceneModifier) {
+        Canvas(Modifier.matchParentSize()) {
+            drawDetailedSubmarine(phase.value,depth.value,light.value,far,near,compact,rounded)
+        }
+        Canvas(Modifier.matchParentSize()) {
+            if(glint>0f) {
+                drawRect(Brush.radialGradient(
+                    listOf(Color.White.copy(alpha=.38f),Color.White.copy(alpha=.14f),Color.Transparent),
+                    center=Offset(size.width*.29f,size.height*.22f),radius=size.minDimension*.43f),alpha=glint)
+                val arc=Brush.horizontalGradient(listOf(Color.Transparent,Color.White.copy(alpha=.68f),Color.Transparent),
+                    startX=size.width*.15f,endX=size.width*.62f)
+                drawArc(arc,startAngle=204f,sweepAngle=82f,useCenter=false,
+                    topLeft=Offset(size.width*.14f,size.height*.14f),size=Size(size.width*.72f,size.height*.72f),
+                    alpha=glint,style=Stroke(size.minDimension*.022f,cap=StrokeCap.Round))
+            }
+        }
+        if(portholeStyle!=null) VideoPorthole(portholeStyle,Modifier.matchParentSize())
     }
 }

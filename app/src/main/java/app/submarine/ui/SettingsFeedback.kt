@@ -51,14 +51,18 @@ private class Notice(val text:String,val success:Boolean,val actionLabel:String?
             enter=fadeIn(tween(180))+slideInVertically(tween(220)) { -it/4 },
             exit=fadeOut(tween(exitDuration))+slideOutVertically(tween(exitDuration)) { -it/4 }) {
             notice?.let { item ->
+                val accent=LocalConversationAccentStrength.current
+                val colors=MaterialTheme.colorScheme
+                val successColor=androidx.compose.ui.graphics.lerp(Color(0xff174b37),colors.primaryContainer,accent)
                 Surface(modifier=Modifier.cardBackdrop(18.dp).then(if(item.action==null) Modifier.clickable { visible=false } else Modifier),
                     shape=RoundedCornerShape(18.dp),shadowElevation=6.dp,
-                    color=frostedTint(if(item.success) Color(0xff174b37) else MaterialTheme.colorScheme.errorContainer),
-                    contentColor=if(item.success) Color.White else MaterialTheme.colorScheme.onErrorContainer) {
+                    color=frostedTint(if(item.success) successColor else colors.errorContainer),
+                    contentColor=if(item.success) androidx.compose.ui.graphics.lerp(Color.White,colors.onPrimaryContainer,accent)
+                        else colors.onErrorContainer) {
                     Row(Modifier.semantics {liveRegion=LiveRegionMode.Polite}.padding(horizontal=16.dp,vertical=12.dp),
                         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                         Icon(if(item.success) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline,null,
-                            tint=if(item.success) Color(0xff80e5a8) else MaterialTheme.colorScheme.error)
+                            tint=if(item.success) androidx.compose.ui.graphics.lerp(Color(0xff80e5a8),colors.primary,accent) else colors.error)
                         if(item.actionLabel!=null && item.action!=null) {
                             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                                 Text(item.text,style=MaterialTheme.typography.bodyMedium)

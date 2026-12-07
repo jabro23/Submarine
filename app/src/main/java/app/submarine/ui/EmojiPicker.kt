@@ -102,7 +102,7 @@ internal object SystemEmojiCache {
                 val columns = (maxWidth.value/42f).toInt().coerceAtLeast(1)
                 // A category is bounded to about 110 glyphs. Compose its rows once;
                 // scrolling then only moves the layer, without lazy cell subcomposition.
-                Column(Modifier.fillMaxSize().scrollDecoration(grid).verticalScroll(grid).padding(8.dp)) {
+                Column(Modifier.fillMaxSize().scrollDecoration(grid,fadeEdges=false).verticalEdgeFade(grid).verticalScroll(grid).padding(8.dp)) {
                     @Composable fun section(title: String,values: List<String>) {
                         Text(title,Modifier.padding(8.dp),style = MaterialTheme.typography.labelLarge,color = MaterialTheme.colorScheme.onSurfaceVariant)
                         val rows = remember(values,columns) { values.chunked(columns) }

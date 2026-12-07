@@ -7,10 +7,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -77,6 +79,17 @@ internal fun HolidaySnow(settings: HolidayAppearance, modifier: Modifier) {
 }
 
 private data class Snowflake(val x:Float,val offset:Float,val falls:Int,val radius:Float,val opacity:Float)
+
+@Composable
+internal fun ContactsGarland(settings:HolidayAppearance,scroll:LazyListState,modifier:Modifier=Modifier) {
+    val distance=with(LocalDensity.current) { 64.dp.toPx() }
+    val visibleFraction by remember(scroll,distance) { derivedStateOf {
+        if(scroll.firstVisibleItemIndex!=0) 0f
+        else (1f-scroll.firstVisibleItemScrollOffset/distance).coerceIn(0f,1f)
+    } }
+    val opacity by animateFloatAsState(visibleFraction,tween(160,easing=LinearOutSlowInEasing),label="Contacts garland")
+    if(opacity>.001f || visibleFraction>0f) HolidayGarland(settings,modifier.graphicsLayer { alpha=opacity })
+}
 
 @Composable
 internal fun HolidayGarland(settings: HolidayAppearance, modifier: Modifier=Modifier) {

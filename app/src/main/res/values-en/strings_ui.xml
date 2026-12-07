@@ -155,7 +155,9 @@
     <string name="ui_conversation_1_s">"Conversation - %1$s"</string>
     <string name="ui_copy">"Copy"</string>
     <string name="ui_show_message_action_labels">"Message action labels"</string>
-    <string name="ui_submarine_porthole">"Porthole rim"</string>
+    <string name="ui_submarine_porthole">"Submarine rim"</string>
+    <string name="ui_submarine_rim_thin">"Thin rim"</string>
+    <string name="ui_submarine_rim_porthole">"Porthole"</string>
     <string name="ui_submarine_shine">"Submarine badge highlight"</string>
     <string name="ui_wallpaper_accent">"Wallpaper accent"</string>
     <string name="ui_copy_the_changes">"Copy release notes"</string>

@@ -40,6 +40,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.zIndex
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import app.submarine.ui.SubmarineTheme
 import app.submarine.ui.HistorySearchRow
 import app.submarine.ui.AboutScreen
 import app.submarine.ui.MessageHistorySearch
@@ -71,6 +72,49 @@ import java.util.concurrent.atomic.AtomicReference
 
 class ConversationToolsUiTest {
     private val instrumentation=InstrumentationRegistry.getInstrumentation()
+
+    @Test fun submarinePortholeAndHighlightAreVisible() {
+        val rim=mutableStateOf(0)
+        val frame=AtomicReference<Rect>()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                activity.setContent { SubmarineTheme(dark=true,palette="amber") {
+                    Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
+                        app.submarine.ui.ConnectionSubmarine(app.submarine.net.ServiceAccess.GOOGLE,
+                            Modifier.size(100.dp).onGloballyPositioned {
+                                val p=it.localToScreen(Offset.Zero)
+                                frame.set(Rect(p.x.toInt(),p.y.toInt(),p.x.toInt()+it.size.width,p.y.toInt()+it.size.height))
+                            },compact=true,portholeStyle=app.submarine.core.VideoPortholeStyle.DOUBLE.takeIf { rim.value==2 },
+                            thinRim=rim.value==1,shine=rim.value==2)
+                    }
+                } }
+            }
+            fun measure():Triple<Int,Int,Int> {
+                val rect=checkNotNull(frame.get())
+                val image=instrumentation.uiAutomation.takeScreenshot()
+                try {
+                    fun at(x:Float,y:Float)=image.getPixel(rect.left+(rect.width()*x).toInt(),rect.top+(rect.height()*y).toInt())
+                    val ring=(39..61).sumOf { android.graphics.Color.red(at(it/100f,.045f)) }
+                    val highlight=(20..39).sumOf { android.graphics.Color.red(at(it/100f,.24f)) }
+                    val thin=(46..54).sumOf { android.graphics.Color.red(at(it/100f,.010f)) }
+                    return Triple(ring,highlight,thin)
+                } finally { image.recycle() }
+            }
+            instrumentation.waitForIdleSync()
+            Thread.sleep(250)
+            val before=measure()
+            scenario.onActivity { rim.value=1 }
+            Thread.sleep(250)
+            val thin=measure()
+            assertTrue("Thin rim should be visible: $before / $thin",thin.third>before.third+160)
+            scenario.onActivity { rim.value=2 }
+            Thread.sleep(400)
+            val after=measure()
+            assertTrue("Tinted rim should be visible: $before / $after",after.first>before.first+500)
+            assertTrue("Highlight should lift the scene: $before / $after",after.second>before.second+160)
+        }
+    }
 
     @Test fun typingIndicatorCanMoveFromHeaderToAboveComposer() {
         val context=instrumentation.targetContext
@@ -331,6 +375,7 @@ class ConversationToolsUiTest {
 
     @Test fun wallpaperIsSharpOutsideFloatingAndComposerSurfaces()=runBlocking<Unit> {
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT>=31)
+        val dark=InstrumentationRegistry.getArguments().getString("appearanceTheme")=="dark"
         val app=instrumentation.targetContext
         val root=java.nio.file.Files.createTempDirectory(app.cacheDir.toPath(),"frosted-wallpaper-").toFile()
         val repo=Repository(object:ContextWrapper(app){override fun getFilesDir()=root})
@@ -351,7 +396,7 @@ class ConversationToolsUiTest {
                 scenario.onActivity { activity ->
                     // This fixture replaces AppLockGate before it can clear the startup flag.
                     activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-                    activity.setContent { MaterialTheme {
+                    activity.setContent { SubmarineTheme(dark=dark) {
                     CompositionLocalProvider(LocalCardBackdrop provides backdrop,LocalBlurRadius provides 14f) {
                         Box(Modifier.fillMaxSize().onGloballyPositioned {
                             val point=it.localToScreen(Offset.Zero)
@@ -405,8 +450,9 @@ class ConversationToolsUiTest {
 
                 val admin="a".repeat(64)
                 val group=SubGroup(newId(),admin,"Группа с обоями",setOf(repo.identity.id,admin))
-                scenario.onActivity { activity -> activity.setContent { MaterialTheme {
-                    GroupPage(repo,VaultState(groups=listOf(group),chatWallpaper=key,wallpaperBrightness=mapOf("group" to 1f)),
+                scenario.onActivity { activity -> activity.setContent { SubmarineTheme(dark=dark) {
+                    GroupPage(repo,VaultState(groups=listOf(group),chatWallpaper=key,wallpaperBrightness=mapOf("group" to 1f),
+                        themeMode=if(dark) "dark" else "light"),
                         group.id,open={},save={},forward={},close={})
                 } } }
                 var heading=checkNotNull(await { it.text?.toString()==group.title })
@@ -483,6 +529,7 @@ class ConversationToolsUiTest {
     }
 
     @Test fun keyboardKeepsComposerInReachInSavedChatDirectChatAndGroup() = runBlocking {
+        val dark=InstrumentationRegistry.getArguments().getString("appearanceTheme")=="dark"
         val app=instrumentation.targetContext
         val root=java.nio.file.Files.createTempDirectory(app.cacheDir.toPath(),"frosted-composer-").toFile()
         val repo=Repository(object:ContextWrapper(app){override fun getFilesDir()=root})
@@ -493,10 +540,11 @@ class ConversationToolsUiTest {
             for (room in listOf("saved","direct","group")) {
                 ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                     val draft=mutableStateOf("")
-                    scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                    scenario.onActivity { activity -> activity.setContent { SubmarineTheme(dark=dark) {
                         CompositionLocalProvider(LocalBlurRadius provides 8f) {
                             if(room=="group") {
-                                GroupPage(repo,VaultState(groups=listOf(group)),group.id,open={},save={},forward={},close={})
+                                GroupPage(repo,VaultState(groups=listOf(group),themeMode=if(dark) "dark" else "light"),
+                                    group.id,open={},save={},forward={},close={})
                             } else {
                                 val contact=peer.takeIf { room=="direct" }
                                 ChatScreen(repo,contact?.id ?: repo.identity.id,contact,emptyList(),null,draft.value,

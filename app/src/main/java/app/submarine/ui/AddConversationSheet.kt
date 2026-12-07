@@ -51,7 +51,8 @@ import androidx.compose.ui.unit.dp
         Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
             Surface(shape=RoundedCornerShape(14.dp),color=MaterialTheme.colorScheme.primaryContainer) { Icon(icon,null,Modifier.padding(11.dp),tint=MaterialTheme.colorScheme.onPrimaryContainer) }
             Column(Modifier.weight(1f)) {
-                Text(title,style=MaterialTheme.typography.titleMedium)
+                Text(title,style=MaterialTheme.typography.titleMedium,color=androidx.compose.ui.graphics.lerp(
+                    MaterialTheme.colorScheme.onSurface,MaterialTheme.colorScheme.primary,.48f*LocalConversationAccentStrength.current))
                 Text(detail,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Icon(Icons.Outlined.ChevronRight,null)
