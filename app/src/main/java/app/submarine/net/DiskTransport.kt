@@ -485,35 +485,6 @@ class DiskTransport internal constructor(
         Unit
     }
 
-    internal fun pushPeer(hint:String):Peer? {
-        val self=repo.identity.id
-        return repo.state.value.groupDiskPeers(self).firstOrNull { app.submarine.pushHint(self,it.id)==hint }
-    }
-
-    internal suspend fun receiveForPush(peer:Peer,onlyCalls:Boolean) = receiveMutex.withLock {
-        withContext(Dispatchers.IO) {
-            if(repo.state.value.diskUrl.isEmpty() || api.rateLimitRemainingMillis()!=0L) return@withContext false
-            try {
-                loadProgress()
-                receivePeer(peer,onlyCalls=onlyCalls,reportFailure=true)
-            } catch(e:CancellationException) { throw e }
-            catch(_:Exception) { false }
-        }
-    }
-
-    internal suspend fun sendForPush(peer:Peer) = mutex.withLock {
-        withContext(Dispatchers.IO) {
-            val own=repo.state.value
-            if(own.diskUrl.isNotEmpty() && own.peers.any { it.id==peer.id } && signalQueue.any { it.first==peer.id }) {
-                try {
-                    ensurePeerMailbox(peer,own)
-                    publishCallSignals(peer,own)
-                } catch(e:CancellationException) { throw e }
-                catch(_:Exception) { /* The next transport pass can retry outstanding signaling. */ }
-            }
-        }
-    }
-
     internal suspend fun pollRecentCalls() = receiveMutex.withLock {
         withContext(Dispatchers.IO) {
             val own=repo.state.value
@@ -835,8 +806,7 @@ class DiskTransport internal constructor(
         }.awaitAll().filterNotNull().toMap()
     }
 
-    private suspend fun receivePeer(peer:Peer,inventory:Map<String,String>?=null,onlyCalls:Boolean=false,
-        reportFailure:Boolean=false,stored:(Boolean)->Unit={}):Boolean {
+    private suspend fun receivePeer(peer:Peer,inventory:Map<String,String>?=null,onlyCalls:Boolean=false,stored:(Boolean)->Unit={}) {
         val remote = "/"+pair(peer.id,repo.identity.id)
         val state=repo.state.value
         val contact=state.peers.any { it.id==peer.id }
@@ -852,7 +822,7 @@ class DiskTransport internal constructor(
         } catch(e: IllegalStateException) {
             if(e is DiskHttpException && e.status == 404 && !historyOnly) {
                 status.value = "${peer.displayName}: ожидаем встречное приглашение"
-                return false
+                return
             }
             throw e
         }
@@ -894,7 +864,6 @@ class DiskTransport internal constructor(
         } }.take(16)
         val batch=if(historyOnly) historicalBatch else pendingNames+historicalBatch
         val prefetched=if(historyOnly && batch.isNotEmpty()) prefetchHistory(peer,remote,batch) else emptyMap()
-        var failed=false
         for(name in batch) {
             try {
                 val marker = peer.id+":"+name
@@ -1006,7 +975,6 @@ class DiskTransport internal constructor(
                 else if(!name.startsWith("00000000-0000-0000-0000-000000000000.")) receipts.record(marker)
                 if(name in historic) stored(restoredMessage)
             } catch(e: CancellationException) { throw e } catch(e: Exception) {
-                failed=true
                 app.submarine.Diagnostics.warning { "packet read failed type=${e.javaClass.simpleName} detail=${safeError(e)}" }
                 val key=peer.id+":"+name
                 val attempt=((packetFailures[key] ?: 0)+1).coerceAtMost(6)
@@ -1015,7 +983,6 @@ class DiskTransport internal constructor(
                 status.value="Один из пакетов ещё не подтверждён; остальные сообщения продолжают обрабатываться"
             }
         }
-        return !failed && (!reportFailure || names.none { packetRetryAfter.containsKey(peer.id+":"+it) })
     }
     private suspend fun ensurePeerMailbox(peer:Peer,own:VaultState):String {
         val root = own.diskPath+"/"+pair(repo.identity.id,peer.id)
@@ -1023,17 +990,11 @@ class DiskTransport internal constructor(
         return root
     }
 
-    private fun notifyPush(peer:Peer,call:Boolean) {
-        if(app.submarine.BuildConfig.PUSH_CONFIGURED) (context.applicationContext as? app.submarine.SubmarineApp)
-            ?.push?.notifyPublished(peer.id,call)
-    }
-
     private suspend fun publishCallSignals(peer:Peer,own:VaultState) {
         signalQueue.removeIf { !validCallSignal(it.second) }
         for(entry in signalQueue.filter { it.first == peer.id }.take(4)) {
             val priority = when(entry.second.kind) { CallSignalKind.OFFER,CallSignalKind.ANSWER -> 0; CallSignalKind.ICE -> 1; else -> 2 }
             upload(peer,"call-$priority-${entry.second.id}.bin",CloudPayload(packet = Packet(name = own.name,status = own.publishedStatus(),call = entry.second,data=entry.second.sharedInvite?.wireData())))
-            if(entry.second.kind==CallSignalKind.OFFER) notifyPush(peer,call=true)
             app.submarine.Diagnostics.info { "call sent kind=${entry.second.kind} ageMs=${System.currentTimeMillis()-entry.second.createdAt}" }
             signalQueue.remove(entry)
         }
@@ -1193,7 +1154,6 @@ class DiskTransport internal constructor(
         sendingToDisk.update { it+id }
         try {
             upload(peer,"$id.bin",payload)
-            if(payload.packet?.event?.canBatchDiskText()==true) notifyPush(peer,call=false)
             updateProgress { if(id in repo.state.value.outbox) it.copy(uploaded=it.uploaded+id) else it }
             receiveWake.trySend(Unit)
         } finally {
@@ -1209,7 +1169,6 @@ class DiskTransport internal constructor(
         sendingToDisk.update { it+ids }
         try {
             upload(peer,"$name.bin",payload)
-            if(packets.any { it.event?.canBatchDiskText()==true }) notifyPush(peer,call=false)
             updateProgress { saved ->
                 val pending=ids.intersect(repo.state.value.outbox)
                 val fallback=if(packets.size==1) saved.batchFallback else

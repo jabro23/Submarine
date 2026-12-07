@@ -23,7 +23,6 @@ class SubmarineApp : Application() {
     val incomingCalls by lazy { IncomingCalls(this) }
     val vkTurn by lazy { app.submarine.net.VkTurn(this) }
     val calls by lazy { app.submarine.net.CallController(this,repository,transport) }
-    internal val push by lazy { PushClient(this) }
     internal var connectionUptime by mutableStateOf(ConnectionUptime())
     override fun onCreate() {
         super.onCreate()
@@ -50,10 +49,6 @@ class SubmarineApp : Application() {
         },androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         transport.disk = disk
         calls
-        if(BuildConfig.PUSH_CONFIGURED) {
-            PushPlatform.initialize(this)
-            push.start()
-        }
         CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate).launch {
             repository.state.map { it.callsEnabled }.distinctUntilChanged().collect { enabled ->
                 if(!enabled) calls.end()

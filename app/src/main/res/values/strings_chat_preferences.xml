@@ -1,20 +1,7 @@
 <resources>
     <string name="conversation_notifications">Уведомления</string>
-    <string name="push_check_call">Проверяем входящий звонок</string>
-    <string name="push_wake_toggle">Push для сообщений и звонков</string>
-    <string name="push_relay_title">Сервер push-уведомлений</string>
-    <string name="push_relay_default">Сервер по умолчанию</string>
-    <string name="push_relay_custom">Свой сервер</string>
-    <string name="push_relay_address">HTTPS-адрес сервера</string>
-    <string name="push_relay_address_error">Введите адрес HTTPS без параметров и логина</string>
-    <string name="push_relay_hint">Введите адрес, которым поделился владелец сервера. Для обмена push у контактов должен быть указан тот же сервер.</string>
-    <string name="push_relay_connect">Подключиться</string>
-    <string name="push_relay_disconnect">Удалить адрес</string>
-    <string name="push_relay_connecting">Подключаемся…</string>
-    <string name="push_relay_connected">Устройство зарегистрировано</string>
-    <string name="push_relay_retrying">Подключение пока недоступно. Повторим автоматически.</string>
     <string name="background_economy_title">Экономная проверка сообщений</string>
-    <string name="background_economy_hint">Submarine периодически проверяет Диск вместо постоянной работы в фоне. Android может отложить проверку. Push, если подключён, работает независимо.</string>
+    <string name="background_economy_hint">Submarine периодически проверяет Диск вместо постоянной работы в фоне. Android может отложить проверку.</string>
     <string name="background_economy_minutes">Каждые %1$d мин</string>
     <string name="missed_call_channel">Пропущенные звонки</string>
     <string name="missed_call_title">Пропущенный звонок</string>

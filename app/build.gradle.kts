@@ -1,6 +1,4 @@
 import java.util.Properties
-import java.net.URI
-import groovy.json.JsonSlurper
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -34,34 +32,6 @@ require(releaseAppearanceWord.matches(Regex("[A-Za-z0-9]{1,64}"))) {
 }
 val sideBySideDebug = providers.gradleProperty("sideBySideDebug").orElse("false").get().toBoolean()
 val groupBot = providers.gradleProperty("submarineGroupBot").orElse("false").get().toBoolean()
-val firebaseConfig = if(groupBot) null else providers.fileContents(
-    rootProject.layout.projectDirectory.file(".firebase/google-services.json")
-).asText.orNull
-val firebaseValues = firebaseConfig?.let { json ->
-    val config=JsonSlurper().parseText(json) as Map<*,*>
-    val project=config["project_info"] as Map<*,*>
-    val packageName=if(sideBySideDebug) "app.submarine.debug" else "app.submarine"
-    val client=(config["client"] as List<*>).filterIsInstance<Map<*,*>>().firstOrNull {
-        val info=it["client_info"] as? Map<*,*>
-        (info?.get("android_client_info") as? Map<*,*>)?.get("package_name")==packageName
-    } ?: error("The Firebase configuration needs an Android client for $packageName.")
-    val info=client["client_info"] as Map<*,*>
-    val apiKeys=(client["api_key"] as? List<*>)?.filterIsInstance<Map<*,*>>().orEmpty()
-    mapOf("FIREBASE_APP_ID" to info["mobilesdk_app_id"],
-        "FIREBASE_API_KEY" to apiKeys.firstNotNullOfOrNull { it["current_key"] as? String },
-        "FIREBASE_PROJECT_ID" to project["project_id"],
-        "FIREBASE_SENDER_ID" to project["project_number"]).mapValues { (_,value) -> value?.toString().orEmpty() }
-} ?: emptyMap()
-val pushValues = listOf("PUSH_RELAY", "FIREBASE_APP_ID", "FIREBASE_API_KEY", "FIREBASE_PROJECT_ID", "FIREBASE_SENDER_ID")
-    .associateWith { key -> providers.environmentVariable("SUBMARINE_$key").orElse(firebaseValues[key].orEmpty()).get().trim() }
-val pushEnabled = !groupBot && pushValues.filterKeys { it != "PUSH_RELAY" }.values.all { it.isNotEmpty() }
-if(!groupBot && (firebaseConfig!=null || pushValues.values.any { it.isNotEmpty() })) {
-    require(pushEnabled && pushValues.values.filter { it.isNotEmpty() }.all { it.matches(Regex("[A-Za-z0-9_:/.-]{1,250}")) })
-    pushValues.getValue("PUSH_RELAY").takeIf { it.isNotEmpty() }?.let {
-        val relay = URI(it)
-        require(relay.scheme == "https" && relay.host != null && relay.rawUserInfo == null)
-    }
-}
 if (hasReleaseSigning) {
     check(releaseSigning.values.all { !it.isNullOrBlank() }) { "Configure all four SUBMARINE_RELEASE_* signing variables." }
     check(rootProject.file(releaseSigning.getValue("SUBMARINE_RELEASE_KEYSTORE")!!).isFile) { "Release keystore file was not found." }
@@ -74,19 +44,12 @@ android {
         sourceSets.getByName("main").manifest.srcFile("src/bot/AndroidManifest.xml")
         packaging.jniLibs.excludes += "**/libjingle_peerconnection_so.so"
     }
-    sourceSets.getByName("main").java.srcDir(if(pushEnabled) "src/push/java" else "src/noPush/java")
-    if(pushEnabled) {
-        sourceSets.getByName("debug").manifest.srcFile("src/push/AndroidManifest.xml")
-        sourceSets.getByName("release").manifest.srcFile("src/push/AndroidManifest.xml")
-    }
     defaultConfig {
         applicationId = if (groupBot) "app.submarine.bot" else "app.submarine"
         manifestPlaceholders["submarineAppLabel"] = if (groupBot) "Submarine Bot" else "Submarine"
         manifestPlaceholders["submarineIcon"] = if (groupBot) "@mipmap/ic_launcher_bot" else "@mipmap/ic_launcher"
         manifestPlaceholders["submarineAltIcon"] = if (groupBot) "@mipmap/ic_launcher_bot" else "@mipmap/ic_launcher_pixel"
         buildConfigField("boolean", "GROUP_BOT", groupBot.toString())
-        buildConfigField("boolean", "PUSH_CONFIGURED", pushEnabled.toString())
-        pushValues.forEach { (key,value) -> buildConfigField("String",key,"\"${if(pushEnabled) value else ""}\"") }
         minSdk = 29
         targetSdk = 35
         versionCode = buildVersionCode
@@ -132,7 +95,6 @@ tasks.configureEach {
     }
 }
 dependencies {
-    if(pushEnabled) implementation("com.google.firebase:firebase-messaging:25.1.3")
     implementation("org.bouncycastle:bcprov-jdk18on:1.87")
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("com.google.crypto.tink:tink-android:1.24.0")

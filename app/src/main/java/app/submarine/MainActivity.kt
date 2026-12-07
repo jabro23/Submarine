@@ -188,7 +188,6 @@ class MainActivity : ComponentActivity() {
     val submarineApp=context.applicationContext as SubmarineApp
     LaunchedEffect(serviceAccess) {
         submarineApp.connectionUptime=submarineApp.connectionUptime.observe(serviceAccess,android.os.SystemClock.elapsedRealtime())
-        if(BuildConfig.PUSH_CONFIGURED && serviceAccess==ServiceAccess.GOOGLE) submarineApp.push.networkAvailable()
     }
     var tab by rememberSaveable { mutableStateOf("chats") }
     var chat by rememberSaveable { mutableStateOf<String?>(null) }

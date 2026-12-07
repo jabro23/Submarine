@@ -58,10 +58,6 @@
         <activity android:name=".ui.OriginPlayerActivity" android:exported="false" android:excludeFromRecents="true"
             android:taskAffinity="${applicationId}.player" android:theme="@android:style/Theme.Material.Dialog.NoActionBar" />
         <service android:name=".DiskSyncJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
-        <service android:name=".PushWakeJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
-        <service android:name=".PushCallWakeService" android:exported="false" android:foregroundServiceType="specialUse">
-            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Short-lived verified incoming call signaling until the user accepts or declines. No microphone access before acceptance." />
-        </service>
         <service android:name=".AttachmentCacheJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".CallService" android:exported="false" android:foregroundServiceType="microphone" />
         <receiver android:name=".ui.AudioNotice" android:exported="false" />

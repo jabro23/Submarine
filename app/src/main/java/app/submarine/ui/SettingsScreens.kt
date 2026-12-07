@@ -846,7 +846,6 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         Text(stringResource(LocalizedStrings.ui_notifications),style=MaterialTheme.typography.headlineLarge)
         AlertPreferences()
         SettingsHeading(stringResource(LocalizedStrings.ui_permits_and_background_work))
-        if(BuildConfig.PUSH_CONFIGURED) PushRelaySettings((context.applicationContext as SubmarineApp).push)
         BackgroundReceptionSettings(state.backgroundPollSeconds) { seconds -> scope.launch { repo.backgroundPollSeconds(seconds) } }
         val economy by app.submarine.DiskSyncJob.economy.collectAsState()
         Column {

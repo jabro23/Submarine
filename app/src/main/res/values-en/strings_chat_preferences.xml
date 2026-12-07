@@ -1,20 +1,7 @@
 <resources>
     <string name="conversation_notifications">Notifications</string>
-    <string name="push_check_call">Checking incoming call</string>
-    <string name="push_wake_toggle">Push for messages and calls</string>
-    <string name="push_relay_title">Push notification server</string>
-    <string name="push_relay_default">Default server</string>
-    <string name="push_relay_custom">Custom server</string>
-    <string name="push_relay_address">Server HTTPS address</string>
-    <string name="push_relay_address_error">Enter an HTTPS address without parameters or sign-in details</string>
-    <string name="push_relay_hint">Enter the address shared by the server owner. Contacts must use the same server to exchange push signals.</string>
-    <string name="push_relay_connect">Connect</string>
-    <string name="push_relay_disconnect">Remove address</string>
-    <string name="push_relay_connecting">Connecting…</string>
-    <string name="push_relay_connected">Device registered</string>
-    <string name="push_relay_retrying">Connection unavailable. Retrying automatically.</string>
     <string name="background_economy_title">Battery-saving message checks</string>
-    <string name="background_economy_hint">Submarine checks Disk periodically instead of running continuously. Android may delay checks. Push works independently when connected.</string>
+    <string name="background_economy_hint">Submarine checks Disk periodically instead of running continuously. Android may delay checks.</string>
     <string name="background_economy_minutes">Every %1$d min</string>
     <string name="missed_call_channel">Missed calls</string>
     <string name="missed_call_title">Missed call</string>
