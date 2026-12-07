@@ -419,8 +419,10 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         }
         SettingsHeading(stringResource(LocalizedStrings.ui_cards_on_the_chat_list))
         var opacity by remember(state.chatCardOpacity) { mutableFloatStateOf(state.chatCardOpacity) }
-        Text(stringResource(LocalizedStrings.ui_opacity_1_s, (opacity*100).toInt()))
-        Slider(value=opacity,onValueChange={opacity=it},onValueChangeFinished={action { repo.chatCardOpacity(opacity) }},valueRange=.2f..1f)
+        Text(stringResource(LocalizedStrings.ui_opacity_1_s, ((1f-opacity)*100).roundToInt()))
+        Slider(value=1f-opacity,onValueChange={opacity=1f-it},onValueChangeFinished={action { repo.chatCardOpacity(opacity) }},valueRange=0f..0.8f)
+        Toggle(stringResource(LocalizedStrings.ui_submarine_porthole),state.contactSubmarineRim) { enabled -> action { repo.contactSubmarineRim(enabled) } }
+        Toggle(stringResource(LocalizedStrings.ui_submarine_shine),state.contactSubmarineShine) { enabled -> action { repo.contactSubmarineShine(enabled) } }
         SettingsHeading(stringResource(LocalizedStrings.ui_the_shape_of_message_bubbles))
         for((style,label) in listOf(BubbleStyle.ROUND to stringResource(LocalizedStrings.extra_rounded),BubbleStyle.CORNER to stringResource(LocalizedStrings.extra_with_a_corner),BubbleStyle.GROUPED to stringResource(LocalizedStrings.extra_by_author))) {
             RadioSetting(label,state.bubbleStyle==style) { action { repo.bubbleStyle(style) } }
@@ -544,6 +546,11 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                 Text(stringResource(LocalizedStrings.ui_status_bar_hat_input_field_and_navigation),
                     style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Slider(transparency,{transparency=it},onValueChangeFinished={ action { repo.conversationPanelOpacity(1f-transparency) } })
+            }
+        }
+        AnimatedVisibility(state.chatWallpaper.isNotEmpty() || state.groups.any { !it.closed && it.wallpaper!=null }) {
+            Toggle(stringResource(LocalizedStrings.ui_wallpaper_accent),state.conversationWallpaperAccent) { enabled ->
+                action { repo.conversationWallpaperAccent(enabled) }
             }
         }
         AnimatedVisibility(state.secretAppearance) { Column(verticalArrangement=Arrangement.spacedBy(12.dp)) { SecretAppearanceSettings(state,repo.identity.id,

@@ -154,7 +154,10 @@
     <string name="ui_continuous_background_link">"Постоянная фоновая связь"</string>
     <string name="ui_conversation_1_s">"Разговор · %1$s"</string>
     <string name="ui_copy">"Копировать"</string>
-    <string name="ui_show_message_action_labels">"Отображать подписи кнопок операций с сообщениями"</string>
+    <string name="ui_show_message_action_labels">"Подписи действий с сообщениями"</string>
+    <string name="ui_submarine_porthole">"Ободок иллюминатора"</string>
+    <string name="ui_submarine_shine">"Блик на круге субмарины"</string>
+    <string name="ui_wallpaper_accent">"Акцент из обоев"</string>
     <string name="ui_copy_the_changes">"Скопировать изменения"</string>
     <string name="ui_copy_the_link">"Копировать ссылку"</string>
     <string name="ui_copy_the_verification_code_only_leave_out">"Скопируйте код подтверждения без ссылки и пояснений. OAuth-токен сюда не подходит."</string>
@@ -348,7 +351,7 @@
     <string name="ui_only_previews_will_be_removed_the_gif">"Удалятся только превью. Коллекция GIF останется в меню смайликов."</string>
     <string name="ui_only_the_cards_have_a_background">"Фон есть только у карточек."</string>
     <string name="ui_only_the_submarine_sharing_folder_the_encrypted">"Будет удалена только папка обмена Submarine: зашифрованные сообщения и вложения в ней. Личные файлы и локальная история на телефоне останутся. Не полученные собеседником данные могут быть потеряны, старые приглашения перестанут работать."</string>
-    <string name="ui_opacity_1_s">"Непрозрачность · %1$s%%"</string>
+    <string name="ui_opacity_1_s">"Прозрачность · %1$s%%"</string>
     <string name="ui_open">"Открыть"</string>
     <string name="ui_open_a_team">"Открыть группу"</string>
     <string name="ui_open_file">"Открыть файл"</string>

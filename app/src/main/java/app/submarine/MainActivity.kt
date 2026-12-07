@@ -621,6 +621,7 @@ class MainActivity : ComponentActivity() {
                     DisposableEffect(isCurrentChat, peer?.id) {
                         onDispose { if (isCurrentChat) peer?.id?.let { transport.noteTyping(it, false) } }
                     }
+                    ConversationWallpaperTheme(chatWallpaper,state.conversationWallpaperAccent && state.chatWallpaper.isNotEmpty(),dark) {
                     ChatScreen(repo,chat!!,peer,items,links[chat],draft,{ value ->
                         if(isCurrentChat && value!=draft) peer?.id?.let {
                             transport.noteTyping(it, editing==null && value.isNotBlank())
@@ -668,6 +669,7 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         videoCall={chat?.let {calls.start(it,true)}},call = { chat?.let {calls.start(it)} }, exportHistory = { exportChat = chat; historySaver.launch("Submarine-${java.time.LocalDate.now()}.txt") }, clearHistory = { clearChat = chat }, replySelection = { items.singleOrNull { it.base.id in selectedMessages }?.let { message -> composer.startReply(message); selectedMessages = emptySet() } }, forwardSelection = { items.filter { it.base.id in selectedMessages }.takeIf { it.size in 1..20 && it.none { m->m.deleted } }?.let(::beginForward) }, selected = selectedMessages, toggle = { message -> selectedMessages = if(message.base.id in selectedMessages) selectedMessages - message.base.id else selectedMessages + message.base.id }, clearSelection = { selectedMessages = emptySet() }, deleteSelection = { confirmDelete = items.filter { it.base.id in selectedMessages } }, editSelection = { items.singleOrNull { it.base.id in selectedMessages }?.let { composer.startEdit(it); selectedMessages = emptySet() } }, menu = { if(!it.deleted || state.extraQuickActions) messageMenu = it }, open = { media = it }, save = ::requestSave, info = { if(peer != null) editHost = peer },openGroup={groupPage=it},removeContact = { deletingPeer = peer },manualRead = peer != null && !state.sendReadReceipts,reportRead = { action { repo.reportRead(chat); snack.showSnackbar("Подтверждения прочтения добавлены в очередь") } })
+                    }
                     }
                 } else when(destination.first) {
                     "chats" -> {
@@ -1029,12 +1031,19 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
             }
             Box(Modifier.size(96.dp,72.dp),contentAlignment=Alignment.Center) {
                 IconButton(onClick={scene=true},modifier=Modifier.matchParentSize()) {
-                    ConnectionSubmarine(serviceAccess,Modifier.size(72.dp),compact=true,rounded=state.roundedSubmarine)
+                    ConnectionSubmarine(serviceAccess,Modifier.size(72.dp),compact=true,rounded=state.roundedSubmarine,
+                        portholeRim=state.contactSubmarineRim,shine=state.contactSubmarineShine)
                 }
                 SantaSubmarineHat(state.holiday,Modifier.align(Alignment.TopEnd).offset(x=(-5).dp,y=(-20).dp).size(48.dp,43.dp))
             }
         }
-        HolidayGarland(state.holiday,Modifier.align(Alignment.TopCenter))
+        HolidayGarland(state.holiday,Modifier.align(Alignment.TopCenter).graphicsLayer {
+            val distance=chatsScroll.firstVisibleItemScrollOffset.toFloat()
+            val range=38.dp.toPx()
+            val fraction=if(chatsScroll.firstVisibleItemIndex==0) (distance/range).coerceIn(0f,1f) else 1f
+            translationY=distance.coerceAtMost(range)
+            alpha=1f-fraction
+        })
         } }
         item("contact-folders") {
             AnimatedVisibility(showFolders) {

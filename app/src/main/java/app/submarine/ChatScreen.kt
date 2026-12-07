@@ -118,7 +118,7 @@ import java.util.Locale
     LoadOlderHistory(window,list)
     val mediaWork=rememberHistoryMediaWork(list,deliveryState.scrollMediaMode)
     val scrolledBackdrop=sharedHistoryBackdrop ?: rememberScrolledBackdrop()
-    val obscuredEdge=with(LocalDensity.current) { scrolledBackdrop.overlap.roundToPx() }
+    val overlap=if(deliveryState.conversationWallpaper.isNotEmpty() && deliveryState.conversationPanelOpacity<1f) 52.dp else 0.dp
     val pins=remember(chat) { PinBrowser() }
     val marks=deliveryState.chatPins[chat].orEmpty()
     val favoriteIds=deliveryState.chatFavorites[chat].orEmpty()
@@ -230,7 +230,7 @@ import java.util.Locale
     }
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.zIndex(1f)) {
-        Row(Modifier.fillMaxWidth().glassConversationPanel(GlassPanelEdge.BOTTOM,scrolledBackdrop).background(MaterialTheme.colorScheme.surface.copy(alpha=if(deliveryState.conversationWallpaper.isNotEmpty()) deliveryState.conversationPanelOpacity else 1f)).padding(8.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().glassConversationPanel(GlassPanelEdge.BOTTOM,scrolledBackdrop,boundaryShade=overlap>0.dp).background(MaterialTheme.colorScheme.surface.copy(alpha=if(deliveryState.conversationWallpaper.isNotEmpty()) deliveryState.conversationPanelOpacity else 1f)).padding(8.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             IconButton(onClick = { if(!pins.back()) back() }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack,stringResource(LocalizedStrings.ui_get_back)) }; Avatar(peer?.displayName ?: stringResource(LocalizedStrings.chat_list_saved_messages),peer == null,peer?.avatar.orEmpty(),actor=peer?.id,previewEnabled=true)
             Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).clickable(onClick=info).padding(horizontal=4.dp)) {
                 ChatHeaderName(peer?.displayName ?: stringResource(LocalizedStrings.chat_list_saved_messages),Modifier.nickShimmer(peer?.id),color=nickColor(peer?.id))
@@ -302,9 +302,9 @@ import java.util.Locale
         val joinedBackdrop=rememberJoinedMessageBackdrop(ranges!=null)
         CompositionLocalProvider(LocalPauseAttachmentAnimations provides recordingCircle,LocalHistoryMediaWork provides mediaWork,
             LocalCircleScrollSelection provides circleScrollSelection,LocalJoinedMessageBackdrop provides joinedBackdrop) {
-         LazyColumn(Modifier.fillMaxSize().underlapScrollPanels(scrolledBackdrop).placeBackdropOverscroll(historyOverscroll).recordJoinedMessageBackdrop(joinedBackdrop).captureScrolledBackdrop(scrolledBackdrop)
+         LazyColumn(Modifier.fillMaxSize().underlapScrollPanels(overlap).placeBackdropOverscroll(historyOverscroll).recordJoinedMessageBackdrop(joinedBackdrop).captureScrolledBackdrop(scrolledBackdrop)
             .trackCircleScrollSelection(circleScrollSelection).revealMeasuredHistory(list).followComposer(list).scrollDecoration(list,transparentEdges=deliveryState.conversationWallpaper.isNotEmpty()),
-            state=list,overscrollEffect=historyOverscroll,contentPadding=PaddingValues(horizontal=16.dp,vertical=16.dp+scrolledBackdrop.overlap)) {
+            state=list,overscrollEffect=historyOverscroll,contentPadding=PaddingValues(horizontal=16.dp,vertical=16.dp+overlap)) {
             itemsIndexed(timeline,key = { _,entry -> entry.key },contentType={ _,entry ->
                 when {
                     entry.call!=null -> "call"
@@ -504,6 +504,6 @@ import java.util.Locale
         }
         MessageComposer(chat,draft,onDraft,editing,quote,files,busy,cancel,attach,send,repo=repo,showDraftOverlay=false,showReplyOverlay=false,onGif=onGif,discardAttachment=discardAttachment,clearAttachments=clearAttachments,attachmentPickerOpen=attachmentPickerOpen,attachmentInHeader=deliveryState.attachmentShortcut,onRecordingChanged={recordingVoice=it},onVideoRecordingChanged={recordingCircle=it},sendCircle=sendCircle,cancelReply=cancelReply,
             panelOpacity=if(deliveryState.conversationWallpaper.isNotEmpty()) deliveryState.conversationPanelOpacity else 0f,
-            attachmentInside=deliveryState.attachmentInsideComposer,scrolledBackdrop=scrolledBackdrop,navigationInset=navigationInset)
+            attachmentInside=deliveryState.attachmentInsideComposer,scrolledBackdrop=scrolledBackdrop,navigationInset=navigationInset,conversationWallpaper=deliveryState.conversationWallpaper.isNotEmpty())
     }
 }

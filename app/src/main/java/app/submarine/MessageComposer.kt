@@ -35,7 +35,7 @@ import app.submarine.data.Repository
 import app.submarine.ui.*
 import kotlinx.coroutines.*
 
-@Composable internal fun MessageComposer(chat:String,draft:String,onDraft:(String)->Unit,editing:Boolean,quote:String,files:List<Attachment>,busy:Boolean,cancel:()->Unit,attach:()->Unit,send:()->Unit,limit:Int=16_000,repo:Repository?=null,onGif:((Attachment)->Unit)?=null,discardAttachment:(Attachment)->Unit={cancel()},attachmentPickerOpen:Boolean=false,clearAttachments:()->Unit={files.forEach(discardAttachment)},attachmentInHeader:Boolean=false,onRecordingChanged:(Boolean)->Unit={},showDraftOverlay:Boolean=true,preparing:Boolean=false,sendCircle:(suspend (Attachment)->Unit)?=null,panelOpacity:Float=0f,cancelReply:()->Unit=cancel,showReplyOverlay:Boolean=true,attachmentInside:Boolean=false,scrolledBackdrop:ScrolledBackdrop?=null,onVideoRecordingChanged:(Boolean)->Unit={},groupMacros:Boolean=false,navigationInset:Dp=0.dp) {
+@Composable internal fun MessageComposer(chat:String,draft:String,onDraft:(String)->Unit,editing:Boolean,quote:String,files:List<Attachment>,busy:Boolean,cancel:()->Unit,attach:()->Unit,send:()->Unit,limit:Int=16_000,repo:Repository?=null,onGif:((Attachment)->Unit)?=null,discardAttachment:(Attachment)->Unit={cancel()},attachmentPickerOpen:Boolean=false,clearAttachments:()->Unit={files.forEach(discardAttachment)},attachmentInHeader:Boolean=false,onRecordingChanged:(Boolean)->Unit={},showDraftOverlay:Boolean=true,preparing:Boolean=false,sendCircle:(suspend (Attachment)->Unit)?=null,panelOpacity:Float=0f,cancelReply:()->Unit=cancel,showReplyOverlay:Boolean=true,attachmentInside:Boolean=false,scrolledBackdrop:ScrolledBackdrop?=null,onVideoRecordingChanged:(Boolean)->Unit={},groupMacros:Boolean=false,navigationInset:Dp=0.dp,conversationWallpaper:Boolean=false) {
     var editorValue by remember(chat) { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(draft)) }
     val editorFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(draft,editing) {
@@ -88,8 +88,9 @@ import kotlinx.coroutines.*
         emojiOpen && emojiFromKeyboard -> lastKeyboardHeight
         else -> maxOf(imeHeight,panelHeight)
     })
-    val composerInset=if(occupiedInputHeight==0.dp) navigationInset else 0.dp
-    val inputPanelInset=navigationInset-composerInset
+    val emojiHeight=minOf(occupiedInputHeight,if(emojiOpen && emojiFromKeyboard) lastKeyboardHeight else panelHeight)
+    val keyboardSpace=occupiedInputHeight-emojiHeight
+    val navigationInPanel=if(keyboardSpace==0.dp) navigationInset else 0.dp
     BackHandler(emojiOpen || keyboardHandoff) { emojiOpen = false; keyboardHandoff = false; keyboard?.hide() }
         var recording by remember(chat) {mutableStateOf(false)}
         val recordingFraction by androidx.compose.animation.core.animateFloatAsState(if(recording) 1f else 0f,tween(180),label="recordingControls")
@@ -98,8 +99,10 @@ import kotlinx.coroutines.*
         if(showReplyOverlay) CompositionLocalProvider(LocalScrolledBackdrop provides scrolledBackdrop) {
             ReplyDraftOverlay(quote,visible=quote.isNotEmpty() && !editing,cancel=cancelReply)
         }
-        BoxWithConstraints(Modifier.fillMaxWidth().zIndex(if(scrolledBackdrop==null) 0f else 1f).glassConversationPanel(GlassPanelEdge.TOP,scrolledBackdrop)
-            .background(MaterialTheme.colorScheme.surface.copy(alpha=panelOpacity)).padding(bottom=composerInset).padding(8.dp)) {
+        Column(Modifier.fillMaxWidth().zIndex(if(scrolledBackdrop==null) 0f else 1f)
+            .glassConversationPanel(GlassPanelEdge.TOP,scrolledBackdrop,boundaryShade=conversationWallpaper && panelOpacity<1f)
+            .background(MaterialTheme.colorScheme.surface.copy(alpha=panelOpacity)).padding(bottom=navigationInPanel)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(8.dp)) {
             val density=androidx.compose.ui.platform.LocalDensity.current
             val measurer=androidx.compose.ui.text.rememberTextMeasurer()
             val bodyStyle=MaterialTheme.typography.bodyLarge
@@ -201,12 +204,12 @@ import kotlinx.coroutines.*
                 }
             }
         }
-        Box(Modifier.fillMaxWidth().height(occupiedInputHeight+inputPanelInset).clipToBounds()) {
+        Box(Modifier.fillMaxWidth().height(emojiHeight).clipToBounds()) {
         androidx.compose.animation.AnimatedVisibility(visible = emojiOpen,modifier = Modifier.align(Alignment.BottomCenter),
             enter = androidx.compose.animation.slideInVertically(tween(240)) { it/3 } + fadeIn(tween(180)),
             exit = androidx.compose.animation.slideOutVertically(tween(180)) { it/3 } + fadeOut(tween(140))) {
-        EmojiPicker(modifier = Modifier.fillMaxWidth().requiredHeight(lastKeyboardHeight+inputPanelInset),repo=repo,
-            navigationInset=inputPanelInset,onGif=if(!editing && !busy && files.size<10 && onGif!=null) { file -> onGif(file); emojiOpen=false } else null) { emoji ->
+        EmojiPicker(modifier = Modifier.fillMaxWidth().requiredHeight(lastKeyboardHeight),repo=repo,
+            sharedPanel=true,onGif=if(!editing && !busy && files.size<10 && onGif!=null) { file -> onGif(file); emojiOpen=false } else null) { emoji ->
             val start = editorValue.selection.min
             val end = editorValue.selection.max
             val updated = editorValue.text.replaceRange(start,end,emoji)
@@ -217,4 +220,6 @@ import kotlinx.coroutines.*
         }
         }
         }
+        }
+        Spacer(Modifier.height(keyboardSpace+navigationInset-navigationInPanel))
 }

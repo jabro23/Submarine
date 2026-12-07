@@ -206,8 +206,22 @@ private const val joinedBackdropScale=.5f
 
 internal enum class GlassPanelEdge { TOP, BOTTOM }
 
-@Composable internal fun Modifier.glassConversationPanel(edge:GlassPanelEdge,scroll:ScrolledBackdrop?):Modifier =
-    cardBackdrop(androidx.compose.ui.graphics.RectangleShape,edge,true,scroll=scroll)
+@Composable internal fun Modifier.glassConversationPanel(edge:GlassPanelEdge,scroll:ScrolledBackdrop?,boundaryShade:Boolean=false):Modifier {
+    val panel=cardBackdrop(androidx.compose.ui.graphics.RectangleShape,edge,true,scroll=scroll)
+    if(!boundaryShade) return panel
+    return panel.drawWithCache {
+        val height=minOf(7.dp.toPx(),size.height)
+        val top=edge==GlassPanelEdge.TOP
+        val y=if(top) 0f else size.height-height
+        val shade=Color.Black.copy(alpha=.14f)
+        val gradient=Brush.verticalGradient(if(top) listOf(shade,Color.Transparent) else listOf(Color.Transparent,shade),
+            startY=y,endY=y+height)
+        onDrawWithContent {
+            drawContent()
+            if(height>0f) drawRect(gradient,topLeft=Offset(0f,y),size=Size(size.width,height))
+        }
+    }
+}
 
 @Composable internal fun Modifier.glassSystemBar():Modifier =
     cardBackdrop(androidx.compose.ui.graphics.RectangleShape,null,false)
@@ -416,7 +430,13 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
     val tinted=frostedTint(containerColor,.87f)
     AlertDialog(
         onDismissRequest=onDismissRequest,
-        confirmButton=confirmButton,
+        confirmButton={
+            if(LocalBlurRadius.current<=0f) {
+                val window=(LocalView.current.parent as? DialogWindowProvider)?.window
+                SideEffect { window?.setWindowAnimations(app.submarine.R.style.SubmarineDialogFade) }
+            }
+            confirmButton()
+        },
         modifier=modifier,
         dismissButton=dismissButton,
         icon=icon,

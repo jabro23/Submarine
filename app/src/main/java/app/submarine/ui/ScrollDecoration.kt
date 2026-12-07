@@ -52,10 +52,13 @@ internal val LocalScrolledBackdrop=staticCompositionLocalOf<ScrolledBackdrop?> {
 internal val ScrolledBackdrop?.overlap get()=if(this==null) 0.dp else 52.dp
 
 /** Give each edge room behind its panel while preserving the visible viewport height. */
-internal fun Modifier.underlapScrollPanels(backdrop:ScrolledBackdrop?,bottom:Boolean=true):Modifier {
-    if(backdrop==null) return this
+internal fun Modifier.underlapScrollPanels(backdrop:ScrolledBackdrop?,bottom:Boolean=true):Modifier =
+    underlapScrollPanels(backdrop.overlap,bottom)
+
+internal fun Modifier.underlapScrollPanels(overlap:Dp,bottom:Boolean=true):Modifier {
+    if(overlap==0.dp) return this
     return layout { measurable,constraints ->
-        val inset=backdrop.overlap.roundToPx()
+        val inset=overlap.roundToPx()
         val extendedHeight=constraints.maxHeight+inset+if(bottom) inset else 0
         val child=measurable.measure(constraints.copy(minHeight=extendedHeight,maxHeight=extendedHeight))
         layout(child.width,constraints.maxHeight) { child.placeRelative(0,-inset) }

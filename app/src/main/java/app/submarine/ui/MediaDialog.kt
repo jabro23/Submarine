@@ -19,7 +19,7 @@ import android.view.Gravity
 }
 
 @Composable internal fun MediaDialogWithAction(close:()->Unit,topAligned:Boolean=false,allowDismiss:Boolean=true,
-    animateBackground:Boolean=false,
+    animateBackground:Boolean=true,
     content:@Composable (Boolean,((()->Unit)?)->Unit)->Unit) {
     val progress=remember { Animatable(0f) }
     val finish by rememberUpdatedState(close)

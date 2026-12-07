@@ -154,7 +154,10 @@
     <string name="ui_continuous_background_link">"Continuous background link"</string>
     <string name="ui_conversation_1_s">"Conversation - %1$s"</string>
     <string name="ui_copy">"Copy"</string>
-    <string name="ui_show_message_action_labels">"Show labels for message actions"</string>
+    <string name="ui_show_message_action_labels">"Message action labels"</string>
+    <string name="ui_submarine_porthole">"Porthole rim"</string>
+    <string name="ui_submarine_shine">"Submarine badge highlight"</string>
+    <string name="ui_wallpaper_accent">"Wallpaper accent"</string>
     <string name="ui_copy_the_changes">"Copy release notes"</string>
     <string name="ui_copy_the_link">"Copy the link"</string>
     <string name="ui_copy_the_verification_code_only_leave_out">"Copy the verification code only. Leave out the link or surrounding text. This field does not accept OAuth tokens."</string>
@@ -348,7 +351,7 @@
     <string name="ui_only_previews_will_be_removed_the_gif">"Only previews will be removed. The GIF collection will remain on the emoji menu."</string>
     <string name="ui_only_the_cards_have_a_background">"Only the cards have a background."</string>
     <string name="ui_only_the_submarine_sharing_folder_the_encrypted">"Only the Submarine sharing folder, the encrypted messages and attachments, will be deleted, the personal files and local history on the phone will remain, the data that is not received by the interlocutor may be lost, the old invitations will no longer work."</string>
-    <string name="ui_opacity_1_s">"opacity · %1$s%%"</string>
+    <string name="ui_opacity_1_s">"Transparency · %1$s%%"</string>
     <string name="ui_open">"Open."</string>
     <string name="ui_open_a_team">"Open group"</string>
     <string name="ui_open_file">"Open file"</string>
