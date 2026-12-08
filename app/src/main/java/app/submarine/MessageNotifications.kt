@@ -90,13 +90,13 @@ object MessageNotifications {
                 if(invitation!=null) {
                     val accept=action("accept_invitation",false)
                     val decline=action("decline_invitation",false)
-                    fun invitationView(actions:Boolean)=RemoteViews(context.packageName,R.layout.notification_group_invite).apply {
+                    fun invitationView(actions:Boolean,showOpen:Boolean=actions)=RemoteViews(context.packageName,R.layout.notification_group_invite).apply {
                         setTextViewText(R.id.invitation_title,title)
                         setTextViewText(R.id.invitation_summary,lines.lastOrNull()?.text ?: count)
                         setViewVisibility(R.id.invitation_actions,if(actions) View.VISIBLE else View.GONE)
-                        setViewVisibility(R.id.invitation_open,if(actions) View.VISIBLE else View.GONE)
+                        setViewVisibility(R.id.invitation_open,if(showOpen) View.VISIBLE else View.GONE)
+                        if(showOpen) setOnClickPendingIntent(R.id.invitation_open,openAction)
                         if(actions) {
-                            setOnClickPendingIntent(R.id.invitation_open,openAction)
                             setOnClickPendingIntent(R.id.invitation_accept,accept)
                             setOnClickPendingIntent(R.id.invitation_decline,decline)
                         }
@@ -104,7 +104,7 @@ object MessageNotifications {
                     builder.setStyle(NotificationCompat.DecoratedCustomViewStyle())
                         .setCustomContentView(invitationView(false))
                         .setCustomBigContentView(invitationView(true))
-                        .setCustomHeadsUpContentView(invitationView(true))
+                        .setCustomHeadsUpContentView(invitationView(true,showOpen=false))
                 } else {
                     val self=androidx.core.app.Person.Builder().setName(state.name.ifBlank { context.getString(R.string.notification_self) }).build()
                     val style=NotificationCompat.MessagingStyle(self).setConversationTitle(title).setGroupConversation(group)

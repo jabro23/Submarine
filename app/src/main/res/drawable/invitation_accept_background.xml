@@ -1,7 +1,7 @@
-<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="#24123F35">
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="@color/invitation_accept_ripple">
     <item>
         <shape>
-            <solid android:color="#C6F0E3" />
+            <solid android:color="@color/invitation_accept_fill" />
             <corners android:radius="20dp" />
         </shape>
     </item>

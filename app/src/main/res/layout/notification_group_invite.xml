@@ -1,6 +1,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
+    android:forceDarkAllowed="false"
     android:orientation="vertical">
 
     <TextView
@@ -19,6 +20,19 @@
         android:ellipsize="end"
         android:maxLines="1" />
 
+    <TextView
+        android:id="@+id/invitation_open"
+        android:layout_width="match_parent"
+        android:layout_height="40dp"
+        android:layout_marginTop="4dp"
+        android:background="@drawable/invitation_open_background"
+        android:gravity="center"
+        android:maxLines="1"
+        android:text="@string/ui_open_a_team"
+        android:textColor="@color/invitation_open_text"
+        android:textSize="14sp"
+        android:textStyle="bold" />
+
     <LinearLayout
         android:id="@+id/invitation_actions"
         android:layout_width="match_parent"
@@ -36,7 +50,7 @@
             android:gravity="center"
             android:maxLines="1"
             android:text="@string/notification_accept_group"
-            android:textColor="#123F35"
+            android:textColor="@color/invitation_accept_text"
             android:textSize="14sp"
             android:textStyle="bold" />
 
@@ -50,21 +64,9 @@
             android:gravity="center"
             android:maxLines="1"
             android:text="@string/ui_reject"
-            android:textColor="#691F24"
+            android:textColor="@color/invitation_decline_text"
             android:textSize="14sp"
             android:textStyle="bold" />
     </LinearLayout>
 
-    <TextView
-        android:id="@+id/invitation_open"
-        style="@style/TextAppearance.Compat.Notification"
-        android:layout_width="match_parent"
-        android:layout_height="40dp"
-        android:layout_marginTop="4dp"
-        android:background="?android:attr/selectableItemBackground"
-        android:gravity="center"
-        android:maxLines="1"
-        android:text="@string/ui_open_a_team"
-        android:textSize="14sp"
-        android:textStyle="bold" />
 </LinearLayout>

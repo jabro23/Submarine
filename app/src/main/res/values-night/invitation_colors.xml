@@ -1,0 +1,11 @@
+<resources>
+    <color name="invitation_open_fill">#273A52</color>
+    <color name="invitation_open_text">#F2F7FF</color>
+    <color name="invitation_open_ripple">#24F2F7FF</color>
+    <color name="invitation_accept_fill">#194438</color>
+    <color name="invitation_accept_text">#E0FFF3</color>
+    <color name="invitation_accept_ripple">#24E0FFF3</color>
+    <color name="invitation_decline_fill">#582A32</color>
+    <color name="invitation_decline_text">#FFF0EF</color>
+    <color name="invitation_decline_ripple">#24FFF0EF</color>
+</resources>

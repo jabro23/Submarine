@@ -528,7 +528,18 @@ private enum class GroupSection { Chat, Info, Members }
                                         Column(Modifier.animateItem().padding(horizontal=12.dp,vertical=6.dp)) {
                                             Text(name(actor))
                                             if(admin && state.peers.any { it.id==actor }) {
-                                                FilledTonalButton(enabled=!busy,onClick={ run { repo.resendGroupInvitation(group.id,actor,uploads) } }) {
+                                                var sending by remember { mutableStateOf(false) }
+                                                FilledTonalButton(onClick={
+                                                    if(!sending) {
+                                                        sending=true
+                                                        scope.launch {
+                                                            try { repo.resendGroupInvitation(group.id,actor,uploads) }
+                                                            catch(e:kotlinx.coroutines.CancellationException) { throw e }
+                                                            catch(e:Exception) { error=e.localizedMessage.orEmpty() }
+                                                            finally { sending=false }
+                                                        }
+                                                    }
+                                                }) {
                                                     Text(stringResource(LocalizedStrings.group_resend_invitation))
                                                 }
                                             }
