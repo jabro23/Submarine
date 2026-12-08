@@ -470,6 +470,12 @@ class GroupExchangeTest {
             deliver(admin,bob,"roster")
             deliver(admin,bob,"memberEvent")
             assertEquals("Пользователь «alice» покинул группу.",bob.state.value.groups.single().lines.last().text)
+            bob.removePeer(admin.identity.id,history=false)
+            val pendingBeforeLocalExit=bob.state.value.outbox
+            bob.groupAction(group,"leave")
+            assertTrue(bob.state.value.groups.single().closed)
+            assertFalse(bob.identity.id in bob.state.value.groups.single().members)
+            assertEquals(pendingBeforeLocalExit,bob.state.value.outbox)
             admin.groupAction(group,"kick",bob.identity.id)
             assertEquals("Пользователь «bob» был удалён из группы.",admin.state.value.groups.single().lines.last().text)
         } finally { root.deleteRecursively() }

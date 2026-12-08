@@ -897,7 +897,8 @@ private enum class GroupSection { Chat, Info, Members }
                                     }
                                 }
                             }
-                        } else if(op=="delete" || op=="leave") ConfirmGroupRemoval(group.title,{confirmation=null},leave=op=="leave") {
+                        } else if(op=="delete" || op=="leave") ConfirmGroupRemoval(group.title,{confirmation=null},leave=op=="leave",
+                            localOnly=op=="leave" && !state.canNotifyGroupLeave(group,repo.identity.id)) {
                             confirmation=null
                             run {repo.groupAction(group.id,op)}
                         } else if(op=="kick") {
@@ -932,7 +933,7 @@ private val groupPortraits=android.util.LruCache<String,String>(48)
     }.value }
 }
 
-@Composable internal fun ConfirmGroupRemoval(title:String,dismiss:()->Unit,leave:Boolean=false,remove:()->Unit) {
+@Composable internal fun ConfirmGroupRemoval(title:String,dismiss:()->Unit,leave:Boolean=false,localOnly:Boolean=false,remove:()->Unit) {
     val duration=if(leave) DESTRUCTIVE_CONFIRMATION_SECONDS else 15
     val deadline=rememberSaveable(duration) {android.os.SystemClock.elapsedRealtime()+duration*1000L}
     var seconds by remember(duration) {mutableIntStateOf(duration)}
@@ -967,7 +968,8 @@ private val groupPortraits=android.util.LruCache<String,String>(48)
                             Icon(Icons.Outlined.ExitToApp,null,Modifier.padding(12.dp).size(26.dp),tint=MaterialTheme.colorScheme.onErrorContainer)
                         }
                         Text(stringResource(LocalizedStrings.ui_leaving_the_band),style=MaterialTheme.typography.headlineSmall)
-                        Text(stringResource(LocalizedStrings.ui_you_will_no_longer_receive_messages_from, title),
+                        Text(stringResource(if(localOnly) LocalizedStrings.group_leave_local_notice
+                            else LocalizedStrings.ui_you_will_no_longer_receive_messages_from,title),
                             style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         val progress by androidx.compose.animation.core.animateFloatAsState(
                             1f-seconds.toFloat()/duration,tween(300),label="leaveCountdown")

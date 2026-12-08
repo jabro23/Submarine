@@ -46,6 +46,9 @@ internal fun SubGroup.pendingContactApplicants():List<String> =
 internal fun SubGroup.contactApplicantName(id:String):String =
     memberNames[id]?.takeIf { it.isNotBlank() } ?: lines.lastOrNull { it.author==id }?.name ?: id.take(8)
 
+internal fun VaultState.canNotifyGroupLeave(group:SubGroup,self:String):Boolean =
+    self in group.members && peers.any { it.id==group.admin }
+
 internal fun String?.reactionSet():Set<String> =
     if(isNullOrEmpty()) emptySet() else split(' ').filterTo(linkedSetOf()) { it in reactionChoices }
 

@@ -702,6 +702,11 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     suspend fun groupAction(id:String,op:String,value:String="",target:String="")=change { s ->
         val g=s.groups.first { it.id==id }; check(!g.closed)
         if(op=="join" && (!g.invited || s.groupJoinRequested(g,identity.id))) return@change s
+        if(op=="leave" && identity.id!=g.admin && !s.canNotifyGroupLeave(g,identity.id)) {
+            val cancelled=s.events.asSequence().filter { it.kind==Kind.GROUP && it.id in s.outbox }
+                .filter { codec.decodeFromString<GroupWire>(it.text).group==id }.map { it.id }.toSet()
+            return@change putGroup(s.copy(outbox=s.outbox-cancelled),g.copy(closed=true,members=g.members-identity.id))
+        }
         require(op!="editLine" || g.lines.none { it.id==target && it.attachment?.isVideoCircle==true })
         val w=GroupWire(op,id,if(op=="say" || op=="editLine") s.snapshotMessage(value) else value,author=target)
         if(op=="say") return@change enqueueGroupMessage(s,g,w,null)
