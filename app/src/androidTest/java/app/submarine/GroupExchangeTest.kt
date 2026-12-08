@@ -118,13 +118,26 @@ class GroupExchangeTest {
                     alice.receive(admin.identity.id,Packet(name=admin.state.value.name,status="",event=notice))
                     val invitation=messages(alice.state.value,admin.identity.id,alice.identity.id).single { it.base.id==notice.id }
                     assertEquals(group,alice.state.value.pendingGroupInvitation(invitation,alice.identity.id)?.id)
-                    assertTrue(runCatching { alice.acceptGroupInvitation(bob.identity.id,group,notice.id) }.isFailure)
-                    alice.acceptGroupInvitation(admin.identity.id,group,notice.id)
+                    assertTrue(runCatching { alice.respondToGroupInvitation(bob.identity.id,group,accept=true,messageId=notice.id) }.isFailure)
+                    alice.respondToGroupInvitation(admin.identity.id,group,accept=true,messageId=notice.id)
                     assertNull(alice.state.value.pendingGroupInvitation(invitation,alice.identity.id))
-                    assertTrue(runCatching { alice.acceptGroupInvitation(admin.identity.id,group,notice.id) }.isFailure)
+                    assertTrue(runCatching { alice.respondToGroupInvitation(admin.identity.id,group,accept=true,messageId=notice.id) }.isFailure)
                     alice.groupAction(group,"join")
                     assertEquals(1,alice.state.value.events.count { it.origin==alice.identity.id && it.isGroupWire("join") })
-                } else member.groupAction(group,"join")
+                } else {
+                    val notice=admin.state.value.events.last {
+                        it.kind==Kind.MESSAGE && it.chatId==bob.identity.id && groupInvitationPreview(it.text)?.id==group
+                    }
+                    bob.receive(admin.identity.id,Packet(name=admin.state.value.name,status="",event=notice))
+                    bob.respondToGroupInvitation(admin.identity.id,group,accept=false,messageId=notice.id)
+                    assertTrue(bob.state.value.groups.single().closed)
+                    deliver(bob,admin,"declineInvite")
+                    assertTrue(bob.identity.id !in admin.state.value.groups.single().pending)
+                    admin.inviteGroupMembers(group,setOf(bob.identity.id))
+                    deliver(admin,bob,"invite")
+                    assertTrue(!bob.state.value.groups.single().closed)
+                    bob.groupAction(group,"join")
+                }
                 deliver(member,admin,"join")
             }
             // The new offer can arrive before the familiar membership packet.

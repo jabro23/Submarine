@@ -6,6 +6,8 @@ import android.content.*
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.view.View
+import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
@@ -62,7 +64,7 @@ object MessageNotifications {
                 val intent = Intent(context,NotificationActionReceiver::class.java)
                     .setAction(kind).setData(Uri.parse("submarine://notification/$kind/$id/${invitation?.message.orEmpty()}"))
                     .putExtra("chat",id).putExtra("group",group).putStringArrayListExtra("ids",ArrayList(ids.takeLast(1000)))
-                if(kind=="accept_invitation" && invitation!=null) {
+                if(kind in setOf("accept_invitation","decline_invitation") && invitation!=null) {
                     intent.putExtra("invitation_group",invitation.group).putExtra("invitation_message",invitation.message)
                 }
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or
@@ -83,17 +85,29 @@ object MessageNotifications {
                 .setContentIntent(PendingIntent.getActivity(context,0,open,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
                 .setAutoCancel(true)
             if(preview) {
-                val self=androidx.core.app.Person.Builder().setName(state.name.ifBlank { context.getString(R.string.notification_self) }).build()
-                val style=NotificationCompat.MessagingStyle(self).setConversationTitle(title).setGroupConversation(group)
-                for(line in lines) {
-                    style.addMessage(line.text,line.timestamp,androidx.core.app.Person.Builder().setName(line.sender).build())
-                }
-                builder.setStyle(style)
                 if(invitation!=null) {
-                    builder.addAction(R.drawable.ic_submarine,context.getString(R.string.notification_accept_group),
-                        action("accept_invitation",false))
-                        .addAction(R.drawable.ic_submarine,context.getString(R.string.ui_close),action("read",false))
+                    val accept=action("accept_invitation",false)
+                    val decline=action("decline_invitation",false)
+                    fun invitationView(actions:Boolean)=RemoteViews(context.packageName,R.layout.notification_group_invite).apply {
+                        setTextViewText(R.id.invitation_title,title)
+                        setTextViewText(R.id.invitation_summary,lines.lastOrNull()?.text ?: count)
+                        setViewVisibility(R.id.invitation_actions,if(actions) View.VISIBLE else View.GONE)
+                        if(actions) {
+                            setOnClickPendingIntent(R.id.invitation_accept,accept)
+                            setOnClickPendingIntent(R.id.invitation_decline,decline)
+                        }
+                    }
+                    builder.setStyle(NotificationCompat.DecoratedCustomViewStyle())
+                        .setCustomContentView(invitationView(false))
+                        .setCustomBigContentView(invitationView(true))
+                        .setCustomHeadsUpContentView(invitationView(true))
                 } else {
+                    val self=androidx.core.app.Person.Builder().setName(state.name.ifBlank { context.getString(R.string.notification_self) }).build()
+                    val style=NotificationCompat.MessagingStyle(self).setConversationTitle(title).setGroupConversation(group)
+                    for(line in lines) {
+                        style.addMessage(line.text,line.timestamp,androidx.core.app.Person.Builder().setName(line.sender).build())
+                    }
+                    builder.setStyle(style)
                     val replyLabel=context.getString(R.string.ui_answer_2)
                     val reply=NotificationCompat.Action.Builder(R.drawable.ic_submarine,replyLabel,action("reply",true))
                         .addRemoteInput(RemoteInput.Builder("text").setLabel(replyLabel).build()).setAllowGeneratedReplies(false).build()
@@ -189,7 +203,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val peer = intent.getStringExtra("chat") ?: return
         val kind = intent.action ?: return
         val contactAction=kind=="accept_group_contact" || kind=="decline_group_contact"
-        if(!contactAction && kind !in setOf("read","reply","accept_invitation")) return
+        val inviteAction=kind=="accept_invitation" || kind=="decline_invitation"
+        if(!contactAction && !inviteAction && kind !in setOf("read","reply")) return
         if(MessageNotifications.protected(context) || !AlertSettings.showMessageContent(context)) return
         val ids = if(contactAction) emptySet() else intent.getStringArrayListExtra("ids")?.toSet() ?: return
         val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence("text")?.toString()
@@ -221,12 +236,12 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         require(!text.isNullOrBlank() && text.length<=16_000)
                         if(group) repo.sendGroup(peer,text,emptyList()) else repo.send(peer,text)
                     }
-                    if(kind=="accept_invitation") {
+                    if(inviteAction) {
                         check(!group)
                         val groupId=requireNotNull(intent.getStringExtra("invitation_group"))
                         val messageId=requireNotNull(intent.getStringExtra("invitation_message"))
                         check(messageId in ids)
-                        repo.acceptGroupInvitation(peer,groupId,messageId)
+                        repo.respondToGroupInvitation(peer,groupId,accept=kind=="accept_invitation",messageId=messageId)
                     }
                     if(group) repo.seeGroupMessages(peer,ids) else repo.read(peer,ids)
                     context.getSystemService(NotificationManager::class.java).cancel(peer,1)

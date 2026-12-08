@@ -847,22 +847,7 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         AlertPreferences()
         SettingsHeading(stringResource(LocalizedStrings.ui_permits_and_background_work))
         BackgroundReceptionSettings(state.backgroundPollSeconds) { seconds -> scope.launch { repo.backgroundPollSeconds(seconds) } }
-        val economy by app.submarine.DiskSyncJob.economy.collectAsState()
-        Column {
-            Toggle(stringResource(LocalizedStrings.background_economy_title),economy!=null) {
-                app.submarine.DiskSyncJob.setEconomy(context,if(it) app.submarine.DiskSyncJob.savedInterval(context) else null)
-            }
-            AnimatedVisibility(economy!=null) {
-                Column(Modifier.padding(top=12.dp)) {
-                    SettingsHint(stringResource(LocalizedStrings.background_economy_hint))
-                    for(minutes in app.submarine.DiskSyncJob.economyMinutes) {
-                        RadioSetting(stringResource(LocalizedStrings.background_economy_minutes,minutes),economy==minutes) {
-                            app.submarine.DiskSyncJob.setEconomy(context,minutes)
-                        }
-                    }
-                }
-            }
-        }
+        EconomyReceptionSettings()
         PermissionSettings { MessageNotifications.update(context,repo) }
         SettingsHint(stringResource(LocalizedStrings.ui_if_you_re_permanently_disabled_or_android))
         SettingsHeading(stringResource(LocalizedStrings.ui_activity_and_background_exchange))
@@ -870,6 +855,27 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             scope.launch { repo.internetMessages(enabled) }
         }
         SettingsHint(stringResource(LocalizedStrings.internet_messages_hint))
+    }
+}
+
+@Composable internal fun EconomyReceptionSettings(showHintWhenOff:Boolean=false) {
+    val context=LocalContext.current
+    val economy by DiskSyncJob.economy.collectAsState()
+    Column {
+        Toggle(stringResource(LocalizedStrings.background_economy_title),economy!=null) {
+            DiskSyncJob.setEconomy(context,if(it) DiskSyncJob.savedInterval(context) else null)
+        }
+        if(showHintWhenOff) SettingsHint(stringResource(LocalizedStrings.background_economy_hint))
+        AnimatedVisibility(economy!=null) {
+            Column(Modifier.padding(top=12.dp)) {
+                if(!showHintWhenOff) SettingsHint(stringResource(LocalizedStrings.background_economy_hint))
+                for(minutes in DiskSyncJob.economyMinutes) {
+                    RadioSetting(stringResource(LocalizedStrings.background_economy_minutes,minutes),economy==minutes) {
+                        DiskSyncJob.setEconomy(context,minutes)
+                    }
+                }
+            }
+        }
     }
 }
 

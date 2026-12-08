@@ -17,10 +17,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
@@ -103,14 +106,26 @@ internal fun Modifier.underlapScrollPanels(overlap:Dp,bottom:Boolean=true,topOve
     }
 }
 
-internal fun Modifier.captureScrolledBackdrop(backdrop:ScrolledBackdrop?,hideRawTop:Dp=0.dp):Modifier {
+internal fun Modifier.captureScrolledBackdrop(backdrop:ScrolledBackdrop?,header:ConversationHeaderEdge?=null,
+    cardBounds:()->Rect?={ null }):Modifier {
     if(backdrop==null) return this
     return onGloballyPositioned { backdrop.origin=it.localToScreen(Offset.Zero) }.drawWithCache {
-        val visibleTop=hideRawTop.toPx()
+        val radius=CornerRadius(18.dp.toPx())
+        val noticeOutline=Path()
         onDrawWithContent {
             backdrop.layer.record { this@onDrawWithContent.drawContent() }
-            if(visibleTop>0f) clipRect(top=visibleTop) { drawLayer(backdrop.layer) }
-            else drawLayer(backdrop.layer)
+            val origin=backdrop.origin
+            val top=if(origin.isSpecified && header?.bottom?.isFinite()==true)
+                (header.bottom-origin.y).coerceIn(0f,size.height) else 0f
+            val covered=if(origin.isSpecified) cardBounds()?.translate(-origin) else null
+            if(top==0f && (covered==null || covered.isEmpty)) drawLayer(backdrop.layer)
+            else clipRect(top=top) {
+                if(covered!=null && !covered.isEmpty) {
+                    noticeOutline.reset()
+                    noticeOutline.addRoundRect(RoundRect(covered,radius))
+                    clipPath(noticeOutline,ClipOp.Difference) { drawLayer(backdrop.layer) }
+                } else drawLayer(backdrop.layer)
+            }
         }
     }
 }

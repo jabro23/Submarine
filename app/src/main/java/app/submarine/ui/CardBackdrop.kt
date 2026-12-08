@@ -153,7 +153,8 @@ internal fun joinedWallpaperSampleOrigin(bounds:Rect,wallpaperOrigin:Offset):Off
                         opacity!=group.recordedOpacity || dim!=group.recordedDim) {
                         val pass=if(passChanged || group.pass==null) {
                             panelBackdropPass(sampleSize,density*joinedBackdropScale,blur,style,
-                                reflections=reflections,refractionDepthDp=8f).also {
+                                cornerRadius=minOf(18.dp.toPx()*joinedBackdropScale,sampleSize.minDimension/2),
+                                reflections=reflections).also {
                                 group.layer.renderEffect=it.effect
                                 group.pass=it
                                 group.recordedDensity=density

@@ -724,11 +724,16 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         }
     }
 
-    internal suspend fun acceptGroupInvitation(admin:String,groupId:String,messageId:String) = change { state ->
-        val invite=messages(state,admin,identity.id).firstOrNull { it.base.id==messageId }
-            ?.let { state.pendingGroupInvitation(it,identity.id) }
+    internal suspend fun respondToGroupInvitation(admin:String,groupId:String,accept:Boolean,messageId:String?=null) = change { state ->
+        val invite=if(messageId!=null) {
+            messages(state,admin,identity.id).firstOrNull { it.base.id==messageId }
+                ?.let { state.pendingGroupInvitation(it,identity.id) }
+        } else state.groups.firstOrNull {
+            it.id==groupId && it.admin==admin && it.invited && !it.closed && !state.groupJoinRequested(it,identity.id)
+        }
         require(invite?.id==groupId && invite.admin==admin)
-        groupSend(state,admin,GroupWire("join",groupId))
+        val updated=groupSend(state,admin,GroupWire(if(accept) "join" else "declineInvite",groupId))
+        if(accept) updated else putGroup(updated,invite.copy(closed=true))
     }
     suspend fun removeGroupLines(id:String,ids:Set<String>,everyone:Boolean=true)=change { s ->
         val g=s.groups.first { it.id==id }
@@ -761,6 +766,10 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     }
     private fun adminAction(s:VaultState,g:SubGroup,actor:String,w:GroupWire,file:Attachment?=null,lineId:String?=null):VaultState {
         if(g.closed) return s
+        if(w.op=="declineInvite") {
+            if(actor !in g.pending) return s
+            return putGroup(s,g.copy(pending=g.pending-actor))
+        }
         if(w.op=="contactAsk" || w.op=="contactAccept" || w.op=="contactDecline") {
             val target=w.author
             if(actor !in g.members || target !in g.members || target==actor || target==identity.id || s.peers.none { it.id==target }) return s
@@ -879,6 +888,9 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             return directPin(s,peer,w.group,PinMark(active,w.version,peer))
         }
         val g=s.groups.firstOrNull { it.id==w.group }
+        if(g?.closed==true && g.invited && peer==g.admin && w.op=="invite" && historyTime==null && w.value.length in 1..64) {
+            return putGroup(s,g.copy(closed=false,title=w.value))
+        }
         if(g==null) {
             if(w.op!="invite" || w.value.length !in 1..64) return s
             val invited=putGroup(s,SubGroup(w.group,peer,w.value,setOf(peer),invited=true))

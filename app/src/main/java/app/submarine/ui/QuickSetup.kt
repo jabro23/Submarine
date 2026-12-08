@@ -108,6 +108,7 @@ import kotlinx.coroutines.launch
         YandexSetup()
         DiskHistoryRestoreSettings()
         SettingsHeading(stringResource(LocalizedStrings.ui_2_notifications_and_background_work))
+        EconomyReceptionSettings(showHintWhenOff=true)
         PermissionSettings {MessageNotifications.update(context,repo)}
         SettingsHeading(stringResource(LocalizedStrings.ui_microphone_camera_and_photographs))
         results.take(3).forEach { result ->

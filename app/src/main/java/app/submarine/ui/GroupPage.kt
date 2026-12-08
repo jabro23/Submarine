@@ -20,6 +20,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.Animatable
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -59,7 +60,8 @@ import kotlinx.coroutines.withContext
 private enum class GroupSection { Chat, Info, Members }
 
 @Composable private fun GroupContactRequestNotice(title:String?,visible:MutableTransitionState<Boolean>,
-    backdrop:ScrolledBackdrop?,player:AudioMiniPlayerOverlay,onHeightChanged:(Int)->Unit,open:()->Unit) {
+    backdrop:ScrolledBackdrop?,player:AudioMiniPlayerOverlay,onHeightChanged:(Int)->Unit,
+    onCardBoundsChanged:(Rect?)->Unit,open:()->Unit) {
     var previousTitle by remember { mutableStateOf("") }
     SideEffect { if(title!=null) previousTitle=title }
     AnimatedVisibility(visibleState=visible,modifier=Modifier.zIndex(1f).onSizeChanged { onHeightChanged(it.height) }.onGloballyPositioned {
@@ -72,11 +74,17 @@ private enum class GroupSection { Chat, Info, Members }
             onDispose {
                 player.minimumScreenTop=Float.NEGATIVE_INFINITY
                 onHeightChanged(0)
+                onCardBoundsChanged(null)
             }
         }
         val shape=RoundedCornerShape(18.dp)
         val colors=MaterialTheme.colorScheme
         Surface(onClick=open,modifier=Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=5.dp)
+            .onGloballyPositioned {
+                val origin=it.localToScreen(Offset.Zero)
+                val inWindow=it.localToWindow(Offset.Zero)
+                if(origin.x.isFinite() && inWindow.x.isFinite()) onCardBoundsChanged(it.boundsInWindow().translate(origin-inWindow))
+            }
             .clip(shape).cardBackdrop(shape,scroll=backdrop,minimumBlur=if(backdrop!=null) 8.dp else 0.dp),
             shape=shape,color=frostedTint(colors.secondaryContainer,.78f),contentColor=colors.onSecondaryContainer) {
             Row(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=10.dp),
@@ -255,6 +263,7 @@ private enum class GroupSection { Chat, Info, Members }
             val requestNoticeVisibility=remember(id) { MutableTransitionState(false) }
             SideEffect { requestNoticeVisibility.targetState=showRequestNotice }
             var requestNoticeHeight by remember(id) { mutableIntStateOf(0) }
+            var requestNoticeBounds by remember(id) { mutableStateOf<Rect?>(null) }
             val noticeVisible=showRequestNotice || requestNoticeVisibility.currentState || !requestNoticeVisibility.isIdle
             val noticeOverlap=if(scrolledBackdrop!=null && noticeVisible) with(LocalDensity.current) { requestNoticeHeight.toDp() } else 0.dp
             val historyTopOverlap=if(!noticeVisible || scrolledBackdrop!=null) overlap+noticeOverlap else 0.dp
@@ -315,7 +324,7 @@ private enum class GroupSection { Chat, Info, Members }
                 }
                 PinNavigation(pins,pinnedRows,scrolledBackdrop=scrolledBackdrop) { section=GroupSection.Chat }
                 GroupContactRequestNotice(requestNoticeTitle,requestNoticeVisibility,scrolledBackdrop,audioPlayerOverlay,
-                    onHeightChanged={ requestNoticeHeight=it }) {
+                    onHeightChanged={ requestNoticeHeight=it },onCardBoundsChanged={ requestNoticeBounds=it }) {
                     section=GroupSection.Members
                 }
                 if(id==null) {
@@ -374,8 +383,17 @@ private enum class GroupSection { Chat, Info, Members }
                                                     Text(stringResource(LocalizedStrings.ui_waiting_for_confirmation))
                                                 }
                                             }
-                                        } else Button(modifier=Modifier.fillMaxWidth(),onClick={run {repo.groupAction(group.id,"join")}}) {
-                                            Text(stringResource(LocalizedStrings.ui_join_a_group))
+                                        } else Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                                            Button(modifier=Modifier.fillMaxWidth(),onClick={run {repo.groupAction(group.id,"join")}}) {
+                                                Text(stringResource(LocalizedStrings.ui_join_a_group))
+                                            }
+                                            FilledTonalButton(modifier=Modifier.fillMaxWidth(),
+                                                onClick={run {repo.respondToGroupInvitation(group.admin,group.id,accept=false)}},
+                                                colors=ButtonDefaults.filledTonalButtonColors(
+                                                    containerColor=MaterialTheme.colorScheme.errorContainer,
+                                                    contentColor=MaterialTheme.colorScheme.onErrorContainer)) {
+                                                Text(stringResource(LocalizedStrings.ui_reject))
+                                            }
                                         }
                                     }
                                 }
@@ -481,11 +499,11 @@ private enum class GroupSection { Chat, Info, Members }
                                                     val tap={confirmation=(if(incoming) "contactAccept" else "contactAsk") to actor}
                                                     if(incoming) FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
                                                         Button(onClick=tap,enabled=!busy,shape=RoundedCornerShape(14.dp)) {Text(label)}
-                                                        FilledTonalButton(onClick={ run { repo.declineGroupContact(group.id,actor) } },
+                                                        Button(onClick={ run { repo.declineGroupContact(group.id,actor) } },
                                                             enabled=!busy,shape=RoundedCornerShape(14.dp),
-                                                            colors=ButtonDefaults.filledTonalButtonColors(
-                                                                containerColor=MaterialTheme.colorScheme.errorContainer,
-                                                                contentColor=MaterialTheme.colorScheme.onErrorContainer)) {
+                                                            colors=ButtonDefaults.buttonColors(
+                                                                containerColor=MaterialTheme.colorScheme.error,
+                                                                contentColor=MaterialTheme.colorScheme.onError)) {
                                                             Text(stringResource(LocalizedStrings.group_decline_contact_request))
                                                         }
                                                     }
@@ -620,11 +638,13 @@ private enum class GroupSection { Chat, Info, Members }
                                 LocalCircleScrollSelection provides circleScrollSelection,LocalJoinedMessageBackdrop provides joinedBackdrop) {
                              LazyColumn(Modifier.fillMaxSize().underlapScrollPanels(overlap,topOverlap=historyTopOverlap)
                                 .placeBackdropOverscroll(historyOverscroll).recordJoinedMessageBackdrop(joinedBackdrop)
-                                .captureScrolledBackdrop(scrolledBackdrop,hideRawTop=if(noticeOverlap>0.dp) historyTopOverlap else 0.dp)
+                                .captureScrolledBackdrop(scrolledBackdrop,header=headerEdge.takeIf { overlap>0.dp }) {
+                                    requestNoticeBounds.takeIf { noticeVisible }
+                                }
                                 .trackCircleScrollSelection(circleScrollSelection).revealMeasuredHistory(scroll).followComposer(scroll)
-                                .scrollDecoration(scroll,true,topFade=if(shallowOverlap) overlap else 22.dp,
+                                .scrollDecoration(scroll,true,topFade=if(overlap>0.dp) overlap else 22.dp,
                                     bottomFade=if(shallowOverlap) overlap else 22.dp,
-                                    topFadePlateau=if(shallowOverlap) 0f else .44f,bottomFadePlateau=if(shallowOverlap) 0f else .44f),
+                                    topFadePlateau=if(overlap>0.dp) 0f else .44f,bottomFadePlateau=if(shallowOverlap) 0f else .44f),
                                 state=scroll,overscrollEffect=historyOverscroll,contentPadding=PaddingValues(
                                     start=12.dp,end=12.dp,top=12.dp+historyTopOverlap,bottom=12.dp+overlap)) { itemsIndexed(timeline,key={_,row -> groupTimelineKey(row)},contentType={ _,row ->
                                     when {

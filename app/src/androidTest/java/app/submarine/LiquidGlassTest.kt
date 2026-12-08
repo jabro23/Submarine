@@ -1,5 +1,7 @@
 package app.submarine
 
+import androidx.compose.ui.graphics.graphicsLayer
+
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Build
@@ -540,6 +542,7 @@ class LiquidGlassTest {
         val ins=InstrumentationRegistry.getInstrumentation()
         val bounds=java.util.concurrent.atomic.AtomicReference(android.graphics.Rect())
         val sourceColor=mutableStateOf(androidx.compose.ui.graphics.Color.Red)
+        val maskHeader=mutableStateOf(true)
         fun sample():Pair<Int,Int> {
             val rect=bounds.get()
             val frame=ins.uiAutomation.takeScreenshot()
@@ -554,15 +557,23 @@ class LiquidGlassTest {
                     CompositionLocalProvider(LocalBlurRadius provides 6f,LocalGlassStyle provides GlassStyle.CLASSIC) {
                         Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black)) {
                             val content=rememberScrolledBackdrop(true)
-                            Box(Modifier.matchParentSize().captureScrolledBackdrop(content,hideRawTop=170.dp)) {
-                                Box(Modifier.fillMaxWidth().height(170.dp).background(sourceColor.value))
+                            val edge=remember { app.submarine.ui.ConversationHeaderEdge() }
+                            val cardBounds=remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+                            Box(Modifier.matchParentSize().captureScrolledBackdrop(content,
+                                header=edge.takeIf { maskHeader.value }) { cardBounds.value.takeUnless { maskHeader.value } }) {
+                                Box(Modifier.fillMaxWidth().height(170.dp).background(sourceColor.value)
+                                    .onGloballyPositioned {
+                                        edge.bottom=it.localToScreen(Offset(0f,it.size.height.toFloat())).y
+                                    })
                             }
                             Box(Modifier.align(Alignment.TopCenter).padding(top=70.dp).size(170.dp,56.dp)
+                                .graphicsLayer { alpha=if(maskHeader.value) 1f else .5f }
                                 .cardBackdrop(RoundedCornerShape(18.dp),content,minimumBlur=8.dp)
                                 .onGloballyPositioned {
                                     val p=it.localToScreen(Offset.Zero)
                                     bounds.set(android.graphics.Rect(p.x.toInt(),p.y.toInt(),
                                         p.x.toInt()+it.size.width,p.y.toInt()+it.size.height))
+                                    cardBounds.value=androidx.compose.ui.geometry.Rect(p.x,p.y,p.x+it.size.width,p.y+it.size.height)
                                 })
                         }
                     }
@@ -575,6 +586,11 @@ class LiquidGlassTest {
             val (blue,outsideBlue)=sample()
             assertTrue(Color.red(red)>160 && Color.blue(blue)>160)
             assertTrue(Color.red(outsideRed)<15 && Color.blue(outsideBlue)<15)
+            scenario.onActivity { maskHeader.value=false }
+            SystemClock.sleep(300)
+            val (insideCard,outsideCard)=sample()
+            assertTrue("Only the glass should draw over the hidden history",Color.blue(insideCard) in 70..180)
+            assertTrue("Messages beside the card remain visible",Color.blue(outsideCard)>230)
         }
     }
 
@@ -898,7 +914,11 @@ class LiquidGlassTest {
         }
     }
 
-    @Test fun allThreeGlassLevelsRenderDifferentlyOverWallpaper() {
+    @Test fun allThreeGlassLevelsRenderDifferentlyOverWallpaper() = glassLevelsRenderDifferently(joined=false)
+
+    @Test fun joinedMessageGlassLevelsRenderDifferentlyOverWallpaper() = glassLevelsRenderDifferently(joined=true)
+
+    private fun glassLevelsRenderDifferently(joined:Boolean) {
         assumeTrue(Build.VERSION.SDK_INT>=33)
         val ins=InstrumentationRegistry.getInstrumentation()
         val size=256
@@ -923,11 +943,24 @@ class LiquidGlassTest {
                     MaterialTheme {
                         val backdrop=remember { WallpaperBackdrop() }
                         CompositionLocalProvider(
-                            LocalBlurRadius provides 8f,LocalCardBackdrop provides backdrop,LocalGlassStyle provides style.value
+                            LocalBlurRadius provides 8f,LocalCardBackdrop provides backdrop,LocalGlassStyle provides style.value,
+                            LocalBlurMessageBubbles provides true,LocalGlassOutline provides false
                         ) {
                             Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
                                 SceneWallpaper(LoadedWallpaper(bitmap),brightness=1f,regions=backdrop)
-                                Box(Modifier.size(200.dp,76.dp).cardBackdrop(RoundedCornerShape(22.dp)))
+                                if(joined) {
+                                    val shared=rememberJoinedMessageBackdrop(true)
+                                    CompositionLocalProvider(LocalJoinedMessageBackdrop provides shared) {
+                                        Column(Modifier.recordJoinedMessageBackdrop(shared)) {
+                                            Box(Modifier.size(200.dp,38.dp).messageBackdrop(
+                                                RoundedCornerShape(topStart=22.dp,topEnd=22.dp),joinBelow=true,
+                                                joinedBubble=JoinedBubble("run","first")))
+                                            Box(Modifier.size(200.dp,38.dp).messageBackdrop(
+                                                RoundedCornerShape(bottomStart=22.dp,bottomEnd=22.dp),joinAbove=true,
+                                                joinedBubble=JoinedBubble("run","second")))
+                                        }
+                                    }
+                                } else Box(Modifier.size(200.dp,76.dp).cardBackdrop(RoundedCornerShape(22.dp)))
                             }
                         }
                     }
