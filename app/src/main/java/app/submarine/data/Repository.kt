@@ -699,11 +699,11 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                 text="Приглашение в группу · " + group.title + "\nsubmarine://group/" + group.id))
         }
 
-    internal suspend fun resendGroupInvitation(id:String,target:String)=change { state ->
+    internal suspend fun resendGroupInvitation(id:String,target:String,published:Set<String>)=change { state ->
         val group=state.groups.first { it.id==id }
         require(group.admin==identity.id && !group.closed && target in group.pending &&
             state.peers.any { it.id==target })
-        val queued=state.outbox.toHashSet()
+        val queued=state.outbox.toHashSet().apply { removeAll(published) }
         if(state.events.any { event -> event.id in queued && event.chatId==target && event.isGroupWire("invite") &&
                 codec.decodeFromString<GroupWire>(event.text).group==id }) state
         else sendGroupInvitations(state,group,setOf(target))

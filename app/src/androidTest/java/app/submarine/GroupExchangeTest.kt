@@ -473,10 +473,9 @@ class GroupExchangeTest {
             admin.inviteGroupMembers(group,setOf(alice.identity.id))
             val invitation=admin.state.value.events.last { it.chatId==alice.identity.id && it.isGroupWire("invite") }
             val invitationQueue=admin.state.value.outbox
-            admin.resendGroupInvitation(group,alice.identity.id)
+            admin.resendGroupInvitation(group,alice.identity.id,emptySet())
             assertEquals(invitationQueue,admin.state.value.outbox)
-            admin.acknowledge(invitation)
-            admin.resendGroupInvitation(group,alice.identity.id)
+            admin.resendGroupInvitation(group,alice.identity.id,setOf(invitation.id))
             val resent=admin.state.value.events.last { it.chatId==alice.identity.id && it.isGroupWire("invite") }
             assertNotEquals(invitation.id,resent.id)
             deliver(admin,alice,"invite")

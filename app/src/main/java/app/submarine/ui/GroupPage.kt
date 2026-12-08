@@ -528,7 +528,7 @@ private enum class GroupSection { Chat, Info, Members }
                                         Column(Modifier.animateItem().padding(horizontal=12.dp,vertical=6.dp)) {
                                             Text(name(actor))
                                             if(admin && state.peers.any { it.id==actor }) {
-                                                FilledTonalButton(enabled=!busy,onClick={ run { repo.resendGroupInvitation(group.id,actor) } }) {
+                                                FilledTonalButton(enabled=!busy,onClick={ run { repo.resendGroupInvitation(group.id,actor,uploads) } }) {
                                                     Text(stringResource(LocalizedStrings.group_resend_invitation))
                                                 }
                                             }
