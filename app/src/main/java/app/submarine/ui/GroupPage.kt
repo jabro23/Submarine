@@ -148,8 +148,8 @@ private enum class GroupSection { Chat, Info, Members }
         if(id!=null && storedGroup?.invited==false && !storedGroup.closed) repo.prepareGroupDelivery(id)
     }
     val group=remember(storedGroup) { storedGroup?.let { g->if(g.hiddenLines.isEmpty()) g else g.copy(lines=g.lines.filterNot {it.id in g.hiddenLines}) } }
-    val contactApplicants=remember(group?.contactRequests,group?.members,group?.closed,group?.invited,state.peers) {
-        group?.pendingContactApplicants(state.peers.mapTo(hashSetOf()) { it.id }).orEmpty()
+    val contactApplicants=remember(group?.contactRequests,group?.members,group?.closed,group?.invited) {
+        group?.pendingContactApplicants().orEmpty()
     }
     val fullTimeline=remember(group?.lines) { groupTimelineRows(group?.lines.orEmpty()) }
     val timelineIndexes=remember(fullTimeline) { buildMap {
@@ -492,10 +492,14 @@ private enum class GroupSection { Chat, Info, Members }
                                                 Text(name(actor),style=MaterialTheme.typography.titleMedium)
                                                 val original=state.peers.firstOrNull { it.id==actor }?.name
                                                 if(original!=null && original!=name(actor)) Text(original,style=MaterialTheme.typography.bodySmall)
-                                                if(actor!=repo.identity.id && actor!=group.admin && state.peers.none { it.id==actor }) {
+                                                if(!admin && actor!=repo.identity.id && actor!=group.admin) {
                                                     val incoming=actor in requestIds
                                                     val pending=actor in group.requestedContacts
-                                                    val label=if(incoming) stringResource(LocalizedStrings.group_accept_request) else if(pending) stringResource(LocalizedStrings.group_request_sent) else stringResource(LocalizedStrings.group_add_contact)
+                                                    val label=when {
+                                                        incoming -> stringResource(LocalizedStrings.group_accept_request)
+                                                        pending || original!=null -> stringResource(LocalizedStrings.group_resend_contact_request)
+                                                        else -> stringResource(LocalizedStrings.group_add_contact)
+                                                    }
                                                     val tap={confirmation=(if(incoming) "contactAccept" else "contactAsk") to actor}
                                                     if(incoming) FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
                                                         Button(onClick=tap,enabled=!busy,shape=RoundedCornerShape(14.dp)) {Text(label)}
@@ -507,7 +511,10 @@ private enum class GroupSection { Chat, Info, Members }
                                                             Text(stringResource(LocalizedStrings.group_decline_contact_request))
                                                         }
                                                     }
-                                                    else FilledTonalButton(onClick=tap,enabled=!busy && !pending,shape=RoundedCornerShape(14.dp)) {Text(label)}
+                                                    else {
+                                                        if(pending) Text(stringResource(LocalizedStrings.group_request_sent),style=MaterialTheme.typography.bodySmall)
+                                                        FilledTonalButton(onClick=tap,enabled=!busy,shape=RoundedCornerShape(14.dp)) {Text(label)}
+                                                    }
                                                 }
                                                 if(actor==group.admin) Text(stringResource(LocalizedStrings.ui_administrator),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                                             }

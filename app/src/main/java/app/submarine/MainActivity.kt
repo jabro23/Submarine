@@ -954,7 +954,7 @@ private class UnreadChatJump {
     val baseOrder=if(showFolders && currentFolder!=null) currentFolder.order+state.chatOrder else state.chatOrder
     val keys=remember(visibleChats,baseOrder,ordered,ordering) { orderedChatKeys(visibleChats,if(ordering) ordered else baseOrder) }
     val histories=contactHistories.value
-    val groupRequests=remember(groups,contacts) { groups.mapValues { (_,group) -> group.pendingContactApplicants(contacts.keys) } }
+    val groupRequests=remember(groups) { groups.mapValues { (_,group) -> group.pendingContactApplicants() } }
     val unreadCounts=remember(available,histories,groups,state.groupUnread,groupRequests) {
         available.associateWith { key ->
             groups[key]?.let { state.unreadGroupLines(it).size+groupRequests.getValue(key).size } ?: (histories?.get(key)?.unread ?: 0)

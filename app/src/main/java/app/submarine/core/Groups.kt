@@ -40,8 +40,8 @@ internal fun VaultState.pendingGroupInvitation(message:Message,self:String):SubG
         ?.takeUnless { groupJoinRequested(it,self) }
 }
 
-internal fun SubGroup.pendingContactApplicants(knownContacts:Set<String>):List<String> =
-    if(closed || invited) emptyList() else contactRequests.keys.filter { it in members && it !in knownContacts }
+internal fun SubGroup.pendingContactApplicants():List<String> =
+    if(closed || invited) emptyList() else contactRequests.keys.filter { it in members }
 
 internal fun SubGroup.contactApplicantName(id:String):String =
     memberNames[id]?.takeIf { it.isNotBlank() } ?: lines.lastOrNull { it.author==id }?.name ?: id.take(8)

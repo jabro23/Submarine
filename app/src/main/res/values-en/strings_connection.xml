@@ -109,6 +109,7 @@
     <string name="group_decline_contact_request">Decline</string>
     <string name="notification_group_contact_request">New contact request</string>
     <string name="group_request_sent">Request sent</string>
+    <string name="group_resend_contact_request">Resend contact request</string>
     <string name="group_remove_message">Delete message?</string>
     <string name="group_remove_selected">Delete the selected messages?</string>
     <string name="device_only">On this device only</string>

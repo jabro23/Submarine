@@ -527,8 +527,12 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
 
     suspend fun groupContact(id:String,target:String,accept:Boolean,requestDigest:String?=null)=change { state ->
         val group=state.groups.first { it.id==id }
-        require(!group.closed && target!=identity.id && target in group.members && identity.id in group.members)
-        require(state.peers.none { it.id==target } && target!=group.admin)
+        require(!group.closed && !group.invited && target!=identity.id && target!=group.admin &&
+            target in group.members && identity.id in group.members)
+        if(!accept && target in group.requestedContacts && state.events.any { event ->
+                event.id in state.outbox && event.chatId==group.admin && event.isGroupWire("contactAsk") &&
+                    codec.decodeFromString<GroupWire>(event.text).let { it.group==id && it.author==target }
+            }) return@change state
         val next=if(accept) {
             val request=group.contactRequests.getValue(target)
             require(requestDigest==null || digest(request.encodeToByteArray())==requestDigest)
@@ -543,7 +547,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
 
     suspend fun declineGroupContact(id:String,target:String,requestDigest:String?=null)=change { state ->
         val group=state.groups.first { it.id==id }
-        require(identity.id in group.members && target in group.pendingContactApplicants(state.peers.mapTo(hashSetOf()) { it.id }) &&
+        require(identity.id in group.members && target in group.pendingContactApplicants() &&
             target!=group.admin && target!=identity.id)
         val request=group.contactRequests.getValue(target)
         require(requestDigest==null || digest(request.encodeToByteArray())==requestDigest)
@@ -553,7 +557,8 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
 
     private fun addGroupContact(state:VaultState,actor:String,link:String):VaultState {
         val invite=parseInvitation(link)
-        require(invite.fingerprint==actor && state.peers.none { it.id==actor })
+        require(invite.fingerprint==actor)
+        if(state.peers.any { it.id==actor }) return state
         return withPeer(state,invite,invite.hosts.firstOrNull().orEmpty())
     }
 
@@ -943,7 +948,8 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         if(w.op=="contactAsk" || w.op=="contactAccept") {
             if(historyTime!=null) return s
             val actor=w.author
-            if(identity.id !in g.members || actor !in g.members || actor==identity.id || s.peers.any { it.id==actor }) return s
+            if(g.invited || identity.id !in g.members || actor !in g.members || actor==identity.id ||
+                actor==g.admin || e.attachment!=null) return s
             if(runCatching { parseInvitation(w.value).fingerprint }.getOrNull()!=actor) return s
             if(w.op=="contactAsk") return putGroup(s,g.copy(contactRequests=g.contactRequests+(actor to w.value)))
             if(actor !in g.requestedContacts) return s
@@ -1259,7 +1265,15 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     suspend fun setReadReceipts(enabled: Boolean) = change { it.copy(sendReadReceipts = enabled) }
     suspend fun removePeer(id: String, history: Boolean) = change { s ->
         val ids = s.events.filter { it.chatId == id }.map { it.id }.toSet()
-        s.copy(chatFavorites=if(history) s.chatFavorites-id else s.chatFavorites,chatPins=if(history) s.chatPins-id else s.chatPins,peers = s.peers.filterNot { it.id == id },contactVkInvites=s.contactVkInvites-id,nickTints=s.nickTints-id,statusActivity=s.statusActivity-id,outbox = s.outbox.filterNot { it in ids },
+        val cancelledRequests=s.events.asSequence().filter { it.id in s.outbox && it.isGroupWire("contactAsk") }
+            .filter { codec.decodeFromString<GroupWire>(it.text).author==id }.map { it.id }.toSet()
+        val groups=s.groups.map { group ->
+            if(id in group.requestedContacts || id in group.contactRequests)
+                group.copy(requestedContacts=group.requestedContacts-id,contactRequests=group.contactRequests-id)
+            else group
+        }
+        s.copy(chatFavorites=if(history) s.chatFavorites-id else s.chatFavorites,chatPins=if(history) s.chatPins-id else s.chatPins,peers = s.peers.filterNot { it.id == id },contactVkInvites=s.contactVkInvites-id,nickTints=s.nickTints-id,statusActivity=s.statusActivity-id,
+            groups=groups,outbox=s.outbox.filterNot { it in ids || it in cancelledRequests },
             diskHistoryContacts=s.diskHistoryContacts-id,diskHistoryPending=s.diskHistoryPending-id,
             events = if(history) s.events.filterNot { it.chatId == id } else s.events,
             localTimelineTimes = if(history) s.localTimelineTimes - s.events.filter { it.chatId == id }.map { it.id }.toSet() else s.localTimelineTimes,

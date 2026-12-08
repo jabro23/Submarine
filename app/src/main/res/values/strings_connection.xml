@@ -109,6 +109,7 @@
     <string name="group_decline_contact_request">Отклонить</string>
     <string name="notification_group_contact_request">Новая заявка в контакты</string>
     <string name="group_request_sent">Заявка отправлена</string>
+    <string name="group_resend_contact_request">Отправить заявку повторно</string>
     <string name="group_remove_message">Удалить сообщение?</string>
     <string name="group_remove_selected">Удалить выбранные сообщения?</string>
     <string name="device_only">Только на устройстве</string>

@@ -154,7 +154,7 @@ object MessageNotifications {
                 }
             }
             if(repo.identity.id !in group.members) continue
-            for(actor in group.pendingContactApplicants(available)) {
+            for(actor in group.pendingContactApplicants()) {
                 val tag=contactTag(group.id,actor)
                 activeNotices+=tag
                 val token=digest(group.contactRequests.getValue(actor).encodeToByteArray())
