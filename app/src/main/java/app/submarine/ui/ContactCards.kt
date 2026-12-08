@@ -23,12 +23,14 @@ import app.submarine.data.Repository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-@Composable internal fun ChooseContactToShare(contacts: List<Peer>, close: () -> Unit, share: suspend (String) -> Unit) {
+@Composable internal fun ChooseContactToShare(contacts: List<Peer>, close: () -> Unit,
+    backdrop:ScrolledBackdrop?=null,share: suspend (String) -> Unit) {
     val scope=rememberCoroutineScope()
     var pending by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    MediaDialog(close) { dismiss ->
-        Surface(Modifier.padding(20.dp).widthIn(max=450.dp).fillMaxWidth().cardBackdrop(28.dp),shape=RoundedCornerShape(28.dp),
+    MediaDialogWithAction(close,blurBehind=false) { interactive,dismiss ->
+        val shape=RoundedCornerShape(28.dp)
+        Surface(Modifier.padding(20.dp).widthIn(max=450.dp).fillMaxWidth().popupBackdrop(shape,backdrop,8.dp),shape=shape,
             color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
             Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 Text(stringResource(LocalizedStrings.ui_share_the_contact),style=MaterialTheme.typography.titleLarge)
@@ -39,10 +41,10 @@ import kotlinx.coroutines.launch
                     verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     items(contacts,key={it.id}) { peer ->
                         Surface(
-                            Modifier.fillMaxWidth().clickable(enabled=!pending) {
+                            Modifier.fillMaxWidth().clickable(enabled=interactive && !pending) {
                                 pending=true; error=null
                                 scope.launch {
-                                    try { share(peer.id); dismiss() }
+                                    try { share(peer.id); dismiss(null) }
                                     catch(e:CancellationException) { throw e }
                                     catch(e:Exception) { error=e.message ?: "Не удалось поделиться контактом" }
                                     finally { pending=false }
@@ -57,7 +59,7 @@ import kotlinx.coroutines.launch
                     }
                 }
                 error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
-                FilledTonalButton(onClick=dismiss,modifier=Modifier.align(Alignment.End)) { Text(stringResource(LocalizedStrings.ui_close)) }
+                FilledTonalButton(onClick={dismiss(null)},modifier=Modifier.align(Alignment.End)) { Text(stringResource(LocalizedStrings.ui_close)) }
             }
         }
     }
@@ -109,13 +111,14 @@ import kotlinx.coroutines.launch
     var busy by remember(request.id) { mutableStateOf(false) }
     var error by remember(request.id) { mutableStateOf<String?>(null) }
     val name=remember(request.id) { runCatching {repo.parseInvitation(request.invitation).name}.getOrDefault("Пользователь") }
-    if(visible) MediaDialog({visible=false}) { dismiss ->
-        Surface(Modifier.padding(20.dp).widthIn(max=440.dp).fillMaxWidth().cardBackdrop(28.dp),shape=RoundedCornerShape(28.dp),
+    if(visible) MediaDialogWithAction({visible=false},blurBehind=false) { interactive,dismiss ->
+        val shape=RoundedCornerShape(28.dp)
+        Surface(Modifier.padding(20.dp).widthIn(max=440.dp).fillMaxWidth().popupBackdrop(shape),shape=shape,
             color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
             fun answer(accept: Boolean) {
                 busy=true
                 scope.launch {
-                    try { repo.answerSharedContact(request.id,accept); dismiss() }
+                    try { repo.answerSharedContact(request.id,accept); dismiss(null) }
                     catch(e:CancellationException) { throw e }
                     catch(e:Exception) { error=e.message ?: "Не удалось ответить" }
                     finally { busy=false }
@@ -126,8 +129,8 @@ import kotlinx.coroutines.launch
                 Text(stringResource(LocalizedStrings.ui_1_s_wants_to_add_you_through, name))
                 error?.let {Text(it,color=MaterialTheme.colorScheme.error)}
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp,Alignment.End)) {
-                    FilledTonalButton(enabled=!busy,onClick={answer(false)}) { Text(stringResource(LocalizedStrings.ui_reject)) }
-                    Button(enabled=!busy,onClick={answer(true)}) { Text(stringResource(LocalizedStrings.ui_exchange_keys)) }
+                    FilledTonalButton(enabled=!busy,onClick={if(interactive) answer(false)}) { Text(stringResource(LocalizedStrings.ui_reject)) }
+                    Button(enabled=!busy,onClick={if(interactive) answer(true)}) { Text(stringResource(LocalizedStrings.ui_exchange_keys)) }
                 }
             }
         }

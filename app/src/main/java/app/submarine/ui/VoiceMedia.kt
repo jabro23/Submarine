@@ -12,16 +12,19 @@ import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.ui.semantics.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.background
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.runtime.saveable.rememberSaveable
 import android.graphics.SurfaceTexture
 import kotlin.math.abs
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -141,7 +144,8 @@ private enum class RecordGesture { Tap, Switch, Cancel }
 @Composable internal fun VoiceRecordButton(
     repo:Repository,allowVoice:Boolean,allowCircle:Boolean,canSend:Boolean,send:()->Unit,
     attach:(Attachment)->Unit,extraWidth:Dp,inputHeight:Dp,sendCircle:(suspend (Attachment)->Unit)?=null,
-    onVideoRecording:(Boolean)->Unit={},onRecording:(Boolean)->Unit
+    onVideoRecording:(Boolean)->Unit={},enabled:Boolean=true,canRecord:Boolean=true,floating:Boolean=false,
+    onRecording:(Boolean)->Unit
 ) {
     val context=LocalContext.current
     val lifecycle=LocalLifecycleOwner.current.lifecycle
@@ -150,7 +154,8 @@ private enum class RecordGesture { Tap, Switch, Cancel }
     val videoRecordingChange by rememberUpdatedState(onVideoRecording)
     val latest by rememberUpdatedState(attach)
     val deliverCircle by rememberUpdatedState(sendCircle)
-    val tap by rememberUpdatedState { if(canSend) send() }
+    val tap by rememberUpdatedState { if(enabled && canSend) send() }
+    val acceptsRecording by rememberUpdatedState(enabled && canRecord)
     val scope=rememberCoroutineScope()
     val keyboard=androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val cameras=remember(context,allowCircle) { if(allowCircle) videoCircleCameras(context) else emptyList() }
@@ -162,6 +167,8 @@ private enum class RecordGesture { Tap, Switch, Cancel }
     val porthole=mediaSettings.videoPorthole
     val holdVideo=mediaSettings.holdVideoCircle
     val video=allowCircle && (!allowVoice || preferVideo)
+    val sendLabel=stringResource(LocalizedStrings.ui_send)
+    val recordLabel=stringResource(if(video) LocalizedStrings.ui_video_message else LocalizedStrings.ui_voice_message)
     var modeChange by remember { mutableIntStateOf(0) }
     var modePopup by remember { mutableStateOf(false) }
     var modeHint by remember { mutableStateOf(false) }
@@ -329,13 +336,15 @@ private enum class RecordGesture { Tap, Switch, Cancel }
             Box(contentAlignment=Alignment.Center,modifier=Modifier.align(Alignment.CenterEnd).width(48.dp).fillMaxHeight()
                 .onGloballyPositioned { recordControl=it.boundsInRoot().center }.semantics {
                 role=Role.Button
-                contentDescription=if(video) "Отправить. Удерживайте для записи видеокружка" else "Отправить. Удерживайте для записи голосового"
-                if(canSend) onClick("Отправить") { tap(); true }
-                if(allowVoice && allowCircle) customActions=listOf(CustomAccessibilityAction("Сменить режим записи") {
+                contentDescription=if(canSend) sendLabel else recordLabel
+                if(!enabled) disabled()
+                if(enabled && canSend) onClick(sendLabel) { tap(); true }
+                if(enabled && canRecord && allowVoice && allowCircle) customActions=listOf(CustomAccessibilityAction("Сменить режим записи") {
                     switchMode()
                     true
                 })
-            }.pointerInput(repo,lifecycle,allowVoice,allowCircle,video,holdVideo) {
+            }.pointerInput(repo,lifecycle,allowVoice,allowCircle,video,holdVideo,enabled) {
+                if(!enabled) return@pointerInput
                 val swipeDistance=28.dp.toPx()
                 val cancelDistance=100.dp.toPx()
                 awaitEachGesture {
@@ -349,7 +358,7 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                             result=when {
                                 change==null || change.isConsumed -> RecordGesture.Cancel
                                 delta!=null && delta.y<=-swipeDistance && abs(delta.y)>abs(delta.x) ->
-                                    if(allowVoice && allowCircle) RecordGesture.Switch else RecordGesture.Cancel
+                                    if(acceptsRecording && allowVoice && allowCircle) RecordGesture.Switch else RecordGesture.Cancel
                                 delta!=null && abs(delta.x)>swipeDistance -> RecordGesture.Cancel
                                 change.changedToUpIgnoreConsumed() -> RecordGesture.Tap
                                 else -> null
@@ -365,6 +374,7 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                         }
                         RecordGesture.Cancel -> Unit
                         null -> {
+                            if(!acceptsRecording) return@awaitEachGesture
                             val released=CompletableDeferred<Boolean>()
                             begin(released)
                             if(!video || holdVideo) try {
@@ -381,12 +391,18 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                     }
                 }
             }) {
+                val accent=if(started>0L) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                val ink=if(!floating) MaterialTheme.colorScheme.primary
+                    else if(started>0L) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary
+                Box(Modifier.size(44.dp).then(if(floating) Modifier.background(accent,CircleShape) else Modifier),
+                    contentAlignment=Alignment.Center) {
                 Crossfade(when {
-                    video && (started>0 || modeHint) -> Icons.Outlined.Videocam
-                    started>0 || modeHint -> Icons.Outlined.Mic
-                    else -> Icons.AutoMirrored.Outlined.Send
-                },label="Record mode") { icon ->
-                    Icon(icon,null,tint=MaterialTheme.colorScheme.primary)
+                    canSend && started==0L -> Icons.AutoMirrored.Outlined.Send
+                    video -> Icons.Outlined.Videocam
+                    else -> Icons.Outlined.Mic
+                },animationSpec=tween(160),label="Composer action") { icon ->
+                    Icon(icon,null,tint=ink)
+                }
                 }
             }
             val camera=preview

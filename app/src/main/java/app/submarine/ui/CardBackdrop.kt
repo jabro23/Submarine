@@ -214,7 +214,13 @@ internal fun joinedWallpaperSampleOrigin(bounds:Rect,wallpaperOrigin:Offset):Off
 }
 
 @Composable internal fun Modifier.draftChipBackdrop(shape:Shape):Modifier =
-    clip(shape).cardBackdrop(shape,null,true,smoothChipEdge=true)
+    clip(shape).cardBackdrop(shape,null,true,roundUnevenCorners=true)
+
+internal val LocalPopupGlassSource=staticCompositionLocalOf { app.submarine.core.PopupGlassSource.SCREEN }
+
+@Composable internal fun Modifier.popupBackdrop(shape:Shape,scroll:ScrolledBackdrop?=LocalScrolledBackdrop.current,
+    minimumBlur:Dp=0.dp):Modifier = clip(shape).cardBackdrop(shape,
+    scroll=scroll.takeIf { LocalPopupGlassSource.current==app.submarine.core.PopupGlassSource.SCREEN },minimumBlur=minimumBlur)
 
 internal enum class GlassPanelEdge { TOP, BOTTOM }
 
@@ -240,7 +246,7 @@ internal enum class GlassPanelEdge { TOP, BOTTOM }
 
 @Composable private fun Modifier.cardBackdrop(shape:Shape,edge:GlassPanelEdge?,showShine:Boolean,
     joinAbove:Boolean=false,joinBelow:Boolean=false,scroll:ScrolledBackdrop?=LocalScrolledBackdrop.current,
-    minimumBlur:Dp=0.dp,smoothChipEdge:Boolean=false,joined:JoinedMessageGlass?=null,joinedRow:String?=null):Modifier {
+    minimumBlur:Dp=0.dp,roundUnevenCorners:Boolean=false,joined:JoinedMessageGlass?=null,joinedRow:String?=null):Modifier {
     val backdrop=LocalCardBackdrop.current
     if(backdrop==null && scroll==null) return this
     val style=LocalGlassStyle.current
@@ -249,7 +255,6 @@ internal enum class GlassPanelEdge { TOP, BOTTOM }
     val outlineEnabled=showShine && LocalGlassOutline.current
     val shadeHeader=outlineEnabled && edge==GlassPanelEdge.BOTTOM && !volumeHighlight
     val drawShine=outlineEnabled && !shadeHeader && !volumeHighlight
-    val roundedLens=volumeHighlight || !LocalGlassOutline.current
     val rimStrength=if(edge==GlassPanelEdge.TOP) .55f else 1f
     val glassLayer=if(joined!=null || (style==GlassStyle.CLASSIC && scroll==null && minimumBlur==0.dp)) null else rememberGraphicsLayer()
     var origin by remember { mutableStateOf(Offset.Unspecified) }
@@ -265,7 +270,7 @@ internal enum class GlassPanelEdge { TOP, BOTTOM }
         val outline=Path().apply { addOutline(shapeOutline) }
         val roundRect=(shapeOutline as? Outline.Rounded)?.roundRect
         val cornerRadius=roundRect?.takeIf { corners ->
-            smoothChipEdge || roundedLens && corners.topLeftCornerRadius==corners.topRightCornerRadius &&
+            roundUnevenCorners || corners.topLeftCornerRadius==corners.topRightCornerRadius &&
                 corners.topLeftCornerRadius==corners.bottomLeftCornerRadius && corners.topLeftCornerRadius==corners.bottomRightCornerRadius
         }?.topLeftCornerRadius?.x
         val strokeWidth=1.3.dp.toPx()
@@ -381,7 +386,8 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
     shape:RoundedCornerShape=RoundedCornerShape(20.dp),fadeScrollEdges:Boolean=false,
     scrolledBackdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current,
     content:@Composable ColumnScope.()->Unit) {
-    val blur=LocalCardBackdrop.current!=null || scrolledBackdrop!=null
+    val contentBackdrop=scrolledBackdrop.takeIf { LocalPopupGlassSource.current==app.submarine.core.PopupGlassSource.SCREEN }
+    val blur=LocalCardBackdrop.current!=null || contentBackdrop!=null
     val color=MaterialTheme.colorScheme.surfaceContainerHigh
     val scrollHeight=if(fadeScrollEdges) {
         val density=LocalDensity.current
@@ -401,15 +407,15 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
         shadowElevation=if(softShadow) 0.dp else MenuDefaults.ShadowElevation) {
         if(scrollHeight!=null) {
             val scroll=rememberScrollState()
-            Surface(Modifier.clip(shape).then(if(blur) Modifier.cardBackdrop(shape,scroll=scrolledBackdrop,minimumBlur=7.dp) else Modifier),
+            Surface(Modifier.clip(shape).then(if(blur) Modifier.popupBackdrop(shape,scroll=contentBackdrop,minimumBlur=7.dp) else Modifier),
                 shape=shape,color=if(blur) color.copy(alpha=.78f) else color) {
                 Column(Modifier.heightIn(max=scrollHeight).verticalEdgeFade(scroll).verticalScroll(scroll),content=content)
             }
         }
         else if(blur) {
-            val menuBlur=if(scrolledBackdrop!=null) 6.dp else 0.dp
-            val menuColor=if(scrolledBackdrop!=null) color.copy(alpha=.74f) else frostedTint(color)
-            Surface(Modifier.cardBackdrop(shape,scroll=scrolledBackdrop,minimumBlur=menuBlur),shape=shape,color=menuColor) {
+            val menuBlur=if(contentBackdrop!=null) 6.dp else 0.dp
+            val menuColor=if(contentBackdrop!=null) color.copy(alpha=.74f) else frostedTint(color)
+            Surface(Modifier.clip(shape).popupBackdrop(shape,scroll=contentBackdrop,minimumBlur=menuBlur),shape=shape,color=menuColor) {
                 Column(content=content)
             }
         }
@@ -433,16 +439,18 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
     useWindowFrost:Boolean=true
 ) {
     val tinted=frostedTint(containerColor,.87f)
+    val wallpaperOnly=LocalPopupGlassSource.current==app.submarine.core.PopupGlassSource.WALLPAPER
+    val surfaceModifier=if(wallpaperOnly && useWindowFrost) modifier.clip(shape).popupBackdrop(shape) else modifier
     AlertDialog(
         onDismissRequest=onDismissRequest,
         confirmButton={
-            if(!useWindowFrost || LocalBlurRadius.current<=0f) {
+            if(!useWindowFrost || wallpaperOnly || LocalBlurRadius.current<=0f) {
                 val window=(LocalView.current.parent as? DialogWindowProvider)?.window
                 SideEffect { window?.setWindowAnimations(app.submarine.R.style.SubmarineDialogFade) }
             }
             confirmButton()
         },
-        modifier=modifier,
+        modifier=surfaceModifier,
         dismissButton=dismissButton,
         icon=icon,
         title=title,
@@ -458,9 +466,10 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
     )
 }
 
-@Composable internal fun DialogWindowFrost(window:Window?,animateDimWithoutBlur:Boolean=false,progress:()->Float={1f}) {
+@Composable internal fun DialogWindowFrost(window:Window?,animateDimWithoutBlur:Boolean=false,useWindowBlur:Boolean=true,progress:()->Float={1f}) {
     val radius=with(LocalDensity.current) { LocalBlurRadius.current.dp.roundToPx() }
-    val blurEnabled=Build.VERSION.SDK_INT>=31 && radius>0
+    val blurEnabled=useWindowBlur && Build.VERSION.SDK_INT>=31 && radius>0 &&
+        LocalPopupGlassSource.current==app.submarine.core.PopupGlassSource.SCREEN
     if(window==null || !blurEnabled && !animateDimWithoutBlur) return
     val animation by rememberUpdatedState(progress)
     val original=remember(window,blurEnabled) { if(blurEnabled) window.attributes.blurBehindRadius else 0 }

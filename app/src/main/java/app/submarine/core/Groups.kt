@@ -29,6 +29,7 @@ internal fun groupInvitationPreview(text:String):GroupInvitationPreview? {
 internal fun Event.isGroupInvitationNotice():Boolean = kind==Kind.MESSAGE && groupInvitationPreview(text)!=null
 
 internal fun VaultState.groupJoinRequested(group:SubGroup,self:String):Boolean {
+    if(group.relayAccepted) return true
     val inviteIndex=group.invitationEventId?.let { id -> events.indexOfLast { it.id==id } } ?: -1
     return events.subList(inviteIndex+1,events.size).any { event ->
         event.origin==self && event.chatId==group.admin && event.isGroupWire("join") &&
@@ -50,7 +51,7 @@ internal fun SubGroup.contactApplicantName(id:String):String =
     memberNames[id]?.takeIf { it.isNotBlank() } ?: lines.lastOrNull { it.author==id }?.name ?: id.take(8)
 
 internal fun VaultState.canNotifyGroupLeave(group:SubGroup,self:String):Boolean =
-    self in group.members && peers.any { it.id==group.admin }
+    self in group.members && (peers.any { it.id==group.admin } || group.scopedInvitationPeer(self,group.admin)!=null)
 
 internal fun String?.reactionSet():Set<String> =
     if(isNullOrEmpty()) emptySet() else split(' ').filterTo(linkedSetOf()) { it in reactionChoices }
@@ -70,6 +71,14 @@ internal fun Event.reactionSelection():String = if(quote.isEmpty()) text else qu
     internal fun wireToken() = "album:$id:$position"
 }
 @Serializable data class GroupLineChange(val version:Long,val text:String? = null)
+@Serializable enum class GroupProposalStatus {
+    WAITING, SENT, REJECTED, WITHDRAWN, ACCEPTED, DECLINED, REVOKED
+}
+@Serializable data class GroupInvitationProposal(
+    val id:String,val proposer:String,val target:String,val name:String,
+    internal val status:GroupProposalStatus=GroupProposalStatus.WAITING,val updatedAt:Long,val relayVersion:Long=0,
+    val relayAvailable:Boolean=false
+)
 @Serializable data class GroupDeliveryRoster(val version:Long,val members:Set<String>,val ready:Set<String> = emptySet(),val active:Boolean=false)
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable data class SubGroup(
@@ -83,7 +92,15 @@ val id:String,val admin:String,val title:String,val members:Set<String>,val pend
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val transportInvitations:Map<String,Invitation> = emptyMap(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val transportAdvertisement:String = "",
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val transportRelays:Map<String,Long> = emptyMap(),
-    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val invitationEventId:String?=null
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val invitationEventId:String?=null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val invitationVersion:Long=0,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val revokedInvitations:Map<String,Long> = emptyMap(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val invitationProposals:List<GroupInvitationProposal> = emptyList(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val scopedInvitationKeys:Map<String,Invitation> = emptyMap(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val relayBroker:String?=null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val relayRequest:String?=null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val relayExpiresAt:Long=0,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val relayAccepted:Boolean=false
 )
 @Serializable data class GroupWire(val op:String,val group:String,val value:String="",val line:GroupLine?=null,val members:Set<String> = emptySet(),val version:Long=0,val author:String="")
 
@@ -97,21 +114,50 @@ internal fun SubGroup.groupDiskPeer(self:String,id:String):Peer? {
     return Peer(id,invite.name,"",diskUrl=invite.diskUrl,signingKey=invite.signingKey,encryptionKey=invite.encryptionKey)
 }
 
+internal fun SubGroup.scopedInvitationPeer(self:String,id:String):Peer? {
+    if(self==id) return null
+    val key=scopedInvitationKeys[id] ?: return null
+    if(self!=admin && id!=admin) return null
+    return Peer(id,key.name,"",diskUrl=key.diskUrl,signingKey=key.signingKey,encryptionKey=key.encryptionKey)
+}
+
 internal fun VaultState.groupDiskPeers(self:String):List<Peer> =
     (peers.filter { it.diskUrl.isNotEmpty() }+groups.flatMap { group ->
-        group.transportInvitations.keys.mapNotNull { group.groupDiskPeer(self,it) }
+        val active=group.transportInvitations.keys.mapNotNull { group.groupDiskPeer(self,it) }
+        val scoped=group.scopedInvitationKeys.keys.mapNotNull { id ->
+            val hasRoute=!group.closed && (self==group.admin && id in group.members ||
+                id==group.admin && (self in group.members || group.invited && group.relayAccepted))
+            val pendingDeparture=!hasRoute && (self==group.admin || id==group.admin) && events.asSequence().any {
+                it.id in outbox && it.origin==self && it.chatId==id && it.kind==Kind.GROUP &&
+                    runCatching { codec.decodeFromString(GroupWire.serializer(),it.text).group }.getOrNull()==group.id
+            }
+            if(hasRoute || pendingDeparture) group.scopedInvitationPeer(self,id) else null
+        }
+        active+scoped
     }).distinctBy { it.id }
 
 internal fun VaultState.allowsScopedGroupEvent(self:String,peer:String,event:Event?):Boolean {
-    if(event==null || !(event.isGroupWire("meshLine") || event.isGroupWire("meshReaction"))) return false
-    val group=runCatching { codec.decodeFromString<GroupWire>(event.text).group }.getOrNull() ?: return false
-    return groups.any { it.id==group && it.groupDiskPeer(self,peer)!=null }
+    if(event==null || event.kind!=Kind.GROUP) return false
+    val wire=runCatching { codec.decodeFromString<GroupWire>(event.text) }.getOrNull() ?: return false
+    val group=groups.find { it.id==wire.group } ?: return false
+    if(wire.op in setOf("meshLine","meshReaction")) return group.groupDiskPeer(self,peer)!=null
+    if(group.scopedInvitationPeer(self,peer)==null) return false
+    if(self==group.admin) {
+        if(event.origin==self) return wire.op in groupAdminScopedOps
+        return !group.closed && peer in group.members && wire.op in groupMemberScopedOps
+    }
+    if(peer!=group.admin) return false
+    if(event.origin==self) return wire.op in groupMemberScopedOps && (self in group.members || wire.op=="leave")
+    return !group.closed && (self in group.members || group.invited && group.relayAccepted) && wire.op in groupAdminScopedOps
 }
 
 internal fun Event.isGroupRoutingControl():Boolean =
     isGroupWire("meshRoute") || isGroupWire("meshRouteRelay") || isGroupWire("meshRoster") ||
         isGroupWire("meshReady") || isGroupWire("meshActive") || isGroupWire("roster") ||
-        isGroupWire("contactAsk") || isGroupWire("contactAccept") || isGroupWire("contactDecline")
+        isGroupWire("contactAsk") || isGroupWire("contactAccept") || isGroupWire("contactDecline") ||
+        isGroupWire("revokeInvite") || isGroupWire("inviteSuggest") || isGroupWire("inviteWithdraw") ||
+        isGroupWire("inviteDecision") || isGroupWire("inviteGrant") || isGroupWire("inviteRelay") ||
+        isGroupWire("inviteRelayAnswer") || isGroupWire("inviteGrantAnswer")
 
 internal fun Attachment?.isAlbumPhoto():Boolean = this?.let { it.mime.startsWith("image/") && !it.isGif }==true
 

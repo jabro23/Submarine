@@ -86,6 +86,11 @@ fun verifyCloudInvitation(invitation: Invitation): Boolean = runCatching {
         verify(invitation.signingKey,invitation.fingerprint,invitationBytes(invitation),unb64(invitation.signature))
 }.getOrDefault(false)
 
+internal fun verifyInvitationIdentitySignature(invitation:Invitation,bytes:ByteArray,signature:String):Boolean =
+    signature.length in 1..3072 && verifyCloudInvitation(invitation) && runCatching {
+        verify(invitation.signingKey,invitation.fingerprint,bytes,unb64(signature))
+    }.getOrDefault(false)
+
 /**
  * Direct LAN invitations are authenticated as well. Version 1 remains the wire version for
  * compatibility with older clients; older clients ignore the extra signature and keep their

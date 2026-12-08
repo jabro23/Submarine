@@ -108,7 +108,7 @@ internal class PinBrowser {
     val index=rows.indexOfFirst { it.id==browser.selected }
     AnimatedVisibility(index>=0,modifier=Modifier.zIndex(1f)) {
         val shape=RoundedCornerShape(18.dp)
-        Surface(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=3.dp).clip(shape).cardBackdrop(shape,scrolledBackdrop),
+        Surface(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=3.dp).popupBackdrop(shape,scrolledBackdrop),
             shape=shape,color=frostedTint(MaterialTheme.colorScheme.secondaryContainer)) {
             Row(verticalAlignment=Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).clickable { browser.listing=true }.padding(start=14.dp,top=6.dp,bottom=6.dp)) {
@@ -121,8 +121,10 @@ internal class PinBrowser {
             }
         }
     }
-    if(browser.listing) MediaDialogWithAction(browser::close) { _,dismiss ->
-        Surface(Modifier.padding(horizontal=24.dp).widthIn(max=480.dp).cardBackdrop(24.dp),shape=RoundedCornerShape(24.dp),color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+    if(browser.listing) MediaDialogWithAction(browser::close,blurBehind=false) { _,dismiss ->
+        val shape=RoundedCornerShape(24.dp)
+        Surface(Modifier.padding(horizontal=24.dp).widthIn(max=480.dp).popupBackdrop(shape,scrolledBackdrop,8.dp),
+            shape=shape,color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
             Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     Icon(if(browser.favorites) Icons.Outlined.Star else Icons.Outlined.PushPin,null,tint=MaterialTheme.colorScheme.primary)

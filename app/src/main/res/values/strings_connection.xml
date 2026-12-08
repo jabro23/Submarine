@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="gif_library_save">В библиотеку GIF</string>
+    <string name="gif_library_added">Сохранено в библиотеку GIF</string>
+    <string name="gif_library_already_saved">GIF уже есть в библиотеке</string>
+    <string name="show_direct_delivery_indicator">Показывать индикатор прямой отправки</string>
+    <string name="direct_connecting">Устанавливается прямое соединение</string>
     <string name="app_slogan">Слышно даже на глубине</string>
     <string name="delivery_read">прочитано</string>
     <string name="delivery_pending">в очереди</string>
@@ -100,6 +105,8 @@
     <string name="group_pick_contacts">Выбрать из контактов</string>
     <string name="group_invite_members">Пригласить участников</string>
     <string name="group_resend_invitation">Отправить приглашение повторно</string>
+    <string name="revoke_group_invitation">Отозвать приглашение</string>
+    <string name="revoke_group_invitation_for">Отозвать приглашение для %1$s?</string>
     <string name="group_leave_local_notice">«%1$s» исчезнет из списка на этом устройстве. Уведомить администратора без контакта с ним не получится.</string>
     <string name="group_invitation_waiting">Ожидаем данные группы</string>
     <string name="group_messages">Сообщения группы</string>

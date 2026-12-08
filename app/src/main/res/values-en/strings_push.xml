@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="push_title">Push notifications</string>
+    <string name="push_description">Help Submarine check for incoming messages and calls sooner while in the background.</string>
+    <string name="push_enable">Enable push</string>
+    <string name="push_off">Push is off</string>
+    <string name="push_checking">Connecting to the relay…</string>
+    <string name="push_registered">Device registered</string>
+    <string name="push_offline">The relay or Firebase is unavailable. Scheduled background checks still apply.</string>
+    <string name="push_incompatible">Check the connection ticket, Firebase project and relay signature</string>
+    <string name="push_auth_failed">Registration expired or was revoked. Check the connection or get a new ticket.</string>
+    <string name="push_unconfirmed">Waiting for registration confirmation from the relay</string>
+    <string name="push_revoke_pending">Push is off. Revocation will be retried when the relay is available.</string>
+    <string name="push_no_google">FCM is unavailable for this build or device</string>
+    <string name="push_fingerprint">Relay fingerprint %1$s</string>
+    <string name="push_configure">Connect a relay</string>
+    <string name="push_check">Check Firebase and relay</string>
+    <string name="push_firebase_status">Firebase · %1$s</string>
+    <string name="push_relay_status">Relay · %1$s</string>
+    <string name="push_firebase_unconfigured">Unconfigured for this build</string>
+    <string name="push_firebase_no_play_services">Google Play services unavailable</string>
+    <string name="push_firebase_off">Off</string>
+    <string name="push_firebase_checking">Getting an FCM token…</string>
+    <string name="push_firebase_token_ready">FCM token available</string>
+    <string name="push_firebase_unavailable">Could not get an FCM token. Check your connection.</string>
+    <string name="push_register_again">Register again</string>
+    <string name="push_revoke">Revoke registration</string>
+    <string name="push_standard">Standard Submarine relay</string>
+    <string name="push_custom">Custom relay</string>
+    <string name="push_no_standard">This build has no default relay configured</string>
+    <string name="push_ticket">Connection ticket</string>
+    <string name="push_scan_qr">Scan connection QR code</string>
+    <string name="push_trust_hint">Verify the fingerprint with the relay operator before connecting</string>
+    <string name="push_verify_ticket">Check ticket</string>
+    <string name="push_confirm">Connect</string>
+</resources>

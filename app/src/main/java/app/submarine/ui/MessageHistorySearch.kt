@@ -21,6 +21,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal data class HistorySearchRow(val id: String, val text: String, val file: String, val time: Long)
 
@@ -33,14 +35,20 @@ internal fun findHistoryRows(rows: List<HistorySearchRow>, query: String): List<
 }
 
 @Composable
-internal fun MessageHistorySearch(rows: List<HistorySearchRow>, onClose: () -> Unit, onResult: (String) -> Unit) {
+internal fun MessageHistorySearch(rows: List<HistorySearchRow>, onClose: () -> Unit,
+    backdrop:ScrolledBackdrop?=null,onResult: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
-    val matches = remember(rows, query) { findHistoryRows(rows, query) }
+    val requestedQuery=query
+    val result by produceState("" to emptyList<HistorySearchRow>(),rows,requestedQuery) {
+        value=requestedQuery to withContext(Dispatchers.Default) { findHistoryRows(rows,requestedQuery) }
+    }
+    val matches=if(query.isBlank()) emptyList() else result.second
     val list = rememberLazyListState()
     val date = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
-    LaunchedEffect(query) { if (matches.isNotEmpty()) list.scrollToItem(0) }
-    MediaDialogWithAction(onClose,topAligned=true) { _,dismiss ->
-        Surface(Modifier.padding(20.dp).widthIn(max = 480.dp).fillMaxWidth().cardBackdrop(28.dp), shape = RoundedCornerShape(28.dp),
+    LaunchedEffect(result.first) { if (matches.isNotEmpty()) list.scrollToItem(0) }
+    MediaDialogWithAction(onClose,topAligned=true,blurBehind=false) { _,dismiss ->
+        val shape=RoundedCornerShape(28.dp)
+        Surface(Modifier.padding(20.dp).widthIn(max = 480.dp).fillMaxWidth().popupBackdrop(shape,backdrop,8.dp),shape=shape,
             color = frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -51,9 +59,12 @@ internal fun MessageHistorySearch(rows: List<HistorySearchRow>, onClose: () -> U
                     leadingIcon = { Icon(Icons.Outlined.Search, null) }, placeholder = { Text(stringResource(LocalizedStrings.ui_text_or_file_name)) },
                     shape = RoundedCornerShape(18.dp))
                 Column(Modifier.fillMaxWidth().animateContentSize(tween(120),alignment=Alignment.TopStart)) {
-                if (query.isNotBlank() && matches.isEmpty()) Text(stringResource(LocalizedStrings.ui_no_match), Modifier.padding(8.dp))
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp).scrollDecoration(list, transparentEdges = true),
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalEdgeFade(list),
                     state = list, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if(query.isNotBlank() && result.first==query && matches.isEmpty()) item(key="empty-search") {
+                        Text(stringResource(LocalizedStrings.ui_no_match),Modifier.fillMaxWidth().padding(8.dp),
+                            textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                    }
                     items(matches, key = { it.id }) { row ->
                         Surface(
                             modifier = Modifier.fillMaxWidth(),

@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="gif_library_save">Save to GIF library</string>
+    <string name="gif_library_added">Saved to GIF library</string>
+    <string name="gif_library_already_saved">Already in GIF library</string>
+    <string name="show_direct_delivery_indicator">Show direct delivery indicator</string>
+    <string name="direct_connecting">Establishing a direct connection</string>
     <string name="app_slogan">Even at depth, you can be heard</string>
     <string name="delivery_read">read</string>
     <string name="delivery_pending">queued</string>
@@ -100,6 +105,8 @@
     <string name="group_pick_contacts">Choose from contacts</string>
     <string name="group_invite_members">Invite members</string>
     <string name="group_resend_invitation">Resend invitation</string>
+    <string name="revoke_group_invitation">Revoke invitation</string>
+    <string name="revoke_group_invitation_for">Revoke the invitation for %1$s?</string>
     <string name="group_leave_local_notice">“%1$s” will be removed from the list on this device. The administrator cannot be notified without a contact entry.</string>
     <string name="group_invitation_waiting">Waiting for group details</string>
     <string name="group_messages">Group messages</string>

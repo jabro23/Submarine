@@ -33,7 +33,7 @@ import app.submarine.core.VideoPortholeStyle
 /** Animate depth and light inside the fixed-size scene. */
 @Composable internal fun ConnectionSubmarine(access: ServiceAccess, modifier: Modifier = Modifier, compact:Boolean=false,rounded:Boolean=true,
     portholeStyle:VideoPortholeStyle?=null,thinRim:Boolean=false,shine:Boolean=false,
-    bezelUptime:ConnectionUptime?=null,bezelRange:ConnectionBezelRange=ConnectionBezelRange.MINUTES_60) {
+    bezelUptime:ConnectionUptime?=null,bezelRange:ConnectionBezelRange=ConnectionBezelRange.MINUTES_60,animateCompact:Boolean=true) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val depth = remember { Animatable(0f) }
     val light = remember { Animatable(0f) }
@@ -49,9 +49,11 @@ import app.submarine.core.VideoPortholeStyle
             light.animateTo(if(access == ServiceAccess.DISK_ONLY) 1f else 0f,tween(1200))
         }
     }
-    LaunchedEffect(lifecycle,compact) {
+    LaunchedEffect(lifecycle,compact,animateCompact) {
+        if(compact && !animateCompact) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             val duration=if(compact) 24_000 else 4_800
+            phase.snapTo(0f)
             phase.animateTo(1f,infiniteRepeatable(tween(duration,easing = LinearEasing)))
         }
     }

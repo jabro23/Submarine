@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import app.submarine.core.HolidayMode
 import app.submarine.core.GlassHighlight
+import app.submarine.core.ConversationChrome
 import app.submarine.core.HeaderEqualizerEffect
 import app.submarine.core.VaultState
 import app.submarine.core.CONVERSATION_PANEL_OPACITY
@@ -36,12 +37,14 @@ class ChatAndAppearanceTest {
     }
 
     @Test fun conversationAppearanceDefaults() {
-        val settings=VaultState()
+        val settings=codec.decodeFromString<VaultState>("{}")
         assertTrue(settings.attachmentInsideComposer)
         assertEquals("Пузырьки",settings.deliveryMode)
         assertTrue(settings.blurMessageBubbles)
         assertTrue(settings.contactSubmarineRim)
+        assertTrue(settings.contactSubmarineShine)
         assertFalse(settings.contactSubmarinePorthole)
+        assertEquals(ConversationChrome.FLOATING,settings.conversationChrome)
         assertTrue(settings.glassOutline)
         assertEquals(GlassHighlight.VOLUME,settings.glassHighlight)
     }

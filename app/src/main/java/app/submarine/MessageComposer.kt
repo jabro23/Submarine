@@ -90,18 +90,21 @@ import kotlinx.coroutines.*
     })
     val emojiHeight=minOf(occupiedInputHeight,if(emojiOpen && emojiFromKeyboard) lastKeyboardHeight else panelHeight)
     val keyboardSpace=occupiedInputHeight-emojiHeight
-    val navigationInPanel=if(keyboardSpace==0.dp) navigationInset else 0.dp
+    val recordingSettings=repo?.state?.collectAsState()?.value
+    val floating=recordingSettings?.conversationChrome==ConversationChrome.FLOATING
+    val navigationInPanel=if(!floating && keyboardSpace==0.dp) navigationInset else 0.dp
     BackHandler(emojiOpen || keyboardHandoff) { emojiOpen = false; keyboardHandoff = false; keyboard?.hide() }
         var recording by remember(chat) {mutableStateOf(false)}
         val recordingFraction by androidx.compose.animation.core.animateFloatAsState(if(recording) 1f else 0f,tween(180),label="recordingControls")
         val voice=files.firstOrNull { it.mime=="audio/x-submarine-voice" }
-        val recordingSettings=repo?.state?.collectAsState()?.value
         if(showReplyOverlay) CompositionLocalProvider(LocalScrolledBackdrop provides scrolledBackdrop) {
             ReplyDraftOverlay(quote,visible=quote.isNotEmpty() && !editing,cancel=cancelReply)
         }
-        Column(Modifier.fillMaxWidth().zIndex(if(scrolledBackdrop==null) 0f else 1f)
-            .glassConversationPanel(GlassPanelEdge.TOP,scrolledBackdrop,boundaryShade=conversationWallpaper && panelOpacity<1f)
-            .background(MaterialTheme.colorScheme.surface.copy(alpha=panelOpacity)).padding(bottom=navigationInPanel)) {
+        val panel=if(floating) Modifier.padding(start=8.dp,end=8.dp,bottom=navigationInPanel+6.dp)
+            .floatingConversationPanel(RoundedCornerShape(24.dp),scrolledBackdrop,panelOpacity)
+        else Modifier.glassConversationPanel(GlassPanelEdge.TOP,scrolledBackdrop,boundaryShade=conversationWallpaper && panelOpacity<1f)
+            .background(conversationPanelColor(panelOpacity)).padding(bottom=navigationInPanel)
+        Column(Modifier.fillMaxWidth().zIndex(if(scrolledBackdrop==null) 0f else 1f).then(panel)) {
         BoxWithConstraints(Modifier.fillMaxWidth().padding(8.dp)) {
             val density=androidx.compose.ui.platform.LocalDensity.current
             val measurer=androidx.compose.ui.text.rememberTextMeasurer()
@@ -174,11 +177,16 @@ import kotlinx.coroutines.*
                 }
                 }
                 Box(Modifier.weight(1f)) {
-                    OutlinedTextField(editorValue,{ if(it.text.length<=limit) {editorValue=it;onDraft(it.text)} },
+                    val transparent=androidx.compose.ui.graphics.Color.Transparent
+                    OutlinedTextField(editorValue,{ if(!busy && it.text.length<=limit) {editorValue=it;onDraft(it.text)} },
                         placeholder={Text(stringResource(LocalizedStrings.ui_message),style=textStyle,maxLines=1,overflow=TextOverflow.Ellipsis)},
                         modifier=Modifier.fillMaxWidth().onSizeChanged {inputPixels=it.height}
                             .animateContentSize(tween(180)).heightIn(min=minInputHeight).focusRequester(editorFocus),
-                        textStyle=textStyle,shape=RoundedCornerShape(23.dp),maxLines=5,enabled=!busy,
+                        textStyle=textStyle,shape=RoundedCornerShape(23.dp),maxLines=5,
+                        colors=if(floating) OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor=transparent,unfocusedBorderColor=transparent,
+                            focusedContainerColor=transparent,unfocusedContainerColor=transparent
+                        ) else OutlinedTextFieldDefaults.colors(),
                         keyboardOptions=KeyboardOptions(capitalization=KeyboardCapitalization.Sentences))
                     androidx.compose.animation.AnimatedVisibility(attachmentInside && !attachmentInHeader && editorValue.text.isEmpty() && !recording,
                         modifier=Modifier.matchParentSize(),enter=fadeIn(tween(160)),exit=fadeOut(tween(120))) {
@@ -192,14 +200,21 @@ import kotlinx.coroutines.*
                 val allowVoice=recordingSettings?.voiceMessages==true
                 val allowCircle=recordingSettings?.videoCircles==true && LocalContext.current.packageManager
                     .hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY)
-                if(repo!=null && (allowVoice || allowCircle) && !busy && !editing && voice==null &&
-                    files.none { it.isVideoCircle } && files.size<10 && onGif!=null)
-                    key(chat) { VoiceRecordButton(repo,allowVoice,allowCircle,draft.isNotBlank() || files.isNotEmpty(),send,onGif,extraWidth,inputHeight,sendCircle=sendCircle,onVideoRecording=onVideoRecordingChanged) {
+                val canSend=draft.isNotBlank() || files.isNotEmpty()
+                val canRecord=!editing && voice==null && files.none { it.isVideoCircle } && files.size<10
+                if(repo!=null && (allowVoice || allowCircle) && onGif!=null)
+                    key(chat) { VoiceRecordButton(repo,allowVoice,allowCircle,canSend,send,onGif,extraWidth,inputHeight,
+                        sendCircle=sendCircle,onVideoRecording=onVideoRecordingChanged,
+                        enabled=!busy && (canSend || canRecord),canRecord=canRecord,floating=floating) {
                         recording=it; onRecordingChanged(it)
                     } }
                 else Box(Modifier.padding(start=6.dp).width(48.dp+extraWidth).height(inputHeight),contentAlignment=Alignment.CenterEnd) {
-                    IconButton(onClick=send,enabled=!busy && (draft.isNotBlank() || files.isNotEmpty())) {
-                        if(busy) CircularProgressIndicator(Modifier.size(22.dp)) else Icon(Icons.AutoMirrored.Outlined.Send,stringResource(LocalizedStrings.ui_send),tint=MaterialTheme.colorScheme.primary)
+                    IconButton(onClick=send,enabled=!busy && canSend,
+                        modifier=if(floating) Modifier.size(44.dp).background(
+                            MaterialTheme.colorScheme.primary,androidx.compose.foundation.shape.CircleShape) else Modifier) {
+                        val ink=if(floating) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
+                        if(busy) CircularProgressIndicator(Modifier.size(22.dp),color=ink)
+                        else Icon(Icons.AutoMirrored.Outlined.Send,stringResource(LocalizedStrings.ui_send),tint=ink)
                     }
                 }
             }

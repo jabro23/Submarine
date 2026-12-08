@@ -57,7 +57,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private enum class GroupSection { Chat, Info, Members }
+private enum class GroupSection { Chat, Info, Members, Appearance }
 
 @Composable private fun GroupContactRequestNotice(title:String?,visible:MutableTransitionState<Boolean>,
     backdrop:ScrolledBackdrop?,player:AudioMiniPlayerOverlay,onHeightChanged:(Int)->Unit,
@@ -120,7 +120,7 @@ private enum class GroupSection { Chat, Info, Members }
 }
 
 @OptIn(ExperimentalFoundationApi::class,ExperimentalLayoutApi::class)
-@Composable internal fun GroupPage(repo:Repository,state:VaultState,id:String?,open:(Message)->Unit,save:(Message)->Unit,forward:(List<Message>)->Unit,shareLarge:(android.net.Uri,String)->Unit={_,_->},chooseLarge:(String)->Unit={},videoOverlay:@Composable (String,(String)->Boolean,Boolean)->Unit={_,_,_->},openDiskSignIn:(()->Unit)?=null,sharedWallpaper:(()->LoadedWallpaper?)?=null,composer:GroupComposeState?=null,updateBackdrop:ScrolledBackdrop?=null,close:()->Unit) {
+@Composable internal fun GroupPage(repo:Repository,state:VaultState,id:String?,open:(Message)->Unit,save:(Message)->Unit,forward:(List<Message>)->Unit,shareLarge:(android.net.Uri,String)->Unit={_,_->},chooseLarge:(String)->Unit={},videoOverlay:@Composable (String,(String)->Boolean,Boolean)->Unit={_,_,_->},openDiskSignIn:(()->Unit)?=null,sharedWallpaper:(()->LoadedWallpaper?)?=null,composer:GroupComposeState?=null,updateBackdrop:ScrolledBackdrop?=null,openPeer:(String)->Unit={},close:()->Unit) {
     val scope=rememberCoroutineScope()
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -128,7 +128,8 @@ private enum class GroupSection { Chat, Info, Members }
         busy=true
         try { block(); error="" } catch(e:kotlinx.coroutines.CancellationException) { throw e } catch(e:Exception) { error=e.localizedMessage.orEmpty() } finally { busy=false }
     } }
-    val cloud=(androidx.compose.ui.platform.LocalContext.current.applicationContext as app.submarine.SubmarineApp).disk
+    val context=androidx.compose.ui.platform.LocalContext.current
+    val cloud=(context.applicationContext as app.submarine.SubmarineApp).disk
     val uploads by cloud.uploaded.collectAsState()
     val directInTransit by cloud.directInTransit.collectAsState()
     val diskInTransit by cloud.diskInTransit.collectAsState()
@@ -182,6 +183,7 @@ private enum class GroupSection { Chat, Info, Members }
     LaunchedEffect(group?.closed) { if(group?.closed==true) leaving=true }
     var section by rememberSaveable(id) { mutableStateOf(GroupSection.Chat) }
     var historySearch by remember(id) { mutableStateOf(false) }
+    var showAttachments by remember(id) { mutableStateOf(false) }
     var groupMenu by remember(id) { mutableStateOf(false) }
     var alertMenu by remember(id) { mutableStateOf(false) }
     if(alertMenu && id!=null) ConversationAlertDialog(state.conversationAlerts[id] ?: ConversationAlert(),
@@ -195,7 +197,15 @@ private enum class GroupSection { Chat, Info, Members }
     var reply by composeState.reply
     var everyone by remember(removingLines) {mutableStateOf(false)}
     fun beginReply(line:GroupLine) { selected=emptySet(); chosen=""; reply=line }
-    fun back() { if(pins.back()) return; if(selected.isNotEmpty()) selected=emptySet() else if(section!=GroupSection.Chat) section=GroupSection.Chat else leaving=true }
+    fun back() {
+        if(pins.back()) return
+        when {
+            selected.isNotEmpty() -> selected=emptySet()
+            section==GroupSection.Appearance -> section=GroupSection.Info
+            section!=GroupSection.Chat -> section=GroupSection.Chat
+            else -> leaving=true
+        }
+    }
     Dialog(onDismissRequest=::back,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
         HeldCircleHost {
         val view=androidx.compose.ui.platform.LocalView.current
@@ -251,7 +261,7 @@ private enum class GroupSection { Chat, Info, Members }
             }
             val hasWallpaper=groupHasWallpaper
             val overlap=conversationPanelOverlap(hasWallpaper && state.conversationPanelOpacity<1f)
-            val shallowOverlap=overlap>0.dp && overlap<52.dp
+            val bottomOverlap=composerHistoryOverlap(overlap)
             val requestNoticeTitle=when {
                 group==null || group.closed || group.invited -> null
                 contactApplicants.size==1 -> stringResource(LocalizedStrings.group_contact_request_from,
@@ -266,10 +276,13 @@ private enum class GroupSection { Chat, Info, Members }
             var requestNoticeBounds by remember(id) { mutableStateOf<Rect?>(null) }
             val noticeVisible=showRequestNotice || requestNoticeVisibility.currentState || !requestNoticeVisibility.isIdle
             val noticeOverlap=if(scrolledBackdrop!=null && noticeVisible) with(LocalDensity.current) { requestNoticeHeight.toDp() } else 0.dp
-            val historyTopOverlap=if(!noticeVisible || scrolledBackdrop!=null) overlap+noticeOverlap else 0.dp
-            val menuTopOverlap=if(noticeVisible) 0.dp else overlap
-            val historyHeaderBackdrop=scrolledBackdrop.takeIf { overlap>0.dp }
             val headerEdge=remember(id) { ConversationHeaderEdge() }
+            val floating=state.conversationChrome==ConversationChrome.FLOATING
+            val headerOverlap=conversationHeaderOverlap(overlap,floating,headerEdge)
+            val deepFloatingHeader=floating && overlap>=52.dp
+            val historyTopOverlap=if(!noticeVisible || scrolledBackdrop!=null) headerOverlap+noticeOverlap else 0.dp
+            val menuTopOverlap=if(noticeVisible) 0.dp else headerOverlap
+            val historyHeaderBackdrop=scrolledBackdrop.takeIf { overlap>0.dp }
             val bubbleShadeEdge=headerEdge.takeIf { overlap>0.dp }
             val groupStatus=group?.let { state.groupStatus(it,repo.identity.id,macroClock(it.status.macroNames().isNotEmpty())) }
             val groupStatusText=groupStatus?.let { macroStatusLabel(it) }.orEmpty()
@@ -280,23 +293,29 @@ private enum class GroupSection { Chat, Info, Members }
 
 
                 val headerOpacity=if(hasWallpaper) state.conversationPanelOpacity else 1f
+                val headerGlass=if(section==GroupSection.Chat) historyHeaderBackdrop else headerBackdrop
+                val headerBackground=if(floating) Modifier else Modifier.glassConversationPanel(GlassPanelEdge.BOTTOM,headerGlass,
+                    boundaryShade=overlap>0.dp).background(conversationPanelColor(headerOpacity))
                 Box(Modifier.zIndex(1f)) {
-                Row(Modifier.fillMaxWidth().measureConversationHeader(headerEdge)
-                    .glassConversationPanel(GlassPanelEdge.BOTTOM,if(section==GroupSection.Chat) historyHeaderBackdrop else headerBackdrop,
-                        boundaryShade=overlap>0.dp).background(MaterialTheme.colorScheme.surface.copy(alpha=headerOpacity))
-                    .padding(horizontal=4.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().measureConversationHeader(headerEdge).then(headerBackground)
+                    .padding(horizontal=if(floating) 8.dp else 4.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.spacedBy(if(floating) 6.dp else 0.dp)) {
+                    ConversationHeaderPart(floating,headerGlass,headerOpacity,circle=true) {
                     IconButton(onClick=::back) {Icon(Icons.AutoMirrored.Outlined.ArrowBack,stringResource(LocalizedStrings.ui_get_back))}
+                    }
                     if(group!=null && !group.invited) {
                         val portrait=rememberGroupAvatar(repo,group)
                         val alert=state.conversationAlerts[group.id]
-                        if(portrait.isEmpty()) Box {
-                            GroupIcon()
-                            ConversationAlertIcon(alert,Modifier.align(Alignment.BottomEnd),badge=true)
-                        } else Avatar(group.title,photo=portrait,size=42.dp,previewEnabled=true,alert=alert)
+                        ConversationHeaderPart(floating,headerGlass,headerOpacity,Modifier.weight(1f)) {
+                        if(floating) Spacer(Modifier.width(5.dp))
+                        if(portrait.isEmpty()) GroupIcon()
+                        else Avatar(group.title,photo=portrait,size=42.dp,previewEnabled=true)
                         Column(Modifier.weight(1f).padding(start=4.dp).clip(RoundedCornerShape(16.dp)).clickable(enabled=section!=GroupSection.Info) { section=GroupSection.Info }.padding(horizontal=8.dp)) {
-                            ChatHeaderName(group.title)
+                            ChatHeaderName(group.title,alert=alert)
                             androidx.compose.animation.Crossfade(groupStatusText.ifBlank { stringResource(LocalizedStrings.vk_group_roster,group.members.size) },label="groupStatus") {ContactSubtitle(it)}
                         }
+                        }
+                        ConversationHeaderPart(floating,headerGlass,headerOpacity) {
                         PinButtonsVisibility(state.pinShortcut && pinnedRows.isNotEmpty()) {
                             LatestPinButton(pinnedRows,pins) { section=GroupSection.Chat }
                         }
@@ -317,6 +336,7 @@ private enum class GroupSection { Chat, Info, Members }
                                     groupMenu=false; section=GroupSection.Chat; historySearch=true
                                 })
                             }
+                        }
                         }
                     } else Text(if(id==null) stringResource(LocalizedStrings.ui_the_new_group) else stringResource(LocalizedStrings.ui_invitation),style=MaterialTheme.typography.titleMedium)
                 }
@@ -405,6 +425,10 @@ private enum class GroupSection { Chat, Info, Members }
                         val window=rememberHistoryWindow(scrollKey,remember(fullTimeline) { fullTimeline.map(::groupTimelineKey) })
                         val first=window.first.coerceAtMost((fullTimeline.size-1).coerceAtLeast(0))
                         val timeline=remember(fullTimeline,first) { fullTimeline.subList(first,fullTimeline.size) }
+                        val incomingHints=rememberIncomingHints(group.id)
+                        val waitingRows=remember(incomingHints,timelineIndexes) {
+                            incomingHints.filterNot { it.id in timelineIndexes }
+                        }
                         val position=rememberChatScrollPosition(scrollKey,remember(timeline){ timeline.map(::groupTimelineKey) })
                         val chatList=position.list
                         val measurements=rememberChatMeasurements(repo.identity.id,group.id,"group",state.showEachMessageTime)
@@ -432,12 +456,30 @@ private enum class GroupSection { Chat, Info, Members }
                             val searchRows = remember(group.lines) { group.lines.filterNot { it.system }.map {
                                 HistorySearchRow(it.id, it.text, it.attachment?.name.orEmpty(), it.time)
                             } }
-                            MessageHistorySearch(searchRows, onClose={ historySearch=false }) { found ->
+                            MessageHistorySearch(searchRows, onClose={ historySearch=false },backdrop=scrolledBackdrop) { found ->
                                 timelineIndexes[found]?.let { index ->
                                     follow=false
                                     scope.launch { window.jump(chatList,index,fullTimeline.size) }
                                 }
                             }
+                        }
+                        if(showAttachments) {
+                            val attachments=remember(group.lines,group.pendingLineIds,group.directLines) {
+                                group.lines.filter { it.attachment!=null }.map { it.asMessage(group) }
+                            }
+                            ConversationAttachments(repo,attachments,headerBackdrop,close={showAttachments=false},open={ message ->
+                                val file=checkNotNull(message.base.attachment)
+                                if(file.mime.startsWith("audio/")) SharedAudio.play(context,repo,message.base.origin,file,group.id)
+                                else {
+                                    if(file.mime.startsWith("video/")) section=GroupSection.Chat
+                                    open(message)
+                                }
+                            },jump={ message ->
+                                timelineIndexes[message.base.id]?.let { index ->
+                                    section=GroupSection.Chat
+                                    pins.reveal(message.base.id,index)
+                                }
+                            })
                         }
                         GroupSectionTransition(section,Modifier.fillMaxSize()
                             .captureScrolledBackdrop(headerBackdrop.takeIf { section!=GroupSection.Chat })) { management ->
@@ -451,13 +493,15 @@ private enum class GroupSection { Chat, Info, Members }
                             val scroll=rememberLazyListState()
                             LazyColumn(Modifier.fillMaxSize().underlapScrollPanels(overlap,bottom=false,topOverlap=menuTopOverlap)
                                 .scrollDecoration(scroll,transparentEdges=hasWallpaper,bottomFade=0.dp,
-                                    topFade=if(menuTopOverlap>0.dp) menuTopOverlap else 22.dp,
+                                    topFade=if(menuTopOverlap>0.dp && !deepFloatingHeader) menuTopOverlap else 22.dp,
                                     topFadePlateau=if(menuTopOverlap>0.dp) 0f else .44f),state=scroll,
                                 contentPadding=PaddingValues(start=20.dp,top=20.dp+menuTopOverlap,end=20.dp,bottom=20.dp+bottomInset),
                                 verticalArrangement=Arrangement.spacedBy(10.dp)) {
                                 if(management==GroupSection.Info) {
                                     item { Text(stringResource(LocalizedStrings.ui_about_the_group),style=MaterialTheme.typography.titleLarge) }
                                     item { MenuOption(Icons.Outlined.PushPin,stringResource(LocalizedStrings.option_chatshortcut_pin),stringResource(LocalizedStrings.group_messages),{pins.listing=true},true) }
+                                    item { MenuOption(Icons.Outlined.AttachFile,stringResource(LocalizedStrings.conversation_attachments),
+                                        stringResource(LocalizedStrings.attachments_open_hint),{showAttachments=true},true) }
                                     item { Surface(modifier=Modifier.cardBackdrop(22.dp),shape=RoundedCornerShape(22.dp),color=frostedTint(MaterialTheme.colorScheme.surfaceContainer)) {
                                         Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                                             Avatar(group.title,photo=rememberGroupAvatar(repo,group),size=72.dp,previewEnabled=true)
@@ -467,25 +511,78 @@ private enum class GroupSection { Chat, Info, Members }
                                         }
                                     } }
                                 }
-                                if(admin && management==GroupSection.Info) {
-                                    item {Text(stringResource(LocalizedStrings.ui_appearance),style=MaterialTheme.typography.titleLarge)}
+                                if(admin && management==GroupSection.Info) item("group-appearance") {
+                                    MenuOption(Icons.Outlined.Wallpaper,stringResource(LocalizedStrings.group_appearance),
+                                        stringResource(LocalizedStrings.group_appearance_hint),{section=GroupSection.Appearance},!busy)
+                                }
+                                if(admin && management==GroupSection.Appearance) {
+                                    item {Text(stringResource(LocalizedStrings.group_appearance),style=MaterialTheme.typography.titleLarge)}
                                     item { MenuOption(Icons.Outlined.Image,stringResource(LocalizedStrings.group_avatar_title),stringResource(LocalizedStrings.group_shared),
                                         {avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))},!busy) }
-                                    if(group.avatar!=null) item { TextButton(onClick={run { repo.groupAvatar(group.id,null) }},enabled=!busy) {Text(stringResource(LocalizedStrings.ui_remove_the_avatar))} }
+                                    if(group.avatar!=null) item {
+                                        GroupAppearanceRemoval(stringResource(LocalizedStrings.ui_remove_the_avatar),!busy) {
+                                            confirmation="clearAvatar" to ""
+                                        }
+                                    }
                                     item {MenuOption(Icons.Outlined.Wallpaper,stringResource(LocalizedStrings.extra_the_background_of_the_group),stringResource(LocalizedStrings.group_shared),{backgroundPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))},!busy)}
-                                    item { androidx.compose.animation.AnimatedVisibility(group.wallpaper!=null) {OutlinedButton(modifier=Modifier.fillMaxWidth(),enabled=!busy,onClick={run {repo.groupWallpaper(group.id,null)}}) {Text(stringResource(LocalizedStrings.ui_remove_the_background))}} }
+                                    if(group.wallpaper!=null) item {
+                                        GroupAppearanceRemoval(stringResource(LocalizedStrings.ui_remove_the_background),!busy) {
+                                            confirmation="clearWallpaper" to ""
+                                        }
+                                    }
                                     item {MenuOption(Icons.Outlined.Edit,stringResource(LocalizedStrings.extra_group_status),groupStatusText.ifBlank { stringResource(LocalizedStrings.group_status_hint) },{statusText=group.status;statusEdit=true},!busy)}
                                 }
                                 if(management==GroupSection.Members) {
-                                if(admin) item("invite-members") {
+                                item("invite-members") {
                                     MenuOption(Icons.Outlined.PersonAdd,stringResource(LocalizedStrings.group_invite_members),stringResource(LocalizedStrings.group_pick_contacts),{inviteMembers=true},!busy)
+                                }
+                                val proposals=group.invitationProposals.filter { admin || it.proposer==repo.identity.id }.asReversed()
+                                if(proposals.isNotEmpty()) item("invite-proposals") {
+                                    Text(stringResource(LocalizedStrings.group_proposals),style=MaterialTheme.typography.titleMedium)
+                                }
+                                items(proposals,key={ "proposal-${it.id}" }) { proposal ->
+                                    val shape=RoundedCornerShape(18.dp)
+                                    Surface(Modifier.animateItem().cardBackdrop(shape),shape=shape,
+                                        color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                                        Column(Modifier.fillMaxWidth().padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                                            Text(proposal.name,style=MaterialTheme.typography.titleSmall)
+                                            Text(stringResource(LocalizedStrings.group_proposal_by,name(proposal.proposer)),
+                                                style=MaterialTheme.typography.bodySmall)
+                                            Text(stringResource(proposal.status.label()),style=MaterialTheme.typography.bodySmall)
+                                            if(proposal.status==GroupProposalStatus.WAITING) {
+                                                if(admin) {
+                                                    val known=state.peers.any { it.id==proposal.target }
+                                                    val relay=proposal.relayAvailable && state.diskUrl.isNotEmpty()
+                                                    val allowed=(known || relay) &&
+                                                        proposal.target !in group.members && proposal.target !in group.pending &&
+                                                        group.members.size+group.pending.size<GROUP_SIZE_LIMIT
+                                                    if(!known && !relay) {
+                                                        Text(stringResource(LocalizedStrings.group_relay_needs_disk),
+                                                            style=MaterialTheme.typography.bodySmall)
+                                                    }
+                                                    FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                                        Button(onClick={run { repo.decideGroupInviteProposal(group.id,proposal.id,true) }},
+                                                            enabled=!busy && allowed) { Text(stringResource(LocalizedStrings.group_proposal_approve)) }
+                                                        FilledTonalButton(onClick={run { repo.decideGroupInviteProposal(group.id,proposal.id,false) }},
+                                                            enabled=!busy) { Text(stringResource(LocalizedStrings.group_proposal_reject)) }
+                                                    }
+                                                } else GroupAppearanceRemoval(stringResource(LocalizedStrings.group_proposal_withdraw),!busy) {
+                                                    run { repo.withdrawGroupInviteProposal(group.id,proposal.id) }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                                 item {Text(stringResource(LocalizedStrings.ui_participants)+group.members.size,Modifier.padding(top=12.dp),style=MaterialTheme.typography.titleLarge)}
                                 val requestIds=contactApplicants.toSet()
                                 val orderedMembers=group.members.sortedWith(compareBy<String> { it !in requestIds }
                                     .thenBy { it!=group.admin }.thenBy(::name))
                                 items(orderedMembers,key={it}) { actor ->
-                                    Surface(modifier=Modifier.animateItem().cardBackdrop(18.dp),shape=RoundedCornerShape(18.dp),color=frostedTint(MaterialTheme.colorScheme.surfaceContainer)) {
+                                    val contact=state.peers.any { it.id==actor }
+                                    val shape=RoundedCornerShape(18.dp)
+                                    Surface(modifier=Modifier.animateItem().cardBackdrop(shape).clip(shape).then(
+                                        if(contact) Modifier.clickable { openPeer(actor) } else Modifier),
+                                        shape=shape,color=frostedTint(MaterialTheme.colorScheme.surfaceContainer)) {
                                         Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                                             Avatar(name(actor),photo=if(actor==repo.identity.id) state.avatar else state.peers.find {it.id==actor}?.avatar.orEmpty(),size=40.dp,actor=actor.takeUnless {it==repo.identity.id})
                                             Column(Modifier.weight(1f)) {
@@ -527,7 +624,9 @@ private enum class GroupSection { Chat, Info, Members }
                                     items(group.pending.sortedBy(::name),key={"pending-"+it}) { actor ->
                                         Column(Modifier.animateItem().padding(horizontal=12.dp,vertical=6.dp)) {
                                             Text(name(actor))
-                                            if(admin && state.peers.any { it.id==actor }) {
+                                            if(admin && (state.peers.any { it.id==actor } || group.invitationProposals.any {
+                                                    it.target==actor && it.relayVersion>0 && it.status==GroupProposalStatus.SENT
+                                                })) {
                                                 var sending by remember { mutableStateOf(false) }
                                                 FilledTonalButton(onClick={
                                                     if(!sending) {
@@ -541,6 +640,11 @@ private enum class GroupSection { Chat, Info, Members }
                                                     }
                                                 }) {
                                                     Text(stringResource(LocalizedStrings.group_resend_invitation))
+                                                }
+                                                FilledTonalButton(onClick={confirmation="revokeInvite" to actor},
+                                                    colors=ButtonDefaults.filledTonalButtonColors(containerColor=MaterialTheme.colorScheme.errorContainer,
+                                                        contentColor=MaterialTheme.colorScheme.onErrorContainer)) {
+                                                    Text(stringResource(LocalizedStrings.revoke_group_invitation))
                                                 }
                                             }
                                         }
@@ -563,9 +667,17 @@ private enum class GroupSection { Chat, Info, Members }
                                     }
                                 }
                             }
-                            if(inviteMembers) GroupInviteDialog(state.peers.filter { it.id !in group.members && it.id !in group.pending },
-                                (GROUP_SIZE_LIMIT-group.members.size-group.pending.size).coerceAtLeast(0),{inviteMembers=false}) { ids ->
-                                run { repo.inviteGroupMembers(group.id,ids) }
+                            if(inviteMembers) {
+                                val waiting=group.invitationProposals.filter { it.proposer==repo.identity.id &&
+                                    it.status==GroupProposalStatus.WAITING }.map { it.target }.toSet()
+                                val eligible=state.peers.filter { it.id !in group.members && it.id !in group.pending && it.id !in waiting }
+                                val remaining=(GROUP_SIZE_LIMIT-group.members.size-group.pending.size).coerceAtLeast(0)
+                                GroupInviteDialog(eligible,if(admin) remaining else minOf(remaining,(10-waiting.size).coerceAtLeast(0)),
+                                    {inviteMembers=false},propose=!admin,backdrop=headerBackdrop) { ids ->
+                                    run {
+                                        if(admin) repo.inviteGroupMembers(group.id,ids) else repo.proposeGroupInvite(group.id,ids)
+                                    }
+                                }
                             }
                             if(statusEdit) FrostedAlertDialog(
                                 onDismissRequest={statusEdit=false},title={Text(stringResource(LocalizedStrings.ui_group_status))},
@@ -653,26 +765,27 @@ private enum class GroupSection { Chat, Info, Members }
                                 }
                                 previousTail=tail?.id
                             }
-                            LaunchedEffect(scroll,timeline.size) {
-                                scroll.followGrowingTail(timeline.size) { !autoScrolling && follow && pins.selected==null && !pins.listing }
+                            LaunchedEffect(scroll,timeline.size,waitingRows.size) {
+                                scroll.followGrowingTail(timeline.size+waitingRows.size) { !autoScrolling && follow && pins.selected==null && !pins.listing }
                             }
                             Box(Modifier.weight(1f).fillMaxWidth()) {
                             val historyOverscroll=rememberBackdropOverscroll(scrolledBackdrop)
                             val joinedBackdrop=rememberJoinedMessageBackdrop(ranges!=null)
                             CompositionLocalProvider(LocalPauseAttachmentAnimations provides recordingCircle,LocalHistoryMediaWork provides mediaWork,
                                 LocalCircleScrollSelection provides circleScrollSelection,LocalJoinedMessageBackdrop provides joinedBackdrop) {
-                             LazyColumn(Modifier.fillMaxSize().underlapScrollPanels(overlap,topOverlap=historyTopOverlap)
+                             LazyColumn(Modifier.fillMaxSize().underlapScrollPanels(overlap,topOverlap=historyTopOverlap,bottomOverlap=bottomOverlap)
                                 .placeBackdropOverscroll(historyOverscroll).recordJoinedMessageBackdrop(joinedBackdrop)
-                                .captureScrolledBackdrop(scrolledBackdrop,header=headerEdge.takeIf { overlap>0.dp }) {
+                                .captureScrolledBackdrop(scrolledBackdrop,header=headerEdge.takeIf { overlap>0.dp && !deepFloatingHeader }) {
                                     requestNoticeBounds.takeIf { noticeVisible }
                                 }
                                 .trackCircleScrollSelection(circleScrollSelection).revealMeasuredHistory(scroll).followComposer(scroll)
-                                .scrollDecoration(scroll,true,topFade=if(overlap>0.dp) overlap else 22.dp,
-                                    bottomFade=if(shallowOverlap) overlap else 22.dp,
-                                    topFadePlateau=if(overlap>0.dp) 0f else .44f,bottomFadePlateau=if(shallowOverlap) 0f else .44f),
+                                .scrollDecoration(scroll,true,topFade=if(overlap>0.dp && !deepFloatingHeader) overlap else 22.dp,
+                                    bottomFade=bottomOverlap.takeIf { it>0.dp } ?: 22.dp,
+                                    topFadePlateau=if(overlap>0.dp) 0f else .44f,bottomFadePlateau=if(bottomOverlap>0.dp) 0f else .44f),
                                 state=scroll,overscrollEffect=historyOverscroll,contentPadding=PaddingValues(
-                                    start=12.dp,end=12.dp,top=12.dp+historyTopOverlap,bottom=12.dp+overlap)) { itemsIndexed(timeline,key={_,row -> groupTimelineKey(row)},contentType={ _,row ->
+                                    start=12.dp,end=12.dp,top=12.dp+historyTopOverlap,bottom=12.dp+bottomOverlap)) { itemsIndexed(timeline,key={_,row -> groupTimelineKey(row)},contentType={ _,row ->
                                     when {
+                                        incomingHints.any { hint -> row.any { it.id==hint.id } } -> PENDING_INCOMING_ROW
                                         row.size>1 -> "album"
                                         row.first().system -> "notice"
                                         else -> row.first().attachment?.mime ?: "text"
@@ -682,6 +795,9 @@ private enum class GroupSection { Chat, Info, Members }
                                 val rowKey=groupTimelineKey(row)
                                 val rowVisible by remember(rowIndex,visibleRows) { derivedStateOf(structuralEqualityPolicy()) { rowIndex in visibleRows.value } }
                                 val mine=line.author==repo.identity.id
+                                val hint=incomingHints.firstOrNull { hint -> row.any { it.id==hint.id } }
+                                IncomingBubbleHandoff(hint,state) {
+                                val reveal=if(hint==null) Modifier.expandNewRow(rowKey,appended) else Modifier
                                 fun jumpTo(id:String) {
                                     timelineIndexes[id]?.let { index -> pins.reveal(id,index) }
                                 }
@@ -689,7 +805,7 @@ private enum class GroupSection { Chat, Info, Members }
                                     val photoMessages=remember(row,group) { row.map { it.asMessage(group) } }
                                     val measure=if(rowIndex==timeline.lastIndex) Modifier.onGloballyPositioned { lastBounds=it.boundsInWindow() } else Modifier
                                     val reply=row.firstNotNullOfOrNull { group.replies[it.id] }
-                                    Box(Modifier.expandNewRow(rowKey,appended).padding(top=if(rowIndex==0) 0.dp else 6.dp)) {
+                                    Box(reveal.padding(top=if(rowIndex==0) 0.dp else 6.dp)) {
                                         AlbumBubble(repo,photoMessages,rowVisible,
                                             menu={ chosen=it.base.id },open=open,select={ toggleLine(it.base.id) },save=save,selected=selected,
                                             mode=state.deliveryMode,modifier=measure,highlight=pins.highlight,mine=mine,
@@ -702,11 +818,11 @@ private enum class GroupSection { Chat, Info, Members }
                                                 if(reply!=null) GroupQuotedMessage(reply,name(reply.author)) { jumpTo(reply.messageId) }
                                             })
                                     }
-                                    return@itemsIndexed
+                                    return@IncomingBubbleHandoff
                                 }
                                 if(line.system) {
-                                    GroupMembershipNotice(line,Modifier.expandNewRow(rowKey,appended))
-                                    return@itemsIndexed
+                                    GroupMembershipNotice(line,reveal)
+                                    return@IncomingBubbleHandoff
                                 }
                                 val index=lineIndexes.getValue(line.id)
                                 val origin=line.attachmentOwner(group)
@@ -719,7 +835,7 @@ private enum class GroupSection { Chat, Info, Members }
                                 val joinBelow=seamAt(index+1)
                                 val tightBottom=joinBelow && !state.showEachMessageTime
                                 val gap by androidx.compose.animation.core.animateDpAsState(if(index==0 || joinAbove) 0.dp else 6.dp,androidx.compose.animation.core.tween(220),label="Group message spacing")
-                                Box(Modifier.fillMaxWidth().expandNewRow(rowKey,appended).padding(top=gap)) {
+                                Box(Modifier.fillMaxWidth().then(reveal).padding(top=gap)) {
                                 fun neighbourWidth(i:Int)=group.lines.getOrNull(i)?.takeIf { it.author==line.author && (it.id in group.forwardedLines)==(line.id in group.forwardedLines) }?.let { displayedWidths[it.id] }
                                 val shape=messageBubbleShape(state.bubbleStyle,mine,displayedWidths[line.id],
                                     neighbourWidth(index-1),neighbourWidth(index+1),joinAbove=joinAbove,joinBelow=joinBelow)
@@ -748,7 +864,7 @@ private enum class GroupSection { Chat, Info, Members }
                                             runWidth=runWidth,naturalWidth={ width -> measurements.natural[line.id]=width },
                                             spacing=4.dp,timestamp=remember(line.time) {java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault()).format(java.util.Date(line.time))},
                                             delivery=if(!mine) null else (if(run!=null && !state.showEachMessageTime) run.mapNotNull { stages[group.lines[it].id] }.minOrNull() else stages[line.id])?.label,mode=state.deliveryMode,mine=mine,edited=group.lineChanges[line.id]?.text!=null,
-                                            directDelivery=mine && packets[line.id].orEmpty().let { ids -> ids.isNotEmpty() &&
+                                            directDelivery=state.showDirectDeliveryIndicator && mine && packets[line.id].orEmpty().let { ids -> ids.isNotEmpty() &&
                                                 ids.all { state.messageRoutes[it]==MessageRoute.WEBRTC || state.messageRoutes[it]==MessageRoute.LAN } },
                                             saveGif=null,
                                             reactions=if(reactions.isEmpty()) null else { { ReactionList(reactions,::name,photo={ actor -> if(actor==repo.identity.id) repo.state.value.avatar else repo.state.value.peers.find {it.id==actor}?.avatar.orEmpty() },visible=rowVisible) { emoji -> run {repo.groupAction(group.id,"react",emoji,line.id)} } } }
@@ -775,17 +891,16 @@ private enum class GroupSection { Chat, Info, Members }
                                 if(selected.isNotEmpty()) Box(Modifier.matchParentSize().clip(shape).combinedClickable(
                                     interactionSource=null,indication=messageIndication,onClick={toggleLine(line.id)},onLongClick={toggleLine(line.id)}))
                                 }
-                            }; item(key="group-bottom") { Spacer(Modifier.height(1.dp)) } }
                             }
-                             EmptyHistoryNotice(timeline.isEmpty(),stringResource(LocalizedStrings.ui_start_a_conversation_in_a_group),
+                            }
+                            pendingIncomingRows(waitingRows,state)
+                            item(key="group-bottom") { Spacer(Modifier.height(1.dp)) } }
+                            }
+                             EmptyHistoryNotice(timeline.isEmpty() && waitingRows.isEmpty(),stringResource(LocalizedStrings.ui_start_a_conversation_in_a_group),
                                 Modifier.align(Alignment.Center))
                             CompositionLocalProvider(LocalScrolledBackdrop provides scrolledBackdrop) {
                             val lastAuthor=group.lines.lastOrNull()?.author
                             Box(Modifier.fillMaxSize()) {
-                HistoryScrollDate(scroll,Modifier.align(Alignment.TopCenter).padding(top=6.dp),
-                    hidden=autoScrolling || historySearch || pins.listing || selected.isNotEmpty() || editingLine!=null) { index ->
-                    timeline.getOrNull(index)?.firstOrNull()?.time
-                }
                 ChatAudioMiniPlayer(lastAuthor!=null && lastAuthor!=repo.identity.id && !scroll.canScrollForward,
                     lastBounds.takeUnless { scroll.canScrollForward },visible=groupEntered && !leaving && section==GroupSection.Chat,
                     emptyHistory=group.lines.isEmpty())
@@ -794,6 +909,7 @@ private enum class GroupSection { Chat, Info, Members }
                 val copyText=remember(picked) { selectedMessageText(picked.asSequence().filterNot { it.system }.map { it.text }) }
                 val canEdit=single?.author==repo.identity.id && single?.attachment?.isVideoCircle!=true
                 val slots=listOf(single!=null,copyText.isNotEmpty(),group!=null,canEdit).count { it }
+                Column(Modifier.align(Alignment.TopCenter),horizontalAlignment=Alignment.CenterHorizontally) {
                 SelectionHeaderExtension(selected.size,group?.lines?.size ?: 0,slots,{selected=emptySet()},delete={
                     group?.let { removingLines=it.lines.filter { line -> line.id in selected } }
                 },showLabels=state.showMessageActionLabels,actions={
@@ -806,6 +922,11 @@ private enum class GroupSection { Chat, Info, Members }
                         }
                     }
                 })
+                HistoryScrollDate(scroll,Modifier.padding(top=6.dp),
+                    hidden=autoScrolling || historySearch || pins.listing || editingLine!=null) { index ->
+                    timeline.getOrNull(index)?.firstOrNull()?.time
+                }
+                }
 
             }
                             val showLatest=!follow && scroll.canScrollForward && selected.isEmpty()
@@ -876,7 +997,8 @@ private enum class GroupSection { Chat, Info, Members }
                                 QuickCommand(stringResource(LocalizedStrings.ui_delete_2),Icons.Outlined.DeleteOutline,true) { chosen=""; removingLines=listOf(line) }
                             }
                             group.lines.find {it.id==chosen}?.let { line -> line.attachment?.takeIf { it.canSaveFromQuickMenu() }?.let { file ->
-                                QuickCommand(if(file.isGif) "Скачать GIF" else "Сохранить",Icons.Outlined.SaveAlt) {
+                                QuickCommand(if(file.isGif && state.saveGifInCache) stringResource(LocalizedStrings.gif_library_save)
+                                    else if(file.isGif) "Скачать GIF" else stringResource(LocalizedStrings.ui_save),Icons.Outlined.SaveAlt) {
                                     chosen="";save(line.asMessage(group))
                                 }
                             } }
@@ -919,8 +1041,19 @@ private enum class GroupSection { Chat, Info, Members }
                             localOnly=op=="leave" && !state.canNotifyGroupLeave(group,repo.identity.id)) {
                             confirmation=null
                             run {repo.groupAction(group.id,op)}
+                        } else if(op=="clearAvatar" || op=="clearWallpaper") {
+                            val label=stringResource(if(op=="clearAvatar") LocalizedStrings.ui_remove_the_avatar
+                                else LocalizedStrings.ui_remove_the_background)
+                            ActionConfirmationDialog(label,label,enabled=admin && !busy,close={confirmation=null},
+                                destructive=true,delaySeconds=DESTRUCTIVE_CONFIRMATION_SECONDS,confirm={run {
+                                    if(op=="clearAvatar") repo.groupAvatar(group.id,null) else repo.groupWallpaper(group.id,null)
+                                }})
+                        } else if(op=="revokeInvite") {
+                            ActionConfirmationDialog(stringResource(LocalizedStrings.revoke_group_invitation_for,name(actor)),
+                                confirmLabel=stringResource(LocalizedStrings.revoke_group_invitation),destructive=true,
+                                enabled=!busy,close={confirmation=null},confirm={run { repo.revokeGroupInvitation(group.id,actor) }})
                         } else if(op=="kick") {
-                            GroupActionDialog("Исключить ${name(actor)}?",confirmLabel="Исключить",destructive=true,
+                            ActionConfirmationDialog("Исключить ${name(actor)}?",confirmLabel="Исключить",destructive=true,
                                 enabled=!busy,close={confirmation=null},confirm={run {repo.groupAction(group.id,"kick",actor)}})
                         } }
                     }
@@ -1014,12 +1147,25 @@ private val groupPortraits=android.util.LruCache<String,String>(48)
         dismissButton={TextButton(onClick=dismiss){Text(stringResource(LocalizedStrings.ui_cancellation))}})
 }
 
-@Composable private fun GroupInviteDialog(peers:List<Peer>,remaining:Int,close:()->Unit,invite:(Set<String>)->Unit) {
+private fun GroupProposalStatus.label()=when(this) {
+    GroupProposalStatus.WAITING -> LocalizedStrings.group_proposal_waiting
+    GroupProposalStatus.SENT -> LocalizedStrings.group_proposal_sent
+    GroupProposalStatus.REJECTED -> LocalizedStrings.group_proposal_rejected
+    GroupProposalStatus.WITHDRAWN -> LocalizedStrings.group_proposal_withdrawn
+    GroupProposalStatus.ACCEPTED -> LocalizedStrings.group_proposal_accepted
+    GroupProposalStatus.DECLINED -> LocalizedStrings.group_proposal_declined
+    GroupProposalStatus.REVOKED -> LocalizedStrings.group_proposal_revoked
+}
+
+@Composable private fun GroupInviteDialog(peers:List<Peer>,remaining:Int,close:()->Unit,propose:Boolean=false,
+    backdrop:ScrolledBackdrop?=null,invite:(Set<String>)->Unit) {
     var selected by remember { mutableStateOf(setOf<String>()) }
     val targets=selected.intersect(peers.map { it.id }.toSet())
-    GroupActionDialog(stringResource(LocalizedStrings.group_invite_members),
-        confirmLabel=if(targets.size==1) "Отправить приглашение" else "Отправить приглашения",
-        enabled=targets.isNotEmpty() && targets.size<=remaining,close=close,confirm={invite(targets)}) { interactive ->
+    ActionConfirmationDialog(stringResource(LocalizedStrings.group_invite_members),
+        confirmLabel=if(propose) stringResource(LocalizedStrings.group_proposal_send) else
+            if(targets.size==1) "Отправить приглашение" else "Отправить приглашения",
+        enabled=targets.isNotEmpty() && targets.size<=remaining,close=close,confirm={invite(targets)},backdrop=backdrop) { interactive ->
+        if(propose) Text(stringResource(LocalizedStrings.group_proposal_hint))
         if(remaining==0) Text(stringResource(LocalizedStrings.ui_the_group_will_reach_the_limit_of))
         else if(peers.isEmpty()) Text(stringResource(LocalizedStrings.ui_all_available_contacts_are_already_in_the))
         else {
@@ -1043,31 +1189,11 @@ private val groupPortraits=android.util.LruCache<String,String>(48)
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable private fun GroupActionDialog(
-    title:String,confirmLabel:String,enabled:Boolean,close:()->Unit,confirm:()->Unit,destructive:Boolean=false,
-    body:@Composable (Boolean)->Unit={}
-) {
-    MediaDialogWithAction(close) { interactive,dismiss ->
-        Surface(Modifier.padding(24.dp).widthIn(max=420.dp),shape=RoundedCornerShape(26.dp),
-            color=MaterialTheme.colorScheme.surfaceContainerHigh) {
-            Column(Modifier.fillMaxWidth().padding(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
-                Text(title,style=MaterialTheme.typography.titleLarge)
-                body(interactive)
-                FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp,Alignment.End),
-                    verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(enabled=interactive,onClick={dismiss(null)}) { Text(stringResource(LocalizedStrings.ui_cancellation)) }
-                    Button(enabled=interactive && enabled,onClick={dismiss(confirm)},
-                        colors=if(destructive) ButtonDefaults.buttonColors(containerColor=MaterialTheme.colorScheme.error,
-                            contentColor=MaterialTheme.colorScheme.onError) else ButtonDefaults.buttonColors()) {
-                        Text(confirmLabel)
-                    }
-                }
-            }
-        }
-    }
+@Composable private fun GroupAppearanceRemoval(label:String,enabled:Boolean,onClick:()->Unit) {
+    FilledTonalButton(onClick=onClick,enabled=enabled,modifier=Modifier.fillMaxWidth(),
+        colors=ButtonDefaults.filledTonalButtonColors(containerColor=MaterialTheme.colorScheme.errorContainer,
+            contentColor=MaterialTheme.colorScheme.onErrorContainer)) { Text(label) }
 }
-
 
 @Composable private fun GroupMembershipNotice(line:GroupLine,modifier:Modifier) {
     Box(Modifier.fillMaxWidth().then(modifier).padding(vertical=9.dp,horizontal=14.dp),contentAlignment=Alignment.Center) {

@@ -93,7 +93,9 @@ internal object SystemEmojiCache {
     Surface(modifier=if(sharedPanel) modifier else modifier.cardBackdrop(22.dp),
         color=if(sharedPanel) Color.Transparent else frostedTint(MaterialTheme.colorScheme.surfaceContainer),shape=shape) {
         Column(Modifier.fillMaxSize()) {
-            LazyRow(contentPadding = PaddingValues(horizontal = 12.dp),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val categoryList=androidx.compose.foundation.lazy.rememberLazyListState()
+            LazyRow(modifier=Modifier.fillMaxWidth().horizontalEdgeFade(categoryList),state=categoryList,
+                contentPadding = PaddingValues(horizontal = 12.dp),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if(repo!=null) item { FilterChip(selected=gifs,onClick={gifs=!gifs},label={Text("GIF")}) }
                 items(emojiCategories.keys.toList()) { label -> FilterChip(selected = !gifs && label == category,onClick = { gifs=false; category = label },label = { Text(label) }) }
             }

@@ -1,0 +1,11 @@
+{
+  "relay_id": "replace-with-32-random-lowercase-hex-digits",
+  "database_url": "https://submarine-a3129-default-rtdb.europe-west1.firebasedatabase.app",
+  "auth_project_id": "submarine-a3129",
+  "fcm_project_id": "submarine-a3129",
+  "android_package": "app.submarine",
+  "service_account": "/root/submarine_push/service-account.json",
+  "fcm_service_account": "/root/submarine_push/service-account.json",
+  "relay_key": "/root/submarine_push/state/relay.pem",
+  "state_db": "/root/submarine_push/state/relay.sqlite"
+}

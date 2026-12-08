@@ -115,8 +115,8 @@ class VoiceComposerTest {
             }
             event(MotionEvent.ACTION_UP,rect.exactCenterY()+vertical)
         }
-        val voice="Отправить. Удерживайте для записи голосового"
-        val video="Отправить. Удерживайте для записи видеокружка"
+        val voice=context.getString(R.string.ui_voice_message)
+        val video=context.getString(R.string.ui_video_message)
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { activity -> activity.setContent {
@@ -255,6 +255,7 @@ class VoiceComposerTest {
 
     @Test fun shortTapSendsAndDiscardKeepsCaption() {
         val instrumentation=InstrumentationRegistry.getInstrumentation()
+        val sendLabel=instrumentation.targetContext.getString(R.string.ui_send)
         val automation=instrumentation.uiAutomation
         automation.serviceInfo=automation.serviceInfo.apply {flags=flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS}
         fun find(node:AccessibilityNodeInfo?,label:String):AccessibilityNodeInfo? {
@@ -322,7 +323,7 @@ class VoiceComposerTest {
             tap("Отменить ответ")
             assertTrue(quote.value.isEmpty())
             assertEquals("Подпись",draft.value)
-            tap("Отправить. Удерживайте для записи голосового")
+            tap(sendLabel)
             assertEquals(1,sent.get())
             scenario.onActivity { attachments.value=listOf(voice) }
             tap("Убрать голосовое")
@@ -336,7 +337,7 @@ class VoiceComposerTest {
             assertEquals(listOf(docs.last()),attachments.value)
             tap("Убрать Второй.pdf")
             assertTrue(attachments.value.isEmpty())
-            bounds("Отправить. Удерживайте для записи голосового")
+            bounds(sendLabel)
             assertEquals(1,sent.get())
         }
     }

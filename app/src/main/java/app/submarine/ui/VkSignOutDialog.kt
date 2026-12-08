@@ -28,10 +28,11 @@ internal fun VkSignOutDialog(close: () -> Unit, signOut: () -> Unit) {
         }
     }
 
-    MediaDialogWithAction(close) { active, dismiss ->
+    MediaDialogWithAction(close,blurBehind=false) { active, dismiss ->
+        val shape=RoundedCornerShape(28.dp)
         Surface(
-            Modifier.padding(20.dp).widthIn(max = 420.dp).fillMaxWidth().cardBackdrop(28.dp),
-            shape = RoundedCornerShape(28.dp),
+            Modifier.padding(20.dp).widthIn(max = 420.dp).fillMaxWidth().popupBackdrop(shape),
+            shape = shape,
             color = frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)
         ) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {

@@ -33,6 +33,7 @@ LIMIT = 21 * 1024 * 1024
 MESSAGE_ID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 COMMAND_FILES = ("weather", "weather_hourly", "weather_daily", "radiation", "radiation_history")
 SOURCE_FILES = {"weather.json": "weather_cache.json", "radiation.json": "rad_history.json"}
+BOT_VERSION = "detailed-format-3"
 HELP_TEXT = (
     "/w погода\n"
     "/wh прогноз 3ч\n"
@@ -401,14 +402,16 @@ def response_for(disk, definition, cache, source_dir, replies, now=None):
         return stored
 
     data = load(filename, source["refreshSeconds"])
+    meshcore_format = True
     try:
         if filename == "weather.json" and field == "text":
-            value = replies.current_weather(data["data"], load("radiation.json", 300), now)
+            value = replies.current_weather(data["data"], load("radiation.json", 300), now, data.get("ts"))
         elif filename == "weather.json" and field in ("hourly_text", "daily_text"):
             value = replies.forecast(data["data"], field, now)
         elif filename == "radiation.json" and field in ("text", "history_text"):
             value = replies.radiation(data, field, now)
         else:
+            meshcore_format = False
             convert = weather if filename == "weather.json" else radiation
             value = convert(data).get(field)
     except (ValueError, KeyError, TypeError, IndexError, OverflowError):
@@ -417,7 +420,8 @@ def response_for(disk, definition, cache, source_dir, replies, now=None):
         return {"/w": "Погода недоступна.", "/wh": "Прогноз недоступен.", "/wd": "Дневной прогноз недоступен.",
                 "/rad": "Радиация недоступна.", "/radh": "Радиация недоступна."}.get(
                     definition["command"], "Данные пока недоступны")
-    return definition["reply"].replace("{value}", value)[:3000]
+    # Old installations may still have the original headings in their JSON templates.
+    return (value if meshcore_format else definition["reply"].replace("{value}", value))[:3000]
 
 
 def send_response(profile, text, event_id, reply_to=None):
@@ -517,18 +521,30 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
         db.execute("DELETE FROM received WHERE at<?", (millis()-259_200_000,))
 
 
+def read_definition(data_dir, name):
+    return json.loads((data_dir / (name+".json")).read_text(encoding="utf-8"))
+
+
 def main():
     args = argparse.ArgumentParser(description=__doc__)
+    args.add_argument("--version", action="version", version=f"Submarine Router Bot {BOT_VERSION}")
     here = Path(__file__).resolve().parent
     data_dir = here/"submarine-bot-json"
     args.add_argument("--config", type=Path, default=data_dir/"submarine-bot.sbot")
     args.add_argument("--source-dir", type=Path, default=here, help="Каталог с исходными JSON MeshCore")
+    args.add_argument("--preview-replies", action="store_true", help="Показать ответы из локальных файлов без запуска бота")
     args.add_argument("--disk-sources", action="store_true", help="Читать подготовленные данные с Яндекс Диска")
     args.add_argument("--check-sources", action="store_true", help="Проверить локальные файлы MeshCore без подключения к Диску")
     args.add_argument("--password-file", type=Path, help="Закрытый файл с паролем для запуска службой")
     args.add_argument("--non-interactive", action="store_true", help="Завершить работу вместо запроса пароля")
     args.add_argument("--once", action="store_true")
     options = args.parse_args()
+    if options.preview_replies:
+        replies = PingBotReplies()
+        for name in COMMAND_FILES:
+            definition = read_definition(data_dir, name)
+            print(definition["command"] + "\n" + response_for(None, definition, {}, options.source_dir, replies) + "\n")
+        return 0
     if options.check_sources:
         ok=True
         for filename, validate in (("weather.json",weather),("radiation.json",radiation)):
@@ -558,7 +574,7 @@ def main():
         with icon.open("xb") as stream:
             stream.write(base64.b64decode(profile["icon"], validate=True))
     envelope, disk = Envelope(profile), Disk(profile)
-    definitions = [json.loads((data_dir / (name+".json")).read_text(encoding="utf-8")) for name in COMMAND_FILES]
+    definitions = [read_definition(data_dir, name) for name in COMMAND_FILES]
     commands = {entry["command"]: entry for entry in definitions}
     db = sqlite3.connect(options.config.with_suffix(".sqlite"))
     db.executescript("CREATE TABLE IF NOT EXISTS received(name TEXT PRIMARY KEY, at INTEGER);"

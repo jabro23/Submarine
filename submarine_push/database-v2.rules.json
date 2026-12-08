@@ -1,0 +1,36 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "spr_v2": {
+      "$relay": {
+        "info": { ".read": "auth != null && auth.token.firebase.sign_in_provider == 'custom' && auth.token.spr_relay == $relay && auth.token.spr_epoch != null && root.child('spr_v2').child($relay).child('access').child(auth.uid).child('epoch').val() == auth.token.spr_epoch && root.child('spr_v2').child($relay).child('access').child(auth.uid).child('until').val() > now" },
+        "status": {
+          "$device": {
+            ".read": "auth != null && auth.uid == $device && auth.token.firebase.sign_in_provider == 'custom' && auth.token.spr_relay == $relay && auth.token.spr_epoch != null"
+          }
+        },
+        "queue": {
+          "$device": {
+            "$kind": {
+              ".write": "auth != null && auth.uid == $device && $relay.matches(/^[a-f0-9]{32}$/) && $device.matches(/^[a-f0-9]{64}$/) && auth.token.firebase.sign_in_provider == 'custom' && auth.token.spr_relay == $relay && auth.token.spr_epoch != null && root.child('spr_v2').child($relay).child('access').child($device).child('epoch').val() == auth.token.spr_epoch && root.child('spr_v2').child($relay).child('access').child($device).child('until').val() > now && newData.child('request').exists() && !data.child('request').exists() && (!data.exists() || (data.child('handledAt').isNumber() && data.child('handledAt').val() + ($kind == 'register' ? 10000 : ($kind == 'call' ? 5000 : 3000)) <= now))",
+              ".validate": "!newData.child('handledAt').exists() && newData.child('request').child('epoch').val() == auth.token.spr_epoch && newData.child('request').child('iat').val() >= now - ($kind == 'call' ? 25000 : 120000) && newData.child('request').child('iat').val() <= now + 5000 && newData.child('request').child('exp').val() > now && newData.child('request').child('exp').val() > newData.child('request').child('iat').val() && newData.child('request').child('exp').val() <= newData.child('request').child('iat').val() + ($kind == 'call' ? 25000 : 120000) && (($kind == 'register' && (newData.child('request').child('op').val() == 'register' || newData.child('request').child('op').val() == 'revoke')) || (($kind == 'wake' || $kind == 'call') && newData.child('request').child('op').val() == $kind))",
+              "request": {
+                ".validate": "newData.hasChildren(['epoch','id','op','iat','exp','box','sig'])",
+                "epoch": { ".validate": "newData.isString() && newData.val().matches(/^[a-f0-9]{32}$/)" },
+                "id": { ".validate": "newData.isString() && newData.val().matches(/^[a-f0-9]{32}$/)" },
+                "op": { ".validate": "newData.isString()" },
+                "iat": { ".validate": "newData.isNumber() && newData.val() % 1 == 0" },
+                "exp": { ".validate": "newData.isNumber() && newData.val() % 1 == 0" },
+                "box": { ".validate": "newData.isString() && newData.val().length >= 82 && newData.val().length <= 20000 && newData.val().matches(/^[A-Za-z0-9_-]+$/)" },
+                "sig": { ".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9_-]{11,2200}$/)" },
+                "$other": { ".validate": false }
+              },
+              "$other": { ".validate": false }
+            }
+          }
+        }
+      }
+    }
+  }
+}

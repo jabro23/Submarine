@@ -32,8 +32,12 @@ private const val IDLE_TIMEOUT=300_000L
                 .toList().let { it.size==1 && it.single().startsWith("m=application ") }
 }
 
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable private data class InternetFrame(
-    val session:String,val event:Event?=null,val receipt:String?=null,val typing:Boolean?=null
+    val session:String,val event:Event?=null,val receipt:String?=null,val typing:Boolean?=null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val call:CallSignal?=null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val callReceipt:String?=null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val callData:String?=null
 )
 
 internal fun Event.canUseInternetMessages():Boolean = attachment==null && !isGroupInvitationNotice() &&
@@ -43,7 +47,10 @@ internal fun Event.canUseInternetMessages():Boolean = attachment==null && !isGro
 internal class InternetMessages(
     context:Context,private val repo:Repository,
     private val announce:(String,InternetSignal)->Unit,
-    private val online:(String,Boolean?)->Unit
+    private val online:(String,Boolean?)->Unit,
+    private val connecting:(String)->Unit={},
+    private val callOffer:(String,CallSignal)->String?={ _,_->null },
+    private val reportRoute:(String,InternetLinkDetails)->Unit={ _,_-> }
 ) {
     private val context=context.applicationContext
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
@@ -96,6 +103,8 @@ internal class InternetMessages(
         sessions[peer]?.sendTyping(active && repo.state.value.sendTypingStatus)
     }
 
+    fun inspect(peer:String)=scope.launch { sessions[peer]?.reportSelectedRoute() }
+
     /** A signal fetched during a pause should be fetched again on return. */
     suspend fun accept(peer:String,signal:InternetSignal):Boolean = withContext(Dispatchers.Main.immediate) {
         if(!BackgroundConnection.visible) return@withContext false
@@ -114,6 +123,7 @@ internal class InternetMessages(
         val session=create(peer,signal.session,false) ?: return@withContext true
         current?.close()
         sessions[peer]=session
+        connecting(peer)
         accepted[peer]=signal.session to now
         session.applyRemote(signal)
         true
@@ -127,6 +137,12 @@ internal class InternetMessages(
             return@withContext false
         }
         session.sendEvent(event)
+    }
+
+    suspend fun dispatchCallOffer(peer:String,signal:CallSignal):Boolean = withContext(Dispatchers.Main.immediate) {
+        if(!BackgroundConnection.visible || !enabled(peer) || signal.kind!=CallSignalKind.OFFER ||
+            !validCallSignal(signal)) return@withContext false
+        sessions[peer]?.sendCallOffer(signal)==true
     }
 
     suspend fun tick(uploaded:Set<String>)=withContext(Dispatchers.Main.immediate) {
@@ -175,6 +191,7 @@ internal class InternetMessages(
         attempts[peer]=now
         val session=create(peer,newId(),true) ?: return
         sessions[peer]=session
+        connecting(peer)
         Diagnostics.info { "direct messages: gathering ICE for offer" }
         session.describe()
     }
@@ -208,7 +225,9 @@ internal class InternetMessages(
         private var announced=false
         private var typingSentAt=0L
         private var typingSent=false
+        private var usesRelay:Boolean=false
         private val waiting=linkedMapOf<String,Long>()
+        private val waitingCalls=linkedMapOf<String,CompletableDeferred<Boolean>>()
         private val connection=checkNotNull(factory.createPeerConnection(
             PeerConnection.RTCConfiguration(listOf(
                 PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer()
@@ -244,23 +263,37 @@ internal class InternetMessages(
                 open=true
                 activityAt=SystemClock.elapsedRealtime()
                 Diagnostics.info { "direct messages: data channel opened" }
-                if(Diagnostics.enabled.value) connection.getStats { report ->
-                    val pair=report.statsMap.values.firstOrNull {
-                        it.type=="candidate-pair" && it.members["state"]=="succeeded" && it.members["nominated"]==true
-                    }
-                    fun type(key:String):String {
-                        val candidate=report.statsMap[pair?.members?.get(key)]
-                        return candidate?.members?.get("candidateType")?.toString()
-                            ?.takeIf { it in setOf("host","srflx","prflx","relay") } ?: "unknown"
-                    }
-                    Diagnostics.info { "direct messages: selected route local=${type("localCandidateId")} remote=${type("remoteCandidateId")}" }
-                }
                 online(peer,false)
+                reportSelectedRoute()
                 if(focus==peer && typingUntil>activityAt && repo.state.value.sendTypingStatus) sendTyping(true)
             }
         },received={ payload -> scope.launch { receive(payload) } })
 
         private fun post(action:()->Unit) { scope.launch { if(live) action() } }
+
+        fun reportSelectedRoute() {
+            if(!live || !open) return
+            connection.getStats { report ->
+                val stats=report.statsMap
+                val selected=stats.values.firstOrNull { it.type=="transport" }?.members?.get("selectedCandidatePairId") as? String
+                val pair=selected?.let(stats::get) ?: stats.values.firstOrNull {
+                    it.type=="candidate-pair" && it.members["state"]=="succeeded" && it.members["nominated"]==true
+                } ?: return@getStats
+                val local=(pair.members["localCandidateId"] as? String)?.let(stats::get)?.members
+                val remote=(pair.members["remoteCandidateId"] as? String)?.let(stats::get)?.members
+                val localType=local?.get("candidateType") as? String
+                val remoteType=remote?.get("candidateType") as? String
+                val protocol=(local?.get("protocol") as? String)?.lowercase()?.takeIf { it in setOf("udp","tcp") }
+                val rtt=(pair.members["currentRoundTripTime"] as? Number)?.toDouble()
+                    ?.takeIf { it.isFinite() && it>=0.0 && it<=120.0 }?.let { kotlin.math.round(it*1000).toInt() }
+                val relayed=if(localType==null || remoteType==null) null else localType=="relay" || remoteType=="relay"
+                post {
+                    Diagnostics.info { "direct messages: selected route local=$localType remote=$remoteType" }
+                    if(relayed!=null) usesRelay=relayed
+                    reportRoute(peer,InternetLinkDetails(protocol,relayed,rtt))
+                }
+            }
+        }
 
         fun describe() {
             val observer=observer(created={ sdp ->
@@ -339,6 +372,19 @@ internal class InternetMessages(
             }
         }
 
+        suspend fun sendCallOffer(signal:CallSignal):Boolean {
+            if(!live || !open || waitingCalls.size>=4 || signal.id in waitingCalls) return false
+            val receipt=CompletableDeferred<Boolean>()
+            waitingCalls[signal.id]=receipt
+            return try {
+                if(!send(InternetFrame(id,call=signal,callData=signal.sharedInvite?.wireData()))) false
+                else {
+                    activityAt=SystemClock.elapsedRealtime()
+                    withTimeoutOrNull(1_500L) { receipt.await() }==true
+                }
+            } finally { waitingCalls.remove(signal.id) }
+        }
+
         private fun send(frame:InternetFrame):Boolean {
             val recipient=repo.state.value.peers.find { it.id==peer } ?: return false
             return try {
@@ -363,13 +409,22 @@ internal class InternetMessages(
                     Diagnostics.info { "direct messages: typing ${if(it) "started" else "stopped"}" }
                     online(peer,it)
                 }
+                frame.call?.takeIf { it.kind==CallSignalKind.OFFER }?.let { offer ->
+                    val decoded=Packet(name=recipient.name,status=recipient.status,call=offer,data=frame.callData).callWithInvitation()
+                    if(decoded!=null && validCallSignal(decoded)) {
+                        callOffer(peer,decoded)?.let { accepted -> send(InternetFrame(id,callReceipt=accepted)) }
+                    }
+                }
+                frame.callReceipt?.let { waitingCalls[it]?.complete(true) }
                 frame.event?.takeIf { it.canUseInternetMessages() && it.origin==peer }?.let { event ->
                     val receipt=repo.receive(peer,Packet(name=recipient.name,status=recipient.status,event=event))
                     if(live && receipt!=null) send(InternetFrame(id,receipt=receipt))
                 }
                 frame.receipt?.takeIf { waiting.containsKey(it) }?.let { receipt ->
                     repo.state.value.events.find { it.id==receipt && it.chatId==peer && it.origin==repo.identity.id &&
-                        it.id in repo.state.value.outbox }?.let { repo.acknowledge(it,app.submarine.core.MessageRoute.WEBRTC) }
+                        it.id in repo.state.value.outbox }?.let {
+                        repo.acknowledge(it,if(usesRelay) MessageRoute.WEBRTC_RELAY else MessageRoute.WEBRTC)
+                    }
                     waiting.remove(receipt)
                     sending.value=sending.value-receipt
                 }
@@ -380,6 +435,7 @@ internal class InternetMessages(
         fun close(reconnect:Boolean=false) {
             if(!live) return
             live=false
+            waitingCalls.values.forEach { it.complete(false) }
             if(sessions[peer]===this) {
                 sessions.remove(peer)
                 online(peer,null)

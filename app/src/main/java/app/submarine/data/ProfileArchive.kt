@@ -22,15 +22,32 @@ import kotlinx.serialization.encodeToString
 
 @Serializable internal data class ProfileGroup(
     val id:String,val admin:String,val title:String,val members:Set<String>,val pending:Set<String>,
-    val invited:Boolean,val version:Long,val status:String,val statusVersion:Long,val memberNames:Map<String,String>
+    val invited:Boolean,val version:Long,val status:String,val statusVersion:Long,val memberNames:Map<String,String>,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val scopedInvitationKeys:Map<String,Invitation> = emptyMap(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val relay:ProfileGroupRelay?=null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val openRelayRequests:List<GroupInvitationProposal> = emptyList(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val invitationVersion:Long=0
 ) {
     constructor(group:SubGroup):this(group.id,group.admin,group.title,group.members,group.pending,
         group.invited,group.version,group.status,group.statusVersion,
-        group.memberNames.filter { (id,name) -> id in group.members && name.length in 1..32 })
+        group.memberNames.filter { (id,name) -> id in group.members && name.length in 1..32 },
+        group.scopedInvitationKeys.filterKeys { it in group.members },
+        if(group.invited && group.relayBroker!=null && group.relayRequest!=null)
+            ProfileGroupRelay(group.relayBroker,group.relayRequest,group.relayExpiresAt,group.relayAccepted) else null,
+        group.invitationProposals.filter { it.relayVersion>0 && it.status==GroupProposalStatus.SENT && it.target in group.pending },
+        group.invitationVersion.takeIf { group.invited } ?: 0)
 
     fun restore()=SubGroup(id,admin,title,members,pending,invited,version=version,
-        status=status,statusVersion=statusVersion,memberNames=memberNames)
+        status=status,statusVersion=statusVersion,memberNames=memberNames,scopedInvitationKeys=scopedInvitationKeys,
+        invitationVersion=invitationVersion,invitationProposals=openRelayRequests,
+        relayBroker=relay?.broker,relayRequest=relay?.request,relayExpiresAt=relay?.expiresAt ?: 0,
+        relayAccepted=relay?.accepted==true)
 }
+@Serializable internal data class ProfileGroupRelay(val broker:String,val request:String,val expiresAt:Long,val accepted:Boolean)
 @Serializable internal data class RouterBotProfile(
     val identity:String,val signer:SignerRecord,val cloud:ByteArray,
     val name:String,val status:String,val icon:String,val admin:Peer,val group:ProfileGroup,

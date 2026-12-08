@@ -1,0 +1,51 @@
+package app.submarine.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+
+@Composable internal fun Modifier.floatingConversationPanel(shape:Shape,backdrop:ScrolledBackdrop?,opacity:Float):Modifier =
+    clip(shape).cardBackdrop(shape,scroll=backdrop)
+        .background(conversationPanelColor(opacity),shape)
+
+@Composable internal fun conversationPanelColor(opacity:Float):androidx.compose.ui.graphics.Color {
+    val colors=MaterialTheme.colorScheme
+    val tint=if(opacity<1f && LocalBlurRadius.current>0f && colors.surface.luminance()<.5f) colors.floatingSurface else colors.surface
+    return tint.copy(alpha=opacity)
+}
+
+@Composable internal fun ConversationHeaderPart(floating:Boolean,backdrop:ScrolledBackdrop?,opacity:Float,
+    modifier:Modifier=Modifier,circle:Boolean=false,spacing:Dp=0.dp,content:@Composable RowScope.()->Unit) {
+    val surface=if(!floating) Modifier else Modifier.floatingConversationPanel(
+        if(circle) CircleShape else RoundedCornerShape(24.dp),backdrop,opacity)
+    Row(modifier.then(surface),verticalAlignment=Alignment.CenterVertically,
+        horizontalArrangement=Arrangement.spacedBy(spacing),content=content)
+}
+
+@Composable internal fun ConversationChromePreview(floating:Boolean) {
+    val shape=RoundedCornerShape(22.dp)
+    Column(Modifier.fillMaxWidth().padding(horizontal=16.dp).clip(shape)
+        .background(MaterialTheme.colorScheme.surfaceVariant).padding(10.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth().then(if(floating) Modifier else Modifier.clip(shape)
+            .background(MaterialTheme.colorScheme.surface)),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+            val surface=if(floating) Modifier.clip(shape).background(MaterialTheme.colorScheme.surface) else Modifier
+            Box(surface.size(32.dp),contentAlignment=Alignment.Center) { Text("‹") }
+            Box(Modifier.weight(1f).then(surface).height(32.dp),contentAlignment=Alignment.Center) { Text("Submarine") }
+            Box(surface.size(32.dp),contentAlignment=Alignment.Center) { Text("⋮") }
+        }
+        Box(Modifier.fillMaxWidth(.56f).height(12.dp).clip(shape).background(MaterialTheme.colorScheme.primary.copy(alpha=.28f)))
+        Box((if(floating) Modifier.padding(horizontal=5.dp) else Modifier).fillMaxWidth().height(29.dp)
+            .clip(shape).background(MaterialTheme.colorScheme.surface))
+    }
+}

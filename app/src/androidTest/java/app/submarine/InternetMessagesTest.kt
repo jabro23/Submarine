@@ -3,6 +3,8 @@ package app.submarine
 import android.content.ContextWrapper
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.Packet
+import app.submarine.core.CallSignal
+import app.submarine.core.CallSignalKind
 import app.submarine.core.messages
 import app.submarine.core.newId
 import app.submarine.data.Repository
@@ -43,10 +45,16 @@ class InternetMessagesTest {
         bob.addPeer(bob.parseInvitation(alice.invitation()),"")
         val aliceLink=MutableStateFlow<Boolean?>(null)
         val bobLink=MutableStateFlow<Boolean?>(null)
+        val receivedOffer=MutableStateFlow<CallSignal?>(null)
         lateinit var one:InternetMessages
         lateinit var two:InternetMessages
         one=InternetMessages(context,alice,{ _,signal -> launch { two.accept(alice.identity.id,signal) } },online={ _,typing -> aliceLink.value=typing })
-        two=InternetMessages(context,bob,{ _,signal -> launch { one.accept(bob.identity.id,signal) } },online={ _,typing -> bobLink.value=typing })
+        two=InternetMessages(context,bob,{ _,signal -> launch { one.accept(bob.identity.id,signal) } },online={ _,typing -> bobLink.value=typing },
+            callOffer={ peer,signal ->
+                assertEquals(alice.identity.id,peer)
+                receivedOffer.value=signal
+                signal.id
+            })
         try {
             BackgroundConnection.visible=true
             one.focus(bob.identity.id).join()
@@ -54,6 +62,9 @@ class InternetMessagesTest {
                 aliceLink.first { it!=null }
                 bobLink.first { it!=null }
             }
+            val offer=CallSignal(callId=newId(),kind=CallSignalKind.OFFER,body="offer over the encrypted channel")
+            assertTrue(one.dispatchCallOffer(bob.identity.id,offer))
+            assertEquals(offer,receivedOffer.value)
             one.typing(bob.identity.id,true).join()
             withTimeout(5_000) { bobLink.first { it==true } }
             one.typing(bob.identity.id,false).join()
@@ -75,6 +86,7 @@ class InternetMessagesTest {
             assertEquals(original.id,bob.receive(alice.identity.id,Packet(name="Alice",status="",event=original)))
             assertEquals(listOf("Direct message on both routes"),messages(bob.state.value,alice.identity.id,bob.identity.id).map { it.text })
             one.stop().join()
+            assertFalse(one.dispatchCallOffer(bob.identity.id,offer))
             alice.send(bob.identity.id,"Eligible for Disk after disconnect")
             BackgroundConnection.visible=false
             assertFalse(one.dispatch(bob.identity.id,alice.state.value.events.last()))

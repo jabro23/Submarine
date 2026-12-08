@@ -27,7 +27,7 @@ internal fun VaultState.activeInterfaceBlur():Float {
 }
 
 internal data class PanelBackdropPass(val viewport:IntSize,val bleed:Int,val effect:RenderEffect)
-private data class LensKey(val size:Size,val bleed:Int,val bend:Float,val scatter:Float,val blur:Float?,
+private data class LensKey(val size:Size,val bleed:Int,val bend:Float,val scatter:Float,val blur:Float?,val softenAfterRefraction:Boolean,
     val cornerRadius:Float?,val reflections:Boolean,val refractionDepth:Float?)
 private val glassEffects=LruCache<LensKey,RenderEffect>(48)
 
@@ -38,17 +38,18 @@ internal fun panelBackdropPass(size:Size,pixelsPerDp:Float,blurPixels:Float,styl
         GlassStyle.CLASSIC -> 0f to 0f
         GlassStyle.SOFT -> 4f to 0f
         GlassStyle.MEDIUM -> 10f to 2f
-        GlassStyle.STRONG -> 17f to 3.5f
+        GlassStyle.STRONG -> 17f to 6f
     }
     val displacement=minOf(bend,refractionDepthDp ?: bend)*pixelsPerDp
-    val softness=scatter*pixelsPerDp
     val blur=maxOf(blurPixels,minimumBlurPixels,.1f)
-    val lensBlur=if(style==GlassStyle.SOFT) blur else minimumBlurPixels.takeIf { it>0f }
+    val softenAfterRefraction=minimumBlurPixels>0f
+    val softness=scatter*pixelsPerDp
+    val lensBlur=if(style==GlassStyle.SOFT) blur else minimumBlurPixels.takeIf { softenAfterRefraction }
     val blurBleed=2*(if(style==GlassStyle.CLASSIC) blur else lensBlur ?: 0f)
     val bleed=ceil(blurBleed+displacement+2*softness).toInt()
     val viewport=IntSize(size.width.roundToInt()+2*bleed,size.height.roundToInt()+2*bleed)
     val lens=if(style!=GlassStyle.CLASSIC && supportsLiquidGlass && size.width>0f && size.height>0f) {
-        val key=LensKey(size,bleed,displacement,softness,lensBlur,cornerRadius,reflections,
+        val key=LensKey(size,bleed,displacement,softness,lensBlur,softenAfterRefraction,cornerRadius,reflections,
             refractionDepthDp?.times(pixelsPerDp))
         glassEffects.get(key) ?: runCatching { glassEffect(key) }.getOrNull()?.also { glassEffects.put(key,it) }
     } else null
@@ -66,9 +67,12 @@ private fun glassEffect(key:LensKey):RenderEffect {
     shader.setFloatUniform("reflections",if(key.reflections) 1f else 0f)
     shader.setFloatUniform("refractionDepth",key.refractionDepth ?: 0f)
     val lens=android.graphics.RenderEffect.createRuntimeShaderEffect(shader,"scene")
-    val blur=key.blur
-    val effect=if(blur==null) lens else android.graphics.RenderEffect.createChainEffect(
-        lens,android.graphics.RenderEffect.createBlurEffect(blur,blur,android.graphics.Shader.TileMode.DECAL))
+    val effect=key.blur?.let { blur ->
+        val smoothing=android.graphics.RenderEffect.createBlurEffect(blur,blur,android.graphics.Shader.TileMode.DECAL)
+        // Blur the refracted result so the lens does not sample the straight edge of a blur intermediate.
+        if(key.softenAfterRefraction) android.graphics.RenderEffect.createChainEffect(smoothing,lens)
+        else android.graphics.RenderEffect.createChainEffect(lens,smoothing)
+    } ?: lens
     return effect.asComposeRenderEffect()
 }
 
@@ -98,21 +102,23 @@ private const val LIQUID_GLASS_SHADER="""
         }
         if (refractionDepth > 0.0) reach = min(reach, refractionDepth);
         float rim = 1.0 - smoothstep(0.0, reach, distanceFromEdge);
-        float shift = bend * (cornerRadius >= 0.0 ? clamp(1.0 - distanceFromEdge / reach, 0.0, 1.0) : rim * rim);
+        // A smooth falloff avoids a visible inner seam when the lens reaches the flat centre.
+        float shift = bend * rim * rim;
         float2 unit = delta / halfSize;
         float2 direction = unit / max(length(unit), 0.001);
         float2 samplePoint = p - direction * shift;
         half4 color = scene.eval(samplePoint);
         if (scatter > 0.0) {
             float radius = scatter * (0.65 + rim);
-            color = color * 0.4
-                + (scene.eval(samplePoint + float2(radius, 0.0))
+            half4 axial = scene.eval(samplePoint + float2(radius, 0.0))
                 + scene.eval(samplePoint - float2(radius, 0.0))
                 + scene.eval(samplePoint + float2(0.0, radius))
-                + scene.eval(samplePoint - float2(0.0, radius))) * 0.15;
+                + scene.eval(samplePoint - float2(0.0, radius));
+            color = color * 0.4 + axial * 0.15;
         }
         if (reflections > 0.0 && rim > 0.0) {
-            float2 edgeNormal = remaining.x < remaining.y ? float2(sign(delta.x), 0.0) : float2(0.0, sign(delta.y));
+            float normalBlend = smoothstep(-2.0, 2.0, remaining.y - remaining.x);
+            float2 edgeNormal = normalize(mix(float2(0.0, sign(delta.y)), float2(sign(delta.x), 0.0), normalBlend));
             if (cornerRadius > 0.0) {
                 float2 corner = max(float2(cornerRadius) - remaining, float2(0.0));
                 if (length(corner) > 0.001) edgeNormal = normalize(corner) * sign(delta);

@@ -1,0 +1,63 @@
+package app.submarine.ui
+
+import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import app.submarine.R
+import app.submarine.net.LinkState
+import kotlinx.coroutines.delay
+
+private enum class TransportNotice(val text:Int) {
+    Connecting(R.string.direct_connecting), Established(R.string.direct_established),
+    Direct(R.string.direct_transfer), Relay(R.string.contact_connection_turn), Disk(R.string.through_yandex_disk)
+}
+
+@Composable internal fun ConversationTransportNotice(link:LinkState?,diskAvailable:Boolean,hidden:Boolean) {
+    val route=when {
+        link?.connecting==true -> TransportNotice.Connecting
+        link?.connected==true && link.internetDetails?.relayed==true -> TransportNotice.Relay
+        link?.connected==true -> TransportNotice.Direct
+        diskAvailable -> TransportNotice.Disk
+        else -> null
+    }
+    var lastRoute by remember { mutableStateOf<TransportNotice?>(null) }
+    var label by remember { mutableStateOf<TransportNotice?>(null) }
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(route) {
+        val previous=lastRoute
+        lastRoute=route
+        if(route==null) {
+            visible=false
+            return@LaunchedEffect
+        }
+        if(route==TransportNotice.Disk && previous==null) delay(350)
+        label=if(route==TransportNotice.Direct && previous==TransportNotice.Connecting) TransportNotice.Established else route
+        visible=true
+        if(route!=TransportNotice.Connecting) {
+            delay(3_200)
+            visible=false
+        }
+    }
+    AnimatedVisibility(visible && !hidden,
+        enter=expandVertically(tween(190),expandFrom=Alignment.Top)+fadeIn(tween(150)),
+        exit=shrinkVertically(tween(190),shrinkTowards=Alignment.Top)+fadeOut(tween(150))) {
+        val shape=RoundedCornerShape(24.dp)
+        Surface(Modifier.padding(bottom=5.dp).popupBackdrop(shape),shape=shape,
+            color=frostedTint(MaterialTheme.colorScheme.floatingSurface)) {
+            Crossfade(label,label="Conversation route") { notice ->
+                if(notice!=null) Row(Modifier.padding(horizontal=12.dp,vertical=5.dp),
+                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                    if(notice==TransportNotice.Connecting) CircularProgressIndicator(Modifier.size(12.dp),strokeWidth=1.5.dp)
+                    Text(stringResource(notice.text),style=MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
+}

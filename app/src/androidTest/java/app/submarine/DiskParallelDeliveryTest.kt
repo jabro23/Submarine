@@ -108,12 +108,23 @@ class DiskParallelDeliveryTest {
 
                 val offer=CallSignal(callId=newId(),kind=CallSignalKind.OFFER,body="v=0")
                 val incoming=CompletableDeferred<CallSignal>()
-                direct[0].onCallSignal={ sender,signal -> if(sender==c.identity.id) incoming.complete(signal) }
+                val ringing=java.util.concurrent.atomic.AtomicInteger()
+                direct[0].onCallSignal={ sender,signal -> if(sender==c.identity.id) {
+                    ringing.incrementAndGet()
+                    incoming.complete(signal)
+                } }
                 c.send(a.identity.id,"message while waiting for a call")
-                transports[2].signal(a.identity.id,offer)
+                direct[2].disk=transports[2]
+                direct[2].internetLink(a.identity.id,false)
+                direct[2].signal(a.identity.id,offer)
+                withTimeout(5_000) {
+                    while(transports[2].queueSnapshot().signals[a.identity.id]!=1) delay(25)
+                }
                 transports[2].syncOnce()
                 transports[0].pollRecentCalls()
                 assertEquals(offer,incoming.await())
+                direct[0].acceptCloudSignal(c.identity.id,offer)
+                assertEquals(1,ringing.get())
                 assertFalse(messages(a.state.value,c.identity.id,a.identity.id).any { it.text=="message while waiting for a call" })
                 transports[0].syncOnce()
                 assertTrue(messages(a.state.value,c.identity.id,a.identity.id).any { it.text=="message while waiting for a call" })

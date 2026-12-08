@@ -73,9 +73,11 @@ fun orderedShortcuts(saved:List<String>):List<ChatShortcut> =
 @Serializable enum class BubbleStyle { ROUND, CORNER, GROUPED }
 @Serializable enum class GlassStyle { CLASSIC, SOFT, MEDIUM, STRONG }
 @Serializable enum class GlassHighlight { ORIGINAL, VOLUME }
+@Serializable enum class PopupGlassSource { SCREEN, WALLPAPER }
+@Serializable enum class ConversationChrome { CLASSIC, FLOATING }
 @Serializable enum class HeaderEqualizerEffect { NONE, SHIMMER, WAVE }
 @Serializable enum class ConnectionBezelRange(val minutes:Int) {
-    MINUTES_15(15), MINUTES_30(30), MINUTES_40(40), MINUTES_60(60), HOURS_2(120), HOURS_3(180)
+    MINUTES_15(15), MINUTES_30(30), MINUTES_40(40), MINUTES_60(60), HOURS_2(120), HOURS_3(180), HOURS_6(360), HOURS_12(720), HOURS_24(1440)
 }
 @Serializable enum class WordmarkMode { PLAIN, GRADIENT, SOLID }
 @Serializable data class NickTint(val rgb:Int=-1,val revision:Long=0,val mode:WordmarkMode=WordmarkMode.PLAIN,val seconds:Int=8)
@@ -98,7 +100,9 @@ internal fun parseNickTint(data:String?):NickTint? {
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val order:List<String> = emptyList())
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable data class VaultState(
+    val showDirectDeliveryIndicator:Boolean=true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val showContactFolders:Boolean=true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val showChatsCategoryLabel:Boolean=true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val contactFolders:List<ContactFolder> = emptyList(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val wallpaperBrightness:Map<String,Float> = emptyMap(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val wallpaperPanelOpacity:Map<String,Float> = emptyMap(),
@@ -160,13 +164,14 @@ internal fun parseNickTint(data:String?):NickTint? {
     private val detailedSubmarine: Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val roundedSubmarine: Boolean = true,
+    val animateCompactSubmarine:Boolean=true,
     val contactSubmarineRim:Boolean=true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val contactSubmarineTimer:Boolean=false,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val connectionBezelRange:ConnectionBezelRange=ConnectionBezelRange.MINUTES_60,
     val contactSubmarinePorthole:Boolean=false,
-    val contactSubmarineShine:Boolean=false,
+    val contactSubmarineShine:Boolean=true,
     val conversationWallpaperAccent:Boolean=true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val scrollMediaMode:ScrollMediaMode=ScrollMediaMode.AUTO,
@@ -185,6 +190,7 @@ internal fun parseNickTint(data:String?):NickTint? {
     val shortcutOrder:List<String> = emptyList(),
     val chatFavorites:Map<String,List<String>> = emptyMap(),
     val statusActivity:Map<String,Long> = emptyMap(),
+    val contactPresence:Map<String,Long> = emptyMap(),
     val sendTypingStatus:Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val typingStatusBelowComposer:Boolean = true,
@@ -231,7 +237,10 @@ internal fun parseNickTint(data:String?):NickTint? {
     val invertLightOceanWallpaper:Boolean = false,
     val invertDarkOceanWallpaper:Boolean = false,
     val chatCardOpacity:Float=.70f,
-    val compactChatList:Boolean=false,
+    val compactChatList:Boolean=true,
+    val popupGlassSource:PopupGlassSource=PopupGlassSource.SCREEN,
+    val conversationChrome:ConversationChrome=ConversationChrome.FLOATING,
+    val showContactRowBackground:Boolean=true,
     val showCallRoute:Boolean=false,
     val redUnreadBadges:Boolean=false,
     val conversationAlerts:Map<String,ConversationAlert> = emptyMap(),

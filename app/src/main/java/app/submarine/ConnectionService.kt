@@ -28,6 +28,7 @@ object BackgroundConnection {
         get() = visibleState.value
         set(value) { visibleState.value = value }
     fun enabled(context: Context) = !BuildConfig.GROUP_BOT &&
+        (context.applicationContext as? SubmarineApp)?.profileSession?.signedOut?.value!=true &&
         context.getSharedPreferences("background-connection",Context.MODE_PRIVATE).getBoolean("enabled",false)
     fun setEnabled(context: Context,value: Boolean) {
         if(value) DiskSyncJob.setEconomy(context,null)

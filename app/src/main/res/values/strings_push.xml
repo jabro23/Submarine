@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="push_title">Push-уведомления</string>
+    <string name="push_description">Помогают приложению быстрее проверить входящие сообщения и звонки в фоне.</string>
+    <string name="push_enable">Включить push</string>
+    <string name="push_off">Push выключены</string>
+    <string name="push_checking">Подключение к Relay…</string>
+    <string name="push_registered">Устройство зарегистрировано</string>
+    <string name="push_offline">Relay или Firebase недоступен. Фоновая проверка сообщений работает по расписанию.</string>
+    <string name="push_incompatible">Проверьте билет, проект Firebase и подпись Relay</string>
+    <string name="push_auth_failed">Регистрация истекла или была отозвана. Проверьте подключение или получите новый билет.</string>
+    <string name="push_unconfirmed">Ожидаем подтверждение регистрации от Relay</string>
+    <string name="push_revoke_pending">Push отключены. Запрос отзыва регистрации будет повторён при доступном Relay.</string>
+    <string name="push_no_google">Для этой сборки или устройства FCM недоступен</string>
+    <string name="push_fingerprint">Отпечаток Relay %1$s</string>
+    <string name="push_configure">Подключить Relay</string>
+    <string name="push_check">Проверить Firebase и Relay</string>
+    <string name="push_firebase_status">Firebase · %1$s</string>
+    <string name="push_relay_status">Relay · %1$s</string>
+    <string name="push_firebase_unconfigured">Не настроен для этой сборки</string>
+    <string name="push_firebase_no_play_services">Google Play Services недоступны</string>
+    <string name="push_firebase_off">Выключен</string>
+    <string name="push_firebase_checking">Получаем токен FCM…</string>
+    <string name="push_firebase_token_ready">Токен FCM получен</string>
+    <string name="push_firebase_unavailable">FCM не выдал токен. Проверьте подключение.</string>
+    <string name="push_register_again">Повторить регистрацию</string>
+    <string name="push_revoke">Отозвать регистрацию</string>
+    <string name="push_standard">Стандартный Relay Submarine</string>
+    <string name="push_custom">Собственный Relay</string>
+    <string name="push_no_standard">В этой сборке стандартный Relay не настроен</string>
+    <string name="push_ticket">Билет подключения</string>
+    <string name="push_scan_qr">Сканировать QR подключения</string>
+    <string name="push_trust_hint">Сверьте отпечаток с владельцем Relay перед подключением</string>
+    <string name="push_verify_ticket">Проверить билет</string>
+    <string name="push_confirm">Подключить</string>
+</resources>

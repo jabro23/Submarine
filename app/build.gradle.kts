@@ -1,4 +1,6 @@
 import java.util.Properties
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -32,6 +34,24 @@ require(releaseAppearanceWord.matches(Regex("[A-Za-z0-9]{1,64}"))) {
 }
 val sideBySideDebug = providers.gradleProperty("sideBySideDebug").orElse("false").get().toBoolean()
 val groupBot = providers.gradleProperty("submarineGroupBot").orElse("false").get().toBoolean()
+val firebaseClient = rootProject.file(".firebase/google-services.json")
+val firebaseSettings = if (!groupBot && firebaseClient.isFile) {
+    val config = JsonSlurper().parse(firebaseClient) as Map<*, *>
+    val project = config["project_info"] as Map<*, *>
+    val apps = (config["client"] as List<*>).mapNotNull { item ->
+        val client = item as? Map<*, *> ?: return@mapNotNull null
+        val info = client["client_info"] as? Map<*, *> ?: return@mapNotNull null
+        val android = info["android_client_info"] as? Map<*, *> ?: return@mapNotNull null
+        val name = android["package_name"] as? String ?: return@mapNotNull null
+        val id = info["mobilesdk_app_id"] as? String ?: return@mapNotNull null
+        val key = ((client["api_key"] as? List<*>)?.firstOrNull() as? Map<*, *>)?.get("current_key") as? String
+            ?: return@mapNotNull null
+        name to mapOf("app" to id, "key" to key)
+    }.toMap()
+    JsonOutput.toJson(mapOf("project" to project["project_id"], "sender" to project["project_number"], "apps" to apps))
+} else "{}"
+val standardRelay = providers.environmentVariable("SUBMARINE_STANDARD_RELAY")
+    .map { rootProject.file(it).readText() }.orElse("").get()
 if (hasReleaseSigning) {
     check(releaseSigning.values.all { !it.isNullOrBlank() }) { "Configure all four SUBMARINE_RELEASE_* signing variables." }
     check(rootProject.file(releaseSigning.getValue("SUBMARINE_RELEASE_KEYSTORE")!!).isFile) { "Release keystore file was not found." }
@@ -50,6 +70,8 @@ android {
         manifestPlaceholders["submarineIcon"] = if (groupBot) "@mipmap/ic_launcher_bot" else "@mipmap/ic_launcher"
         manifestPlaceholders["submarineAltIcon"] = if (groupBot) "@mipmap/ic_launcher_bot" else "@mipmap/ic_launcher_pixel"
         buildConfigField("boolean", "GROUP_BOT", groupBot.toString())
+        buildConfigField("String", "FIREBASE_CLIENT", JsonOutput.toJson(firebaseSettings))
+        buildConfigField("String", "STANDARD_PUSH_RELAY", JsonOutput.toJson(standardRelay))
         minSdk = 29
         targetSdk = 35
         versionCode = buildVersionCode
@@ -95,6 +117,11 @@ tasks.configureEach {
     }
 }
 dependencies {
+    implementation("com.google.firebase:firebase-messaging:25.1.3")
+    constraints {
+        implementation("com.google.android.datatransport:transport-api:3.1.0")
+        implementation("com.google.android.gms:play-services-basement:18.9.0")
+    }
     implementation("org.bouncycastle:bcprov-jdk18on:1.87")
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("com.google.crypto.tink:tink-android:1.24.0")

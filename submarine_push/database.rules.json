@@ -1,0 +1,51 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "spr_v1": {
+      "$relay": {
+        "queue": {
+          "$uid": {
+            "$kind": {
+              ".write": "auth != null && auth.uid == $uid && $uid.matches(/^[a-f0-9]{64}$/) && $relay.matches(/^[a-f0-9]{32}$/) && auth.token.firebase.sign_in_provider == 'custom' && auth.token.spr_relay == $relay && auth.token.spr_epoch != null && root.child('spr_v1').child($relay).child('members').child($uid).val() == auth.token.spr_epoch && newData.child('request').exists() && !data.child('request').exists() && (!data.exists() || (data.child('handledAt').isNumber() && data.child('handledAt').val() <= now - ($kind == 'register' ? 10000 : ($kind == 'call' ? 5000 : 3000))))",
+              ".validate": "!newData.child('handledAt').exists() && newData.child('request').child('epoch').val() == auth.token.spr_epoch && newData.child('request').child('iat').val() >= now - ($kind == 'call' ? 25000 : 120000) && newData.child('request').child('iat').val() <= now + 5000 && newData.child('request').child('exp').val() > now && newData.child('request').child('exp').val() > newData.child('request').child('iat').val() && newData.child('request').child('exp').val() <= newData.child('request').child('iat').val() + ($kind == 'call' ? 25000 : 120000) && (($kind == 'register' && newData.child('request').child('target').val() == $uid && ((newData.child('request').child('op').val() == 'register' && newData.child('request').child('box').val().matches(/^[A-Za-z0-9_-]{82,1500}$/)) || (newData.child('request').child('op').val() == 'revoke' && newData.child('request').child('box').val() == ''))) || (($kind == 'wake' || $kind == 'call') && newData.child('request').child('op').val() == $kind && newData.child('request').child('box').val() == '' && newData.child('request').child('target').val() != $uid && newData.child('request').child('target').val().matches(/^[a-f0-9]{64}$/) && root.child('spr_v1').child($relay).child('members').child(newData.child('request').child('target').val()).exists() && root.child('spr_v1').child($relay).child('grants').child($uid).child(newData.child('request').child('target').val()).child($kind).val() == true))",
+              "request": {
+                ".validate": "newData.hasChildren([\"epoch\",\"id\",\"op\",\"target\",\"iat\",\"exp\",\"box\",\"sig\"])",
+                "epoch": {
+                  ".validate": "newData.isString() && newData.val().matches(/^[a-f0-9]{32}$/)"
+                },
+                "id": {
+                  ".validate": "newData.isString() && newData.val().matches(/^[a-f0-9]{32}$/)"
+                },
+                "op": {
+                  ".validate": "newData.isString()"
+                },
+                "target": {
+                  ".validate": "newData.isString() && newData.val().matches(/^[a-f0-9]{64}$/)"
+                },
+                "iat": {
+                  ".validate": "newData.isNumber() && newData.val() % 1 == 0"
+                },
+                "exp": {
+                  ".validate": "newData.isNumber() && newData.val() % 1 == 0"
+                },
+                "box": {
+                  ".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9_-]{0,1500}$/)"
+                },
+                "sig": {
+                  ".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9_-]{11,2200}$/)"
+                },
+                "$other": {
+                  ".validate": false
+                }
+              },
+              "$other": {
+                ".validate": false
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

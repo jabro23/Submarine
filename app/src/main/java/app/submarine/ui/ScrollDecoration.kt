@@ -10,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.composed
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.platform.LocalDensity
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -62,12 +63,21 @@ internal val ScrolledBackdrop?.overlap get()=if(this==null) 0.dp else 52.dp
         else -> 26.dp
     }
 
+internal fun composerHistoryOverlap(overlap:Dp):Dp = if(overlap>0.dp) overlap+12.dp else 0.dp
+
 internal class ConversationHeaderEdge {
     var bottom by mutableFloatStateOf(Float.NaN)
+    var height by mutableFloatStateOf(0f)
 }
 
 internal fun Modifier.measureConversationHeader(edge:ConversationHeaderEdge):Modifier =
-    onGloballyPositioned { edge.bottom=it.localToScreen(Offset(0f,it.size.height.toFloat())).y }
+    onGloballyPositioned {
+        edge.height=it.size.height.toFloat()
+        edge.bottom=it.localToScreen(Offset(0f,edge.height)).y
+    }
+
+@Composable internal fun conversationHeaderOverlap(overlap:Dp,floating:Boolean,edge:ConversationHeaderEdge):Dp =
+    if(floating && overlap>=52.dp) with(LocalDensity.current) { maxOf(overlap,edge.height.toDp()+8.dp) } else overlap
 
 @Composable internal fun Modifier.messageHeaderShade(edge:ConversationHeaderEdge?,shape:Shape):Modifier {
     if(edge==null) return this
@@ -95,8 +105,8 @@ internal fun Modifier.measureConversationHeader(edge:ConversationHeaderEdge):Mod
 internal fun Modifier.underlapScrollPanels(backdrop:ScrolledBackdrop?,bottom:Boolean=true):Modifier =
     underlapScrollPanels(backdrop.overlap,bottom)
 
-internal fun Modifier.underlapScrollPanels(overlap:Dp,bottom:Boolean=true,topOverlap:Dp=overlap):Modifier {
-    val bottomOverlap=if(bottom) overlap else 0.dp
+internal fun Modifier.underlapScrollPanels(overlap:Dp,bottom:Boolean=true,topOverlap:Dp=overlap,
+    bottomOverlap:Dp=if(bottom) overlap else 0.dp):Modifier {
     if(topOverlap==0.dp && bottomOverlap==0.dp) return this
     return layout { measurable,constraints ->
         val topInset=topOverlap.roundToPx()
@@ -220,7 +230,8 @@ private fun Modifier.scrollEdgeFade(scroll:ScrollableState,vertical:Boolean):Mod
     }
 }
 
-private data class ScrollPosition(val before: Boolean,val after: Boolean,val start: Float,val extent: Float,val moving: Boolean)
+private data class ScrollPosition(val before: Boolean,val after: Boolean,val start: Float,val extent: Float,val moving: Boolean,
+    val firstItemOffset:Int?=null)
 
 fun Modifier.scrollDecoration(state: ScrollState,fadeEdges:Boolean=true,transparentEdges:Boolean=false): Modifier =
     scrollDecoration(fadeEdges=fadeEdges,transparentEdges=transparentEdges) {
@@ -229,15 +240,16 @@ fun Modifier.scrollDecoration(state: ScrollState,fadeEdges:Boolean=true,transpar
 }
 
 fun Modifier.scrollDecoration(state: LazyListState,transparentEdges: Boolean = false,bottomFade:Dp=22.dp,bottomStrength:Float=1f,
-    topFade:Dp=22.dp,topFadePlateau:Float=.44f,bottomFadePlateau:Float=.44f): Modifier =
-    scrollDecoration(transparentEdges,bottomFade,bottomStrength,topFade,topFadePlateau,bottomFadePlateau) {
+    topFade:Dp=22.dp,topFadePlateau:Float=.44f,bottomFadePlateau:Float=.44f,topFadeRamp:Dp=0.dp): Modifier =
+    scrollDecoration(transparentEdges,bottomFade,bottomStrength,topFade,topFadePlateau,bottomFadePlateau,topFadeRamp=topFadeRamp) {
     val layout = state.layoutInfo
     val first = layout.visibleItemsInfo.firstOrNull()
     val last = layout.visibleItemsInfo.lastOrNull()
     val count = layout.totalItemsCount.coerceAtLeast(1).toFloat()
     val start = first?.let { it.index + ((layout.viewportStartOffset-it.offset).toFloat()/it.size.coerceAtLeast(1)).coerceIn(0f,1f) } ?: 0f
     val end = last?.let { it.index + ((layout.viewportEndOffset-it.offset).toFloat()/it.size.coerceAtLeast(1)).coerceIn(0f,1f) } ?: count
-    ScrollPosition(state.canScrollBackward,state.canScrollForward,start/count,((end-start)/count).coerceIn(0f,1f),state.isScrollInProgress)
+        ScrollPosition(state.canScrollBackward,state.canScrollForward,start/count,((end-start)/count).coerceIn(0f,1f),state.isScrollInProgress,
+            state.firstVisibleItemScrollOffset.takeIf { state.firstVisibleItemIndex==0 && topFadeRamp>0.dp })
 }
 
 fun Modifier.scrollDecoration(state: LazyGridState): Modifier = scrollDecoration {
@@ -249,7 +261,7 @@ fun Modifier.scrollDecoration(state: LazyGridState): Modifier = scrollDecoration
 }
 
 private fun Modifier.scrollDecoration(transparentEdges:Boolean=false,bottomFade:Dp=22.dp,bottomStrength:Float=1f,
-    topFade:Dp=22.dp,topFadePlateau:Float=.44f,bottomFadePlateau:Float=.44f,fadeEdges:Boolean=true,
+    topFade:Dp=22.dp,topFadePlateau:Float=.44f,bottomFadePlateau:Float=.44f,fadeEdges:Boolean=true,topFadeRamp:Dp=0.dp,
     position:()->ScrollPosition):Modifier = composed {
     val moving by remember { derivedStateOf { position().moving } }
     var visible by remember { mutableStateOf(false) }
@@ -262,6 +274,7 @@ private fun Modifier.scrollDecoration(transparentEdges:Boolean=false,bottomFade:
     val layer = if(transparentEdges) Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen } else Modifier
     then(layer).drawWithCache {
     val fade = minOf(topFade.toPx(),size.height/4)
+    val fadeRamp=topFadeRamp.toPx()
     val bottomHeight=minOf(bottomFade.toPx(),size.height/4)
     val edge=if(transparentEdges) Color.Black else surface
     val clear=edge.copy(alpha=0f)
@@ -274,7 +287,10 @@ private fun Modifier.scrollDecoration(transparentEdges:Boolean=false,bottomFade:
     onDrawWithContent {
     drawContent()
     val p=position()
-    if(fadeEdges && fade>0 && p.before) drawRect(top,size=Size(size.width,fade),blendMode=blend)
+    if(fadeEdges && fade>0 && p.before) {
+        val strength=if(fadeRamp>0f) p.firstItemOffset?.let { (it/fadeRamp).coerceIn(0f,1f) } ?: 1f else 1f
+        drawRect(top,size=Size(size.width,fade),alpha=strength,blendMode=blend)
+    }
     if(fadeEdges && bottomHeight>0 && p.after) drawRect(bottom,topLeft=Offset(0f,size.height-bottomHeight),size=Size(size.width,bottomHeight),blendMode=blend)
     if(alpha > 0f && (p.before || p.after) && size.height > 0) {
         val inset = 8.dp.toPx()

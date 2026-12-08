@@ -36,6 +36,7 @@ private const val DISK_BATCH_TEXT_BYTES=13_000
 private const val DISK_BATCH_LEASE_MS=30*60_000L
 private const val DISK_BATCH_RETRY_MS=120_000L
 internal const val DISK_CAPABILITIES_PREFIX="capabilities-"
+private const val PUSH_CAPABILITY_DATA="submarine-push-v2/"
 
 internal fun historyPacketTime(name:String,modified:String,cutoff:Long):Long? {
     if(cutoff<=0 || name==MACRO_VALUES_FILE || name==INTERNET_SIGNAL_FILE || name.startsWith("call-") || name.startsWith("ack-") ||
@@ -81,6 +82,7 @@ class DiskTransport internal constructor(
     private val account=YandexAccount(context)
     private val api = DiskApi(account)
     private val mailbox = mailbox ?: api
+    private val pushRelay get()=(context.applicationContext as? app.submarine.SubmarineApp)?.pushRelay
     private val files = EncryptedFiles(context)
     private val mutex = Mutex()
     private val receiveMutex = Mutex()
@@ -108,15 +110,17 @@ class DiskTransport internal constructor(
     private val internet=if(app.submarine.BuildConfig.GROUP_BOT) null else InternetMessages(context,repo,announce={ peer,signal ->
         internetSignals[peer]=signal
         wake.trySend(Unit)
-    },online=direct::internetLink)
+    },online=direct::internetLink,connecting=direct::internetConnecting,callOffer=direct::acceptCloudSignal,reportRoute=direct::internetRoute)
     internal val directInTransit=internet?.inTransit ?: MutableStateFlow(emptySet())
     private val sendingToDisk=MutableStateFlow<Set<String>>(emptySet())
     internal val diskInTransit=sendingToDisk.asStateFlow()
     internal fun focusInternetChat(peer:String?) { internet?.focus(peer) }
+    internal fun inspectInternetChat(peer:String) { internet?.inspect(peer) }
     internal fun noteInternetTyping(peer:String,active:Boolean) { internet?.typing(peer,active) }
     private var job: Job? = null
     @Volatile private var progress: CloudProgress? = null
     private val signalQueue = CopyOnWriteArrayList<Pair<String,CallSignal>>()
+    private val directOffers=ConcurrentHashMap<Pair<String,String>,Job>()
     private val packetFailures = ConcurrentHashMap<String,Int>()
     private val packetRetryAfter = ConcurrentHashMap<String,Long>()
     private val retryAfter = ConcurrentHashMap<String,Long>()
@@ -314,7 +318,10 @@ class DiskTransport internal constructor(
             receipts.clear()
         }
         knownRoots.clear(); sentOnline.clear(); liveProfileModified.clear(); profileReadAt.clear(); macroRead.clear(); macroUploaded.clear(); attachmentRetry.clear()
-        profileUploaded.clear(); tintUploaded.clear(); signalQueue.clear(); retryAfter.clear(); failures.clear()
+        profileUploaded.clear(); tintUploaded.clear()
+        directOffers.values.forEach { it.cancel() }
+        directOffers.clear()
+        signalQueue.clear(); retryAfter.clear(); failures.clear()
         updateProgress { CloudProgress() }
         status.value = "Папка Submarine удалена с Диска. Локальная история сохранена. Старые приглашения больше не работают."
         status.value
@@ -331,17 +338,44 @@ class DiskTransport internal constructor(
         profileUploaded.remove(id)
         attachmentJobs.filterKeys { it.startsWith(id+":") }.values.forEach { it.cancelAndJoin() }
         signalQueue.removeIf { it.first == id }
+        directOffers.keys.filter { it.first==id }.forEach { directOffers.remove(it)?.cancel() }
         val ids = repo.state.value.events.filter { it.chatId == id }.map { it.id }.toSet()
         repo.removePeer(id,history)
         updateProgress { it.copy(uploaded = it.uploaded-ids,pendingAcks = it.pendingAcks.filterKeys { key -> !key.startsWith(id+":") }) }
     } }
     fun signal(peer: String,signal: CallSignal) {
+        val directLink=internet
+        if(signal.kind==CallSignalKind.OFFER && directLink!=null && directOffers.size<32 &&
+            direct.links.value[peer]?.connected==true) {
+            val key=peer to signal.callId
+            val offer=scope.launch(start=CoroutineStart.LAZY) {
+                try {
+                    if(!directLink.dispatchCallOffer(peer,signal) && validCallSignal(signal)) {
+                        ensureActive()
+                        if(!enqueueSignal(peer,signal)) app.submarine.Diagnostics.warning { "call: Disk signaling queue full" }
+                    }
+                } finally {
+                    val job=checkNotNull(coroutineContext[Job])
+                    directOffers.remove(key,job)
+                    if(!isActive) signalQueue.remove(peer to signal)
+                }
+            }
+            if(directOffers.putIfAbsent(key,offer)==null) offer.start() else offer.cancel()
+            return
+        }
+        check(enqueueSignal(peer,signal)) { "Очередь вызова заполнена" }
+    }
+    private fun enqueueSignal(peer:String,signal:CallSignal):Boolean = synchronized(signalQueue) {
         signalQueue.removeIf { !validCallSignal(it.second) }
-        check(signalQueue.size < 256) { "Очередь вызова заполнена" }
+        if(signalQueue.size>=256) return@synchronized false
         signalQueue.add(peer to signal)
         wake.trySend(Unit)
+        true
     }
-    fun discardCall(peer: String,id: String) { signalQueue.removeIf { it.first == peer && it.second.callId == id } }
+    fun discardCall(peer: String,id: String) {
+        directOffers.remove(peer to id)?.cancel()
+        signalQueue.removeIf { it.first == peer && it.second.callId == id }
+    }
     @Synchronized fun start() {
         if(job?.isActive == true) return
         job = scope.launch {
@@ -480,6 +514,7 @@ class DiskTransport internal constructor(
         files.write("cloud-progress",codec.encodeToString(next).toByteArray()); progress = next; uploaded.value = next.uploaded
     }
     suspend fun syncOnce() = coroutineScope {
+        pushRelay?.scheduleMaintenance()
         launch { sendOnce() }
         launch { receiveOnce() }
         Unit
@@ -720,6 +755,9 @@ class DiskTransport internal constructor(
         try {
             if(envelope.size <= 16_384) mailbox.uploadSmall("$root/$name",envelope) else mailbox.upload("$root/$name",envelope)
             files.delete(cacheKey)
+            val packets=payload.packets.ifEmpty { listOfNotNull(payload.packet) }
+            if(packets.any { it.call?.kind==CallSignalKind.OFFER }) pushRelay?.published(peer.id,call=true)
+            else if(packets.any { it.event?.canBatchDiskText()==true }) pushRelay?.published(peer.id,call=false)
             app.submarine.Diagnostics.info { "upload ok bytes=${envelope.size} ms=${android.os.SystemClock.elapsedRealtime()-started}" }
         } catch(e: Exception) {
             if(e is DiskHttpException && e.status==507) {
@@ -877,6 +915,12 @@ class DiskTransport internal constructor(
                 val payload = transportCodec.decodeFromString<CloudPayload>(plain.toString("UTF-8"))
                 if(onlyCalls && payload.packet?.call==null) continue
                 if(name.startsWith(DISK_CAPABILITIES_PREFIX)) {
+                    val feature=payload.packet?.data
+                    if(feature?.startsWith(PUSH_CAPABILITY_DATA)==true) {
+                        if(!historyOnly && contact) pushRelay?.observedCapability(peer.id,feature.removePrefix(PUSH_CAPABILITY_DATA),payload.batchHelloAt)
+                        receipts.record(marker)
+                        continue
+                    }
                     val age=System.currentTimeMillis()-payload.batchHelloAt
                     if(payload.batchCap && payload.batchHelloAt>0L && age in -300_000L..DISK_BATCH_LEASE_MS) {
                         val now=android.os.SystemClock.elapsedRealtime()
@@ -940,7 +984,7 @@ class DiskTransport internal constructor(
                         id?.takeIf { id -> before.groups.find { group -> group.id==wire.group }?.lines.orEmpty().none { line -> line.id==id } }
                             ?.let { id -> wire.group to id }
                     }
-                    val ack = if(tint==null) repo.receive(peer.id,packet,publishedAt)
+                    val ack = if(tint==null) repo.receive(peer.id,packet,publishedAt,presencePulse=name==LIVE_PROFILE && !historyOnly)
                         else { if(publishedAt==null) repo.receiveNickTint(peer.id,tint); null }
                     if(ack!=null) restoredMessage=restoredMessage || newHistoryMessage || groupLine?.let { (group,id) ->
                         repo.state.value.groups.find { it.id==group }?.lines?.any { it.id==id }==true
@@ -1047,7 +1091,8 @@ class DiskTransport internal constructor(
             markers.forEach(attachmentRetry::remove)
             updateProgress { it.copy(pendingAcks=it.pendingAcks-markers) }
         }
-        val control=texts.firstOrNull { it.isGroupWire("invite") } ?: texts.firstOrNull { it.isGroupRoutingControl() }
+        val control=texts.firstOrNull { it.isGroupWire("revokeInvite") || it.isGroupWire("invite") }
+            ?: texts.firstOrNull { it.isGroupRoutingControl() }
         val candidates=listOfNotNull(control)+texts.filter { it!=control && it!=urgent }
         val sendToDisk=mutableListOf<Packet>()
         var textBytes=0
@@ -1112,7 +1157,8 @@ class DiskTransport internal constructor(
         val pulse=repo.onlineAt
         val needsPulse=own.keepOnline && pulse>(sentOnline[peer.id] ?: 0L) && System.currentTimeMillis()-pulse in 0L..180_000L
         val persistentStatus=own.renderLegacyStatus(own.status).renderMacros(emptyMap()).text.take(80)
-        val profileKey = digest("${own.name}\n${persistentStatus}\n${own.avatar}${statusTime?.let { "\n$it" }.orEmpty()}".toByteArray())
+        val relayCapability=pushRelay?.advertisedCapability()
+        val profileKey = digest("${own.name}\n${persistentStatus}\n${own.avatar}${statusTime?.let { "\n$it" }.orEmpty()}${relayCapability?.let { "\npush=$it" }.orEmpty()}".toByteArray())
         val macroPublication=own.macroPublication(peer.id,repo.identity.id)
         val needsMacros=macroPublication!=null && macroUploaded[peer.id]!=macroPublication
         val tint=own.nickTints[repo.identity.id]
@@ -1124,6 +1170,11 @@ class DiskTransport internal constructor(
                         if(profileUploaded[peer.id]!=profileKey) {
                             val name="00000000-${profileKey.take(4)}-${profileKey.substring(4,8)}-${profileKey.substring(8,12)}-${profileKey.substring(12,24)}.bin"
                             upload(peer,name,CloudPayload(packet = Packet(name = own.name,status = publishedStatus,avatar = own.avatar,data=statusTime)))
+                            if(relayCapability!=null) {
+                                val id=diskBatchId("push-v2",listOf(profileKey))
+                                upload(peer,"$DISK_CAPABILITIES_PREFIX$id.bin",CloudPayload(batchHelloAt=System.currentTimeMillis(),
+                                    packet=Packet(name=own.name,status=publishedStatus,data=PUSH_CAPABILITY_DATA+relayCapability)))
+                            }
                             profileUploaded[peer.id]=profileKey
                         }
                         if(needsTint && tint!=null) {

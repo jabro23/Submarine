@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -50,7 +51,7 @@ import java.util.Date
 import java.util.Locale
 
 @OptIn(ExperimentalFoundationApi::class)
-@Composable internal fun ChatScreen(repo: Repository,chat: String,peer: Peer?,messages: List<Message>,link: LinkState?,draft: String,onDraft: (String)->Unit,quote: String,editing: Boolean,files: List<Attachment>,busy: Boolean,back: ()->Unit,cancel: ()->Unit,attach: ()->Unit,send: ()->Unit,call: ()->Unit,exportHistory: ()->Unit,clearHistory: ()->Unit,replySelection: ()->Unit,forwardSelection: ()->Unit,selected: Set<String>,toggle: (Message)->Unit,clearSelection: ()->Unit,deleteSelection: ()->Unit,editSelection: ()->Unit,menu: (Message)->Unit,open: (Message)->Unit,save: (Message)->Unit,info: ()->Unit,openGroup:(String)->Unit={},removeContact: ()->Unit = {},manualRead: Boolean = false,reportRead: ()->Unit = {},videoCall:()->Unit={},attachmentPickerOpen:Boolean=false,discardAttachment:(Attachment)->Unit={cancel()},onGif:((Attachment)->Unit)?=null,videoOverlay:@Composable ((String)->Boolean)->Unit={},preparing:Boolean=false,clearAttachments:()->Unit={files.forEach(discardAttachment)},readingVisible:Boolean=true,sendCircle:(suspend (Attachment)->Unit)?=null,cancelReply:()->Unit=cancel,sharedHistoryBackdrop:ScrolledBackdrop?=null,preparedHistory:PreparedChatHistory?=null,showAudioPlayer:Boolean=true,replyTarget:ReplyReference?=null,navigationInset:Dp=0.dp) {
+@Composable internal fun ChatScreen(repo: Repository,chat: String,peer: Peer?,messages: List<Message>,link: LinkState?,draft: String,onDraft: (String)->Unit,quote: String,editing: Boolean,files: List<Attachment>,busy: Boolean,back: ()->Unit,cancel: ()->Unit,attach: ()->Unit,send: ()->Unit,call: ()->Unit,exportHistory: ()->Unit,clearHistory: ()->Unit,replySelection: ()->Unit,forwardSelection: ()->Unit,selected: Set<String>,toggle: (Message)->Unit,clearSelection: ()->Unit,deleteSelection: ()->Unit,editSelection: ()->Unit,menu: (Message)->Unit,open: (Message)->Unit,save: (Message)->Unit,info: ()->Unit,openGroup:(String)->Unit={},removeContact: ()->Unit = {},manualRead: Boolean = false,reportRead: ()->Unit = {},videoCall:()->Unit={},attachmentPickerOpen:Boolean=false,discardAttachment:(Attachment)->Unit={cancel()},onGif:((Attachment)->Unit)?=null,videoOverlay:@Composable ((String)->Boolean)->Unit={},preparing:Boolean=false,clearAttachments:()->Unit={files.forEach(discardAttachment)},readingVisible:Boolean=true,sendCircle:(suspend (Attachment)->Unit)?=null,cancelReply:()->Unit=cancel,sharedHistoryBackdrop:ScrolledBackdrop?=null,preparedHistory:PreparedChatHistory?=null,showAudioPlayer:Boolean=true,replyTarget:ReplyReference?=null,navigationInset:Dp=0.dp,attachmentJump:String?=null,onAttachmentJump:()->Unit={}) {
     val deliveryState by repo.state.collectAsStateWithLifecycle()
     val typingBelow=deliveryState.internetMessages && deliveryState.typingStatusBelowComposer
     var remoteTyping by remember(chat) { mutableStateOf(false) }
@@ -71,6 +72,10 @@ import java.util.Locale
     val window=rememberHistoryWindow(scrollKey,preparedHistory?.keys ?: remember(fullTimeline) { fullTimeline.map { it.key } })
     val first=window.first.coerceAtMost((fullTimeline.size-1).coerceAtLeast(0))
     val timeline=remember(fullTimeline,first) { fullTimeline.subList(first,fullTimeline.size) }
+    val incomingHints=rememberIncomingHints(chat)
+    val waitingRows=remember(incomingHints,fullTimeline) {
+        incomingHints.filter { hint -> fullTimeline.none { row -> row.messages.any { it.base.id==hint.id } } }
+    }
     val measurements=rememberChatMeasurements(repo.identity.id,chat,deliveryState.deliveryMode,deliveryState.showEachMessageTime)
     val displayedWidths=measurements.displayed
     val fontScale=androidx.compose.ui.platform.LocalDensity.current.fontScale
@@ -101,8 +106,9 @@ import java.util.Locale
     var alertMenu by remember(chat) { mutableStateOf(false) }
     var historySearch by remember(chat) { mutableStateOf(false) }
     var sharingContact by remember(chat) { mutableStateOf(false) }
+    val scrolledBackdrop=sharedHistoryBackdrop ?: rememberScrolledBackdrop()
     if(sharingContact) ChooseContactToShare(deliveryState.peers.filter { it.id!=chat && it.diskUrl.isNotEmpty() },
-        {sharingContact=false}) { repo.shareContact(chat,it) }
+        {sharingContact=false},scrolledBackdrop) { repo.shareContact(chat,it) }
     val chatScope = rememberCoroutineScope()
     if(alertMenu) ConversationAlertDialog(deliveryState.conversationAlerts[chat] ?: ConversationAlert(),
         close={alertMenu=false},change={ update -> chatScope.launch { repo.conversationAlert(chat,update) } })
@@ -123,12 +129,14 @@ import java.util.Locale
     val list = position.list
     LoadOlderHistory(window,list)
     val mediaWork=rememberHistoryMediaWork(list,deliveryState.scrollMediaMode)
-    val scrolledBackdrop=sharedHistoryBackdrop ?: rememberScrolledBackdrop()
     val overlap=conversationPanelOverlap(deliveryState.conversationWallpaper.isNotEmpty() && deliveryState.conversationPanelOpacity<1f)
+    val bottomOverlap=composerHistoryOverlap(overlap)
     val shallowOverlap=overlap>0.dp && overlap<52.dp
     val headerEdge=remember(chat) { ConversationHeaderEdge() }
+    val floating=deliveryState.conversationChrome==ConversationChrome.FLOATING
+    val topOverlap=conversationHeaderOverlap(overlap,floating,headerEdge)
     val bubbleShadeEdge=headerEdge.takeIf { overlap>0.dp }
-    val obscuredEdge=with(LocalDensity.current) { overlap.roundToPx() }
+    val obscuredEdge=with(LocalDensity.current) { topOverlap.roundToPx() }
     val pins=remember(chat) { PinBrowser() }
     val marks=deliveryState.chatPins[chat].orEmpty()
     val favoriteIds=deliveryState.chatFavorites[chat].orEmpty()
@@ -216,8 +224,8 @@ import java.util.Locale
             finally { autoScrolling = false }
         }
     }
-    LaunchedEffect(list,timeline.size) {
-        list.followGrowingTail(timeline.size) { !autoScrolling && followingLatest && pins.selected==null && !pins.listing }
+    LaunchedEffect(list,timeline.size,waitingRows.size) {
+        list.followGrowingTail(timeline.size+waitingRows.size) { !autoScrolling && followingLatest && pins.selected==null && !pins.listing }
     }
     fun revealReply(reference:ReplyReference) {
         val index=fullTimeline.indexOfFirst { entry -> entry.messages.any { it.base.messageId==reference.messageId && it.base.origin==reference.author } }
@@ -225,12 +233,20 @@ import java.util.Locale
         val original=fullTimeline[index].messages.first { it.base.messageId==reference.messageId && it.base.origin==reference.author }
         pins.reveal(original.base.id,index)
     }
+    LaunchedEffect(attachmentJump,fullTimeline) {
+        val target=attachmentJump ?: return@LaunchedEffect
+        val index=fullTimeline.indexOfFirst { row -> row.messages.any { it.base.id==target && !it.deleted } }
+        if(index>=0) {
+            pins.reveal(target,index)
+            onAttachmentJump()
+        }
+    }
     PinJumpEffect(pins,navigationRows,list,jump={ window.jump(list,it,fullTimeline.size) }) { followingLatest=false }
     if (historySearch) {
         val searchRows = remember(messages) { messages.filterNot { it.deleted }.map {
             HistorySearchRow(it.base.id, it.text, it.base.attachment?.name.orEmpty(), it.base.timestamp)
         } }
-        MessageHistorySearch(searchRows, onClose = { historySearch = false }) { id ->
+        MessageHistorySearch(searchRows, onClose = { historySearch = false },backdrop=scrolledBackdrop) { id ->
             val index = fullTimeline.indexOfFirst { entry -> entry.messages.any { it.base.id == id } }
             if (index >= 0) {
                 followingLatest = false
@@ -240,30 +256,45 @@ import java.util.Locale
     }
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.zIndex(1f)) {
-        Row(Modifier.fillMaxWidth().measureConversationHeader(headerEdge).glassConversationPanel(GlassPanelEdge.BOTTOM,scrolledBackdrop,boundaryShade=overlap>0.dp).background(MaterialTheme.colorScheme.surface.copy(alpha=if(deliveryState.conversationWallpaper.isNotEmpty()) deliveryState.conversationPanelOpacity else 1f)).padding(8.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            IconButton(onClick = { if(!pins.back()) back() }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack,stringResource(LocalizedStrings.ui_get_back)) }
+        val opacity=if(deliveryState.conversationWallpaper.isNotEmpty()) deliveryState.conversationPanelOpacity else 1f
+        val background=if(floating) Modifier else Modifier.glassConversationPanel(GlassPanelEdge.BOTTOM,scrolledBackdrop,
+            boundaryShade=overlap>0.dp).background(conversationPanelColor(opacity))
+        Row(Modifier.fillMaxWidth().measureConversationHeader(headerEdge).then(background).padding(8.dp),
+            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            ConversationHeaderPart(floating,scrolledBackdrop,opacity,circle=true) {
+                IconButton(onClick = { if(!pins.back()) back() }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack,stringResource(LocalizedStrings.ui_get_back)) }
+            }
+            val identityPanel=Modifier.weight(1f).then(if(floating) Modifier.heightIn(min=48.dp) else Modifier)
+            ConversationHeaderPart(floating,scrolledBackdrop,opacity,identityPanel,spacing=8.dp) {
+            Box(Modifier.padding(start=if(floating) 4.dp else 0.dp)) {
             Avatar(peer?.displayName ?: stringResource(LocalizedStrings.chat_list_saved_messages),peer==null,peer?.avatar.orEmpty(),
-                actor=peer?.id,previewEnabled=true,alert=deliveryState.conversationAlerts[chat])
+                size=if(floating) 40.dp else 50.dp,actor=peer?.id,previewEnabled=true,
+                directLink=link?.connected==true && link.internetDetails?.relayed!=true)
+            }
             Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).clickable(onClick=info).padding(horizontal=4.dp)) {
-                ChatHeaderName(peer?.displayName ?: stringResource(LocalizedStrings.chat_list_saved_messages),Modifier.nickShimmer(peer?.id),color=nickColor(peer?.id))
+                ChatHeaderName(peer?.displayName ?: stringResource(LocalizedStrings.chat_list_saved_messages),Modifier.nickShimmer(peer?.id),
+                    color=nickColor(peer?.id),alert=deliveryState.conversationAlerts[chat])
                 val diskContact=peer?.diskUrl?.isNotEmpty()==true
                 val publishedStatus=peer?.let {
                     val now=macroClock(deliveryState.macroProfiles[it.id]?.text?.isNotEmpty()==true)
                     macroStatusLabel(deliveryState.peerMacroStatus(it,now))
                 }.orEmpty()
+                val presence=contactPresenceLabel(peer?.id?.let { deliveryState.contactPresence[it] }.takeIf { deliveryState.showActivity })
                 val subtitle=when {
                     peer==null -> stringResource(LocalizedStrings.device_only)
                     publishedStatus.isNotBlank() -> publishedStatus
-                    link?.connected==true -> stringResource(LocalizedStrings.direct_transfer)
-                    messages.lastOrNull()?.base?.id.let { it in uploaded || it in diskInTransit } -> stringResource(LocalizedStrings.through_yandex_disk)
+                    presence.isNotBlank() -> presence
                     diskContact -> ""
                     else -> stringResource(LocalizedStrings.chat_waiting_connection)
                 }
-                androidx.compose.animation.Crossfade(subtitle to (remoteTyping && !typingBelow),modifier=Modifier.animateContentSize(animationSpec=tween(240),alignment=Alignment.TopStart),label="groupOrProfileStatus") { (value, typing) ->
+                androidx.compose.animation.Crossfade(subtitle to (remoteTyping && !typingBelow),
+                    modifier=Modifier.animateContentSize(animationSpec=tween(240),alignment=Alignment.TopStart),label="groupOrProfileStatus") { (value,typing) ->
                     if(typing) DirectTypingIndicator()
                     else if(value.isNotEmpty()) ContactSubtitle(value)
                 }
             }
+            }
+            ConversationHeaderPart(floating,scrolledBackdrop,opacity,spacing=if(floating) 0.dp else 8.dp) {
             val shortcutsScroll=rememberChatShortcutScroll("${repo.identity.id}/$chat")
             Row(Modifier.widthIn(max=96.dp).horizontalEdgeFade(shortcutsScroll).horizontalScroll(shortcutsScroll)) {
                 orderedShortcuts(deliveryState.shortcutOrder).forEach { shortcut -> key(shortcut) {
@@ -295,6 +326,7 @@ import java.util.Locale
                     if(peer != null) DropdownMenuItem(text = { Text(stringResource(LocalizedStrings.ui_remove_contact),color = MaterialTheme.colorScheme.error) },leadingIcon = { Icon(Icons.Outlined.PersonRemove,null,tint = MaterialTheme.colorScheme.error) },onClick = { historyMenu = false; removeContact() })
                 }
             }
+            }
         }
         
         HolidayGarland(deliveryState.holiday,Modifier.align(Alignment.TopCenter))
@@ -305,14 +337,16 @@ import java.util.Locale
         val joinedBackdrop=rememberJoinedMessageBackdrop(ranges!=null)
         CompositionLocalProvider(LocalPauseAttachmentAnimations provides recordingCircle,LocalHistoryMediaWork provides mediaWork,
             LocalCircleScrollSelection provides circleScrollSelection,LocalJoinedMessageBackdrop provides joinedBackdrop) {
-         LazyColumn(Modifier.fillMaxSize().underlapScrollPanels(overlap).placeBackdropOverscroll(historyOverscroll).recordJoinedMessageBackdrop(joinedBackdrop).captureScrolledBackdrop(scrolledBackdrop)
+         LazyColumn(Modifier.fillMaxSize().underlapScrollPanels(overlap,topOverlap=topOverlap,bottomOverlap=bottomOverlap).placeBackdropOverscroll(historyOverscroll).recordJoinedMessageBackdrop(joinedBackdrop).captureScrolledBackdrop(scrolledBackdrop)
             .trackCircleScrollSelection(circleScrollSelection).revealMeasuredHistory(list).followComposer(list)
             .scrollDecoration(list,transparentEdges=deliveryState.conversationWallpaper.isNotEmpty(),
-                topFade=if(shallowOverlap) overlap else 22.dp,bottomFade=if(shallowOverlap) overlap else 22.dp,
-                topFadePlateau=if(shallowOverlap) 0f else .44f,bottomFadePlateau=if(shallowOverlap) 0f else .44f),
-            state=list,overscrollEffect=historyOverscroll,contentPadding=PaddingValues(horizontal=16.dp,vertical=16.dp+overlap)) {
+                topFade=if(shallowOverlap) overlap else 22.dp,bottomFade=bottomOverlap.takeIf { it>0.dp } ?: 22.dp,
+                topFadePlateau=if(shallowOverlap) 0f else .44f,bottomFadePlateau=if(bottomOverlap>0.dp) 0f else .44f),
+            state=list,overscrollEffect=historyOverscroll,contentPadding=PaddingValues(
+                start=16.dp,end=16.dp,top=16.dp+topOverlap,bottom=16.dp+bottomOverlap)) {
             itemsIndexed(timeline,key = { _,entry -> entry.key },contentType={ _,entry ->
                 when {
+                    incomingHints.any { hint -> entry.messages.any { it.base.id==hint.id } } -> PENDING_INCOMING_ROW
                     entry.call!=null -> "call"
                     entry.messages.size>1 -> "album"
                     else -> entry.messages.firstOrNull()?.base?.attachment?.mime ?: "text"
@@ -324,7 +358,10 @@ import java.util.Locale
                 val joinBelow=seamAt(index+1)
                 val tightBottom=joinBelow && !deliveryState.showEachMessageTime
                 val gap by androidx.compose.animation.core.animateDpAsState(if(index==0 || joinAbove) 0.dp else 12.dp,tween(220),label="Message spacing")
-                Column(Modifier.fillMaxWidth().expandNewRow(entry.key,appended).padding(top=gap)) {
+                val hint=incomingHints.firstOrNull { hint -> entry.messages.any { it.base.id==hint.id } }
+                IncomingBubbleHandoff(hint,deliveryState) {
+                val reveal=if(hint==null) Modifier.expandNewRow(entry.key,appended) else Modifier
+                Column(Modifier.fillMaxWidth().then(reveal).padding(top=gap)) {
                 if(entry.call != null) CallHistoryBubble(entry.call)
                 else {
                 val group = entry.messages
@@ -372,10 +409,8 @@ import java.util.Locale
                             mine=mine,edited=message.edited && !message.deleted,
                             timestamp=remember(message.base.timestamp,androidx.compose.ui.platform.LocalConfiguration.current) { SimpleDateFormat("HH:mm",Locale.getDefault()).format(Date(message.base.timestamp)) },
                             delivery=commonDelivery ?: if(mine) deliveryLabel(message,repo.identity.id,uploaded,directInTransit,diskInTransit) else null,
-                            directDelivery=mine && !message.deleted &&
-                                (deliveryState.messageRoutes[message.base.id]?.let { it!=MessageRoute.DISK }==true ||
-                                    deliveryState.deliveryMode=="Пузырьки" && message.base.id in directInTransit &&
-                                    message.base.id !in uploaded && message.base.id !in diskInTransit),
+                            directDelivery=deliveryState.showDirectDeliveryIndicator && mine && !message.deleted &&
+                                deliveryState.messageRoutes[message.base.id] in setOf(MessageRoute.WEBRTC,MessageRoute.LAN),
                             saveGif=null,
                             reactions=if(message.deleted || message.reactions.isEmpty()) null else { { ReactionList(message.reactions,{ if(it==repo.identity.id) "Вы" else peer?.displayName.orEmpty() },photo={ id -> if(id==repo.identity.id) repo.state.value.avatar else repo.state.value.peers.find {it.id==id}?.avatar.orEmpty() },visible=rowVisible) { emoji -> chatScope.launch { repo.react(message,emoji) } } } },
                             mode=deliveryState.deliveryMode
@@ -422,10 +457,12 @@ import java.util.Locale
             }
             }
             }
+            }
+            pendingIncomingRows(waitingRows,deliveryState)
             item(key = "chat-bottom") { Spacer(Modifier.height(13.dp)) }
         }
         }
-         EmptyHistoryNotice(timeline.isEmpty(),stringResource(LocalizedStrings.ui_this_is_where_your_correspondence_begins),
+         EmptyHistoryNotice(timeline.isEmpty() && waitingRows.isEmpty(),stringResource(LocalizedStrings.ui_this_is_where_your_correspondence_begins),
             Modifier.align(Alignment.Center))
         CompositionLocalProvider(LocalScrolledBackdrop provides scrolledBackdrop) {
         var lastQueuedCount by remember(chat) { mutableIntStateOf(queuedCount) }
@@ -437,10 +474,7 @@ import java.util.Locale
                 Text(stringResource(LocalizedStrings.ui_waiting_to_send_1_s, if(queuedCount > 0) queuedCount else lastQueuedCount),Modifier.padding(horizontal = 14.dp,vertical = 7.dp),style = MaterialTheme.typography.labelSmall)
             }
         }
-        HistoryScrollDate(list,Modifier.align(Alignment.TopCenter).padding(top=if(deliveryState.showPendingCount && queuedCount>0) 48.dp else 6.dp),
-            hidden=autoScrolling || historySearch || pins.listing || selected.isNotEmpty() || (editing && (files.isNotEmpty() || preparing))) { index ->
-            timeline.getOrNull(index)?.timestamp
-        }
+        val hideHistoryBadge=historySearch || pins.listing || (editing && (files.isNotEmpty() || preparing))
         val editBadge:@Composable (Boolean)->Unit = { atTop ->
             DisposableEffect(obstacles,atTop) { onDispose { if(obstacles?.editAtTop==atTop) obstacles.edit=null } }
             val shape=RoundedCornerShape(24.dp)
@@ -467,12 +501,22 @@ import java.util.Locale
             val canForward=chosen.isNotEmpty() && chosen.none {it.deleted}
             val canEdit=single?.base?.origin==repo.identity.id && single?.base?.attachment?.isVideoCircle!=true
             val slots=listOf(single!=null,copyText.isNotEmpty(),canForward,canEdit).count { it }
+            Column(Modifier.align(Alignment.TopCenter),horizontalAlignment=Alignment.CenterHorizontally) {
             SelectionHeaderExtension(selected.size,messages.size,slots,clearSelection,deleteSelection,
                 showLabels=deliveryState.showMessageActionLabels) {
                 SelectionCopyAction(copyText,clearSelection)
                 SelectionActionSlot(single!=null) { MessageAction(stringResource(LocalizedStrings.extra_answer),Icons.AutoMirrored.Outlined.Reply,replySelection,enabled=single!=null) }
                 SelectionActionSlot(canForward) { MessageAction(stringResource(LocalizedStrings.extra_send_it_over),Icons.AutoMirrored.Outlined.Forward,forwardSelection,enabled=canForward && chosen.size<=20) }
                 SelectionActionSlot(canEdit) { MessageAction(stringResource(LocalizedStrings.extra_change),Icons.Outlined.EditNote,editSelection,enabled=canEdit) }
+            }
+            val queueVisible=deliveryState.showPendingCount && queuedCount>0 && selected.isEmpty()
+            val badgeInset by animateDpAsState(if(queueVisible) 48.dp else 6.dp,tween(180),label="History notice spacing")
+            Column(Modifier.padding(top=badgeInset),horizontalAlignment=Alignment.CenterHorizontally) {
+                if(peer!=null) key(chat) {
+                    ConversationTransportNotice(link,deliveryState.diskUrl.isNotEmpty() && peer.diskUrl.isNotEmpty(),hideHistoryBadge)
+                }
+                HistoryScrollDate(list,hidden=autoScrolling || hideHistoryBadge) { timeline.getOrNull(it)?.timestamp }
+            }
             }
             
         }

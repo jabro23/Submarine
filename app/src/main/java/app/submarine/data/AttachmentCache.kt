@@ -30,7 +30,13 @@ import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 internal val attachmentCacheRetentionOptions = listOf(1,24,168,720,0)
 internal const val CIRCLE_PREVIEW_FPS=24
@@ -41,11 +47,18 @@ private const val CIRCLE_PREVIEW_MAX_BYTES=5*1024*1024
 private const val ORIGINAL_CACHE_LIMIT = 128L * 1024 * 1024
 private const val ORIGINAL_CACHE_FILES = 1024
 private const val MILLIS_PER_HOUR = 60 * 60 * 1000L
+private const val GIF_LIBRARY_MAX_ENTRIES = 1024
+private const val GIF_LIBRARY_MAX_BYTES = 256L * 1024 * 1024
+private const val GIF_LIBRARY_HEADER = "submarine-gif-library-v1"
+private const val GIF_LIBRARY_END = "complete"
+private val GIF_LIBRARY_ENTRY = Regex("gifs/([0-9a-f]{64})[.]gif")
+private val GIF_LIBRARY_FILE = Regex("file-gif-[0-9a-f]{64}[.]enc")
 
 /** Disposable copies and previews. Original attachments remain in the encrypted message vault. */
-class AttachmentCache(context: Context) {
+class AttachmentCache(private val context: Context) {
     private val contextResources=context.resources
     private val playedGifs=context.getSharedPreferences("gif-first-play",Context.MODE_PRIVATE)
+    private val gifUsage=context.getSharedPreferences("gif-library-usage",Context.MODE_PRIVATE)
     private val dimensionsStore=context.getSharedPreferences("attachment-preview-dimensions",Context.MODE_PRIVATE)
     private val previewDimensions=LruCache<String,IntSize>(2048)
 
@@ -606,17 +619,131 @@ class AttachmentCache(context: Context) {
         require(hash.matches(Regex("[0-9a-f]{64}")))
         return "file-gif-"+hash
     }
-    suspend fun saveGif(bytes:ByteArray)=withContext(Dispatchers.IO) { mutex.withLock {
-        require(bytes.size>=6 && bytes.copyOfRange(0,6).toString(Charsets.US_ASCII) in setOf("GIF87a","GIF89a")) { "Это не GIF-анимация" }
+    private fun validateGif(bytes:ByteArray) {
+        require(bytes.size in 1..app.submarine.core.MAX_ATTACHMENT)
+        android.graphics.ImageDecoder.decodeDrawable(android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))) { decoder,info,_ ->
+            require(info.mimeType in setOf("image/gif","image/jpeg","image/png"))
+            require(info.size.width in 1..8192 && info.size.height in 1..8192)
+            decoder.setTargetSampleSize((maxOf(info.size.width,info.size.height)/256).coerceAtLeast(1))
+        }
+    }
+
+    suspend fun saveGif(bytes:ByteArray):Boolean=withContext(Dispatchers.IO) { mutex.withLock {
+        val key=gifKey(digest(bytes))
+        if(files.exists(key)) return@withLock false
+        validateGif(bytes)
         disk.mkdirs()
-        files.write(gifKey(digest(bytes)),bytes)
+        files.write(key,bytes)
+        true
     } }
+    private fun gifFiles()=disk.listFiles().orEmpty().filter { it.isFile && GIF_LIBRARY_FILE.matches(it.name) }
+    private fun File.gifHash()=name.removePrefix("file-gif-").removeSuffix(".enc")
     suspend fun savedGifs()=withContext(Dispatchers.IO) { mutex.withLock {
-        disk.listFiles().orEmpty().filter { it.name.matches(Regex("file-gif-[0-9a-f]{64}[.]enc")) }
-            .sortedByDescending { it.lastModified() }.map { it.name.removePrefix("file-gif-").removeSuffix(".enc") }
+        gifFiles().sortedWith(compareByDescending<File> { gifUsage.getLong(it.gifHash(),0L) }
+            .thenByDescending { it.lastModified() }.thenBy { it.name }).map { it.gifHash() }
     } }
+    internal suspend fun recordGifSend(attachments:List<Attachment>)=withContext(Dispatchers.IO) {
+        val hashes=attachments.asSequence().filter { it.isGif }.map { it.sha256 }.toList()
+        if(hashes.isEmpty()) return@withContext
+        mutex.withLock {
+            val editor=gifUsage.edit()
+            for((hash,count) in hashes.groupingBy { it }.eachCount()) {
+                if(files.exists(gifKey(hash))) editor.putLong(hash,gifUsage.getLong(hash,0L)+count)
+            }
+            editor.apply()
+        }
+    }
     suspend fun gifBytes(hash:String)=withContext(Dispatchers.IO) { mutex.withLock { files.read(gifKey(hash)) } }
-    suspend fun removeGif(hash:String)=withContext(Dispatchers.IO) { mutex.withLock { files.delete(gifKey(hash)) } }
+    suspend fun removeGif(hash:String)=withContext(Dispatchers.IO) { mutex.withLock {
+        files.delete(gifKey(hash))
+        gifUsage.edit().remove(hash).apply()
+    } }
+
+    internal suspend fun gifLibrarySize():Pair<Int,Long> = withContext(Dispatchers.IO) { mutex.withLock {
+        val entries=gifFiles()
+        entries.size to entries.sumOf { (it.length()-29).coerceAtLeast(0L) }
+    } }
+
+    internal suspend fun exportGifLibrary(output:OutputStream,progress:suspend (Int,Int)->Unit)=withContext(Dispatchers.IO) {
+        val hashes=savedGifs()
+        require(hashes.size<=GIF_LIBRARY_MAX_ENTRIES)
+        var total=0L
+        ZipOutputStream(output.buffered()).use { zip ->
+            zip.putNextEntry(ZipEntry(GIF_LIBRARY_HEADER))
+            zip.write(hashes.size.toString().encodeToByteArray())
+            zip.closeEntry()
+            progress(0,hashes.size)
+            for((index,hash) in hashes.withIndex()) {
+                currentCoroutineContext().ensureActive()
+                val data=gifBytes(hash)
+                total+=data.size
+                require(total<=GIF_LIBRARY_MAX_BYTES && digest(data)==hash)
+                zip.putNextEntry(ZipEntry("gifs/$hash.gif"))
+                zip.write(data)
+                zip.closeEntry()
+                progress(index+1,hashes.size)
+            }
+            zip.putNextEntry(ZipEntry(GIF_LIBRARY_END))
+            zip.closeEntry()
+        }
+    }
+
+    internal suspend fun importGifLibrary(input:InputStream,progress:suspend (Int,Int)->Unit):Int=withContext(Dispatchers.IO) {
+        val staging=Files.createTempDirectory(context.cacheDir.toPath(),"gif-import-").toFile()
+        try {
+            val staged=EncryptedFiles(object:ContextWrapper(context) { override fun getFilesDir()=staging })
+            val keys=linkedSetOf<String>()
+            ZipInputStream(input.buffered()).use { zip ->
+                require(zip.nextEntry?.name==GIF_LIBRARY_HEADER)
+                val count=zip.readGifEntry(8).decodeToString().toIntOrNull()
+                require(count!=null && count in 0..GIF_LIBRARY_MAX_ENTRIES)
+                var total=0L
+                progress(0,count)
+                repeat(count) { index ->
+                    val hash=GIF_LIBRARY_ENTRY.matchEntire(zip.nextEntry?.name.orEmpty())?.groupValues?.get(1)
+                        ?: error("Invalid GIF archive entry")
+                    val key=gifKey(hash)
+                    require(keys.add(key))
+                    val bytes=zip.readGifEntry(minOf(MAX_ATTACHMENT.toLong(),GIF_LIBRARY_MAX_BYTES-total).toInt())
+                    require(digest(bytes)==hash)
+                    validateGif(bytes)
+                    total+=bytes.size
+                    staged.write(key,bytes)
+                    progress(index+1,count)
+                }
+                require(zip.nextEntry?.name==GIF_LIBRARY_END && zip.read()==-1 && zip.nextEntry==null)
+            }
+            mutex.withLock {
+                disk.mkdirs()
+                val installed=mutableListOf<String>()
+                try {
+                    for(key in keys) {
+                        if(files.exists(key)) continue
+                        Files.move(File(staging,"vault/$key.enc").toPath(),File(disk,"$key.enc").toPath())
+                        installed.add(key)
+                    }
+                    installed.size
+                } catch(e:Exception) {
+                    installed.forEach(files::delete)
+                    throw e
+                }
+            }
+        } finally {
+            staging.deleteRecursively()
+        }
+    }
+
+    private suspend fun ZipInputStream.readGifEntry(limit:Int):ByteArray {
+        val out=ByteArrayOutputStream()
+        val buffer=ByteArray(8192)
+        while(true) {
+            currentCoroutineContext().ensureActive()
+            val size=read(buffer)
+            if(size<0) return out.toByteArray()
+            require(size<=limit-out.size())
+            out.write(buffer,0,size)
+        }
+    }
     suspend fun sizes(): Pair<Long,Long> = withContext(Dispatchers.IO) { mutex.withLock {
         val originalBytes=originalsLock.withLock { originals.listFiles().orEmpty().filter { it.isFile }.sumOf { it.length() } }
         (disk.listFiles().orEmpty().filter { it.isFile }.sumOf { it.length() } + originalBytes) to

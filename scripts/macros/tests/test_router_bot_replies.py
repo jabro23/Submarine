@@ -36,21 +36,39 @@ class RouterReplies(unittest.TestCase):
 
     def source(self, name):
         self.requests.append(name)
-        return {"data": self.data} if name == "weather_cache.json" else self.rad
+        return {"ts": self.now.timestamp(), "data": self.data} if name == "weather_cache.json" else self.rad
 
-    def test_command_bodies_match_meshcore_format(self):
+    def test_command_bodies_include_details_and_units(self):
         expected = {
-            "weather": "❄️ -5°C Снег | 💧 82%\n↗️ +3° в ближайшие 3 ч\n🌡️ 750 мм\n🪁 → 2.4 м/с\n☢️ 13.0 µR/h",
-            "weather_hourly": "Прогноз (шаг 3ч):\n12:00 ❄️ -4°\n15:00 ☀️ -2°",
-            "weather_daily": "Прогноз 4д:\nВт 08 🌧️ +1/-3",
-            "radiation": "☢️ 13.0 µR/h | ↗ 1.0 (кэш 5м)\nMin 12.0 Max 13.0 Avg 12.5\n🟩 Норма\n08:50 12.0\n08:55 13.0",
-            "radiation_history": "08:50 12.0\n08:55 13.0",
+            "weather": "🌊 Погода сейчас\n\n❄️ −5°C · Снег\n🪁 Ветер: 2.4 м/с, восточный\n"
+                       "🕒 Ближайший прогноз (12:00): ❄️ −4°C\n💧 Влажность: 82%\n🔹 Давление: 750 мм рт. ст.\n"
+                       "☢️ Радиация: 13.0 мкР/ч\n🗓️ Данные: 07.12 09:00 МСК",
+            "weather_hourly": "🕒 Почасовой прогноз (шаг 3 ч)\n\nПн 07 · 12:00 ❄️ −4°\nПн 07 · 15:00 ☀️ −2°",
+            "weather_daily": "📅 Прогноз по дням\n\nВт 08 🌧️ +1° / −3°",
+            "radiation": "☢️ Радиационный фон · 13.0 мкР/ч · ↗ 1.0 мкР/ч за час\n🟩 Норма\n"
+                         "Мин. 12.0 · Макс. 13.0 · Среднее 12.5 мкР/ч\nДанные за 07.12 08:55 МСК\n\n"
+                         "Последние показания (МСК)\n07.12 08:50 · 12.0 мкР/ч\n07.12 08:55 · 13.0 мкР/ч",
+            "radiation_history": "☢️ История показаний (МСК)\n\n07.12 08:50 · 12.0 мкР/ч\n07.12 08:55 · 13.0 мкР/ч",
         }
         cache, replies = {}, PingBotReplies()
         for filename, body in expected.items():
             definition = json.loads((BOT / "submarine-bot-json" / (filename + ".json")).read_text(encoding="utf-8"))
             self.assertEqual(body, response_for(self, definition, cache, None, replies, self.now))
         self.assertEqual(self.requests, ["weather_cache.json", "rad_history.json"])
+
+    def test_legacy_titles_do_not_duplicate_detailed_headings(self):
+        cases = {
+            "weather": "🌊 Погода сейчас",
+            "radiation_history": "☢️ История показаний",
+        }
+        cache, replies = {}, PingBotReplies()
+        for filename, title in cases.items():
+            with self.subTest(filename=filename):
+                definition = json.loads((BOT / "submarine-bot-json" / (filename + ".json")).read_text(encoding="utf-8"))
+                definition["reply"] = f"{title}\n\n{{value}}"
+                actual = response_for(self, definition, cache, None, replies, self.now)
+                self.assertTrue(actual.startswith(title))
+                self.assertEqual(1, actual.count(title))
 
     def test_queued_reply_targets_the_original_group_line(self):
         event_id, line_id = str(uuid.uuid4()), str(uuid.uuid4())

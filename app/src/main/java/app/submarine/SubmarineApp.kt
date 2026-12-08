@@ -23,7 +23,38 @@ class SubmarineApp : Application() {
     val incomingCalls by lazy { IncomingCalls(this) }
     val vkTurn by lazy { app.submarine.net.VkTurn(this) }
     val calls by lazy { app.submarine.net.CallController(this,repository,transport) }
+    internal val profileSession by lazy { app.submarine.data.ProfileSession(this) }
+    internal val pushRelay by lazy { app.submarine.push.PushRelay(this) }
+    private val incomingScope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+    internal val pendingIncoming=app.submarine.core.PendingIncomingMessages(incomingScope)
     internal var connectionUptime by mutableStateOf(ConnectionUptime())
+
+    internal fun signOutOfProfile() {
+        if(profileSession.signedOut.value) return
+        profileSession.setSignedOut(true)
+        pushRelay.endSession()
+        appLock.lockNow()
+        calls.end()
+        calls.dismiss()
+        app.submarine.ui.SharedAudio.close()
+        BackgroundConnection.visible=false
+        BackgroundConnection.active.value=false
+        stopService(android.content.Intent(this,ConnectionService::class.java))
+        transport.stop()
+        DiskSyncJob.pause(this)
+        MessageNotifications.resetPostedState()
+        getSystemService(android.app.NotificationManager::class.java).cancelAll()
+    }
+
+    internal fun resumeProfile() {
+        if(!profileSession.signedOut.value) return
+        appLock.lockNow()
+        profileSession.setSignedOut(false)
+        BackgroundConnection.visible=true
+        BackgroundConnection.start(this)
+        DiskSyncJob.schedule(this)
+        if(repository.ready.value) MessageNotifications.update(this,repository,refresh=true)
+    }
     override fun onCreate() {
         super.onCreate()
         if(BuildConfig.GROUP_BOT) {
@@ -39,6 +70,7 @@ class SubmarineApp : Application() {
         androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(app.submarine.ui.AudioNotice.visibilityObserver)
         Diagnostics.load(this)
         appLock.start()
+        pushRelay.start()
         androidx.core.content.ContextCompat.registerReceiver(this,object:android.content.BroadcastReceiver() {
             override fun onReceive(context:android.content.Context,intent:android.content.Intent) {
                 if(repository.ready.value) MessageNotifications.update(this@SubmarineApp,repository)
@@ -48,6 +80,7 @@ class SubmarineApp : Application() {
             addAction(android.content.Intent.ACTION_USER_PRESENT)
         },androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         transport.disk = disk
+        incomingScope.launch { repository.state.collect(pendingIncoming::received) }
         calls
         CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate).launch {
             repository.state.map { it.callsEnabled }.distinctUntilChanged().collect { enabled ->

@@ -31,10 +31,11 @@ import app.submarine.core.Peer
     val contactIds = remember(contacts) { contacts.mapTo(mutableSetOf()) { it.id } }
     var picks by remember(selectedIds) { mutableStateOf(selectedIds intersect contactIds) }
     val visiblePicks = picks intersect contactIds
-    MediaDialogWithAction(close) { active, dismiss ->
+    MediaDialogWithAction(close,blurBehind=false) { active, dismiss ->
+        val shape=RoundedCornerShape(28.dp)
         Surface(
-            Modifier.padding(20.dp).widthIn(max = 460.dp).fillMaxWidth().cardBackdrop(28.dp),
-            shape = RoundedCornerShape(28.dp),
+            Modifier.padding(20.dp).widthIn(max = 460.dp).fillMaxWidth().popupBackdrop(shape),
+            shape = shape,
             color = frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)
         ) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

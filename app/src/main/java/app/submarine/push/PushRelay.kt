@@ -1,0 +1,387 @@
+package app.submarine.push
+
+import android.content.Context
+import android.content.pm.PackageManager
+import app.submarine.BuildConfig
+import app.submarine.SubmarineApp
+import app.submarine.core.VaultState
+import app.submarine.core.codec
+import app.submarine.data.EncryptedFiles
+import app.submarine.net.digest
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
+import com.google.firebase.messaging.FirebaseMessaging
+import com.google.firebase.messaging.RemoteMessage
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+internal enum class RelayStage { OFF, CONNECTING, REGISTERED, OFFLINE, INCOMPATIBLE, AUTH_FAILED, UNCONFIRMED, REVOKE_PENDING }
+internal enum class FirebaseStage { UNCONFIGURED, NO_PLAY_SERVICES, OFF, CHECKING, TOKEN_READY, UNAVAILABLE }
+internal data class RelayUiState(val enabled:Boolean=false,val stage:RelayStage=RelayStage.OFF,val fingerprint:String="",
+    val firebase:FirebaseStage=FirebaseStage.OFF)
+
+private class PushLane(private val capacity:Int,private val ttl:Long) {
+    val signal=Channel<Unit>(Channel.CONFLATED)
+    private val pending=linkedMapOf<String,Long>()
+    fun offer(peer:String,deadline:Long=System.currentTimeMillis()+ttl) = synchronized(pending) {
+        if(peer in pending || pending.size<capacity) pending[peer]=maxOf(pending[peer] ?: 0L,deadline)
+        signal.trySend(Unit)
+    }
+    fun drain():Map<String,Long> = synchronized(pending) {
+        val now=System.currentTimeMillis()
+        pending.values.removeAll { it<=now }
+        pending.entries.take(32).associate { it.key to it.value }.also { batch ->
+            batch.keys.forEach(pending::remove)
+            if(pending.isNotEmpty()) signal.trySend(Unit)
+        }
+    }
+}
+
+internal class PushRelay(private val app:SubmarineApp) {
+    private val config=PushFirebaseConfig.forPackage(app.packageName)
+    private val repo get()=app.repository
+    val standard=runCatching { codec.decodeFromString<RelayDescriptor>(BuildConfig.STANDARD_PUSH_RELAY) }.getOrNull()
+    val supported= !BuildConfig.GROUP_BOT && config!=null && runCatching {
+        @Suppress("DEPRECATION")
+        app.packageManager.getApplicationInfo("com.google.android.gms",0).enabled
+    }.getOrDefault(false)
+    private val api=config?.let(::RelayApi)
+    private val prefs=app.getSharedPreferences("push-wake-route",Context.MODE_PRIVATE)
+    private val files by lazy { EncryptedFiles(app) }
+    private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+    private val lock=Mutex()
+    private var stored:PushSettingsRecord?=null
+    private val authCache=mutableMapOf<String,PushAuth>()
+    private val state=MutableStateFlow(RelayUiState(firebase=when {
+        config==null || BuildConfig.GROUP_BOT -> FirebaseStage.UNCONFIGURED
+        !supported -> FirebaseStage.NO_PLAY_SERVICES
+        else -> FirebaseStage.OFF
+    }))
+    val status=state.asStateFlow()
+    private val wakes=PushLane(capacity=128,ttl=65_000)
+    private val calls=PushLane(capacity=16,ttl=14_000)
+    private val refresh=Channel<Boolean>(capacity=Channel.CONFLATED)
+    private val received=android.util.LruCache<String,Long>(128)
+    private val peers=android.util.LruCache<String,Pair<String,Long>>(512)
+    @Volatile private var nextMaintenance=0L
+    @Volatile private var nextNetworkAttempt=0L
+
+    private fun read():PushSettingsRecord {
+        stored?.let { return it }
+        return (if(files.exists("push-relay-v2")) codec.decodeFromString<PushSettingsRecord>(files.read("push-relay-v2").decodeToString())
+            else PushSettingsRecord()).also { stored=it }
+    }
+    private fun save(record:PushSettingsRecord) {
+        files.write("push-relay-v2",codec.encodeToString(PushSettingsRecord.serializer(),record).toByteArray())
+        stored=record
+        val active=record.active?.takeIf { it.registered }
+        prefs.edit().putString("device",active?.device).putString("relay",active?.descriptor?.relayId)
+            .putBoolean("firebase-active",record.active!=null).putLong("deadline",active?.until ?: 0L).apply {
+                if(active!=null) putBoolean("advertised",true)
+            }.apply()
+    }
+    private fun messaging():FirebaseMessaging {
+        val firebase=checkNotNull(config)
+        synchronized(PushRelay::class.java) {
+            if(FirebaseApp.getApps(app).none { it.name==FirebaseApp.DEFAULT_APP_NAME }) {
+                val options=FirebaseOptions.Builder().setApplicationId(firebase.app).setProjectId(firebase.project)
+                    .setGcmSenderId(firebase.sender).setApiKey(firebase.key).build()
+                FirebaseApp.initializeApp(app,options)
+            }
+        }
+        return FirebaseMessaging.getInstance()
+    }
+    private fun status(session:PushSession?,stage:RelayStage) {
+        state.value=state.value.copy(enabled=session!=null,stage=stage,fingerprint=session?.descriptor?.fingerprint().orEmpty())
+    }
+
+    private suspend fun firebaseToken():String {
+        state.value=state.value.copy(firebase=FirebaseStage.CHECKING)
+        try {
+            val token=withTimeout(10_000) { messaging().token.result() }
+            check(token.isNotBlank())
+            state.value=state.value.copy(firebase=FirebaseStage.TOKEN_READY)
+            return token
+        } catch(e:TimeoutCancellationException) {
+            state.value=state.value.copy(firebase=FirebaseStage.UNAVAILABLE)
+            throw e
+        } catch(e:CancellationException) {
+            state.value=state.value.copy(firebase=FirebaseStage.OFF)
+            throw e
+        } catch(e:Exception) {
+            state.value=state.value.copy(firebase=FirebaseStage.UNAVAILABLE)
+            throw e
+        }
+    }
+    private fun classify(error:Exception)=when(error) {
+        is RelayHttpError -> if(error.code==401 || error.code==403) RelayStage.AUTH_FAILED else RelayStage.OFFLINE
+        is IllegalArgumentException -> RelayStage.INCOMPATIBLE
+        else -> RelayStage.OFFLINE
+    }
+
+    fun start() {
+        if(!supported) return
+        // A cold FCM launch needs the selected FirebaseApp before the service handles its intent.
+        if(prefs.getBoolean("firebase-active",false) && !app.profileSession.signedOut.value) runCatching { messaging() }
+        scope.launch {
+            repo.ready.first { it }
+            scheduleMaintenance()
+            for(force in refresh) maintain(force)
+        }
+        scope.launch { sendLane(wakes,"wake",1600) }
+        scope.launch { sendLane(calls,"call",0) }
+        scope.launch {
+            repo.ready.first { it }
+            repo.state.map { current -> pushGrants(current,repo.identity.id).toString() }.distinctUntilChanged().collect {
+                if(state.value.enabled) scheduleMaintenance(force=true)
+            }
+        }
+    }
+    fun scheduleMaintenance(force:Boolean=false) {
+        if(supported && (force || System.currentTimeMillis()>=nextMaintenance)) refresh.trySend(force)
+    }
+    fun published(recipient:String,call:Boolean) {
+        if(!supported || !state.value.enabled || !recipient.isHex(64)) return
+        val knownRelay=peers.get(recipient)?.takeIf { System.currentTimeMillis()-it.second<7*86400_000L }?.first
+        if(knownRelay!=null && knownRelay!=capability()) return
+        if(call) calls.offer(recipient) else wakes.offer(recipient)
+    }
+
+    fun capability():String? = if(supported) prefs.getString("relay","") else null
+    fun advertisedCapability():String? = capability().takeIf { prefs.getBoolean("advertised",false) }
+
+    fun observedCapability(peer:String,relay:String,issuedAt:Long) {
+        if((relay.isNotEmpty() && !relay.isHex(32)) || issuedAt !in 1..System.currentTimeMillis()+300_000) return
+        synchronized(peers) {
+            if(issuedAt>(peers.get(peer)?.second ?: 0L)) peers.put(peer,relay to issuedAt)
+        }
+    }
+
+    fun preview(raw:String,useStandard:Boolean):RelayTicket {
+        val ticket=codec.decodeFromString<RelayTicket>(raw.trim())
+        ticket.descriptor.validate(checkNotNull(config),app.packageName)
+        require(ticket.device.isHex(64) && ticket.epoch.isHex(32) && ticket.until>System.currentTimeMillis())
+        require(ticket.customToken.length in 32..8192 && ticket.customToken.matches(Regex("[A-Za-z0-9_.-]+")))
+        require(!useStandard || ticket.descriptor==standard)
+        return ticket
+    }
+    suspend fun enable(ticket:RelayTicket) = withContext(Dispatchers.IO) { lock.withLock {
+        if(!supported || !repo.ready.value || app.profileSession.signedOut.value) return@withLock
+        val existing=read()
+        status(existing.active,RelayStage.CONNECTING)
+        try {
+            val relay=checkNotNull(api)
+            val auth=relay.exchange(ticket)
+            relay.heartbeat(ticket.descriptor,auth.token)
+            authCache[ticket.device]=auth
+            val session=PushSession(ticket.descriptor,ticket.device,ticket.epoch,repo.identity.id,auth.refresh,ticket.until)
+            val old=listOfNotNull(existing.active?.takeIf { it.device!=session.device })
+            save(PushSettingsRecord(session,(existing.revocations+old).distinctBy { it.device }.takeLast(8)))
+            messaging().isAutoInitEnabled=true
+            status(session,RelayStage.UNCONFIRMED)
+            nextMaintenance=0
+            scheduleMaintenance(force=true)
+        } catch(e:CancellationException) { throw e }
+        catch(e:Exception) { status(read().active,classify(e)) }
+    } }
+    suspend fun disable() = withContext(Dispatchers.IO) { lock.withLock {
+        if(!supported) return@withLock
+        val old=read()
+        save(PushSettingsRecord(null,(old.revocations+listOfNotNull(old.active)).distinctBy { it.device }.takeLast(8)))
+        PushWakeJob.cancel(app)
+        state.value=state.value.copy(firebase=FirebaseStage.OFF)
+        status(null,if(read().revocations.isEmpty()) RelayStage.OFF else RelayStage.REVOKE_PENDING)
+        runCatching { messaging().isAutoInitEnabled=false }
+        // Deleting the local registration also prevents deliveries while the relay is unreachable.
+        try { withTimeout(5500) { messaging().deleteToken().result() } }
+        catch(_:TimeoutCancellationException) { }
+        catch(e:CancellationException) { throw e }
+        catch(_:Exception) { }
+        scheduleMaintenance(force=true)
+    } }
+    fun endSession() {
+        prefs.edit().remove("device").remove("relay").remove("deadline").putBoolean("firebase-active",false).apply()
+        PushWakeJob.cancel(app)
+        if(supported) scope.launch { disable() }
+    }
+    suspend fun check() = withContext(Dispatchers.IO) { lock.withLock {
+        val session=read().active ?: return@withLock
+        val relay=session.descriptor
+        try { firebaseToken() }
+        catch(_:TimeoutCancellationException) { }
+        catch(e:CancellationException) { throw e }
+        catch(_:Exception) { }
+        try {
+            relay.validate(checkNotNull(config),app.packageName)
+            checkNotNull(api).heartbeat(relay,token(session).token)
+            status(session,if(session.registered) RelayStage.REGISTERED else RelayStage.UNCONFIRMED)
+        } catch(e:CancellationException) { throw e }
+        catch(e:Exception) { status(session,classify(e)) }
+    } }
+
+    private fun token(session:PushSession):PushAuth {
+        authCache[session.device]?.takeIf { it.until-System.currentTimeMillis()>90_000 }?.let { return it }
+        return checkNotNull(api).refresh(session).also { auth ->
+            authCache[session.device]=auth
+            val record=read()
+            if(auth.refresh!=session.refreshToken) save(record.copy(
+                active=record.active?.let { if(it.device==session.device) it.copy(refreshToken=auth.refresh) else it },
+                revocations=record.revocations.map { if(it.device==session.device) it.copy(refreshToken=auth.refresh) else it }))
+        }
+    }
+
+    private suspend fun maintain(force:Boolean) = lock.withLock {
+        val now=System.currentTimeMillis()
+        if(!force && now<nextMaintenance) return@withLock
+        nextMaintenance=now+120_000
+        try {
+            val relay=checkNotNull(api)
+            val previous=read()
+            val revoked=previous.revocations.filter { it.until>now && it.profile==repo.identity.id }.toMutableList()
+            // Process at most one old relay per pass so a failed revoke cannot starve the active relay.
+            if(revoked.isNotEmpty()) {
+                val device=revoked.first()
+                try {
+                    val auth=token(device)
+                    val oldStatus=relay.status(device,auth.token)
+                    if(oldStatus?.optString("result")=="revoked") revoked.removeAt(0)
+                    else relay.submit(device,auth.token,"register",pushRequest(device,repo.identity,"register","revoke",
+                        JSONObject().put("profile",device.profile)))
+                } catch(e:CancellationException) { throw e }
+                catch(_:Exception) { }
+                if(revoked.isNotEmpty() && revoked.size>1) revoked.add(revoked.removeAt(0))
+            }
+            val latest=read()
+            val pending=revoked.map { entry -> latest.revocations.find { it.device==entry.device } ?: entry }
+            if(pending!=latest.revocations) save(latest.copy(revocations=pending))
+            val active=read().active
+            if(active==null) {
+                state.value=state.value.copy(firebase=FirebaseStage.OFF)
+                status(null,if(pending.isEmpty()) RelayStage.OFF else RelayStage.REVOKE_PENDING)
+                return@withLock
+            }
+            if(app.profileSession.signedOut.value || active.profile!=repo.identity.id) {
+                prefs.edit().clear().apply()
+                status(active,RelayStage.AUTH_FAILED)
+                return@withLock
+            }
+            if(active.until<=now) {
+                prefs.edit().clear().apply()
+                status(active,RelayStage.AUTH_FAILED)
+                return@withLock
+            }
+            val fcmToken=firebaseToken()
+            val grants=pushGrants(repo.state.value,active.profile)
+            val key=digest((fcmToken+"\n"+grants.toString()).toByteArray())
+            if(!force && active.registered && active.until-now>6*86400_000L && active.registrationKey==key) {
+                status(active,RelayStage.REGISTERED)
+                return@withLock
+            }
+            val auth=token(active)
+            if(!active.registered) {
+                val latestAck=relay.status(active,auth.token)
+                if(latestAck?.optString("result")=="registered" && latestAck.getLong("until")>now) {
+                    val recovered=active.copy(until=latestAck.getLong("until"),refreshToken=auth.refresh,registered=true)
+                    save(read().copy(active=recovered))
+                    status(recovered,RelayStage.REGISTERED)
+                    return@withLock
+                }
+            }
+            val body=JSONObject().put("profile",active.profile).put("spki",sprEncode(repo.identity.publicKeyBytes))
+                .put("allow",grants).put("token",fcmToken)
+            val request=pushRequest(active,repo.identity,"register","register",body)
+            relay.submit(active,auth.token,"register",request)
+            status(active,RelayStage.UNCONFIRMED)
+            for(wait in listOf(900L,2200L,4200L)) {
+                delay(wait)
+                val ack=relay.status(active,auth.token) ?: continue
+                if(ack.optString("request")!=request.id) continue
+                require(ack.optString("result")=="registered" && ack.getLong("until")>now)
+                val registered=active.copy(until=ack.getLong("until"),refreshToken=auth.refresh,registered=true,registrationKey=key)
+                save(read().copy(active=registered))
+                status(registered,RelayStage.REGISTERED)
+                return@withLock
+            }
+        } catch(_:TimeoutCancellationException) { status(read().active,RelayStage.OFFLINE) }
+        catch(e:CancellationException) { throw e }
+        catch(e:Exception) { status(runCatching { read().active }.getOrNull(),classify(e)) }
+    }
+
+    private suspend fun sendLane(lane:PushLane,kind:String,debounce:Long) {
+        for(unit in lane.signal) {
+            if(debounce>0) delay(debounce)
+            val targets=lane.drain()
+            if(targets.isEmpty()) continue
+            for(attempt in 0..1) {
+                try {
+                    lock.withLock {
+                        val now=System.currentTimeMillis()
+                        val session=read().active?.takeIf { it.registered && it.until>now && it.profile==repo.identity.id } ?: return@withLock
+                        if(now<nextNetworkAttempt || app.profileSession.signedOut.value) return@withLock
+                        val recipients=targets.filter { (peer,expiry) -> peer!=session.profile && expiry>now }.keys.toList()
+                        if(recipients.isNotEmpty()) {
+                            val body=JSONObject().put("profile",session.profile).put("targets",JSONArray(recipients))
+                            val signed=pushRequest(session,repo.identity,kind,kind,body)
+                            checkNotNull(api).submit(session,token(session).token,kind,signed)
+                        }
+                    }
+                    break
+                } catch(e:CancellationException) { throw e }
+                catch(e:Exception) {
+                    if(e is RelayHttpError && e.code==403) {
+                        if(attempt==1) break
+                        delay(if(kind=="call") 5500 else 3600)
+                    } else {
+                        nextNetworkAttempt=System.currentTimeMillis()+20_000
+                        break
+                    }
+                }
+            }
+            if(debounce>0) delay(3000)
+        }
+    }
+
+    fun acceptsWake():Boolean = supported && !app.profileSession.signedOut.value &&
+        prefs.getLong("deadline",0L)>System.currentTimeMillis() && prefs.getString("device",null)!=null
+
+    fun receive(message:RemoteMessage) {
+        if(!acceptsWake()) return
+        val data=message.data
+        val now=System.currentTimeMillis()
+        if(data["spr_v"]!="2" || data["device"]!=prefs.getString("device",null) || data["relay"]!=prefs.getString("relay",null)) return
+        val event=data["event_id"]?.takeIf { it.isHex(32) } ?: return
+        val kind=data["kind"]?.takeIf { it=="call" || it=="wake" } ?: return
+        val expiry=data["expires"]?.toLongOrNull()?.takeIf { it in now+1..now+125_000 } ?: return
+        synchronized(received) {
+            if((received.get(event) ?: 0)>now) return
+            if(PushWakeJob.enqueue(app,kind=="call",message.priority==RemoteMessage.PRIORITY_HIGH,expiry)) received.put(event,expiry)
+        }
+    }
+}
+
+internal fun pushGrants(state:VaultState,self:String):JSONObject {
+    val contacts=state.peers.asSequence().map { it.id }.filter { it!=self && it.isHex(64) }.toList()
+    val groups=state.groups.asSequence().filter { !it.invited && !it.closed && self in it.members }
+        .flatMap { it.members.asSequence() }.filter { it!=self && it.isHex(64) }
+    val wake=(contacts.asSequence()+groups).distinct().take(100).sorted().toList()
+    val call=if(state.callsEnabled) contacts.distinct().take(100).sorted() else emptyList()
+    return JSONObject().put("wake",JSONArray(wake)).put("call",JSONArray(call))
+}
+
+private suspend fun <T> com.google.android.gms.tasks.Task<T>.result():T = suspendCancellableCoroutine { continuation ->
+    addOnCompleteListener { task ->
+        if(task.isSuccessful) continuation.resume(task.result)
+        else continuation.resumeWithException(task.exception ?: IllegalStateException("Firebase task"))
+    }
+}

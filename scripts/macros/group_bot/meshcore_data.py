@@ -8,6 +8,9 @@ MAX_BYTES = 2 * 1024 * 1024
 MSK = timezone(timedelta(hours=3))
 WEEKDAYS = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
 WIND_ARROWS = ("↑", "↗", "→", "↘", "↓", "↙", "←", "↖")
+WIND_DIRECTIONS = ("северный", "северо-восточный", "восточный", "юго-восточный",
+                   "южный", "юго-западный", "западный", "северо-западный")
+RAD_UNIT = "мкР/ч"
 WEATHER_TYPES = (
     ((0,), "Ясно", "☀️"),
     ((1, 2, 3), "Облачно", "🌤️"),
@@ -67,21 +70,21 @@ def radiation(data):
     if len(recent) >= 2:
         delta = recent[-1] - recent[0]
         arrow = "↗" if delta > 0 else "↘" if delta < 0 else "→"
-        trend = f" · {arrow} {abs(delta):.1f} за час"
+        trend = f" · {arrow} {abs(delta):.1f} {RAD_UNIT} за час"
     values = [value for _, value in rows]
     levels = ((20, "🟩 Норма"), (50, "🟨 Средний"), (100, "🟧 Повышенный"),
               (200, "🟥 Опасный"), (math.inf, "🟥 Критический"))
     level = next(label for limit, label in levels if dose < limit)
     history = [f"{stamp(ts)}  {value:.1f}" for ts, value in rows[-10:]]
     details = [
-        f"☢️ {dose:.1f} мкР/ч{trend}",
-        f"Мин {min(values):.1f} · Макс {max(values):.1f} · Среднее {sum(values)/len(values):.1f}",
+        f"☢️ {dose:.1f} {RAD_UNIT}{trend}",
+        f"Мин {min(values):.1f} · Макс {max(values):.1f} · Среднее {sum(values)/len(values):.1f} {RAD_UNIT}",
         level,
-        *history[-4:],
+        *(f"{line} {RAD_UNIT}" for line in history[-4:]),
     ]
     return {
-        "dose": round(dose, 1), "unit": "µR/h", "timestamp": latest,
-        "text": "\n".join(details), "history_text": "\n".join(f"{line} мкР/ч" for line in history),
+        "dose": round(dose, 1), "unit": RAD_UNIT, "timestamp": latest,
+        "text": "\n".join(details), "history_text": "\n".join(f"{line} {RAD_UNIT}" for line in history),
     }
 
 def weather(cache):
@@ -149,34 +152,39 @@ class PingBotReplies:
             future = [i for i, when in enumerate(times) if when > now][:5]
             if not future:
                 return "Нет данных прогноза."
-            return "\n".join(["Прогноз (шаг 3ч):", *(
-                f"{times[i]:%H:%M} {forecast_icon(hourly, i)} {round(hourly['temperature_2m'][i]):+d}°"
+            return "\n".join(["🕒 Почасовой прогноз (шаг 3 ч)", "", *(
+                f"{day_label(times[i])} · {times[i]:%H:%M} {forecast_icon(hourly, i)} {degrees(hourly['temperature_2m'][i])}"
                 for i in future
             )])
         daily = data["daily"]
         dates = [self.local_time(value) for value in daily["time"]]
         future = [i for i, when in enumerate(dates) if when.date() > now.date()][:4]
-        return "\n".join(["Прогноз 4д:", *(
+        if not future:
+            return "Нет данных прогноза."
+        return "\n".join(["📅 Прогноз по дням", "", *(
             f"{day_label(dates[i])} {forecast_icon(daily, i)} "
-            f"{round(daily['temperature_2m_max'][i]):+d}/{round(daily['temperature_2m_min'][i]):+d}"
+            f"{degrees(daily['temperature_2m_max'][i])} / {degrees(daily['temperature_2m_min'][i])}"
             for i in future
         )])
 
-    def current_weather(self, data, rad_history, now):
+    def current_weather(self, data, rad_history, now, observed_at=None):
         current, hourly = data["current_weather"], data["hourly"]
         times = [self.local_time(value) for value in hourly["time"]]
-        current_hour = next((i for i, when in enumerate(times) if when >= now), 0)
-        future = [i for i, when in enumerate(times) if when > now]
-        forecast_hour = future[min(1, len(future) - 1)] if future else current_hour
-        temp = round(current.get("temperature", 0))
-        delta = round(hourly["temperature_2m"][forecast_hour]) - temp
+        forecast_hour = next((i for i, when in enumerate(times) if when > now), None)
+        current_hour = next((i for i, when in enumerate(times) if when >= now), len(times)-1)
         name, icon = STATES.get(current.get("weathercode", 0), ("Неизвестно", "❔"))
-        lines = [f"{icon} {temp:+d}°C {name} | 💧 {hourly['relativehumidity_2m'][current_hour]}%"]
-        if delta:
-            arrow = "↗️" if delta > 0 else "↘️"
-            lines.append(f"{arrow} {delta:+d}° в ближайшие 3 ч")
+        lines = ["🌊 Погода сейчас", "", f"{icon} {degrees(current['temperature'])}C · {name}"]
+        direction = current.get("winddirection")
+        wind = WIND_DIRECTIONS[round(direction / 45) % 8] if direction is not None else ""
+        lines.append(f"🪁 Ветер: {current['windspeed']:.1f} м/с" + (f", {wind}" if wind else ""))
+        if forecast_hour is not None:
+            lines.append(f"🕒 Ближайший прогноз ({times[forecast_hour]:%H:%M}): "
+                         f"{forecast_icon(hourly, forecast_hour)} {degrees(hourly['temperature_2m'][forecast_hour])}C")
+        if not times:
+            return "\n".join(lines)
+        lines.append(f"💧 Влажность: {hourly['relativehumidity_2m'][current_hour]}%")
         pressure = round(hourly["pressure_msl"][current_hour] * .750062)
-        pressure_text = f"🌡️ {pressure} мм"
+        pressure_text = f"🔹 Давление: {pressure} мм рт. ст."
         measured = now.timestamp()
         if not self.pressures or measured-self.pressures[-1][0]>=600 or pressure!=self.pressures[-1][1]:
             self.pressures.append((measured, pressure))
@@ -185,12 +193,13 @@ class PingBotReplies:
         if len(history)>1 and history[-1]!=history[0]:
             change = float(history[-1]-history[0])
             arrow = "↗️" if change > 0 else "↘️"
-            pressure_text += f" | {arrow} {change:+.1f} за 3 ч"
-        direction = current.get("winddirection")
-        wind_arrow = WIND_ARROWS[round(direction / 45) % 8] if direction is not None else "?"
-        lines.extend((pressure_text, f"🪁 {wind_arrow} {round(current.get('windspeed', 0), 1)} м/с"))
+            pressure_text += f" · {arrow} {change:+.1f} мм за 3 ч"
+        lines.append(pressure_text)
         if rad_history:
-            lines.append(f"☢️ {float(rad_history[-1][1]):.1f} µR/h")
+            _, dose = max(rad_history, key=lambda row: float(row[0]))
+            lines.append(f"☢️ Радиация: {float(dose):.1f} {RAD_UNIT}")
+        if observed_at is not None:
+            lines.append(f"🗓️ Данные: {datetime.fromtimestamp(observed_at, MSK):%d.%m %H:%M} МСК")
         return "\n".join(lines)
 
     @staticmethod
@@ -199,21 +208,21 @@ class PingBotReplies:
         if not rows or any(not math.isfinite(t) or not math.isfinite(v) or v<0 for t,v in rows):
             raise ValueError("Некорректная история измерений")
         rows.sort()
-        history = [f"{datetime.fromtimestamp(ts, MSK):%H:%M} {value:.1f}" for ts, value in rows[-10:]]
+        history = [f"{datetime.fromtimestamp(ts, MSK):%d.%m %H:%M} · {value:.1f} {RAD_UNIT}" for ts, value in rows[-10:]]
         if field == "history_text":
-            return "\n".join(history)
+            return "\n".join(["☢️ История показаний (МСК)", "", *history])
         timestamp, dose = rows[-1]
         recent = [value for ts, value in rows if ts >= now.timestamp()-3600]
-        first = f"☢️ {dose:.1f} µR/h"
+        first = f"☢️ Радиационный фон · {dose:.1f} {RAD_UNIT}"
         if len(recent)>1:
             change = recent[-1]-recent[0]
             arrow = "↗" if change > 0 else "↘" if change < 0 else "→"
-            first += f" | {arrow} {abs(change):.1f}"
-        first += f" (кэш {max(0, int((now.timestamp()-timestamp)/60))}м)"
+            first += f" · {arrow} {abs(change):.1f} {RAD_UNIT} за час"
+        age = f"Данные за {datetime.fromtimestamp(timestamp, MSK):%d.%m %H:%M} МСК"
         values = [value for _, value in rows]
         levels = ((20, "🟩 Норма"), (50, "🟨 Средний"), (100, "🟧 Повышенный"),
                   (200, "🟥 Опасный"), (math.inf, "🟥 Критический"))
         level = next(label for limit, label in levels if dose < limit)
-        stats = f"Min {min(values):.1f} Max {max(values):.1f} Avg {sum(values)/len(values):.1f}"
-        return "\n".join([first, stats, level, *history[-4:]])
+        stats = f"Мин. {min(values):.1f} · Макс. {max(values):.1f} · Среднее {sum(values)/len(values):.1f} {RAD_UNIT}"
+        return "\n".join([first, level, stats, age, "", "Последние показания (МСК)", *history[-4:]])
 

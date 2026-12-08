@@ -22,18 +22,21 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 
-data class LinkState(val connected: Boolean = false, val detail: String = "Ожидаем соединение", val typingUntil: Long = 0)
+data class LinkState(val connected: Boolean = false, val detail: String = "Ожидаем соединение", val typingUntil: Long = 0,
+    val connecting:Boolean=false,val connectedSince:Long=0,val internetDetails:InternetLinkDetails?=null)
+data class InternetLinkDetails(val protocol:String?,val relayed:Boolean?,val rttMs:Int?)
 
 internal const val DIRECT_TYPING_TTL_MS = 5_500L
 /** Foreground-only direct TLS transport. No central service and no implicit trust on first use. */
 class DirectTransport(private val repo: Repository,private val listenPort:Int=DEFAULT_PORT) {
     // Short-lived call signaling only. Never replay a ringing invitation from the message outbox.
     var disk: DiskTransport? = null
-    fun acceptCloudSignal(peer: String,signal: CallSignal) { receiveSignal(peer,signal) }
+    fun acceptCloudSignal(peer: String,signal: CallSignal):String? = receiveSignal(peer,signal)
     var onCallSignal: ((String,CallSignal)->Unit)? = null
     private val callQueue = java.util.concurrent.CopyOnWriteArrayList<Pair<String,CallSignal>>()
     private val signalWake=MutableStateFlow(0L)
     private val receivedSignals = java.util.concurrent.ConcurrentHashMap<String,Long>()
+    private val recentOffers=android.util.LruCache<String,ArrayDeque<Long>>(128)
     fun signal(peer: String,signal: CallSignal) {
         val target=repo.state.value.peers.find { it.id==peer }
         if(target!=null && target.diskUrl.isNotEmpty()) {
@@ -47,10 +50,18 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
         signalWake.update { it+1 }
     }
     fun discardCall(peer: String,id: String) { disk?.discardCall(peer,id); callQueue.removeIf { it.first == peer && it.second.callId == id } }
-    private fun receiveSignal(peer: String,signal: CallSignal): String? {
+    @Synchronized private fun receiveSignal(peer: String,signal: CallSignal): String? {
         if(!validCallSignal(signal)) return null
         receivedSignals.entries.removeIf { it.value < System.currentTimeMillis()-CALL_SIGNAL_TTL_MS }
-        if(receivedSignals.putIfAbsent(signal.id,signal.createdAt) == null && repo.state.value.callsEnabled) onCallSignal?.invoke(peer,signal)
+        if(receivedSignals.putIfAbsent("$peer/${signal.id}",signal.createdAt)!=null || !repo.state.value.callsEnabled) return signal.id
+        if(signal.kind==CallSignalKind.OFFER) {
+            val now=SystemClock.elapsedRealtime()
+            val times=recentOffers.get(peer) ?: ArrayDeque<Long>().also { recentOffers.put(peer,it) }
+            while(times.firstOrNull()?.let { now-it>=60_000L }==true) times.removeFirst()
+            if(times.size>=8) return signal.id
+            times.addLast(now)
+        }
+        onCallSignal?.invoke(peer,signal)
         return signal.id
     }
     val links = MutableStateFlow<Map<String, LinkState>>(emptyMap())
@@ -76,8 +87,21 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
         links.update {
             if(typing==null) it-peer else it+(peer to LinkState(
                 connected=true,detail="WebRTC · ICE / STUN",
-                typingUntil=if(typing) SystemClock.elapsedRealtime()+DIRECT_TYPING_TTL_MS else 0
+                typingUntil=if(typing) SystemClock.elapsedRealtime()+DIRECT_TYPING_TTL_MS else 0,
+                connectedSince=it[peer]?.connectedSince?.takeIf { since -> since>0 } ?: SystemClock.elapsedRealtime(),
+                internetDetails=it[peer]?.internetDetails
             ))
+        }
+    }
+
+    internal fun internetConnecting(peer:String) {
+        links.update { it + (peer to LinkState(connecting=true)) }
+    }
+
+    internal fun internetRoute(peer:String,details:InternetLinkDetails) {
+        links.update { states ->
+            val link=states[peer]?.takeIf { it.connected } ?: return@update states
+            states+(peer to link.copy(detail=if(details.relayed==true) "WebRTC · ICE" else link.detail,internetDetails=details))
         }
     }
 
@@ -90,7 +114,8 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
         val until = if (remoteTyping && repo.state.value.peers.any { it.id == peer && it.diskUrl.isEmpty() }) {
             SystemClock.elapsedRealtime() + DIRECT_TYPING_TTL_MS
         } else 0
-        links.update { it + (peer to LinkState(connected = true, detail = "TLS 1.3 · ключ проверен", typingUntil = until)) }
+        links.update { it + (peer to LinkState(connected = true, detail = "TLS 1.3 · ключ проверен", typingUntil = until,
+            connectedSince=it[peer]?.connectedSince?.takeIf { since -> since>0 } ?: SystemClock.elapsedRealtime())) }
     }
     @Synchronized fun start() {
         if(running?.isActive == true || !repo.ready.value) return

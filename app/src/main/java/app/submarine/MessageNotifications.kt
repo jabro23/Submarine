@@ -31,12 +31,15 @@ object MessageNotifications {
     private fun contactTag(group:String,actor:String)="contact-request/$group/$actor"
 
     internal fun protected(context: Context): Boolean {
-        val lock=(context.applicationContext as SubmarineApp).appLock.state.value
+        val app=context.applicationContext as SubmarineApp
+        if(app.profileSession.signedOut.value) return true
+        val lock=app.appLock.state.value
         val deviceLocked=context.getSystemService(KeyguardManager::class.java).isDeviceLocked
         return lock.hideNotificationContent(deviceLocked,BackgroundConnection.visible)
     }
 
     @Synchronized fun update(context: Context, repo: Repository,refresh: Boolean = false) {
+        if((context.applicationContext as? SubmarineApp)?.profileSession?.signedOut?.value==true) return
         val manager = context.getSystemService(NotificationManager::class.java)
         if(Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context,Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val protected=protected(context)
@@ -46,6 +49,7 @@ object MessageNotifications {
         val stale=posted.keys.filter { it !in available }
         for(id in stale) { manager.cancel(id,1); posted.remove(id) }
         fun post(id:String,title:String,ids:List<String>,group:Boolean=false,invitation:InvitationAction?=null,
+            canReply:Boolean=true,
             history:()->List<PreviewLine>) {
             val policy=state.conversationAlerts[id] ?: ConversationAlert()
             if(ids.isEmpty()) { manager.cancel(id,1); posted.remove(id); return }
@@ -112,10 +116,12 @@ object MessageNotifications {
                         style.addMessage(line.text,line.timestamp,androidx.core.app.Person.Builder().setName(line.sender).build())
                     }
                     builder.setStyle(style)
-                    val replyLabel=context.getString(R.string.ui_answer_2)
-                    val reply=NotificationCompat.Action.Builder(R.drawable.ic_submarine,replyLabel,action("reply",true))
-                        .addRemoteInput(RemoteInput.Builder("text").setLabel(replyLabel).build()).setAllowGeneratedReplies(false).build()
-                    builder.addAction(R.drawable.ic_submarine,context.getString(R.string.notification_mark_read),action("read",false)).addAction(reply)
+                    if(canReply) {
+                        val replyLabel=context.getString(R.string.ui_answer_2)
+                        val reply=NotificationCompat.Action.Builder(R.drawable.ic_submarine,replyLabel,action("reply",true))
+                            .addRemoteInput(RemoteInput.Builder("text").setLabel(replyLabel).build()).setAllowGeneratedReplies(false).build()
+                        builder.addAction(R.drawable.ic_submarine,context.getString(R.string.notification_mark_read),action("read",false)).addAction(reply)
+                    }
                 }
             }
             if(refresh || previous?.ids==ids) builder.setSilent(true)
@@ -148,10 +154,21 @@ object MessageNotifications {
         val activeNotices=hashSetOf<String>()
         for(group in state.groups) {
             val unread=if(group.closed || group.invited) emptyList() else state.unreadGroupLines(group)
-            post(group.id,group.title,unread.map { it.id },group=true) {
-                unread.takeLast(10).map { line ->
+            val proposals=if(group.closed || group.invited || group.admin!=repo.identity.id) emptyList() else
+                group.invitationProposals.filter { it.status==GroupProposalStatus.WAITING && it.proposer in group.members }
+            val relayInvite=group.relayRequest?.takeIf { group.invited && !group.closed && !group.relayAccepted &&
+                group.relayExpiresAt>=System.currentTimeMillis() }
+            post(group.id,group.title,unread.map { it.id }+proposals.map { it.id }+listOfNotNull(relayInvite),
+                group=true,canReply=unread.isNotEmpty()) {
+                (unread.map { line ->
                     PreviewLine(line.name,line.text.ifBlank { line.attachment?.name ?: context.getString(R.string.extra_message) }.take(1000),line.time)
-                }
+                }+proposals.map { request ->
+                    PreviewLine(group.contactApplicantName(request.proposer),
+                        context.getString(R.string.group_proposal_notification,request.name),request.updatedAt)
+                }+listOfNotNull(relayInvite?.let {
+                    PreviewLine(group.scopedInvitationKeys[group.admin]?.name ?: group.title,
+                        context.getString(R.string.ui_invitation),group.relayExpiresAt-GROUP_RELAY_GRANT_MS)
+                })).sortedBy { it.timestamp }.takeLast(10)
             }
             if(repo.identity.id !in group.members) continue
             for(actor in group.pendingContactApplicants()) {
@@ -199,6 +216,11 @@ object MessageNotifications {
             manager.cancel(tag,CONTACT_REQUEST_ID)
             postedContactRequests.remove(tag)
         }
+    }
+
+    @Synchronized internal fun resetPostedState() {
+        posted.clear()
+        postedContactRequests.clear()
     }
 }
 

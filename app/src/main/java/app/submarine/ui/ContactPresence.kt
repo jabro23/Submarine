@@ -1,0 +1,80 @@
+package app.submarine.ui
+
+import android.os.SystemClock
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import app.submarine.R
+import app.submarine.net.LinkState
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Date
+import kotlinx.coroutines.delay
+
+@Composable internal fun contactPresenceLabel(pulse:Long?):String {
+    if(pulse==null || pulse<=0L) return ""
+    val context=LocalContext.current
+    val now by produceState(System.currentTimeMillis(),pulse) {
+        while(true) {
+            value=System.currentTimeMillis()
+            delay(60_000L-value%60_000L)
+        }
+    }
+    if(now-pulse in 0L..180_000L) return stringResource(R.string.contact_presence_online)
+    if(pulse>now) return ""
+    val rounded=pulse-pulse%300_000L
+    val zone=ZoneId.systemDefault()
+    val day=Instant.ofEpochMilli(pulse).atZone(zone).toLocalDate()
+    val today=Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    val time=android.text.format.DateFormat.getTimeFormat(context).format(Date(rounded))
+    return when(day) {
+        today -> stringResource(R.string.contact_presence_today,time)
+        today.minusDays(1) -> stringResource(R.string.contact_presence_yesterday,time)
+        else -> {
+            val date=DateTimeFormatter.ofPattern(if(day.year==today.year) "d MMMM" else "d MMMM yyyy",
+                context.resources.configuration.locales[0]).format(day)
+            stringResource(R.string.contact_presence_date,date,time)
+        }
+    }
+}
+
+@Composable internal fun ConnectionInformation(link:LinkState,refresh:()->Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val currentRefresh by rememberUpdatedState(refresh)
+    LaunchedEffect(expanded) {
+        while(expanded) {
+            currentRefresh()
+            delay(3_000)
+        }
+    }
+    FilledTonalButton(onClick={ expanded=!expanded },modifier=Modifier.fillMaxWidth()) {
+        Text(stringResource(R.string.contact_connection_details))
+    }
+    AnimatedVisibility(expanded) {
+        Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
+            val details=link.internetDetails
+            Text(stringResource(if(details?.relayed==true) R.string.contact_connection_turn else R.string.direct_transfer),
+                style=MaterialTheme.typography.titleSmall)
+            Text(link.detail,style=MaterialTheme.typography.bodyMedium)
+            details?.protocol?.let { Text(stringResource(R.string.contact_connection_protocol,it.uppercase()),
+                style=MaterialTheme.typography.bodySmall) }
+            details?.rttMs?.let { Text(stringResource(R.string.contact_connection_rtt,it),style=MaterialTheme.typography.bodySmall) }
+            if(link.connectedSince>0) {
+                val elapsed by produceState(0L,link.connectedSince) {
+                    while(true) {
+                        value=(SystemClock.elapsedRealtime()-link.connectedSince).coerceAtLeast(0L)/1000L
+                        delay(1_000L)
+                    }
+                }
+                val duration=android.text.format.DateUtils.formatElapsedTime(elapsed)
+                Text(stringResource(R.string.contact_connection_duration,duration),style=MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}

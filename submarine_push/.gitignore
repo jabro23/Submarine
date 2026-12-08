@@ -1,0 +1,10 @@
+*.pem
+*.sqlite*
+*.jwt
+config.json
+service-account*.json
+state/
+__pycache__/
+.venv/
+node_modules/
+*-debug.log

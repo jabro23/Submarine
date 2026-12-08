@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.shadow
 import androidx.compose.animation.core.Animatable
 import app.submarine.net.ServiceAccess
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -399,6 +400,13 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                     }
                     AnimatedVisibility(style!=GlassStyle.CLASSIC) {
                         Column {
+                            SettingsHeading(stringResource(LocalizedStrings.popup_glass_source))
+                            RadioSetting(stringResource(LocalizedStrings.popup_glass_screen),state.popupGlassSource==PopupGlassSource.SCREEN) {
+                                action { repo.popupGlassSource(PopupGlassSource.SCREEN) }
+                            }
+                            RadioSetting(stringResource(LocalizedStrings.popup_glass_wallpaper),state.popupGlassSource==PopupGlassSource.WALLPAPER) {
+                                action { repo.popupGlassSource(PopupGlassSource.WALLPAPER) }
+                            }
                             SettingsHeading(stringResource(LocalizedStrings.glass_highlight_style))
                             RadioSetting(stringResource(LocalizedStrings.glass_highlight_none),!state.glassOutline) {
                                 action { repo.glassOutline(false) }
@@ -457,6 +465,9 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         }
         SettingsHeading(stringResource(LocalizedStrings.ui_cards_on_the_chat_list))
         Toggle(stringResource(LocalizedStrings.compact_chat_list),state.compactChatList) { enabled -> action { repo.compactChatList(enabled) } }
+        Toggle(stringResource(LocalizedStrings.contact_row_background),state.showContactRowBackground) { enabled ->
+            action { repo.showContactRowBackground(enabled) }
+        }
         Toggle(stringResource(LocalizedStrings.red_unread_badges),state.redUnreadBadges) { enabled -> action { repo.redUnreadBadges(enabled) } }
         var opacity by remember(state.chatCardOpacity) { mutableFloatStateOf(state.chatCardOpacity) }
         Text(stringResource(LocalizedStrings.ui_opacity_1_s, ((1f-opacity)*100).roundToInt()))
@@ -497,6 +508,19 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             }
         }
         Toggle(stringResource(LocalizedStrings.ui_submarine_shine),state.contactSubmarineShine) { enabled -> action { repo.contactSubmarineShine(enabled) } }
+        Toggle(stringResource(LocalizedStrings.animate_compact_submarine),state.animateCompactSubmarine) { enabled ->
+            action { repo.animateCompactSubmarine(enabled) }
+        }
+        SettingsHeading(stringResource(LocalizedStrings.conversation_chrome_title))
+        RadioSetting(stringResource(LocalizedStrings.conversation_chrome_classic),state.conversationChrome==ConversationChrome.CLASSIC) {
+            action { repo.conversationChrome(ConversationChrome.CLASSIC) }
+        }
+        RadioSetting(stringResource(LocalizedStrings.conversation_chrome_floating),state.conversationChrome==ConversationChrome.FLOATING) {
+            action { repo.conversationChrome(ConversationChrome.FLOATING) }
+        }
+        Crossfade(state.conversationChrome,label="Conversation chrome preview") {
+            ConversationChromePreview(it==ConversationChrome.FLOATING)
+        }
         SettingsHeading(stringResource(LocalizedStrings.ui_the_shape_of_message_bubbles))
         for((style,label) in listOf(BubbleStyle.ROUND to stringResource(LocalizedStrings.extra_rounded),BubbleStyle.CORNER to stringResource(LocalizedStrings.extra_with_a_corner),BubbleStyle.GROUPED to stringResource(LocalizedStrings.extra_by_author))) {
             RadioSetting(label,state.bubbleStyle==style) { action { repo.bubbleStyle(style) } }
@@ -514,10 +538,28 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         SettingsHeading(stringResource(LocalizedStrings.ui_reactions))
         Toggle(stringResource(LocalizedStrings.ui_major_reactions),state.largeReactions) { enabled -> action { repo.largeReactions(enabled) } }
         SettingsHeading(stringResource(LocalizedStrings.ui_status_of_delivery_of_messages))
+        Toggle(stringResource(LocalizedStrings.show_direct_delivery_indicator),state.showDirectDeliveryIndicator) { enabled ->
+            action { repo.showDirectDeliveryIndicator(enabled) }
+        }
         Toggle(stringResource(LocalizedStrings.ui_showing_waiting_to_be_sent),state.showPendingCount) { enabled -> action { repo.showPendingCount(enabled) } }
+        ExpandableSetting(state.deliveryMode=="Пузырьки",header={
         for((mode,label) in listOf("Расширенный" to LocalizedStrings.delivery_text,
             "Пузырьки" to LocalizedStrings.delivery_dots,"Галочки" to LocalizedStrings.delivery_checks)) {
             RadioSetting(stringResource(label),state.deliveryMode==mode) { action { repo.deliveryMode(mode) } }
+        }
+        }) {
+            Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                for((status,label) in listOf("в очереди" to LocalizedStrings.delivery_pending,
+                    "через WebRTC" to LocalizedStrings.delivery_direct_in_transit,
+                    "отправляется через Диск" to LocalizedStrings.delivery_disk_in_transit,
+                    "на Диске" to LocalizedStrings.delivery_uploaded,"доставлено" to LocalizedStrings.delivery_delivered,
+                    "прочитано" to LocalizedStrings.delivery_read)) {
+                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                        DeliveryMark(status,"Пузырьки")
+                        Text(stringResource(label),style=MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
         }
         SettingsHeading(stringResource(LocalizedStrings.typing_placement_title))
         Toggle(stringResource(LocalizedStrings.typing_above_composer),state.typingStatusBelowComposer,enabled=state.internetMessages) { enabled ->
@@ -691,6 +733,11 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         SettingsHeading(stringResource(LocalizedStrings.ui_chat_list))
         Toggle(stringResource(LocalizedStrings.ui_showing_contact_folders),state.showContactFolders) { action { repo.showContactFolders(it) } }
         SettingsHint(stringResource(LocalizedStrings.ui_showing_contact_folders_hint))
+        AnimatedVisibility(state.showContactFolders) {
+            Toggle(stringResource(LocalizedStrings.show_chats_category_label),state.showChatsCategoryLabel) {
+                action { repo.showChatsCategoryLabel(it) }
+            }
+        }
         Toggle(stringResource(LocalizedStrings.ui_showing_save),state.showSavedChat) { show -> action { repo.setShowSavedChat(show) } }
         SettingsHint(stringResource(LocalizedStrings.ui_showing_save_hint))
         SettingsHint(stringResource(LocalizedStrings.ui_hiding_or_returning_personal_chat_in_the))
@@ -772,8 +819,9 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         SettingsHint(stringResource(LocalizedStrings.ui_scroll_media_hint))
         Text(stringResource(LocalizedStrings.ui_preserving_gifs),Modifier.padding(horizontal=settingsTextInset),style=MaterialTheme.typography.titleMedium)
         RadioSetting(stringResource(LocalizedStrings.extra_in_files),!state.saveGifInCache) { action { repo.saveGifInCache(false) } }
-        RadioSetting(stringResource(LocalizedStrings.extra_cash),state.saveGifInCache) { action { repo.saveGifInCache(true) } }
+        RadioSetting(stringResource(LocalizedStrings.gif_library_title),state.saveGifInCache) { action { repo.saveGifInCache(true) } }
         SettingsHint(stringResource(LocalizedStrings.ui_cache_gifs_are_available_for_quick_selection))
+        GifLibrarySettings(repo)
         AttachmentCacheSettings(repo)
         SharedDiskSettings(repo)
         SettingsHeading(stringResource(LocalizedStrings.rotation_title))
@@ -848,6 +896,7 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         SettingsHeading(stringResource(LocalizedStrings.ui_permits_and_background_work))
         BackgroundReceptionSettings(state.backgroundPollSeconds) { seconds -> scope.launch { repo.backgroundPollSeconds(seconds) } }
         EconomyReceptionSettings()
+        app.submarine.push.PushRelaySettings()
         PermissionSettings { MessageNotifications.update(context,repo) }
         SettingsHint(stringResource(LocalizedStrings.ui_if_you_re_permanently_disabled_or_android))
         SettingsHeading(stringResource(LocalizedStrings.ui_activity_and_background_exchange))
@@ -1077,8 +1126,8 @@ private fun DrawScope.drawWallpaper(image:ImageBitmap,alpha:Float=1f) {
         tween(220),label="Delete contact button background")
     val deleteContent by animateColorAsState(if(seconds==0) colors.onError else colors.onErrorContainer,
         tween(220),label="Delete contact button text")
-    MediaDialogWithAction(close=onDismiss) { active,dismiss ->
-        val backdrop=if(glass) Modifier.cardBackdrop(shape,historyBackdrop,minimumBlur=10.dp) else Modifier
+    MediaDialogWithAction(close=onDismiss,blurBehind=false) { active,dismiss ->
+        val backdrop=if(glass) Modifier.popupBackdrop(shape,historyBackdrop,minimumBlur=10.dp) else Modifier
         Surface(Modifier.padding(24.dp).widthIn(max=400.dp).fillMaxWidth().then(backdrop),shape=shape,color=surface) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
                 verticalArrangement=Arrangement.spacedBy(10.dp)) {
@@ -1128,19 +1177,23 @@ private val LocalSelectionActionLabels=compositionLocalOf { true }
     val visibleSlots=if(count>0) slots else previousSlots
     AnimatedVisibility(count>0,
         enter=slideInVertically(tween(260,easing=FastOutSlowInEasing)) { -it/3 }+
-            scaleIn(tween(260),initialScale=.965f,transformOrigin=TransformOrigin(.5f,0f))+fadeIn(tween(190)),
+            scaleIn(tween(260),initialScale=.965f,transformOrigin=TransformOrigin(.5f,0f))+fadeIn(tween(190))+
+            expandVertically(tween(260),expandFrom=Alignment.Top,clip=false),
         exit=slideOutVertically(tween(210,easing=FastOutSlowInEasing)) { -it/4 }+
-            scaleOut(tween(210),targetScale=.975f,transformOrigin=TransformOrigin(.5f,0f))+fadeOut(tween(175))) {
+            scaleOut(tween(210),targetScale=.975f,transformOrigin=TransformOrigin(.5f,0f))+fadeOut(tween(175))+
+            shrinkVertically(tween(210),shrinkTowards=Alignment.Top,clip=false)) {
         Column {
         val panelShape=RoundedCornerShape(22.dp)
+        val panelColor=MaterialTheme.colorScheme.surface
+        val panelShadow=if(panelColor.luminance()>.5f) 5.dp else 3.dp
         val actionScroll=rememberScrollState()
         val obstacles=LocalPlayerObstacles.current
         DisposableEffect(obstacles) { onDispose { obstacles?.selectionBounds=null } }
         Spacer(Modifier.height(6.dp))
         Surface(modifier=Modifier.padding(horizontal=4.dp).onGloballyPositioned {
             obstacles?.selectionBounds=it.boundsInWindow()
-        }.cardBackdrop(panelShape),shape=panelShape,
-            color=frostedTint(MaterialTheme.colorScheme.surface)) {
+        }.shadow(panelShadow,panelShape,clip=false).cardBackdrop(panelShape),shape=panelShape,
+            color=frostedTint(panelColor)) {
             BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal=4.dp)) {
                 val endGap by animateDpAsState(
                     targetValue=if(visibleCount>1) 0.dp else 4.dp,

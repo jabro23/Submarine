@@ -42,6 +42,7 @@ import androidx.compose.ui.zIndex
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.ui.SubmarineTheme
+import app.submarine.ui.ActionConfirmationDialog
 import app.submarine.ui.HistorySearchRow
 import app.submarine.ui.AboutScreen
 import app.submarine.ui.MessageHistorySearch
@@ -205,6 +206,7 @@ class ConversationToolsUiTest {
     @Test fun quickMenuSamplesTheRecordedConversation() {
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT>=31)
         val sample=AtomicReference<Offset>()
+        val window=AtomicReference<Window>()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity -> activity.setContent {
                 MaterialTheme {
@@ -217,6 +219,7 @@ class ConversationToolsUiTest {
                             drawContent()
                         }) {
                             MessageMenuDialog("Quick menu test","",close={},historyBackdrop=history) {
+                                window.set((LocalView.current.parent as DialogWindowProvider).window)
                                 Box(Modifier.fillMaxWidth().height(64.dp).onGloballyPositioned {
                                     sample.set(it.localToScreen(Offset(it.size.width/2f,it.size.height/2f)))
                                 })
@@ -227,6 +230,9 @@ class ConversationToolsUiTest {
             } }
             assertNotNull(await { it.text?.toString()=="Quick menu test" })
             Thread.sleep(350)
+            instrumentation.runOnMainSync {
+                assertEquals(0,checkNotNull(window.get()).attributes.flags and android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+            }
             val point=checkNotNull(sample.get())
             val screenshot=instrumentation.uiAutomation.takeScreenshot()
             try {
@@ -235,6 +241,31 @@ class ConversationToolsUiTest {
                 assertTrue("The menu did not draw the recorded history at $point",
                     android.graphics.Color.red(color)>green+35 && android.graphics.Color.blue(color)>green+35)
             } finally { screenshot.recycle() }
+        }
+    }
+
+    @Test fun clearHistoryRequiresAnExplicitConfirmationAfterTheCountdown() {
+        val shown=mutableStateOf(true)
+        val cleared=java.util.concurrent.atomic.AtomicBoolean(false)
+        val label="Clear history fixture"
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                if(shown.value) ActionConfirmationDialog(title="History fixture",confirmLabel=label,
+                    enabled=true,destructive=true,delaySeconds=5,countdownLabel=R.string.clear_history_countdown,
+                    close={shown.value=false},confirm={cleared.set(true)})
+            } } }
+            val countdowns=(1..5).map { instrumentation.targetContext.getString(R.string.clear_history_countdown,it) }
+            fun button(node:AccessibilityNodeInfo)=generateSequence(node) { it.parent }.first {
+                it.className=="android.widget.Button" || it.isClickable || !it.isEnabled
+            }
+            val counting=button(checkNotNull(await { it.text?.toString() in countdowns }))
+            assertFalse(counting.isEnabled)
+            val ready=button(checkNotNull(await { it.text?.toString()==label }))
+            assertTrue(ready.isEnabled)
+            assertFalse(cleared.get())
+            assertTrue(ready.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            awaitHidden { it.text?.toString()==label }
+            assertTrue(cleared.get())
         }
     }
 

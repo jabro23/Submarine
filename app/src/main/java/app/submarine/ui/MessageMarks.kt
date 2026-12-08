@@ -6,6 +6,7 @@ import androidx.compose.ui.res.stringResource
 import app.submarine.R.string as LocalizedStrings
 import androidx.compose.animation.core.*
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.layout
 import kotlin.math.roundToInt
 import androidx.compose.animation.animateContentSize
@@ -90,6 +91,7 @@ import app.submarine.core.*
             read -> green
             pending -> Color.Gray
             uploaded || diskSending -> Color(0xffd69c22)
+            label == "доставлено" -> if(MaterialTheme.colorScheme.surface.luminance()>.5f) Color(0xff7947d0) else Color(0xffb793f6)
             else -> Color(0xff29b6f6)
         }
         Box(Modifier.size(9.dp).semantics { contentDescription=displayed }.alpha(opacity.value).background(color,CircleShape))
@@ -132,12 +134,12 @@ private val LocalMenuAction=staticCompositionLocalOf<((()->Unit)->Unit)?> { null
 
 @Composable internal fun MessageMenuDialog(title:String,preview:String,close:()->Unit,
     historyBackdrop:ScrolledBackdrop?,content:@Composable ColumnScope.()->Unit) {
-    MediaDialogWithAction(close) { _,dismiss ->
+    MediaDialogWithAction(close,blurBehind=false) { _,dismiss ->
         val shape=androidx.compose.foundation.shape.RoundedCornerShape(28.dp)
         val surface=MaterialTheme.colorScheme.surfaceContainer
         val contrast=if(surface.luminance()<.5f) Color.Black else Color.White
         val tint=if(LocalCardBackdrop.current!=null) lerp(surface,contrast,.18f).copy(alpha=.80f) else surface
-        Surface(modifier=Modifier.cardBackdrop(shape,historyBackdrop,minimumBlur=10.dp),
+        Surface(modifier=Modifier.popupBackdrop(shape,historyBackdrop,minimumBlur=10.dp),
             shape=shape,color=tint) {
             Column(Modifier.widthIn(max=320.dp).verticalScroll(rememberScrollState()).padding(12.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
@@ -173,7 +175,8 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
     val emojiStyle=if(LocalLargeReactions.current) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium
     val runAction=LocalMenuAction.current
     val scroll=rememberLazyListState()
-    Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(20.dp),color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHighest)) {
+    val shape=androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
+    Surface(modifier=Modifier.clip(shape),shape=shape,color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHighest)) {
         LazyRow(Modifier.fillMaxWidth().horizontalEdgeFade(scroll),state=scroll,contentPadding=PaddingValues(horizontal=10.dp,vertical=4.dp),horizontalArrangement=Arrangement.spacedBy(2.dp)) {
             items(reactionChoices,key={it}) { emoji ->
                 Surface(onClick={if(runAction==null) pick(emoji) else runAction { pick(emoji) }},shape=CircleShape,color=if(emoji in selected.reactionSet()) MaterialTheme.colorScheme.primaryContainer else Color.Transparent) {
@@ -247,7 +250,7 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
     }
 }
 
-@Composable internal fun ChatHeaderName(name:String,modifier:Modifier=Modifier,color:Color=LocalContentColor.current) {
+@Composable internal fun ChatHeaderName(name:String,modifier:Modifier=Modifier,color:Color=LocalContentColor.current,alert:ConversationAlert?=null) {
     var clipped by remember(name) { mutableStateOf(false) }
     val rtl=androidx.compose.ui.platform.LocalLayoutDirection.current==androidx.compose.ui.unit.LayoutDirection.Rtl
     val fade=if(!clipped) Modifier else Modifier.graphicsLayer { compositingStrategy=CompositingStrategy.Offscreen }.drawWithCache {
@@ -256,8 +259,12 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
             else Brush.horizontalGradient(listOf(Color.Black,Color.Transparent),size.width-length,size.width)
         onDrawWithContent { drawContent(); if(length>0f) drawRect(mask,blendMode=BlendMode.DstIn) }
     }
-    Text(name.replace('\n',' ').replace('\r',' '),Modifier.fillMaxWidth().then(fade).then(modifier),color=color,style=MaterialTheme.typography.titleMedium,
-        maxLines=1,softWrap=false,overflow=androidx.compose.ui.text.style.TextOverflow.Clip,onTextLayout={clipped=it.didOverflowWidth})
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+        Text(name.replace('\n',' ').replace('\r',' '),Modifier.weight(1f,fill=false).then(fade).then(modifier),
+            color=color,style=MaterialTheme.typography.titleMedium,maxLines=1,softWrap=false,
+            overflow=androidx.compose.ui.text.style.TextOverflow.Clip,onTextLayout={clipped=it.didOverflowWidth})
+        ConversationAlertIcon(alert,Modifier.padding(start=5.dp))
+    }
 }
 
 @Composable fun ContactSubtitle(text: String,style:androidx.compose.ui.text.TextStyle=MaterialTheme.typography.labelSmall,color:Color=MaterialTheme.colorScheme.primary) = key(text) {
@@ -379,7 +386,8 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
         }.toDp() }
     } else 0.dp
     val scope=rememberCoroutineScope()
-    val bubbleSize=remember { DeferredTargetAnimation(androidx.compose.ui.unit.IntSize.VectorConverter) }
+    val bubbleHeight=remember { DeferredTargetAnimation(Int.VectorConverter) }
+    val actionWidth=remember { DeferredTargetAnimation(Int.VectorConverter) }
     val footerY=remember { DeferredTargetAnimation(Int.VectorConverter) }
     val editY=remember { DeferredTargetAnimation(Int.VectorConverter) }
     val actionsY=remember { DeferredTargetAnimation(Int.VectorConverter) }
@@ -427,9 +435,14 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
         }
         val action=if(saveGif!=null || reactions!=null) children.last().measure(inner.copy(maxWidth=minOf(inner.maxWidth,actionLimit))) else null
         val reactionRowWidth=action?.let { it.width+if(inline) gap+clock.width else 0 } ?: 0
-        val measured=(padding*2+maxOf(content.width,footerWidth,reactionRowWidth)).coerceIn(constraints.minWidth,constraints.maxWidth)
+        val measuredTextWidth=(padding*2+maxOf(content.width,footerWidth)).coerceIn(constraints.minWidth,constraints.maxWidth)
+        val measured=maxOf(measuredTextWidth,(padding*2+reactionRowWidth).coerceAtMost(constraints.maxWidth))
         naturalWidth?.invoke(measured)
-        val width=maxOf(measured,runWidth.coerceAtMost(constraints.maxWidth))
+        val baseWidth=maxOf(measuredTextWidth,runWidth.coerceAtMost(constraints.maxWidth))
+        // Keep outgoing text from drifting as delivery marks and joined widths settle.
+        // Only the extra width required by the action row animates.
+        val width=(baseWidth+actionWidth.updateTarget((measured-baseWidth).coerceAtLeast(0),scope,tween(220)))
+            .coerceAtMost(constraints.maxWidth)
         val top=content.height+if(showTime) spacing.roundToPx() else 0
         val reactionGap=if(inline && reactions!=null) 9.dp.roundToPx() else 0
         val footerTop=top+reactionGap
@@ -439,15 +452,14 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
         val actionGap=if(!inline && reactions!=null && (!mine || reactionsBelowMedia)) 12.dp.roundToPx() else gap
         val actionBottom=if(reactionsBelowMedia && reactions!=null) 4.dp.roundToPx() else 0
         val height=bottom+if(!inline && action!=null) actionGap+action.height+actionBottom else 0
-        val frame=bubbleSize.updateTarget(androidx.compose.ui.unit.IntSize(width,height),scope,tween(220))
-        val frameWidth=frame.width.coerceIn(constraints.minWidth,constraints.maxWidth)
-        val frameHeight=frame.height.coerceIn(constraints.minHeight,constraints.maxHeight)
+        val frameHeight=bubbleHeight.updateTarget(height,scope,tween(220))
+            .coerceIn(constraints.minHeight,constraints.maxHeight)
         val clockY=footerY.updateTarget(clockTop+(rowHeight-clock.height).coerceAtLeast(0)/2,scope,tween(220))
         val pencilY=editY.updateTarget(if(stackedEdit) footerTop else clockTop+(rowHeight-(edit?.height ?: clock.height)).coerceAtLeast(0)/2,scope,tween(220))
         val actionY=actionsY.updateTarget(if(inline) footerTop+(rowHeight-(action?.height ?: rowHeight))/2 else bottom+actionGap,scope,tween(220))
-        layout(frameWidth,frameHeight) {
-            content.placeRelative(if(alignRight) frameWidth-padding-content.width else padding,0)
-            if(footerFraction>0f) clock.placeRelativeWithLayer(frameWidth-padding-clock.width,clockY) { alpha=footerFraction }
+        layout(width,frameHeight) {
+            content.placeRelative(if(alignRight) width-padding-content.width else padding,0)
+            if(footerFraction>0f) clock.placeRelativeWithLayer(width-padding-clock.width,clockY) { alpha=footerFraction }
             edit?.placeRelative(padding,pencilY)
             action?.placeRelative(padding,actionY)
         }

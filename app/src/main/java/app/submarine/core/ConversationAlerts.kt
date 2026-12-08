@@ -3,7 +3,7 @@ package app.submarine.core
 import kotlinx.serialization.Serializable
 
 @Serializable
-enum class MessageRoute { DISK, WEBRTC, LAN }
+enum class MessageRoute { DISK, WEBRTC, LAN, WEBRTC_RELAY }
 
 @Serializable
 data class ConversationAlert(

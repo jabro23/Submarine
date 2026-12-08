@@ -6,6 +6,7 @@ import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
+import android.os.PersistableBundle
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -18,14 +19,17 @@ class DiskSyncJob : JobService() {
 
     override fun onStartJob(params: JobParameters): Boolean {
         val app=application as SubmarineApp
+        if(app.profileSession.signedOut.value) return false
         val oneShot=params.jobId==SHORT_FIRST || params.jobId==SHORT_SECOND
-        if(oneShot && scheduledMinutes(this)!=10) return false
+        val minutes=params.extras.getInt(EXTRA_INTERVAL,10)
+        if(oneShot && scheduledMinutes(this)!=minutes) return false
         if(!oneShot && BackgroundConnection.active.value && app.repository.ready.value && app.repository.state.value.sharedFileDays==0) return false
         work[params.jobId]=scope.launch {
             var retry = false
             try {
                 withContext(Dispatchers.IO) {
                     withTimeout(20000) { app.repository.ready.first { it } }
+                    app.pushRelay.scheduleMaintenance()
                     if(!BackgroundConnection.active.value &&
                         (economy.value==null || !BackgroundConnection.visible)) withTimeout(120000) { app.disk.syncOnce() }
                     val policy=app.repository.state.value
@@ -52,9 +56,9 @@ class DiskSyncJob : JobService() {
                 if(isActive) {
                     work.remove(params.jobId)
                     if(oneShot) {
-                        if(scheduledMinutes(this@DiskSyncJob)==10) {
+                        if(scheduledMinutes(this@DiskSyncJob)==minutes) {
                             val next=if(params.jobId==SHORT_FIRST) SHORT_SECOND else SHORT_FIRST
-                            scheduleJob(this@DiskSyncJob,next,10)
+                            scheduleJob(this@DiskSyncJob,next,minutes)
                         }
                         jobFinished(params,false)
                     } else jobFinished(params,retry && economy.value==null)
@@ -70,8 +74,9 @@ class DiskSyncJob : JobService() {
         private const val PERIODIC=3101
         private const val SHORT_FIRST=3130
         private const val SHORT_SECOND=3131
+        private const val EXTRA_INTERVAL="economy_interval"
         private const val DEFAULT_ECONOMY_MINUTES=20
-        internal val economyMinutes=listOf(10,15,20,25,30)
+        internal val economyMinutes=listOf(5,10,15,20,25,30)
         internal val economy=MutableStateFlow<Int?>(null)
 
         private fun preferences(context:Context)=context.getSharedPreferences("background-connection",Context.MODE_PRIVATE)
@@ -94,12 +99,19 @@ class DiskSyncJob : JobService() {
 
         fun schedule(context: Context) {
             economy.value=economyInterval(context)
+            if((context.applicationContext as? SubmarineApp)?.profileSession?.signedOut?.value==true) {
+                pause(context)
+                return
+            }
             val minutes=scheduledMinutes(context)
             val scheduler=context.getSystemService(JobScheduler::class.java)
-            if(minutes==10) {
+            if(minutes*60_000L<JobInfo.getMinPeriodMillis()) {
                 scheduler.cancel(PERIODIC)
-                if(scheduler.getPendingJob(SHORT_FIRST)==null && scheduler.getPendingJob(SHORT_SECOND)==null)
+                val pending=listOf(SHORT_FIRST,SHORT_SECOND).mapNotNull(scheduler::getPendingJob)
+                if(pending.size!=1 || pending.single().extras.getInt(EXTRA_INTERVAL,10)!=minutes) {
+                    pending.forEach { scheduler.cancel(it.id) }
                     scheduleJob(context,SHORT_FIRST,minutes)
+                }
             } else {
                 scheduler.cancel(SHORT_FIRST)
                 scheduler.cancel(SHORT_SECOND)
@@ -108,11 +120,18 @@ class DiskSyncJob : JobService() {
             }
         }
 
+        internal fun pause(context:Context) {
+            val scheduler=context.getSystemService(JobScheduler::class.java)
+            listOf(PERIODIC,SHORT_FIRST,SHORT_SECOND).forEach(scheduler::cancel)
+        }
+
         private fun scheduleJob(context:Context,id:Int,minutes:Int) {
             val builder=JobInfo.Builder(id,ComponentName(context,DiskSyncJob::class.java))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true)
             if(id==PERIODIC) builder.setPeriodic(minutes*60_000L)
-            else builder.setMinimumLatency(minutes*60_000L)
+            else builder.setMinimumLatency(minutes*60_000L).setExtras(PersistableBundle().apply {
+                putInt(EXTRA_INTERVAL,minutes)
+            })
             context.getSystemService(JobScheduler::class.java).schedule(builder.build())
         }
     }
