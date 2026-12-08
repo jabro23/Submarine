@@ -44,7 +44,12 @@ class DeleteContactDialogTest {
             }
             error("Expected dialog action did not appear")
         }
-        fun bounds(node:AccessibilityNodeInfo)=Rect().also(node::getBoundsInScreen)
+        fun button(node:AccessibilityNodeInfo):AccessibilityNodeInfo {
+            return generateSequence(node) { it.parent }.firstOrNull {
+                it.className=="android.widget.Button" || it.isClickable || !it.isEnabled
+            } ?: node
+        }
+        fun bounds(node:AccessibilityNodeInfo)=Rect().also(button(node)::getBoundsInScreen)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity -> activity.setContent {
                 MaterialTheme {
@@ -53,7 +58,8 @@ class DeleteContactDialogTest {
                         onDismiss={ visible.value=false },onDelete={ fail("Unexpected deletion") })
                 }
             } }
-            val waiting=await { !it.isEnabled && it.text?.toString() in countdown }
+            val waiting=await { it.text?.toString() in countdown }
+            assertFalse(button(waiting).isEnabled)
             val confirmBounds=bounds(waiting)
             val cancelBounds=if(group) null else bounds(await { it.isEnabled && it.text?.toString()==cancel })
             SystemClock.sleep(duration*1_000L-1_500)
