@@ -559,32 +559,16 @@ class MainActivity : ComponentActivity() {
             val reserveHistory = screenId==null && forwarding==null &&
                 (restoreProgress?.running==true || state.diskHistoryPending.isNotEmpty())
             val playerInset=if(showHelm || reserveHistory) 72.dp else 0.dp
+            // The outgoing home controls keep their wallpaper through the settings transition.
+            val homeBlur=if(listWallpaperKey.isNotEmpty()) blurStrength else 0f
             Box(contentAlignment=Alignment.BottomEnd) {
                 Box(contentAlignment=Alignment.BottomEnd) {
                     val restoreOffset by androidx.compose.animation.core.animateDpAsState(
                         if(showHelm) 64.dp else 0.dp,tween(220),label="History button position")
                     FloatingDiskHistoryRestore(enabled=showHistory,modifier=Modifier.padding(end=restoreOffset))
                     FloatingControlVisibility(visible=showHelm) {
-                        // The list wallpaper is still drawn while the settings transition fades it out.
-                        // Keep its glass treatment on the outgoing button for that whole animation.
-                        val helmRadius=if(listWallpaperKey.isNotEmpty()) blurStrength else 0f
-                        CompositionLocalProvider(
-                            LocalCardBackdrop provides listBackdrop.takeIf { helmRadius>0f },
-                            LocalBlurRadius provides helmRadius,
-                            LocalScrolledBackdrop provides listContentBackdrop
-                        ) {
-                            val glass=helmRadius>0f
-                            val glassTint=androidx.compose.ui.graphics.lerp(
-                                MaterialTheme.colorScheme.surfaceContainerHigh,MaterialTheme.colorScheme.primary,.22f
-                            )
-                            FloatingActionButton(
-                                onClick={ tab="settings" },
-                                modifier=Modifier.size(56.dp).cardBackdrop(24.dp),
-                                shape=RoundedCornerShape(24.dp),
-                                containerColor=if(glass) frostedTint(glassTint,.38f) else MaterialTheme.colorScheme.primary,
-                                contentColor=if(glass) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onPrimary,
-                                elevation=if(glass) FloatingActionButtonDefaults.elevation(0.dp,0.dp,0.dp,0.dp) else FloatingActionButtonDefaults.elevation()
-                            ) { HelmIcon(homeVisible=showHelm && shownChat==null && groupPage==null) }
+                        HomeFloatingButton(listBackdrop,listContentBackdrop,homeBlur,onClick={ tab="settings" }) {
+                            HelmIcon(homeVisible=showHelm && shownChat==null && groupPage==null)
                         }
                     }
                 }
@@ -592,8 +576,8 @@ class MainActivity : ComponentActivity() {
                     CompositionLocalProvider(LocalScrolledBackdrop provides listContentBackdrop.takeIf { screenRadius>0f }) {
                         Column(Modifier.padding(bottom=playerInset),horizontalAlignment=Alignment.End) {
                             FloatingControlVisibility(showHelm && groupPage==null && unreadJump.count>0) {
-                                Box(Modifier.padding(top=6.dp,bottom=8.dp,end=4.dp)) {
-                                    SmallFloatingActionButton(onClick={ unreadJump.next?.invoke() }) {
+                                Box(Modifier.padding(top=6.dp,bottom=8.dp)) {
+                                    HomeFloatingButton(listBackdrop,listContentBackdrop,homeBlur,onClick={ unreadJump.next?.invoke() }) {
                                         Icon(Icons.Outlined.MarkChatUnread,stringResource(LocalizedStrings.next_unread_chat))
                                     }
                                     val count=unreadJump.count
@@ -917,6 +901,22 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
         ConversationAlertIcon(alert,Modifier.align(if(hasActivityDot) Alignment.BottomStart else Alignment.BottomEnd),badge=true)
     }
 }
+@Composable private fun HomeFloatingButton(wallpaper:WallpaperBackdrop,scroll:ScrolledBackdrop?,blur:Float,
+    onClick:()->Unit,content:@Composable ()->Unit) {
+    val colors=MaterialTheme.colorScheme
+    val glass=blur>0f
+    val glassTint=androidx.compose.ui.graphics.lerp(colors.surfaceContainerHigh,colors.primary,.22f)
+    CompositionLocalProvider(LocalCardBackdrop provides wallpaper.takeIf { glass },
+        LocalBlurRadius provides blur,LocalScrolledBackdrop provides scroll) {
+        FloatingActionButton(onClick=onClick,modifier=Modifier.size(56.dp).cardBackdrop(24.dp),
+            shape=RoundedCornerShape(24.dp),
+            containerColor=if(glass) frostedTint(glassTint,.38f) else colors.primary,
+            contentColor=if(glass) colors.onSurface else colors.onPrimary,
+            elevation=if(glass) FloatingActionButtonDefaults.elevation(0.dp,0.dp,0.dp,0.dp) else FloatingActionButtonDefaults.elevation(),
+            content=content)
+    }
+}
+
 private class UnreadChatJump {
     var count by mutableIntStateOf(0)
     var next:(()->Unit)?=null
