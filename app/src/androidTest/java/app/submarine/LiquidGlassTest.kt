@@ -829,10 +829,13 @@ class LiquidGlassTest {
                             val backdrop=remember { WallpaperBackdrop() }
                             CompositionLocalProvider(LocalCardBackdrop provides backdrop,LocalBlurRadius provides 10f,
                                 LocalGlassStyle provides GlassStyle.STRONG) {
+                                val screen=rememberScrolledBackdrop(true)
                                 Box(Modifier.fillMaxSize()) {
-                                    SceneWallpaper(LoadedWallpaper(wallpaper),brightness=1f,regions=backdrop)
+                                    Box(Modifier.fillMaxSize().captureScrolledBackdrop(screen)) {
+                                        SceneWallpaper(LoadedWallpaper(wallpaper),brightness=1f,regions=backdrop)
+                                    }
                                     if(showing.value) UpdateReleaseDialog("0.3.2","",busy.value,.42f,"",
-                                        onSkip={showing.value=false},onUpdate={busy.value=true})
+                                        onSkip={showing.value=false},sceneBackdrop=screen,sceneBlur=10f,onUpdate={busy.value=true})
                                 }
                             }
                         }

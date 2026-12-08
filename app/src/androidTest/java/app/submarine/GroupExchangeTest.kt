@@ -470,6 +470,22 @@ class GroupExchangeTest {
             deliver(admin,bob,"roster")
             deliver(admin,bob,"memberEvent")
             assertEquals("Пользователь «alice» покинул группу.",bob.state.value.groups.single().lines.last().text)
+            admin.inviteGroupMembers(group,setOf(alice.identity.id))
+            val invitation=admin.state.value.events.last { it.chatId==alice.identity.id && it.isGroupWire("invite") }
+            val invitationQueue=admin.state.value.outbox
+            admin.resendGroupInvitation(group,alice.identity.id)
+            assertEquals(invitationQueue,admin.state.value.outbox)
+            admin.acknowledge(invitation)
+            admin.resendGroupInvitation(group,alice.identity.id)
+            val resent=admin.state.value.events.last { it.chatId==alice.identity.id && it.isGroupWire("invite") }
+            assertNotEquals(invitation.id,resent.id)
+            deliver(admin,alice,"invite")
+            assertTrue(alice.state.value.groups.single().invited && !alice.state.value.groups.single().closed)
+            assertFalse(alice.state.value.groupJoinRequested(alice.state.value.groups.single(),alice.identity.id))
+            alice.groupAction(group,"join")
+            deliver(alice,admin,"join")
+            deliver(admin,alice,"roster")
+            assertTrue(alice.identity.id in alice.state.value.groups.single().members)
             bob.removePeer(admin.identity.id,history=false)
             val pendingBeforeLocalExit=bob.state.value.outbox
             bob.groupAction(group,"leave")

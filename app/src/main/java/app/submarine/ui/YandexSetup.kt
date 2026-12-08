@@ -26,6 +26,8 @@ import app.submarine.net.YandexAccount
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+private const val DISK_FOLDER_DELETE_SECONDS=15
+
 @Composable fun YandexSetup(botSetup:Boolean=false,onSignedIn:(()->Unit)?=null) {
     val context = LocalContext.current
     val disk = remember { (context.applicationContext as app.submarine.SubmarineApp).disk }
@@ -33,7 +35,7 @@ import kotlinx.coroutines.launch
     val repositoryState by repository.state.collectAsState()
     val prepared = repositoryState.diskUrl.isNotEmpty()
     var deleteDialog by remember { mutableStateOf(false) }
-    var deleteCountdown by remember { mutableIntStateOf(DESTRUCTIVE_CONFIRMATION_SECONDS) }
+    var deleteCountdown by remember { mutableIntStateOf(DISK_FOLDER_DELETE_SECONDS) }
     val account = remember { YandexAccount(context) }
     val scope = rememberCoroutineScope()
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -158,7 +160,7 @@ import kotlinx.coroutines.launch
             OutlinedButton(enabled = signedIn && !busy && !prepared,onClick = { action("Обмен через Диск") { status = disk.prepare() } }) { Text(if(prepared) context.getString(LocalizedStrings.ui_yandex_disk_exchange_is_ready) else context.getString(LocalizedStrings.ui_set_up_yandex_disk_exchange)) }
             OutlinedButton(enabled = !busy && signedIn,onClick = { action { status = disk.checkPrepared() } }) { Text(stringResource(LocalizedStrings.ui_check_the_app_folder)) }
             SettingsHint(stringResource(LocalizedStrings.ui_verification_is_necessary_after_preparation_checks_access))
-            if(!botSetup) FilledTonalButton(colors=ButtonDefaults.filledTonalButtonColors(containerColor=MaterialTheme.colorScheme.errorContainer,contentColor=MaterialTheme.colorScheme.onErrorContainer),enabled = signedIn && !busy && repositoryState.diskPath.isNotEmpty(),onClick = { deleteCountdown = DESTRUCTIVE_CONFIRMATION_SECONDS; deleteDialog = true }) { Text(stringResource(LocalizedStrings.ui_remove_submarine_folder_from_disk)) }
+            if(!botSetup) FilledTonalButton(colors=ButtonDefaults.filledTonalButtonColors(containerColor=MaterialTheme.colorScheme.errorContainer,contentColor=MaterialTheme.colorScheme.onErrorContainer),enabled = signedIn && !busy && repositoryState.diskPath.isNotEmpty(),onClick = { deleteCountdown = DISK_FOLDER_DELETE_SECONDS; deleteDialog = true }) { Text(stringResource(LocalizedStrings.ui_remove_submarine_folder_from_disk)) }
             if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if(!botSetup) FilledTonalButton(enabled = !busy && signedIn,onClick = { action("Вход удалён с телефона") { account.disconnect(); signedIn = false; settingQuotaAccess=false; code = ""; status = "Вход удалён с телефона. Отозвать разрешение можно в настройках Яндекс ID. Файлы на Диске не удалены." } }) { Text(stringResource(LocalizedStrings.ui_sign_out_on_this_device)) }
             ExpandableSetting(expanded,spacing=10.dp,header={

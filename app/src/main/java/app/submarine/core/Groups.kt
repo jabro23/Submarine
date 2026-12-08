@@ -28,9 +28,12 @@ internal fun groupInvitationPreview(text:String):GroupInvitationPreview? {
 
 internal fun Event.isGroupInvitationNotice():Boolean = kind==Kind.MESSAGE && groupInvitationPreview(text)!=null
 
-internal fun VaultState.groupJoinRequested(group:SubGroup,self:String):Boolean = events.any { event ->
-    event.kind==Kind.GROUP && event.origin==self && event.chatId==group.admin &&
-        event.isGroupWire("join") && runCatching { codec.decodeFromString<GroupWire>(event.text).group }.getOrNull()==group.id
+internal fun VaultState.groupJoinRequested(group:SubGroup,self:String):Boolean {
+    val inviteIndex=group.invitationEventId?.let { id -> events.indexOfLast { it.id==id } } ?: -1
+    return events.subList(inviteIndex+1,events.size).any { event ->
+        event.origin==self && event.chatId==group.admin && event.isGroupWire("join") &&
+            runCatching { codec.decodeFromString<GroupWire>(event.text).group }.getOrNull()==group.id
+    }
 }
 
 internal fun VaultState.pendingGroupInvitation(message:Message,self:String):SubGroup? {
@@ -79,7 +82,8 @@ val id:String,val admin:String,val title:String,val members:Set<String>,val pend
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val directReactionVersions:Map<String,Long> = emptyMap(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val transportInvitations:Map<String,Invitation> = emptyMap(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val transportAdvertisement:String = "",
-    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val transportRelays:Map<String,Long> = emptyMap()
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val transportRelays:Map<String,Long> = emptyMap(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val invitationEventId:String?=null
 )
 @Serializable data class GroupWire(val op:String,val group:String,val value:String="",val line:GroupLine?=null,val members:Set<String> = emptySet(),val version:Long=0,val author:String="")
 

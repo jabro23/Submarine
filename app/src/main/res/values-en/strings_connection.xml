@@ -99,6 +99,7 @@
     <string name="group_status_hint">Shown below the group name</string>
     <string name="group_pick_contacts">Choose from contacts</string>
     <string name="group_invite_members">Invite members</string>
+    <string name="group_resend_invitation">Resend invitation</string>
     <string name="group_leave_local_notice">“%1$s” will be removed from the list on this device. The administrator cannot be notified without a contact entry.</string>
     <string name="group_invitation_waiting">Waiting for group details</string>
     <string name="group_messages">Group messages</string>

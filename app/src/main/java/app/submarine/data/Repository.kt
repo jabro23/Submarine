@@ -694,10 +694,20 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
 
     private fun sendGroupInvitations(state:VaultState,group:SubGroup,targets:Set<String>):VaultState =
         targets.fold(state) { current,to ->
-            val queued=groupSend(current,to,GroupWire("invite",group.id,group.title))
+            val queued=groupSend(current,to,GroupWire("invite",group.id,group.title,version=group.version))
             append(queued,Event(chatId=to,origin=identity.id,kind=Kind.MESSAGE,timestamp=queued.nextMessageTime(to),
                 text="Приглашение в группу · " + group.title + "\nsubmarine://group/" + group.id))
         }
+
+    internal suspend fun resendGroupInvitation(id:String,target:String)=change { state ->
+        val group=state.groups.first { it.id==id }
+        require(group.admin==identity.id && !group.closed && target in group.pending &&
+            state.peers.any { it.id==target })
+        val queued=state.outbox.toHashSet()
+        if(state.events.any { event -> event.id in queued && event.chatId==target && event.isGroupWire("invite") &&
+                codec.decodeFromString<GroupWire>(event.text).group==id }) state
+        else sendGroupInvitations(state,group,setOf(target))
+    }
 
     suspend fun groupAction(id:String,op:String,value:String="",target:String="")=change { s ->
         val g=s.groups.first { it.id==id }; check(!g.closed)
@@ -898,12 +908,14 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             return directPin(s,peer,w.group,PinMark(active,w.version,peer))
         }
         val g=s.groups.firstOrNull { it.id==w.group }
-        if(g?.closed==true && g.invited && peer==g.admin && w.op=="invite" && historyTime==null && w.value.length in 1..64) {
-            return putGroup(s,g.copy(closed=false,title=w.value))
+        if(g?.closed==true && peer==g.admin && w.op=="invite" && historyTime==null &&
+            w.value.length in 1..64 && (g.invited || w.version>g.version)) {
+            return putGroup(s,g.copy(closed=false,invited=true,title=w.value,members=setOf(peer),
+                version=maxOf(g.version,w.version),invitationEventId=e.id))
         }
         if(g==null) {
             if(w.op!="invite" || w.value.length !in 1..64) return s
-            val invited=putGroup(s,SubGroup(w.group,peer,w.value,setOf(peer),invited=true))
+            val invited=putGroup(s,SubGroup(w.group,peer,w.value,setOf(peer),invited=true,invitationEventId=e.id))
             return s.events.asSequence().filter { it.kind==Kind.GROUP && it.origin==peer && it.id!=e.id }
                 .filter { val pending=codec.decodeFromString<GroupWire>(it.text); pending.group==w.group && pending.op!="invite" }
                 .fold(invited) { acc,event -> receiveGroup(acc,peer,event,historyTime) }

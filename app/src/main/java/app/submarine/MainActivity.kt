@@ -470,10 +470,16 @@ class MainActivity : ComponentActivity() {
             else -> "app"
         }
         val entryTransition=updateTransition(entryScreen,label="App entry")
+        var updateVisible by remember { mutableStateOf(false) }
+        val groupNeedsBlur=groupPage?.let { id -> state.groups.any { it.id==id && it.wallpaper!=null } ||
+            conversationWallpaper.isNotEmpty() }==true
+        val updateBlur=blurStrength.takeIf { hasCustomWallpaper || groupNeedsBlur } ?: 0f
+        val updateBackdrop=rememberScrolledBackdrop(updateVisible && updateBlur>0f)
         if(ready) UpdatePrompt(state.checkUpdatesOnLaunch,updateRequest,
             presentationReady=entryTransition.currentState=="app" && entryTransition.targetState=="app" &&
-                !entryTransition.isRunning)
-        Box(Modifier.fillMaxSize()) {
+                !entryTransition.isRunning,sceneBackdrop=updateBackdrop,sceneBlur=updateBlur,
+            onVisibilityChanged={ updateVisible=it })
+        Box(Modifier.fillMaxSize().captureScrolledBackdrop(updateBackdrop.takeIf { groupPage==null })) {
         entryTransition.AnimatedContent(transitionSpec={
             (fadeIn(tween(240))+slideInHorizontally(tween(300)) { it/10 }) togetherWith
                 (fadeOut(tween(180))+slideOutHorizontally(tween(300)) { -it/12 })
@@ -758,7 +764,7 @@ class MainActivity : ComponentActivity() {
         })
         if(attachmentSheet) RecentPhotoSheet(busy = busy,onLarge={publicChat=chat; attachmentSheet=false; publicWarning=true},onDismiss = { attachmentSheet = false },onSelect = { pickingChat = chat; importSelection(it) },onDocuments = { pickingChat = chat; picker.launch(arrayOf("*/*")) },onSystemPicker = { pickingChat = chat; photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) })
         if(addChoice) AddConversationSheet({addChoice=false},{addChoice=false; invite=true},{addChoice=false; groupPage=""})
-        groupPage?.let { GroupPage(repo,state,it.ifEmpty { null },open={media=it},save=::requestSave,forward=::beginForward,shareLarge=::shareLarge,chooseLarge={ publicChat=it; publicWarning=true },videoOverlay=chatVideo,openDiskSignIn=::openDiskSignIn,sharedWallpaper={chatWallpaper},composer=groupComposers.getOrPut(it,::GroupComposeState)) { groupPage=null } }
+        groupPage?.let { GroupPage(repo,state,it.ifEmpty { null },open={media=it},save=::requestSave,forward=::beginForward,shareLarge=::shareLarge,chooseLarge={ publicChat=it; publicWarning=true },videoOverlay=chatVideo,openDiskSignIn=::openDiskSignIn,sharedWallpaper={chatWallpaper},composer=groupComposers.getOrPut(it,::GroupComposeState),updateBackdrop=updateBackdrop) { groupPage=null } }
         Box(Modifier.fillMaxSize().safeDrawingPadding().padding(end=8.dp),contentAlignment=Alignment.CenterEnd) {
             FloatingControlVisibility(state.showRotationShortcut && groupPage!="") {
                 RotationShortcut(state.autoRotateScreen) { action { repo.autoRotateScreen(!state.autoRotateScreen) } }

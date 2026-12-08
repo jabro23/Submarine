@@ -120,7 +120,7 @@ private enum class GroupSection { Chat, Info, Members }
 }
 
 @OptIn(ExperimentalFoundationApi::class,ExperimentalLayoutApi::class)
-@Composable internal fun GroupPage(repo:Repository,state:VaultState,id:String?,open:(Message)->Unit,save:(Message)->Unit,forward:(List<Message>)->Unit,shareLarge:(android.net.Uri,String)->Unit={_,_->},chooseLarge:(String)->Unit={},videoOverlay:@Composable (String,(String)->Boolean,Boolean)->Unit={_,_,_->},openDiskSignIn:(()->Unit)?=null,sharedWallpaper:(()->LoadedWallpaper?)?=null,composer:GroupComposeState?=null,close:()->Unit) {
+@Composable internal fun GroupPage(repo:Repository,state:VaultState,id:String?,open:(Message)->Unit,save:(Message)->Unit,forward:(List<Message>)->Unit,shareLarge:(android.net.Uri,String)->Unit={_,_->},chooseLarge:(String)->Unit={},videoOverlay:@Composable (String,(String)->Boolean,Boolean)->Unit={_,_,_->},openDiskSignIn:(()->Unit)?=null,sharedWallpaper:(()->LoadedWallpaper?)?=null,composer:GroupComposeState?=null,updateBackdrop:ScrolledBackdrop?=null,close:()->Unit) {
     val scope=rememberCoroutineScope()
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -231,7 +231,7 @@ private enum class GroupSection { Chat, Info, Members }
             LocalHistoryMediaReady provides (groupEntered && !leaving),LocalAudioMiniPlayerOverlay provides audioPlayerOverlay) {
         ConversationWallpaperTheme(loadedWallpaper,state.conversationWallpaperAccent &&
             (customGroupWallpaper!=null || state.chatWallpaper.isNotEmpty()),dark) {
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().captureScrolledBackdrop(updateBackdrop)) {
         Surface(Modifier.fillMaxSize().graphicsLayer {
             alpha=pageProgress.value
             translationX=size.width*(1f-pageProgress.value)*0.1f
@@ -525,7 +525,14 @@ private enum class GroupSection { Chat, Info, Members }
                                 if(group.pending.isNotEmpty()) {
                                     item {Text(stringResource(LocalizedStrings.ui_invited)+group.pending.size,style=MaterialTheme.typography.titleMedium)}
                                     items(group.pending.sortedBy(::name),key={"pending-"+it}) { actor ->
-                                        Text(name(actor),Modifier.animateItem().padding(horizontal=12.dp,vertical=6.dp))
+                                        Column(Modifier.animateItem().padding(horizontal=12.dp,vertical=6.dp)) {
+                                            Text(name(actor))
+                                            if(admin && state.peers.any { it.id==actor }) {
+                                                FilledTonalButton(enabled=!busy,onClick={ run { repo.resendGroupInvitation(group.id,actor) } }) {
+                                                    Text(stringResource(LocalizedStrings.group_resend_invitation))
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 }

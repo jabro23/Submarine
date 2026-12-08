@@ -194,6 +194,7 @@ private suspend fun download(context: Context, release: Release, progress: suspe
 
 @Composable
 internal fun UpdatePrompt(automatic: Boolean, manualRequest: Int, presentationReady:Boolean,
+    sceneBackdrop:ScrolledBackdrop?=null,sceneBlur:Float=0f,onVisibilityChanged:(Boolean)->Unit={},
     checkRelease:suspend (String)->Release?=::latest) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -224,6 +225,7 @@ internal fun UpdatePrompt(automatic: Boolean, manualRequest: Int, presentationRe
         }
         if (manual) handled = manualRequest
     }
+    SideEffect { onVisibilityChanged(presentationReady && release!=null) }
     val update = release ?: return
     var apk by remember(update) { mutableStateOf<File?>(null) }
     fun install() {
@@ -249,7 +251,8 @@ internal fun UpdatePrompt(automatic: Boolean, manualRequest: Int, presentationRe
     }
     fun skip() { if (!busy) { release = null; apk = null; progress = 0f; error = "" } }
     if(!presentationReady) return
-    UpdateReleaseDialog(update.version,update.notes,busy,progress,error,onSkip=::skip) {
+    UpdateReleaseDialog(update.version,update.notes,busy,progress,error,onSkip=::skip,
+        sceneBackdrop=sceneBackdrop,sceneBlur=sceneBlur) {
         if (context.packageManager.canRequestPackageInstalls()) install()
         else runCatching { permission.launch(updatePermissionIntent(context)) }.onFailure { error = "Не удалось открыть настройки установки" }
     }
@@ -257,9 +260,14 @@ internal fun UpdatePrompt(automatic: Boolean, manualRequest: Int, presentationRe
 
 @Composable
 internal fun UpdateReleaseDialog(version:String,notes:String,busy:Boolean,progress:Float,error:String,
-    onSkip:()->Unit,onUpdate:()->Unit) {
+    onSkip:()->Unit,sceneBackdrop:ScrolledBackdrop?=null,sceneBlur:Float=0f,onUpdate:()->Unit) {
     val context=LocalContext.current
+    CompositionLocalProvider(LocalCardBackdrop provides null,LocalBlurRadius provides sceneBlur) {
+    val shape=AlertDialogDefaults.shape
+    val backdrop=if(sceneBackdrop!=null) Modifier.cardBackdrop(shape,sceneBackdrop,minimumBlur=10.dp) else Modifier
     FrostedAlertDialog(onDismissRequest = { if(!busy) onSkip() }, minimumContainerOpacity=.82f,
+        shape=shape,modifier=backdrop,useWindowFrost=false,
+        containerColor=AlertDialogDefaults.containerColor.copy(alpha=if(sceneBackdrop!=null) .82f else 1f),
         title = { Text(stringResource(LocalizedStrings.ui_available_version) + version) },
         text = { Crossfade(busy, label = "Загрузка обновления") { loading ->
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -305,4 +313,5 @@ internal fun UpdateReleaseDialog(version:String,notes:String,busy:Boolean,progre
             }
         } }, confirmButton = { if (!busy) SettingsActionButton(stringResource(LocalizedStrings.ui_update),useGlass=false,onClick=onUpdate) },
         dismissButton = { if (!busy) SettingsActionButton(stringResource(LocalizedStrings.ui_skip),useGlass=false,onClick=onSkip) })
+    }
 }

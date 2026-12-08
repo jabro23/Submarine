@@ -99,6 +99,7 @@
     <string name="group_status_hint">Отображается под названием группы</string>
     <string name="group_pick_contacts">Выбрать из контактов</string>
     <string name="group_invite_members">Пригласить участников</string>
+    <string name="group_resend_invitation">Отправить приглашение повторно</string>
     <string name="group_leave_local_notice">«%1$s» исчезнет из списка на этом устройстве. Уведомить администратора без контакта с ним не получится.</string>
     <string name="group_invitation_waiting">Ожидаем данные группы</string>
     <string name="group_messages">Сообщения группы</string>
