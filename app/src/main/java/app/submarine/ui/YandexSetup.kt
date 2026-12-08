@@ -33,7 +33,7 @@ import kotlinx.coroutines.launch
     val repositoryState by repository.state.collectAsState()
     val prepared = repositoryState.diskUrl.isNotEmpty()
     var deleteDialog by remember { mutableStateOf(false) }
-    var deleteCountdown by remember { mutableIntStateOf(15) }
+    var deleteCountdown by remember { mutableIntStateOf(DESTRUCTIVE_CONFIRMATION_SECONDS) }
     val account = remember { YandexAccount(context) }
     val scope = rememberCoroutineScope()
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -74,9 +74,9 @@ import kotlinx.coroutines.launch
         FrostedAlertDialog(onDismissRequest = { resultTitle = null },icon = { Icon(if(resultSuccess) Icons.Outlined.CheckCircle else Icons.Outlined.Cancel,null,modifier = Modifier.size(42.dp),tint = if(resultSuccess) Color(0xFF56C98B) else MaterialTheme.colorScheme.error) },title = { Text(title) },
             text = { Text(resultText) },confirmButton = { TextButton(onClick = { resultTitle = null }) { Text(stringResource(LocalizedStrings.ui_i_understand)) } })
     }
-    LaunchedEffect(deleteDialog) { if(deleteDialog) { deleteCountdown = 15; while(deleteCountdown > 0) { delay(1000); deleteCountdown-- } } }
+    LaunchedEffect(deleteDialog) { if(deleteDialog) { while(deleteCountdown > 0) { delay(1000); deleteCountdown-- } } }
     if(deleteDialog) FrostedAlertDialog(onDismissRequest = { deleteDialog = false },icon = { Icon(Icons.Outlined.DeleteForever,null,tint = MaterialTheme.colorScheme.error) },title = { Text(stringResource(LocalizedStrings.ui_delete_the_submarine_folder)) },text = { Text(stringResource(LocalizedStrings.ui_only_the_submarine_sharing_folder_the_encrypted)) },confirmButton = {
-        TextButton(enabled = deleteCountdown == 0 && !busy,onClick = { deleteDialog = false; action("Папка удалена") { status = disk.deletePrepared() } }) { Text(if(deleteCountdown > 0) "Удалить через $deleteCountdown с" else context.getString(LocalizedStrings.ui_delete_the_folder)) }
+        TextButton(enabled = deleteCountdown == 0 && !busy,onClick = { deleteDialog = false; action("Папка удалена") { status = disk.deletePrepared() } }) { Text(if(deleteCountdown > 0) stringResource(LocalizedStrings.delete_confirmation_countdown,deleteCountdown) else stringResource(LocalizedStrings.ui_delete_the_folder)) }
     },dismissButton = { TextButton(onClick = { deleteDialog = false }) { Text(stringResource(LocalizedStrings.ui_cancellation)) } })
     LaunchedEffect(account) {
         try {
@@ -158,7 +158,7 @@ import kotlinx.coroutines.launch
             OutlinedButton(enabled = signedIn && !busy && !prepared,onClick = { action("Обмен через Диск") { status = disk.prepare() } }) { Text(if(prepared) context.getString(LocalizedStrings.ui_yandex_disk_exchange_is_ready) else context.getString(LocalizedStrings.ui_set_up_yandex_disk_exchange)) }
             OutlinedButton(enabled = !busy && signedIn,onClick = { action { status = disk.checkPrepared() } }) { Text(stringResource(LocalizedStrings.ui_check_the_app_folder)) }
             SettingsHint(stringResource(LocalizedStrings.ui_verification_is_necessary_after_preparation_checks_access))
-            if(!botSetup) FilledTonalButton(colors=ButtonDefaults.filledTonalButtonColors(containerColor=MaterialTheme.colorScheme.errorContainer,contentColor=MaterialTheme.colorScheme.onErrorContainer),enabled = signedIn && !busy && repositoryState.diskPath.isNotEmpty(),onClick = { deleteCountdown = 15; deleteDialog = true }) { Text(stringResource(LocalizedStrings.ui_remove_submarine_folder_from_disk)) }
+            if(!botSetup) FilledTonalButton(colors=ButtonDefaults.filledTonalButtonColors(containerColor=MaterialTheme.colorScheme.errorContainer,contentColor=MaterialTheme.colorScheme.onErrorContainer),enabled = signedIn && !busy && repositoryState.diskPath.isNotEmpty(),onClick = { deleteCountdown = DESTRUCTIVE_CONFIRMATION_SECONDS; deleteDialog = true }) { Text(stringResource(LocalizedStrings.ui_remove_submarine_folder_from_disk)) }
             if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if(!botSetup) FilledTonalButton(enabled = !busy && signedIn,onClick = { action("Вход удалён с телефона") { account.disconnect(); signedIn = false; settingQuotaAccess=false; code = ""; status = "Вход удалён с телефона. Отозвать разрешение можно в настройках Яндекс ID. Файлы на Диске не удалены." } }) { Text(stringResource(LocalizedStrings.ui_sign_out_on_this_device)) }
             ExpandableSetting(expanded,spacing=10.dp,header={

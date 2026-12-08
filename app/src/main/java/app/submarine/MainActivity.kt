@@ -731,7 +731,7 @@ class MainActivity : ComponentActivity() {
         AudioMiniPlayerLayer(audioPlayerOverlay,positionEnabled=groupPage==null)
         }
         }
-        deletingPeer?.let { peer -> DeleteContactDialog(peer.displayName,onDismiss = { deletingPeer = null },onDelete = { history -> action { (context.applicationContext as SubmarineApp).disk.removeContact(peer.id,history); context.getSystemService(android.app.NotificationManager::class.java).cancel(peer.id,1); if(callState?.peer == peer.id) calls.end(); deletingPeer = null; editHost = null; chat = null; tab = "chats"; snack.showSnackbar("Контакт удалён") } }) }
+        deletingPeer?.let { peer -> DeleteContactDialog(peer.displayName,menuHistoryBackdrop,onDismiss = { deletingPeer = null },onDelete = { history -> action { (context.applicationContext as SubmarineApp).disk.removeContact(peer.id,history); context.getSystemService(android.app.NotificationManager::class.java).cancel(peer.id,1); if(callState?.peer == peer.id) calls.end(); editHost = null; chat = null; tab = "chats"; snack.showSnackbar("Контакт удалён") } }) }
         forwardRecipient?.let { id ->
             val name=state.groups.find { it.id==id }?.title ?: state.peers.find { it.id==id }?.displayName
                 ?: stringResource(LocalizedStrings.chat_list_saved_messages)

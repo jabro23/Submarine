@@ -926,8 +926,8 @@ private val groupPortraits=android.util.LruCache<String,String>(48)
 }
 
 @Composable internal fun ConfirmGroupRemoval(title:String,dismiss:()->Unit,leave:Boolean=false,remove:()->Unit) {
-    val deadline=rememberSaveable {android.os.SystemClock.elapsedRealtime()+15_000L}
-    var seconds by remember {mutableIntStateOf(15)}
+    val deadline=rememberSaveable {android.os.SystemClock.elapsedRealtime()+DESTRUCTIVE_CONFIRMATION_SECONDS*1000L}
+    var seconds by remember {mutableIntStateOf(DESTRUCTIVE_CONFIRMATION_SECONDS)}
     LaunchedEffect(deadline) {
         do {
             val remaining=(deadline-android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0)
@@ -961,7 +961,8 @@ private val groupPortraits=android.util.LruCache<String,String>(48)
                         Text(stringResource(LocalizedStrings.ui_leaving_the_band),style=MaterialTheme.typography.headlineSmall)
                         Text(stringResource(LocalizedStrings.ui_you_will_no_longer_receive_messages_from, title),
                             style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                        val progress by androidx.compose.animation.core.animateFloatAsState((15-seconds)/15f,tween(300),label="leaveCountdown")
+                        val progress by androidx.compose.animation.core.animateFloatAsState(
+                            1f-seconds.toFloat()/DESTRUCTIVE_CONFIRMATION_SECONDS,tween(300),label="leaveCountdown")
                         LinearProgressIndicator(progress={progress},drawStopIndicator={},modifier=Modifier.fillMaxWidth().padding(vertical=4.dp),
                             color=MaterialTheme.colorScheme.error)
                         Button(onClick={finish(false)},enabled=visibility.targetState,modifier=Modifier.fillMaxWidth()) {
@@ -981,7 +982,7 @@ private val groupPortraits=android.util.LruCache<String,String>(48)
         return
     }
     FrostedAlertDialog(onDismissRequest=dismiss,icon={Icon(Icons.Outlined.DeleteOutline,null,tint=MaterialTheme.colorScheme.error)},title={Text(stringResource(LocalizedStrings.ui_delete_the_band))},text={Text(stringResource(LocalizedStrings.ui_1_s_will_be_removed_from_all, title))},
-        confirmButton={TextButton(enabled=seconds==0,onClick={if(android.os.SystemClock.elapsedRealtime()>=deadline) remove()}) {Text(if(seconds>0) "Удалить через $seconds с" else "Удалить у всех")}},
+        confirmButton={TextButton(enabled=seconds==0,onClick={if(android.os.SystemClock.elapsedRealtime()>=deadline) remove()}) {Text(if(seconds>0) stringResource(LocalizedStrings.delete_confirmation_countdown,seconds) else "Удалить у всех")}},
         dismissButton={TextButton(onClick=dismiss){Text(stringResource(LocalizedStrings.ui_cancellation))}})
 }
 

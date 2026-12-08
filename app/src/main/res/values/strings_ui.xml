@@ -181,6 +181,7 @@
     <string name="ui_delete_messages_1_s">"Удалить сообщений: %1$s?"</string>
     <string name="ui_delete_the_band">"Удалить группу?"</string>
     <string name="ui_delete_the_contact">"Удалить контакт?"</string>
+    <string name="delete_confirmation_countdown">Удалить через %1$d с</string>
     <string name="ui_delete_the_folder">"Удалить папку"</string>
     <string name="ui_delete_contact_category">Удалить категорию</string>
     <string name="ui_delete_the_folder_1_s">Удалить категорию «%1$s»?</string>

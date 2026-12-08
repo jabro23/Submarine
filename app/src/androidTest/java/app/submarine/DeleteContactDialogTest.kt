@@ -1,52 +1,72 @@
 package app.submarine
+
+import android.graphics.Rect
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.mutableStateOf
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
-import android.view.accessibility.AccessibilityNodeInfo
+import app.submarine.ui.ConfirmGroupRemoval
 import app.submarine.ui.DeleteContactDialog
 import org.junit.Assert.*
 import org.junit.Test
-class DeleteContactDialogTest {
- @Test fun confirmationWaitsFifteenSeconds() = checkTimer(false)
- @Test fun groupConfirmationWaitsFifteenSeconds() = checkTimer(true)
- @Test fun leaveConfirmationWaitsFifteenSeconds() = checkTimer(true,true)
- private fun checkTimer(group:Boolean,leave:Boolean=false) {
-  val instrumentation = InstrumentationRegistry.getInstrumentation()
-  fun find(node: AccessibilityNodeInfo?,prefix: String): AccessibilityNodeInfo? {
-   if(node == null) return null
-   if(node.text?.toString()?.startsWith(prefix) == true) return node
-   for(i in 0 until node.childCount) find(node.getChild(i),prefix)?.let { return it }
-   return null
-  }
-  ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-   scenario.onActivity { it.setContent { MaterialTheme { if(group) app.submarine.ui.ConfirmGroupRemoval("Тестовая группа",{},leave=leave) {fail("Unexpected removal")} else DeleteContactDialog("Тестовый контакт",{}, { fail("No deletion should be triggered") }) } } }
-   var disabled: AccessibilityNodeInfo? = null
-   for(attempt in 0..30) {
-    Thread.sleep(200)
-    disabled = find(instrumentation.uiAutomation.rootInActiveWindow,if(leave) "Выйти через" else "Удалить через")
-    if(disabled != null) break
-   }
-   assertNotNull("Countdown dialog must appear",disabled)
-   var button = disabled!!
-   while(button.parent != null && !button.isClickable) button = button.parent
-   assertFalse(button.isEnabled)
-   Thread.sleep(16000)
-   val ready = find(instrumentation.uiAutomation.rootInActiveWindow,"Удалить")
-   // Title also begins with Удалить: search for the exact action.
-   fun enabledAction(node: AccessibilityNodeInfo?): Boolean {
-    if(node == null) return false
-    if(node.text?.toString() == (if(leave) "Покинуть группу" else if(group) "Удалить у всех" else "Удалить") && node.isEnabled) return true
-    return (0 until node.childCount).any { enabledAction(node.getChild(it)) }
-   }
-   fun dump(node: AccessibilityNodeInfo?) {
-    if(node == null) return
-    if(node.text != null) println("TIMER_UI text=${node.text} enabled=${node.isEnabled} clickable=${node.isClickable}")
-    for(i in 0 until node.childCount) dump(node.getChild(i))
-   }
-   dump(instrumentation.uiAutomation.rootInActiveWindow)
-   assertTrue(enabledAction(instrumentation.uiAutomation.rootInActiveWindow))
-  }
- }
-}
 
+class DeleteContactDialogTest {
+    @Test fun contactConfirmationKeepsBothButtonsInPlace() = checkTimer(group=false)
+    @Test fun groupConfirmationWaitsFiveSeconds() = checkTimer(group=true)
+    @Test fun leaveConfirmationWaitsFiveSeconds() = checkTimer(group=true,leave=true)
+
+    private fun checkTimer(group:Boolean,leave:Boolean=false) {
+        val instrumentation=InstrumentationRegistry.getInstrumentation()
+        val context=instrumentation.targetContext
+        val countdown=(1..5).map {
+            if(leave) "Выйти через $it с" else context.getString(R.string.delete_confirmation_countdown,it)
+        }
+        val confirm=when {
+            leave -> "Покинуть группу"
+            group -> "Удалить у всех"
+            else -> context.getString(R.string.ui_delete_2)
+        }
+        val cancel=context.getString(R.string.ui_cancellation)
+        val visible=mutableStateOf(true)
+        fun find(node:AccessibilityNodeInfo?,matches:(AccessibilityNodeInfo)->Boolean):AccessibilityNodeInfo? {
+            if(node==null || matches(node)) return node
+            for(i in 0 until node.childCount) find(node.getChild(i),matches)?.let { return it }
+            return null
+        }
+        fun await(matches:(AccessibilityNodeInfo)->Boolean):AccessibilityNodeInfo {
+            repeat(40) {
+                find(instrumentation.uiAutomation.rootInActiveWindow,matches)?.let { return it }
+                SystemClock.sleep(100)
+            }
+            error("Expected dialog action did not appear")
+        }
+        fun bounds(node:AccessibilityNodeInfo)=Rect().also(node::getBoundsInScreen)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                MaterialTheme {
+                    if(group) ConfirmGroupRemoval("Test group",dismiss={},leave=leave) { fail("Unexpected removal") }
+                    else if(visible.value) DeleteContactDialog("Test contact",historyBackdrop=null,
+                        onDismiss={ visible.value=false },onDelete={ fail("Unexpected deletion") })
+                }
+            } }
+            val waiting=await { !it.isEnabled && it.text?.toString() in countdown }
+            val confirmBounds=bounds(waiting)
+            val cancelBounds=if(group) null else bounds(await { it.isEnabled && it.text?.toString()==cancel })
+            SystemClock.sleep(3_500)
+            val ready=await { it.isEnabled && it.text?.toString()==confirm }
+            if(!group) {
+                assertEquals(confirmBounds,bounds(ready))
+                var button=await { it.isEnabled && it.text?.toString()==cancel }
+                assertEquals(cancelBounds,bounds(button))
+                while(!button.isClickable) button=checkNotNull(button.parent)
+                assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                instrumentation.waitForIdleSync()
+                SystemClock.sleep(350)
+                assertFalse(visible.value)
+            }
+        }
+    }
+}

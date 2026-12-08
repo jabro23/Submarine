@@ -14,6 +14,8 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.platform.LocalView
 import android.view.Gravity
 
+internal const val DESTRUCTIVE_CONFIRMATION_SECONDS=5
+
 @Composable internal fun MediaDialog(close:()->Unit,topAligned:Boolean=false,content:@Composable (()->Unit)->Unit) {
     MediaDialogWithAction(close,topAligned) { _,dismiss -> content { dismiss(null) } }
 }

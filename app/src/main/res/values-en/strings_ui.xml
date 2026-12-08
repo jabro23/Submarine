@@ -181,6 +181,7 @@
     <string name="ui_delete_messages_1_s">"Delete messages: %1$s?"</string>
     <string name="ui_delete_the_band">"Delete the band?"</string>
     <string name="ui_delete_the_contact">"Delete the contact?"</string>
+    <string name="delete_confirmation_countdown">Delete in %1$d s</string>
     <string name="ui_delete_the_folder">"Delete the folder"</string>
     <string name="ui_delete_contact_category">Delete category</string>
     <string name="ui_delete_the_folder_1_s">Delete category “%1$s”?</string>

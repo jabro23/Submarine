@@ -1058,15 +1058,55 @@ private fun DrawScope.drawWallpaper(image:ImageBitmap,alpha:Float=1f) {
         }
     })
 }
-@Composable fun DeleteContactDialog(name: String,onDismiss: ()->Unit,onDelete: (Boolean)->Unit) {
-    val deadline = rememberSaveable { android.os.SystemClock.elapsedRealtime()+15_000 }
-    var seconds by remember { mutableIntStateOf(15) }; var history by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(deadline) { while(true) { seconds = ((deadline-android.os.SystemClock.elapsedRealtime()+999)/1000).toInt().coerceAtLeast(0); if(seconds == 0) break; delay(200) } }
-    FrostedAlertDialog(onDismissRequest = onDismiss,shape = RoundedCornerShape(28.dp),title = { Text(stringResource(LocalizedStrings.ui_delete_the_contact)) },text = { Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text(stringResource(LocalizedStrings.ui_1_s_will_disappear_from_the_contacts, name))
-        Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(history,{ history = it }); Text(stringResource(LocalizedStrings.ui_also_delete_the_history_on_this_device)) }
-        if(!history) Text(stringResource(LocalizedStrings.ui_the_story_will_persist_and_reappear_after),style = MaterialTheme.typography.bodySmall)
-    } },confirmButton = { TextButton(enabled = seconds == 0,onClick = { onDelete(history) }) { Text(if(seconds > 0) "Удалить через $seconds с" else "Удалить",color = if(seconds == 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) } },dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(LocalizedStrings.ui_cancellation)) } })
+@Composable internal fun DeleteContactDialog(name:String,historyBackdrop:ScrolledBackdrop?,onDismiss:()->Unit,onDelete:(Boolean)->Unit) {
+    val deadline=rememberSaveable { android.os.SystemClock.elapsedRealtime()+DESTRUCTIVE_CONFIRMATION_SECONDS*1000L }
+    var seconds by remember { mutableIntStateOf(DESTRUCTIVE_CONFIRMATION_SECONDS) }
+    var history by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(deadline) {
+        while(true) {
+            seconds=((deadline-android.os.SystemClock.elapsedRealtime()+999)/1000).toInt().coerceAtLeast(0)
+            if(seconds==0) break
+            delay(200)
+        }
+    }
+    val shape=RoundedCornerShape(28.dp)
+    val colors=MaterialTheme.colorScheme
+    val glass=LocalBlurRadius.current>0f && (LocalCardBackdrop.current!=null || historyBackdrop!=null)
+    val surface=if(glass) paletteGlassColor(colors.surfaceContainerHigh).copy(alpha=.86f) else colors.surfaceContainerHigh
+    val deleteBackground by animateColorAsState(if(seconds==0) colors.error else colors.errorContainer,
+        tween(220),label="Delete contact button background")
+    val deleteContent by animateColorAsState(if(seconds==0) colors.onError else colors.onErrorContainer,
+        tween(220),label="Delete contact button text")
+    MediaDialogWithAction(close=onDismiss) { active,dismiss ->
+        val backdrop=if(glass) Modifier.cardBackdrop(shape,historyBackdrop,minimumBlur=10.dp) else Modifier
+        Surface(Modifier.padding(24.dp).widthIn(max=400.dp).fillMaxWidth().then(backdrop),shape=shape,color=surface) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
+                verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                Text(stringResource(LocalizedStrings.ui_delete_the_contact),style=MaterialTheme.typography.headlineSmall)
+                Text(stringResource(LocalizedStrings.ui_1_s_will_disappear_from_the_contacts,name))
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Checkbox(history,{ history=it },enabled=active)
+                    Text(stringResource(LocalizedStrings.ui_also_delete_the_history_on_this_device))
+                }
+                AnimatedVisibility(!history,enter=fadeIn()+expandVertically(),exit=fadeOut()+shrinkVertically()) {
+                    Text(stringResource(LocalizedStrings.ui_the_story_will_persist_and_reappear_after),
+                        style=MaterialTheme.typography.bodySmall)
+                }
+                Button(onClick={ dismiss { onDelete(history) } },enabled=active && seconds==0,
+                    modifier=Modifier.fillMaxWidth().heightIn(min=48.dp),shape=RoundedCornerShape(16.dp),
+                    colors=ButtonDefaults.buttonColors(containerColor=deleteBackground,contentColor=deleteContent,
+                        disabledContainerColor=deleteBackground,disabledContentColor=deleteContent)) {
+                    AnimatedContent(seconds,transitionSpec={ fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+                        contentAlignment=Alignment.Center,label="Delete contact countdown") { remaining ->
+                        Text(if(remaining==0) stringResource(LocalizedStrings.ui_delete_2)
+                            else stringResource(LocalizedStrings.delete_confirmation_countdown,remaining))
+                    }
+                }
+                FilledTonalButton(onClick={ dismiss(null) },enabled=active,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp),
+                    shape=RoundedCornerShape(16.dp)) { Text(stringResource(LocalizedStrings.ui_cancellation)) }
+            }
+        }
+    }
 }
 
 private val LocalActionWidth=compositionLocalOf { 48.dp }
