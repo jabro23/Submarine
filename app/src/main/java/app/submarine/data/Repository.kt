@@ -703,9 +703,9 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         val group=state.groups.first { it.id==id }
         require(group.admin==identity.id && !group.closed && target in group.pending &&
             state.peers.any { it.id==target })
-        val queued=state.outbox.toHashSet().apply { removeAll(published) }
-        if(state.events.any { event -> event.id in queued && event.chatId==target && event.isGroupWire("invite") &&
-                codec.decodeFromString<GroupWire>(event.text).group==id }) state
+        val latest=state.events.lastOrNull { event -> event.chatId==target && event.isGroupWire("invite") &&
+            codec.decodeFromString<GroupWire>(event.text).group==id }
+        if(latest!=null && latest.id in state.outbox && latest.id !in published) state
         else sendGroupInvitations(state,group,setOf(target))
     }
 
