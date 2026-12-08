@@ -15,13 +15,18 @@ class QuotaAndMacroTest {
         assertTrue(defaults.typingStatusBelowComposer)
         assertTrue(defaults.saveGifInCache)
         assertTrue(defaults.showContactFolders)
+        assertTrue(defaults.tapSwitchRecordingMode)
+        assertFalse(codec.decodeFromString<VaultState>("""{"tapSwitchRecordingMode":false}""").tapSwitchRecordingMode)
         assertFalse(codec.decodeFromString<VaultState>("""{"showContactFolders":false}""").showContactFolders)
         assertEquals(custom,codec.decodeFromString<VaultState>(codec.encodeToString(VaultState.serializer(),custom)))
     }
 
-    @Test fun strongGlassIsTheDefaultAndAnExplicitChoiceIsPreserved() {
-        assertEquals(GlassStyle.STRONG,codec.decodeFromString<VaultState>("{}").glassStyle)
+    @Test fun extraGlassIsTheDefaultAndAnExplicitChoiceIsPreserved() {
+        assertEquals(GlassStyle.EXTRA,codec.decodeFromString<VaultState>("{}").glassStyle)
+        assertEquals(GlassStyle.STRONG,codec.decodeFromString<VaultState>("""{"glassStyle":"STRONG"}""").glassStyle)
         assertEquals(GlassStyle.CLASSIC,codec.decodeFromString<VaultState>("""{"glassStyle":"CLASSIC"}""").glassStyle)
+        assertEquals(GlassHighlight.VOLUME,codec.decodeFromString<VaultState>("{}").glassHighlight)
+        assertEquals(GlassHighlight.ORIGINAL,codec.decodeFromString<VaultState>("""{"glassHighlight":"ORIGINAL"}""").glassHighlight)
         assertTrue(codec.decodeFromString<VaultState>("{}").glassOutline)
         assertFalse(codec.decodeFromString<VaultState>("""{"glassOutline":false}""").glassOutline)
     }

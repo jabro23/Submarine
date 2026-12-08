@@ -1,9 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="vk_check_turn">Проверить VK TURN</string>
+    <string name="vk_turn_checking">Проверяем параметры VK TURN…</string>
+    <string name="vk_verify_turn_connection">VK запросил подтверждение для обновления параметров звонка.</string>
+    <string name="vk_turn_open_settings">Настройки VK TURN</string>
+    <string name="vk_turn_reconnect">Переподключить VK TURN</string>
     <string name="gif_library_save">В библиотеку GIF</string>
     <string name="gif_library_added">Сохранено в библиотеку GIF</string>
     <string name="gif_library_already_saved">GIF уже есть в библиотеке</string>
-    <string name="show_direct_delivery_indicator">Показывать индикатор прямой отправки</string>
+    <string name="show_direct_delivery_indicator">Показывать транспорт сообщений</string>
     <string name="direct_connecting">Устанавливается прямое соединение</string>
     <string name="app_slogan">Слышно даже на глубине</string>
     <string name="delivery_read">прочитано</string>
@@ -59,6 +64,11 @@
     <string name="restore_disk_interrupted">Восстановление было прервано. Продолжить с оставшихся пакетов?</string>
     <string name="recording_gesture_switch">Смахните вверх по кнопке «Отправить», чтобы переключиться между голосовым сообщением и видеокружком. Для записи удерживайте кнопку.</string>
     <string name="recording_gesture_hold">Для записи удерживайте кнопку «Отправить».</string>
+    <string name="recording_switch_title">Переключение голосовых и видеокружков</string>
+    <string name="recording_switch_swipe">Свайп вверх</string>
+    <string name="recording_switch_tap">Короткое нажатие</string>
+    <string name="recording_switch_action">Сменить режим записи</string>
+    <string name="recording_gesture_tap">При пустом поле короткое нажатие меняет режим. Для записи удерживайте кнопку.</string>
     <string name="saved_gif_preview">Сохранённая GIF</string>
     <string name="delivery_text">Расширенный</string>
     <string name="delivery_dots">Пузырьки</string>

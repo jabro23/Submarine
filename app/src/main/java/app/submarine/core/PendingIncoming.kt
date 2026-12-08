@@ -9,7 +9,7 @@ import kotlinx.coroutines.launch
 
 internal data class PendingIncoming(val chat:String,val id:String,val author:String,val failed:Boolean=false,val confirmed:Boolean=false)
 
-/** Volatile load hints from a future authenticated push transport. The vault stays authoritative. */
+/** Volatile load hints for authenticated incoming messages. The vault stays authoritative. */
 internal class PendingIncomingMessages(private val scope:CoroutineScope) {
     private val pending=MutableStateFlow<List<PendingIncoming>>(emptyList())
     val items=pending.asStateFlow()

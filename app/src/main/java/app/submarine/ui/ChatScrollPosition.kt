@@ -29,13 +29,9 @@ internal class HistoryWindow(initial:Int) {
     var first by mutableIntStateOf(initial)
         private set
 
-    fun prepend(list:LazyListState) {
-        val next=(first-HISTORY_WINDOW_SIZE).coerceAtLeast(0)
-        if(next==first) return
-        val index=list.firstVisibleItemIndex+first-next
-        val offset=list.firstVisibleItemScrollOffset
-        first=next
-        list.requestScrollToItem(index,offset)
+    fun prepend() {
+        // The lazy list keeps the visible row by its stable key while the gesture is active.
+        first=(first-HISTORY_WINDOW_SIZE).coerceAtLeast(0)
     }
 
     suspend fun jump(list:LazyListState,index:Int,size:Int,shortAnimation:Boolean=false) {
@@ -74,8 +70,8 @@ internal suspend fun LazyListState.animateNearbyHistoryJump(index:Int) {
 @Composable internal fun LoadOlderHistory(window:HistoryWindow,list:LazyListState) {
     LaunchedEffect(window,list) {
         snapshotFlow { window.first>0 && list.layoutInfo.totalItemsCount>0 &&
-            !list.isScrollInProgress && list.firstVisibleItemIndex<=12 }.collect { atBeginning ->
-            if(atBeginning) window.prepend(list)
+            list.firstVisibleItemIndex<=16 }.collect { atBeginning ->
+            if(atBeginning) window.prepend()
         }
     }
 }

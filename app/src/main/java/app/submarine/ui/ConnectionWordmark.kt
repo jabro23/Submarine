@@ -12,28 +12,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.draw.drawWithContent
 import app.submarine.core.WordmarkMode
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import app.submarine.net.*
 
-@Composable fun rememberServiceAccess(): NetworkStatus {
-    val context = LocalContext.current.applicationContext
-    val monitor = remember(context) { ServiceReachability(context) }
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var access by remember { mutableStateOf(NetworkStatus()) }
-    LaunchedEffect(monitor,lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            monitor.states.collect { access = it }
-        }
-    }
-    return access
-}
+@Composable fun rememberServiceAccess(): NetworkStatus =
+    app.submarine.BackgroundConnection.reachability.collectAsStateWithLifecycle().value
 
 @Composable fun ConnectionWordmark(access: ServiceAccess,mode:WordmarkMode=WordmarkMode.PLAIN,seconds:Int=8,showDot:Boolean=true) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle

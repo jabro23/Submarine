@@ -37,7 +37,7 @@ class PushWakeJob:JobService() {
                 withTimeout((expiry-System.currentTimeMillis()).coerceIn(1L,if(call) 25_000L else 90_000L)) {
                     app.repository.ready.first { it }
                     if(app.pushRelay.acceptsWake()) {
-                        if(call) app.disk.pollRecentCalls() else app.disk.syncOnce()
+                        if(call) app.disk.pollRecentCalls() else app.pushRelay.checkMessagesFromPush()
                     }
                 }
             } catch(_:TimeoutCancellationException) { }

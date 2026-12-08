@@ -51,7 +51,7 @@ import java.util.Date
 import java.util.Locale
 
 @OptIn(ExperimentalFoundationApi::class)
-@Composable internal fun ChatScreen(repo: Repository,chat: String,peer: Peer?,messages: List<Message>,link: LinkState?,draft: String,onDraft: (String)->Unit,quote: String,editing: Boolean,files: List<Attachment>,busy: Boolean,back: ()->Unit,cancel: ()->Unit,attach: ()->Unit,send: ()->Unit,call: ()->Unit,exportHistory: ()->Unit,clearHistory: ()->Unit,replySelection: ()->Unit,forwardSelection: ()->Unit,selected: Set<String>,toggle: (Message)->Unit,clearSelection: ()->Unit,deleteSelection: ()->Unit,editSelection: ()->Unit,menu: (Message)->Unit,open: (Message)->Unit,save: (Message)->Unit,info: ()->Unit,openGroup:(String)->Unit={},removeContact: ()->Unit = {},manualRead: Boolean = false,reportRead: ()->Unit = {},videoCall:()->Unit={},attachmentPickerOpen:Boolean=false,discardAttachment:(Attachment)->Unit={cancel()},onGif:((Attachment)->Unit)?=null,videoOverlay:@Composable ((String)->Boolean)->Unit={},preparing:Boolean=false,clearAttachments:()->Unit={files.forEach(discardAttachment)},readingVisible:Boolean=true,sendCircle:(suspend (Attachment)->Unit)?=null,cancelReply:()->Unit=cancel,sharedHistoryBackdrop:ScrolledBackdrop?=null,preparedHistory:PreparedChatHistory?=null,showAudioPlayer:Boolean=true,replyTarget:ReplyReference?=null,navigationInset:Dp=0.dp,attachmentJump:String?=null,onAttachmentJump:()->Unit={}) {
+@Composable internal fun ChatScreen(repo: Repository,chat: String,peer: Peer?,messages: List<Message>,link: LinkState?,draft: String,onDraft: (String)->Unit,quote: String,editing: Boolean,files: List<Attachment>,busy: Boolean,back: ()->Unit,cancel: ()->Unit,attach: ()->Unit,send: ()->Unit,call: ()->Unit,exportHistory: ()->Unit,clearHistory: ()->Unit,replySelection: ()->Unit,forwardSelection: ()->Unit,selected: Set<String>,toggle: (Message)->Unit,clearSelection: ()->Unit,deleteSelection: ()->Unit,editSelection: ()->Unit,menu: (Message)->Unit,open: (Message)->Unit,save: (Message)->Unit,info: ()->Unit,openGroup:(String)->Unit={},removeContact: ()->Unit = {},manualRead: Boolean = false,reportRead: ()->Unit = {},videoCall:()->Unit={},attachmentPickerOpen:Boolean=false,discardAttachment:(Attachment)->Unit={cancel()},onGif:((Attachment)->Unit)?=null,videoOverlay:@Composable ((String)->Boolean)->Unit={},preparing:Boolean=false,clearAttachments:()->Unit={files.forEach(discardAttachment)},readingVisible:Boolean=true,sendCircle:(suspend (Attachment)->Unit)?=null,cancelReply:()->Unit=cancel,sharedHistoryBackdrop:ScrolledBackdrop?=null,preparedHistory:PreparedChatHistory?=null,showAudioPlayer:Boolean=true,replyTarget:ReplyReference?=null,navigationInset:Dp=0.dp,statusInset:Dp=0.dp,attachmentJump:String?=null,onAttachmentJump:()->Unit={}) {
     val deliveryState by repo.state.collectAsStateWithLifecycle()
     val typingBelow=deliveryState.internetMessages && deliveryState.typingStatusBelowComposer
     var remoteTyping by remember(chat) { mutableStateOf(false) }
@@ -95,7 +95,7 @@ import java.util.Locale
     val appended=rememberAppendedTail(chat,timeline) { it.key }
     val circleBubbleVisits=remember(chat) { mutableSetOf<String>() }
     fun seamAt(index:Int):Boolean=ranges?.get(index)?.let { index>it.rows.first }==true
-                
+
     val queuedCount=remember(chat,deliveryState.events,deliveryState.outbox,uploaded) {
         if(deliveryState.outbox.isEmpty()) 0 else deliveryState.events.count {
             it.chatId==chat && it.kind==Kind.MESSAGE && it.id in deliveryState.outbox && it.id !in uploaded
@@ -131,7 +131,6 @@ import java.util.Locale
     val mediaWork=rememberHistoryMediaWork(list,deliveryState.scrollMediaMode)
     val overlap=conversationPanelOverlap(deliveryState.conversationWallpaper.isNotEmpty() && deliveryState.conversationPanelOpacity<1f)
     val bottomOverlap=composerHistoryOverlap(overlap)
-    val shallowOverlap=overlap>0.dp && overlap<52.dp
     val headerEdge=remember(chat) { ConversationHeaderEdge() }
     val floating=deliveryState.conversationChrome==ConversationChrome.FLOATING
     val topOverlap=conversationHeaderOverlap(overlap,floating,headerEdge)
@@ -160,6 +159,23 @@ import java.util.Locale
     val windowFocused=androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     val currentTimeline by rememberUpdatedState(remember(timeline) { timeline.associateBy { it.key } })
     val currentSeen by rememberUpdatedState(deliveryState.seen)
+    val pendingReactions=deliveryState.unreadReactions[chat].orEmpty()
+    val reactionTargets=remember(pendingReactions,fullTimeline) {
+        buildMap {
+            if(pendingReactions.isNotEmpty()) {
+                val wanted=pendingReactions.mapTo(hashSetOf()) { it.message }
+                fullTimeline.forEachIndexed { index,row -> row.messages.forEach { message ->
+                    val base=message.base
+                    if(!message.deleted && base.origin==repo.identity.id && base.messageId in wanted)
+                        put(base.messageId,base.id to index)
+                } }
+            }
+        }
+    }
+    val newReactions=offscreenReactions(repo,chat,list,pendingReactions.filter { it.message in reactionTargets },
+        readingVisible && !pins.listing,topOverlap,bottomOverlap) { key ->
+        currentTimeline[key]?.messages.orEmpty().map { it.base.messageId }
+    }
     LaunchedEffect(chat,readingVisible,windowFocused,readLifecycle,list,pins.listing,obscuredEdge) {
         if(peer==null || !readingVisible || !windowFocused || pins.listing) return@LaunchedEffect
         readLifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -259,7 +275,10 @@ import java.util.Locale
         val opacity=if(deliveryState.conversationWallpaper.isNotEmpty()) deliveryState.conversationPanelOpacity else 1f
         val background=if(floating) Modifier else Modifier.glassConversationPanel(GlassPanelEdge.BOTTOM,scrolledBackdrop,
             boundaryShade=overlap>0.dp).background(conversationPanelColor(opacity))
-        Row(Modifier.fillMaxWidth().measureConversationHeader(headerEdge).then(background).padding(8.dp),
+        Row(Modifier.fillMaxWidth().then(if(floating) Modifier.padding(top=statusInset) else Modifier)
+            .measureConversationHeader(headerEdge).then(background)
+            .padding(top=if(floating) 0.dp else statusInset).padding(8.dp)
+            .then(if(floating) Modifier.height(IntrinsicSize.Min) else Modifier),
             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             ConversationHeaderPart(floating,scrolledBackdrop,opacity,circle=true) {
                 IconButton(onClick = { if(!pins.back()) back() }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack,stringResource(LocalizedStrings.ui_get_back)) }
@@ -273,7 +292,7 @@ import java.util.Locale
             }
             Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).clickable(onClick=info).padding(horizontal=4.dp)) {
                 ChatHeaderName(peer?.displayName ?: stringResource(LocalizedStrings.chat_list_saved_messages),Modifier.nickShimmer(peer?.id),
-                    color=nickColor(peer?.id),alert=deliveryState.conversationAlerts[chat])
+                    color=nickColor(peer?.id),alert=deliveryState.conversationAlerts[chat],compact=floating)
                 val diskContact=peer?.diskUrl?.isNotEmpty()==true
                 val publishedStatus=peer?.let {
                     val now=macroClock(deliveryState.macroProfiles[it.id]?.text?.isNotEmpty()==true)
@@ -289,8 +308,8 @@ import java.util.Locale
                 }
                 androidx.compose.animation.Crossfade(subtitle to (remoteTyping && !typingBelow),
                     modifier=Modifier.animateContentSize(animationSpec=tween(240),alignment=Alignment.TopStart),label="groupOrProfileStatus") { (value,typing) ->
-                    if(typing) DirectTypingIndicator()
-                    else if(value.isNotEmpty()) ContactSubtitle(value)
+                    if(typing) DirectTypingIndicator(compact=floating)
+                    else if(value.isNotEmpty()) ContactSubtitle(value,compact=floating)
                 }
             }
             }
@@ -328,10 +347,11 @@ import java.util.Locale
             }
             }
         }
-        
-        HolidayGarland(deliveryState.holiday,Modifier.align(Alignment.TopCenter))
+
+        HolidayGarland(deliveryState.holiday,Modifier.align(Alignment.TopCenter).padding(top=statusInset))
         }
         PinNavigation(pins,navigationRows,scrolledBackdrop=scrolledBackdrop)
+        IncomingPushProgress()
         Box(Modifier.weight(1f).fillMaxWidth()) {
         val historyOverscroll=rememberBackdropOverscroll(scrolledBackdrop)
         val joinedBackdrop=rememberJoinedMessageBackdrop(ranges!=null)
@@ -340,8 +360,8 @@ import java.util.Locale
          LazyColumn(Modifier.fillMaxSize().underlapScrollPanels(overlap,topOverlap=topOverlap,bottomOverlap=bottomOverlap).placeBackdropOverscroll(historyOverscroll).recordJoinedMessageBackdrop(joinedBackdrop).captureScrolledBackdrop(scrolledBackdrop)
             .trackCircleScrollSelection(circleScrollSelection).revealMeasuredHistory(list).followComposer(list)
             .scrollDecoration(list,transparentEdges=deliveryState.conversationWallpaper.isNotEmpty(),
-                topFade=if(shallowOverlap) overlap else 22.dp,bottomFade=bottomOverlap.takeIf { it>0.dp } ?: 22.dp,
-                topFadePlateau=if(shallowOverlap) 0f else .44f,bottomFadePlateau=if(bottomOverlap>0.dp) 0f else .44f),
+                topFade=topOverlap,bottomFade=bottomOverlap.takeIf { it>0.dp } ?: 22.dp,
+                topFadePlateau=0f,bottomFadePlateau=if(bottomOverlap>0.dp) 0f else .44f),
             state=list,overscrollEffect=historyOverscroll,contentPadding=PaddingValues(
                 start=16.dp,end=16.dp,top=16.dp+topOverlap,bottom=16.dp+bottomOverlap)) {
             itemsIndexed(timeline,key = { _,entry -> entry.key },contentType={ _,entry ->
@@ -409,8 +429,9 @@ import java.util.Locale
                             mine=mine,edited=message.edited && !message.deleted,
                             timestamp=remember(message.base.timestamp,androidx.compose.ui.platform.LocalConfiguration.current) { SimpleDateFormat("HH:mm",Locale.getDefault()).format(Date(message.base.timestamp)) },
                             delivery=commonDelivery ?: if(mine) deliveryLabel(message,repo.identity.id,uploaded,directInTransit,diskInTransit) else null,
-                            directDelivery=deliveryState.showDirectDeliveryIndicator && mine && !message.deleted &&
-                                deliveryState.messageRoutes[message.base.id] in setOf(MessageRoute.WEBRTC,MessageRoute.LAN),
+                            transport=deliveryState.messageRoutes[message.base.id]?.marker()
+                                .takeIf { deliveryState.showDirectDeliveryIndicator && mine && !message.deleted },
+                            showTransport=deliveryState.showDirectDeliveryIndicator,
                             saveGif=null,
                             reactions=if(message.deleted || message.reactions.isEmpty()) null else { { ReactionList(message.reactions,{ if(it==repo.identity.id) "Вы" else peer?.displayName.orEmpty() },photo={ id -> if(id==repo.identity.id) repo.state.value.avatar else repo.state.value.peers.find {it.id==id}?.avatar.orEmpty() },visible=rowVisible) { emoji -> chatScope.launch { repo.react(message,emoji) } } } },
                             mode=deliveryState.deliveryMode
@@ -518,7 +539,7 @@ import java.util.Locale
                 HistoryScrollDate(list,hidden=autoScrolling || hideHistoryBadge) { timeline.getOrNull(it)?.timestamp }
             }
             }
-            
+
         }
         videoOverlay { id -> list.layoutInfo.visibleItemsInfo.any { item -> timeline.getOrNull(item.index)?.messages?.any { it.base.id==id }==true } }
         val hasBadge=editing || files.isNotEmpty() || preparing || quote.isNotEmpty() || obstacles?.reply!=null
@@ -532,7 +553,13 @@ import java.util.Locale
             DraftAttachmentsOverlay(repo,files,clearAll=clearAttachments,busy=busy,inline=true,preparing=preparing,
                 modifier=Modifier.heightIn(min=48.dp)) { if(!busy) discardAttachment(it) }
         }
-        LatestMessagesButton(visible=showScroll,pending=pendingNew.size,compact=hasBadge,modifier=Modifier.align(Alignment.CenterEnd)) {
+        Column(Modifier.align(Alignment.BottomEnd),horizontalAlignment=Alignment.End) {
+        UnreadReactionsButton(newReactions.size,visible=readingVisible && !pins.listing && selected.isEmpty(),
+            enabled=pins.temporaryTarget==null,gapBelow=if(showScroll) 6.dp else 0.dp) {
+            val target=newReactions.firstOrNull()?.let { reactionTargets[it.message] } ?: return@UnreadReactionsButton
+            pins.reveal(target.first,target.second)
+        }
+        LatestMessagesButton(visible=showScroll,pending=pendingNew.size,compact=hasBadge) {
                 if(!autoScrolling) chatScope.launch {
                     autoScrolling=true
                     followingLatest=true
@@ -545,6 +572,7 @@ import java.util.Locale
                         if(followingLatest) pendingNew=emptySet()
                     }
                 }
+        }
         }
         }
         }

@@ -1,0 +1,58 @@
+package app.submarine
+
+import app.submarine.core.newId
+import app.submarine.net.DIRECT_READINESS_TTL
+import app.submarine.net.DirectReadiness
+import app.submarine.net.InternetSignal
+import app.submarine.net.INTERNET_PROBE_FILE
+import app.submarine.net.INTERNET_PROOF_FILE
+import app.submarine.net.NetworkStatus
+import app.submarine.net.ProbeResult
+import app.submarine.net.ServiceAccess
+import app.submarine.net.directAccessConfirmed
+import app.submarine.net.isDiskControlFile
+import app.submarine.net.permitsDirectOn
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DirectAccessPolicyTest {
+    @Test fun diskListingAllowsBothDirectReadinessRecords() {
+        assertTrue(isDiskControlFile(INTERNET_PROBE_FILE))
+        assertTrue(isDiskControlFile(INTERNET_PROOF_FILE))
+        assertFalse(isDiskControlFile("capabilities-unknown.bin"))
+    }
+
+    @Test fun directIsBlockedBeforeProbeAndWhenOnlyDiskResponds() {
+        assertFalse(NetworkStatus().directAccessConfirmed)
+        assertFalse(NetworkStatus(disk=ProbeResult(true)).directAccessConfirmed)
+        assertFalse(NetworkStatus(ServiceAccess.DISK_ONLY,ProbeResult(false),ProbeResult(true)).directAccessConfirmed)
+        assertFalse(NetworkStatus(ServiceAccess.DISK_ONLY,ProbeResult(true),ProbeResult(true)).directAccessConfirmed)
+    }
+
+    @Test fun onlyConfirmedGoogleAccessOnAnActiveNetworkCanAllowDirect() {
+        val confirmed=NetworkStatus(ServiceAccess.GOOGLE,ProbeResult(true))
+        assertTrue(confirmed.directAccessConfirmed)
+        assertFalse(confirmed.permitsDirectOn(null))
+    }
+
+    @Test fun onlyAFreshPositiveAnswerToThisProbePermitsDirect() {
+        val now=100_000L
+        val probe=DirectReadiness(newId(),now-1_000L)
+        val answer=DirectReadiness(probe.nonce,now,true)
+        assertTrue(answer.confirms(probe,now))
+        assertFalse(answer.copy(available=false).confirms(probe,now))
+        assertFalse(answer.copy(available=null).confirms(probe,now))
+        assertFalse(answer.copy(nonce=newId()).confirms(probe,now))
+        assertFalse(answer.copy(createdAt=now-DIRECT_READINESS_TTL-1).confirms(probe,now))
+        assertFalse(answer.confirms(probe.copy(createdAt=now-DIRECT_READINESS_TTL-1),now))
+        assertFalse(answer.copy(createdAt=now+11_000L).confirms(probe,now))
+    }
+
+    @Test fun anOfferMustCarryTheReadinessChallenge() {
+        val now=100_000L
+        val offer=InternetSignal(newId(),true,now,"m=application 9 UDP/DTLS/SCTP webrtc-datachannel")
+        assertFalse(offer.valid(now))
+        assertTrue(offer.copy(readinessNonce=newId()).valid(now))
+    }
+}

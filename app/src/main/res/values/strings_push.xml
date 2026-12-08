@@ -3,6 +3,13 @@
     <string name="push_title">Push-уведомления</string>
     <string name="push_description">Помогают приложению быстрее проверить входящие сообщения и звонки в фоне.</string>
     <string name="push_enable">Включить push</string>
+    <string name="push_notifications_allowed">Уведомления Android разрешены</string>
+    <string name="push_notifications_blocked">Уведомления Android выключены</string>
+    <string name="push_received">Получение push подтверждено</string>
+    <string name="push_awaiting_first">Ожидаем первое push-уведомление</string>
+    <string name="push_show_advanced">Расширенные настройки</string>
+    <string name="push_hide_advanced">Скрыть расширенные настройки</string>
+    <string name="push_setup_qr_hint">Для первого подключения нужен одноразовый QR-код Relay.</string>
     <string name="push_off">Push выключены</string>
     <string name="push_checking">Подключение к Relay…</string>
     <string name="push_registered">Устройство зарегистрировано</string>
@@ -30,6 +37,9 @@
     <string name="push_no_standard">В этой сборке стандартный Relay не настроен</string>
     <string name="push_ticket">Билет подключения</string>
     <string name="push_scan_qr">Сканировать QR подключения</string>
+    <string name="push_enter_ticket">Ввести данные подключения вручную</string>
+    <string name="push_checking_incoming">Проверяем входящие сообщения…</string>
+    <string name="message_notification_sound_picker">Выбрать звук сообщений</string>
     <string name="push_trust_hint">Сверьте отпечаток с владельцем Relay перед подключением</string>
     <string name="push_verify_ticket">Проверить билет</string>
     <string name="push_confirm">Подключить</string>

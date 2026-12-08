@@ -393,7 +393,8 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                         GlassStyle.CLASSIC to LocalizedStrings.glass_style_classic,
                         GlassStyle.SOFT to LocalizedStrings.glass_style_soft,
                         GlassStyle.MEDIUM to LocalizedStrings.glass_style_medium,
-                        GlassStyle.STRONG to LocalizedStrings.glass_style_strong
+                        GlassStyle.STRONG to LocalizedStrings.glass_style_strong,
+                        GlassStyle.EXTRA to LocalizedStrings.glass_style_extra
                     )
                     labels.forEach { (option,label) ->
                         RadioSetting(stringResource(label),style==option) { action { repo.glassStyle(option) } }
@@ -790,9 +791,31 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         Toggle(stringResource(LocalizedStrings.audio_playhead_toggle),state.showAudioPlayhead) { action {repo.showAudioPlayhead(it)} }
         Toggle(stringResource(LocalizedStrings.ui_video_messages),state.videoCircles) { action { repo.videoCircles(it) } }
         AnimatedVisibility(state.voiceMessages || state.videoCircles) {
-            SettingsHint(stringResource(if(state.voiceMessages && state.videoCircles && context.packageManager
-                    .hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY))
-                LocalizedStrings.recording_gesture_switch else LocalizedStrings.recording_gesture_hold))
+            val canSwitch=state.voiceMessages && state.videoCircles &&
+                context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY)
+            Column {
+                if(canSwitch) {
+                    SettingsHeading(stringResource(LocalizedStrings.recording_switch_title))
+                    RadioSetting(stringResource(LocalizedStrings.recording_switch_swipe),!state.tapSwitchRecordingMode) {
+                        action { repo.tapSwitchRecordingMode(false) }
+                    }
+                    RadioSetting(stringResource(LocalizedStrings.recording_switch_tap),state.tapSwitchRecordingMode) {
+                        action { repo.tapSwitchRecordingMode(true) }
+                    }
+                }
+                val recordingHint=when {
+                    !canSwitch -> LocalizedStrings.recording_gesture_hold
+                    state.tapSwitchRecordingMode -> LocalizedStrings.recording_gesture_tap
+                    else -> LocalizedStrings.recording_gesture_switch
+                }
+                AnimatedContent(targetState=recordingHint,label="Recording gesture hint",
+                    transitionSpec={
+                        (fadeIn(tween(160,delayMillis=50)) togetherWith fadeOut(tween(120)))
+                            .using(SizeTransform { _,_ -> tween(210,easing=FastOutSlowInEasing) })
+                    }) { hint ->
+                    SettingsHint(stringResource(hint))
+                }
+            }
         }
         AnimatedVisibility(state.videoCircles,enter=expandVertically(tween(225))+fadeIn(tween(180)),
             exit=shrinkVertically(tween(210))+fadeOut(tween(160))) {
@@ -966,11 +989,11 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
     Slider(displayed,{draft.value=it},onValueChangeFinished={draft.value?.let(save)},enabled=enabled,valueRange=.1f..1f)
 }
 
-@Composable internal fun BoxScope.WallpaperStatusBar(opacity:Float) {
-    val tint=MaterialTheme.colorScheme.surface.copy(alpha=opacity)
-    val insets=WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(insets).glassSystemBar()
-        .background(tint))
+@Composable internal fun BoxScope.WallpaperTopFade() {
+    val statusHeight=WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(statusHeight+32.dp)
+        .background(androidx.compose.ui.graphics.Brush.verticalGradient(
+            listOf(Color.Black.copy(alpha=.20f),Color.Transparent))))
 }
 
 private val wallpaperFrames=object:android.util.LruCache<String,android.graphics.Bitmap>(28*1024*1024) {

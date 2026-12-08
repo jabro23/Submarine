@@ -279,7 +279,7 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
                     if(time!=null && time<callCutoff) return result
                     if(!name.startsWith("call-")) continue
                 }
-                val controlFile=name==MACRO_VALUES_FILE || name==INTERNET_SIGNAL_FILE
+                val controlFile=isDiskControlFile(name)
                 if((item.optString("type") == "file" || (item.optString("type") == "dir" && name.endsWith(".meta"))) && (controlFile || name.matches(Regex("(?:ack-|call-[012]-|call-|capabilities-)?[a-f0-9-]{36}\\.(bin|meta)"))) && item.optLong("size") <= app.submarine.core.MAX_ENVELOPE) {
                     result.add(name)
                     val checksum=if(controlFile) item.optString("md5") else ""

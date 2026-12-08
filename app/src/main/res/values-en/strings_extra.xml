@@ -5,6 +5,7 @@
     <string name="glass_style_soft">Liquid Glass · soft + blur</string>
     <string name="glass_style_medium">Liquid Glass · medium</string>
     <string name="glass_style_strong">Liquid Glass · strong</string>
+    <string name="glass_style_extra">Liquid Glass · extra</string>
     <string name="glass_highlight_style">Highlight style</string>
     <string name="glass_highlight_none">No highlights</string>
     <string name="glass_highlight_original">Original</string>

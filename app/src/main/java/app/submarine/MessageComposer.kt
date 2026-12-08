@@ -101,11 +101,11 @@ import kotlinx.coroutines.*
             ReplyDraftOverlay(quote,visible=quote.isNotEmpty() && !editing,cancel=cancelReply)
         }
         val panel=if(floating) Modifier.padding(start=8.dp,end=8.dp,bottom=navigationInPanel+6.dp)
-            .floatingConversationPanel(RoundedCornerShape(24.dp),scrolledBackdrop,panelOpacity)
+            .floatingConversationPanel(RoundedCornerShape(34.dp),scrolledBackdrop,panelOpacity)
         else Modifier.glassConversationPanel(GlassPanelEdge.TOP,scrolledBackdrop,boundaryShade=conversationWallpaper && panelOpacity<1f)
             .background(conversationPanelColor(panelOpacity)).padding(bottom=navigationInPanel)
         Column(Modifier.fillMaxWidth().zIndex(if(scrolledBackdrop==null) 0f else 1f).then(panel)) {
-        BoxWithConstraints(Modifier.fillMaxWidth().padding(8.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=5.dp)) {
             val density=androidx.compose.ui.platform.LocalDensity.current
             val measurer=androidx.compose.ui.text.rememberTextMeasurer()
             val bodyStyle=MaterialTheme.typography.bodyLarge
@@ -182,7 +182,7 @@ import kotlinx.coroutines.*
                         placeholder={Text(stringResource(LocalizedStrings.ui_message),style=textStyle,maxLines=1,overflow=TextOverflow.Ellipsis)},
                         modifier=Modifier.fillMaxWidth().onSizeChanged {inputPixels=it.height}
                             .animateContentSize(tween(180)).heightIn(min=minInputHeight).focusRequester(editorFocus),
-                        textStyle=textStyle,shape=RoundedCornerShape(23.dp),maxLines=5,
+                        textStyle=textStyle,shape=RoundedCornerShape(30.dp),maxLines=5,
                         colors=if(floating) OutlinedTextFieldDefaults.colors(
                             focusedBorderColor=transparent,unfocusedBorderColor=transparent,
                             focusedContainerColor=transparent,unfocusedContainerColor=transparent
@@ -209,12 +209,14 @@ import kotlinx.coroutines.*
                         recording=it; onRecordingChanged(it)
                     } }
                 else Box(Modifier.padding(start=6.dp).width(48.dp+extraWidth).height(inputHeight),contentAlignment=Alignment.CenterEnd) {
+                    val ink=if(floating) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
+                    val fill=if(floating) Modifier.size(44.dp).background(
+                        MaterialTheme.colorScheme.primary,androidx.compose.foundation.shape.CircleShape) else Modifier
                     IconButton(onClick=send,enabled=!busy && canSend,
-                        modifier=if(floating) Modifier.size(44.dp).background(
-                            MaterialTheme.colorScheme.primary,androidx.compose.foundation.shape.CircleShape) else Modifier) {
-                        val ink=if(floating) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
+                        modifier=fill.composerActionFlash(!busy && canSend,ink)) {
                         if(busy) CircularProgressIndicator(Modifier.size(22.dp),color=ink)
-                        else Icon(Icons.AutoMirrored.Outlined.Send,stringResource(LocalizedStrings.ui_send),tint=ink)
+                        else Icon(Icons.AutoMirrored.Outlined.Send,stringResource(LocalizedStrings.ui_send),
+                            modifier=if(floating) Modifier.offset(x=1.dp) else Modifier,tint=ink)
                     }
                 }
             }

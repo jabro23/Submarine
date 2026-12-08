@@ -257,7 +257,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                 val ocean=customGroupWallpaper==null && wallpaper.isOceanWallpaper
                 SceneWallpaper(loadedWallpaper,brightness=state.conversationWallpaperBrightness("group",ocean),
                     regions=groupRegions,oceanBase=ocean)
-                WallpaperStatusBar(state.conversationPanelOpacity)
+                if(state.conversationChrome==ConversationChrome.FLOATING) WallpaperTopFade()
             }
             val hasWallpaper=groupHasWallpaper
             val overlap=conversationPanelOverlap(hasWallpaper && state.conversationPanelOpacity<1f)
@@ -289,7 +289,10 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
             val safeInsets=WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
             val bottomInsets=safeInsets.only(WindowInsetsSides.Bottom)
             val bottomInset=bottomInsets.asPaddingValues().calculateBottomPadding()
-            Column(Modifier.fillMaxSize().windowInsetsPadding(safeInsets.only(WindowInsetsSides.Top+WindowInsetsSides.Horizontal))) {
+            val topInsets=safeInsets.only(WindowInsetsSides.Top)
+            val outerInsets=safeInsets.only(if(floating) WindowInsetsSides.Top+WindowInsetsSides.Horizontal
+                else WindowInsetsSides.Horizontal)
+            Column(Modifier.fillMaxSize().windowInsetsPadding(outerInsets)) {
 
 
                 val headerOpacity=if(hasWallpaper) state.conversationPanelOpacity else 1f
@@ -298,7 +301,9 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                     boundaryShade=overlap>0.dp).background(conversationPanelColor(headerOpacity))
                 Box(Modifier.zIndex(1f)) {
                 Row(Modifier.fillMaxWidth().measureConversationHeader(headerEdge).then(headerBackground)
-                    .padding(horizontal=if(floating) 8.dp else 4.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically,
+                    .then(if(floating) Modifier else Modifier.windowInsetsPadding(topInsets))
+                    .padding(horizontal=if(floating) 8.dp else 4.dp,vertical=6.dp)
+                    .then(if(floating) Modifier.height(IntrinsicSize.Min) else Modifier),verticalAlignment=Alignment.CenterVertically,
                     horizontalArrangement=Arrangement.spacedBy(if(floating) 6.dp else 0.dp)) {
                     ConversationHeaderPart(floating,headerGlass,headerOpacity,circle=true) {
                     IconButton(onClick=::back) {Icon(Icons.AutoMirrored.Outlined.ArrowBack,stringResource(LocalizedStrings.ui_get_back))}
@@ -306,13 +311,16 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                     if(group!=null && !group.invited) {
                         val portrait=rememberGroupAvatar(repo,group)
                         val alert=state.conversationAlerts[group.id]
-                        ConversationHeaderPart(floating,headerGlass,headerOpacity,Modifier.weight(1f)) {
-                        if(floating) Spacer(Modifier.width(5.dp))
-                        if(portrait.isEmpty()) GroupIcon()
-                        else Avatar(group.title,photo=portrait,size=42.dp,previewEnabled=true)
-                        Column(Modifier.weight(1f).padding(start=4.dp).clip(RoundedCornerShape(16.dp)).clickable(enabled=section!=GroupSection.Info) { section=GroupSection.Info }.padding(horizontal=8.dp)) {
-                            ChatHeaderName(group.title,alert=alert)
-                            androidx.compose.animation.Crossfade(groupStatusText.ifBlank { stringResource(LocalizedStrings.vk_group_roster,group.members.size) },label="groupStatus") {ContactSubtitle(it)}
+                        val portraitSize=if(floating) 40 else 44
+                        val portraitInset=if(floating) 4.dp else 0.dp
+                        ConversationHeaderPart(floating,headerGlass,headerOpacity,Modifier.weight(1f),spacing=8.dp) {
+                        Box(Modifier.padding(start=portraitInset,top=portraitInset,bottom=portraitInset)) {
+                            if(portrait.isEmpty()) GroupIcon(portraitSize)
+                            else Avatar(group.title,photo=portrait,size=portraitSize.dp,previewEnabled=true)
+                        }
+                        Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).clickable(enabled=section!=GroupSection.Info) { section=GroupSection.Info }.padding(horizontal=4.dp)) {
+                            ChatHeaderName(group.title,alert=alert,compact=floating)
+                            androidx.compose.animation.Crossfade(groupStatusText.ifBlank { stringResource(LocalizedStrings.vk_group_roster,group.members.size) },label="groupStatus") { ContactSubtitle(it,compact=floating) }
                         }
                         }
                         ConversationHeaderPart(floating,headerGlass,headerOpacity) {
@@ -340,7 +348,8 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                         }
                     } else Text(if(id==null) stringResource(LocalizedStrings.ui_the_new_group) else stringResource(LocalizedStrings.ui_invitation),style=MaterialTheme.typography.titleMedium)
                 }
-                if(group!=null && !group.invited) HolidayGarland(state.holiday,Modifier.align(Alignment.TopCenter))
+                if(group!=null && !group.invited) HolidayGarland(state.holiday,Modifier.align(Alignment.TopCenter)
+                    .then(if(floating) Modifier else Modifier.windowInsetsPadding(topInsets)))
                 }
                 PinNavigation(pins,pinnedRows,scrolledBackdrop=scrolledBackdrop) { section=GroupSection.Chat }
                 GroupContactRequestNotice(requestNoticeTitle,requestNoticeVisibility,scrolledBackdrop,audioPlayerOverlay,
@@ -694,6 +703,15 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                             val mediaWork=rememberHistoryMediaWork(scroll,state.scrollMediaMode)
                             PinJumpEffect(pins,pinnedRows,scroll,jump={ window.jump(scroll,it,fullTimeline.size) }) { follow=false }
                             val visibleRows=rememberVisibleHistoryRows(scroll)
+                            val pendingReactions=state.unreadReactions[group.id].orEmpty()
+                            val reactionRows=remember(timeline,pendingReactions.isNotEmpty()) {
+                                if(pendingReactions.isEmpty()) emptyMap() else timeline.associateBy(::groupTimelineKey)
+                            }
+                            val newReactions=offscreenReactions(repo,group.id,scroll,
+                                pendingReactions.filter { it.message in timelineIndexes },
+                                section==GroupSection.Chat && !leaving && !pins.listing,historyTopOverlap,bottomOverlap) { key ->
+                                reactionRows[key].orEmpty().map { it.id }
+                            }
                             val unread=state.groupUnread[group.id].orEmpty()
                             val currentUnread by rememberUpdatedState(unread)
                             val tailKey=timeline.lastOrNull()?.let(::groupTimelineKey)
@@ -779,9 +797,9 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                     requestNoticeBounds.takeIf { noticeVisible }
                                 }
                                 .trackCircleScrollSelection(circleScrollSelection).revealMeasuredHistory(scroll).followComposer(scroll)
-                                .scrollDecoration(scroll,true,topFade=if(overlap>0.dp && !deepFloatingHeader) overlap else 22.dp,
+                                .scrollDecoration(scroll,true,topFade=historyTopOverlap,
                                     bottomFade=bottomOverlap.takeIf { it>0.dp } ?: 22.dp,
-                                    topFadePlateau=if(overlap>0.dp) 0f else .44f,bottomFadePlateau=if(bottomOverlap>0.dp) 0f else .44f),
+                                    topFadePlateau=0f,bottomFadePlateau=if(bottomOverlap>0.dp) 0f else .44f),
                                 state=scroll,overscrollEffect=historyOverscroll,contentPadding=PaddingValues(
                                     start=12.dp,end=12.dp,top=12.dp+historyTopOverlap,bottom=12.dp+bottomOverlap)) { itemsIndexed(timeline,key={_,row -> groupTimelineKey(row)},contentType={ _,row ->
                                     when {
@@ -864,8 +882,12 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                             runWidth=runWidth,naturalWidth={ width -> measurements.natural[line.id]=width },
                                             spacing=4.dp,timestamp=remember(line.time) {java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault()).format(java.util.Date(line.time))},
                                             delivery=if(!mine) null else (if(run!=null && !state.showEachMessageTime) run.mapNotNull { stages[group.lines[it].id] }.minOrNull() else stages[line.id])?.label,mode=state.deliveryMode,mine=mine,edited=group.lineChanges[line.id]?.text!=null,
-                                            directDelivery=state.showDirectDeliveryIndicator && mine && packets[line.id].orEmpty().let { ids -> ids.isNotEmpty() &&
-                                                ids.all { state.messageRoutes[it]==MessageRoute.WEBRTC || state.messageRoutes[it]==MessageRoute.LAN } },
+                                            transport=if(state.showDirectDeliveryIndicator && mine) {
+                                                val ids=packets[line.id].orEmpty()
+                                                val marker=state.messageRoutes[ids.firstOrNull()]?.marker()
+                                                marker?.takeIf { ids.all { state.messageRoutes[it]?.marker()==marker } }
+                                            } else null,
+                                            showTransport=state.showDirectDeliveryIndicator,
                                             saveGif=null,
                                             reactions=if(reactions.isEmpty()) null else { { ReactionList(reactions,::name,photo={ actor -> if(actor==repo.identity.id) repo.state.value.avatar else repo.state.value.peers.find {it.id==actor}?.avatar.orEmpty() },visible=rowVisible) { emoji -> run {repo.groupAction(group.id,"react",emoji,line.id)} } } }
                                         ) {
@@ -946,7 +968,13 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                         if(!busy) attachments=attachments.filterNot { it.id==file.id }
                                     }
                                 }
-                                LatestMessagesButton(showLatest,pendingNew.size,compact=hasBanner,modifier=Modifier.align(Alignment.BottomEnd)) {
+                                Column(Modifier.align(Alignment.BottomEnd),horizontalAlignment=Alignment.End) {
+                                UnreadReactionsButton(newReactions.size,visible=!leaving && !pins.listing && selected.isEmpty(),
+                                    enabled=pins.temporaryTarget==null,gapBelow=if(showLatest) 6.dp else 0.dp) {
+                                    val reaction=newReactions.firstOrNull() ?: return@UnreadReactionsButton
+                                    timelineIndexes[reaction.message]?.let { pins.reveal(reaction.message,it) }
+                                }
+                                LatestMessagesButton(showLatest,pendingNew.size,compact=hasBanner) {
                                     if(!autoScrolling) scope.launch {
                                         val target=pendingNew.mapNotNull(timelineIndexes::get).minOrNull() ?: fullTimeline.lastIndex.coerceAtLeast(0)
                                         autoScrolling=true
@@ -960,6 +988,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                             pendingNew=if(follow) emptySet() else pendingNew-visible.toSet()
                                         }
                                     }
+                                }
                                 }
                             }
                             videoOverlay(group.id,{ id -> visibleRows.value.any { index ->

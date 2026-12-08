@@ -87,7 +87,8 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                 else current.diskHistoryCutoff
             val migrated=current.copy(alignMessageTextRight=false,
                 contactVkInvites=if(current.acceptVkInvites) current.contactVkInvites else emptyMap(),
-                diskHistoryCutoff=cutoff)
+                contactSubmarineTimer=current.contactSubmarineTimer && !current.contactSubmarineRim,
+                diskHistoryCutoff=cutoff).migrateConversationChrome()
             if(migrated!=current) history.save(migrated)
             runCatching { attachmentCache.warmPreviewDimensions() }
             mutable.value=migrated
@@ -218,6 +219,11 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         val previous=state.groupUnread[id] ?: return@change state
         val remaining=previous-ids
         if(previous==remaining) state else state.copy(groupUnread=if(remaining.isEmpty()) state.groupUnread-id else state.groupUnread+(id to remaining))
+    }
+    internal suspend fun seeReactions(chat:String,seen:Set<UnreadReaction>)=change { state ->
+        val previous=state.unreadReactions[chat] ?: return@change state
+        val remaining=previous.filterNot { it in seen }
+        if(previous==remaining) state else state.withUnreadReactions(chat,remaining)
     }
     suspend fun showActivity(enabled:Boolean)=change { it.copy(showActivity=enabled) }
     suspend fun bubbleStyle(style:BubbleStyle)=change { it.copy(bubbleStyle=style) }
@@ -1545,6 +1551,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         s.copy(chatFavorites=if(history) s.chatFavorites-id else s.chatFavorites,chatPins=if(history) s.chatPins-id else s.chatPins,peers = s.peers.filterNot { it.id == id },contactVkInvites=s.contactVkInvites-id,nickTints=s.nickTints-id,statusActivity=s.statusActivity-id,contactPresence=s.contactPresence-id,
             groups=groups,outbox=s.outbox.filterNot { it in ids || it in cancelledRequests },
             diskHistoryContacts=s.diskHistoryContacts-id,diskHistoryPending=s.diskHistoryPending-id,
+            unreadReactions=if(history) s.unreadReactions-id else s.unreadReactions,
             events = if(history) s.events.filterNot { it.chatId == id } else s.events,
             localTimelineTimes = if(history) s.localTimelineTimes - s.events.filter { it.chatId == id }.map { it.id }.toSet() else s.localTimelineTimes,
             delivered = if(history) s.delivered-ids else s.delivered,
@@ -1701,7 +1708,9 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         return inserted
     }
     suspend fun clearHistory(chat: String) = change { s ->
-        s.copy(chatFavorites=s.chatFavorites-chat,hiddenMessages = s.hiddenMessages + s.events.filter { it.chatId == chat && it.kind == Kind.MESSAGE }.map { it.id },callHistory = s.callHistory.filterNot { it.peer == chat })
+        s.copy(chatFavorites=s.chatFavorites-chat,unreadReactions=s.unreadReactions-chat,
+            hiddenMessages=s.hiddenMessages+s.events.filter { it.chatId==chat && it.kind==Kind.MESSAGE }.map { it.id },
+            callHistory=s.callHistory.filterNot { it.peer==chat })
     }
     suspend fun deleteMessages(selected: List<Message>, everyone: Boolean) {
         require(selected.isNotEmpty())
@@ -1824,6 +1833,10 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         val incoming = packet.event?.copy(chatId = peer, origin = peer)
         incoming?.let { validateEvent(it); if(it.kind == Kind.READ) require(it.targetAuthor == identity.id) }
         if(incoming != null && state.value.events.any { it.id == incoming.id && it.origin != peer }) error("Конфликт идентификаторов")
+        if(incoming?.kind==Kind.MESSAGE && contact && historyPublishedAt==null) {
+            val app=context.applicationContext as? app.submarine.SubmarineApp
+            app?.takeIf { it.repository===this }?.pendingIncoming?.expect(state.value,identity.id,peer,incoming.id,peer)
+        }
         if(incoming!=null && historyPublishedAt==null && incoming.kind==Kind.GROUP &&
             state.value.events.none { it.id==incoming.id }) {
             val limited=LIMITED_CONTROL_OPERATIONS.firstOrNull(incoming::isGroupWire)
@@ -1877,6 +1890,8 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                 ) else updated.placeIncomingMessage(incoming,System.currentTimeMillis())
             val received=append(positioned,incoming)
             if(received===positioned || historyPublishedAt!=null && incoming.kind!=Kind.GROUP) return@change received
+            if(incoming.kind==Kind.REACTION && incoming.targetAuthor==identity.id)
+                return@change receivedDirectReaction(positioned,received,incoming)
             if(incoming.kind==Kind.MESSAGE && incoming.attachment==null && !incoming.forwarded) {
                 return@change queueMacroReply(received,peer,incoming.text,incoming.timestamp)
             }
@@ -1904,7 +1919,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                     appliedGroup.copy(groupUnread=appliedGroup.groupUnread+
                         (joined.id to (appliedGroup.groupUnread[joined.id].orEmpty().intersect(retained)+lineId)))
                 } else appliedGroup
-            } else appliedGroup
+            } else if(historyPublishedAt==null) receivedGroupReaction(group,appliedGroup,peer,wire) else appliedGroup
             if(BuildConfig.GROUP_BOT && group!=null && group.admin!=identity.id) {
                 if(historyPublishedAt!=null || file!=null || wire.author=="forwarded" ||
                     wire.op !in setOf("line","meshLine") || group.invited || group.closed) return@change applied
@@ -1921,6 +1936,33 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             queueMacroReply(applied,managed.id,text,incoming.timestamp,managed)
         }
         incoming?.id
+    }
+
+    private fun receivedDirectReaction(before:VaultState,after:VaultState,event:Event):VaultState {
+        val authored=before.events.any { it.chatId==event.chatId && it.messageId==event.messageId && it.origin==identity.id &&
+            it.kind==Kind.MESSAGE && it.id !in before.hiddenMessages }
+        if(!authored || before.events.any { it.chatId==event.chatId && it.messageId==event.messageId &&
+            it.origin==identity.id && it.kind==Kind.DELETE }) return after
+        val previous=before.events.asSequence().filter { it.kind==Kind.REACTION && it.chatId==event.chatId &&
+            it.messageId==event.messageId && it.origin==event.origin && it.targetAuthor==identity.id }
+            .maxWithOrNull(compareBy<Event> { it.revision }.thenBy { it.id })
+        if(previous!=null && (previous.revision>event.revision ||
+            previous.revision==event.revision && previous.id>=event.id)) return after
+        return after.withReactionUpdate(event.chatId,event.messageId,event.origin,previous?.reactionSelection(),event.reactionSelection())
+    }
+
+    private fun receivedGroupReaction(before:SubGroup?,after:VaultState,peer:String,wire:GroupWire):VaultState {
+        val message=when(wire.op) {
+            "mark" -> wire.line?.id ?: return after
+            "react","meshReaction" -> wire.author
+            else -> return after
+        }
+        val actor=if(wire.op=="mark") wire.author else peer
+        if(actor==identity.id) return after
+        val group=after.groups.firstOrNull { it.id==wire.group && !it.invited && !it.closed } ?: return after
+        if(message in group.hiddenLines || group.lines.none { it.id==message && it.author==identity.id && !it.system }) return after
+        return after.withReactionUpdate(group.id,message,actor,before?.reactions?.get(message)?.get(actor),
+            group.reactions[message]?.get(actor))
     }
     internal suspend fun receiveMacroPublication(peer:String,publication:MacroPublication) {
         val snapshot=state.value
@@ -2034,6 +2076,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     suspend fun voiceMessages(value:Boolean)=change { it.copy(voiceMessages=value) }
     suspend fun videoCircles(value:Boolean)=change { it.copy(videoCircles=value) }
     suspend fun holdVideoCircle(value:Boolean)=change { it.copy(holdVideoCircle=value) }
+    suspend fun tapSwitchRecordingMode(value:Boolean)=change { it.copy(tapSwitchRecordingMode=value) }
     suspend fun videoPorthole(value:VideoPortholeStyle)=change { it.copy(videoPorthole=value) }
     suspend fun circleBubbles(value: CircleBubbles) = change { it.copy(circleBubbles = value) }
     suspend fun holidayAppearance(update: (HolidayAppearance) -> HolidayAppearance) = change { it.copy(holiday = update(it.holiday)) }

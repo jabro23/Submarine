@@ -4,6 +4,7 @@ import android.util.Base64
 import android.os.SystemClock
 import app.submarine.core.*
 import app.submarine.data.Repository
+import app.submarine.BackgroundConnection
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -43,6 +44,7 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
             checkNotNull(disk) { "Транспорт Диска ещё не готов" }.signal(peer,signal); return
         }
         check(target!=null)
+        check(!BackgroundConnection.directRestrictedNow()) { "В этой сети для звонка нужен маршрут через Яндекс Диск" }
         require(validCallSignal(signal))
         callQueue.removeIf { !validCallSignal(it.second) }
         check(callQueue.size < 256) { "Очередь вызова заполнена" }
@@ -74,6 +76,7 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
     private val typing = MutableStateFlow<Pair<String, Long>?>(null)
 
     fun noteTyping(peer: String, active: Boolean) {
+        if(BackgroundConnection.directRestrictedNow()) return
         val state = repo.state.value
         if(state.internetMessages) disk?.noteInternetTyping(peer,active && state.sendTypingStatus)
         if (active && state.sendTypingStatus && state.peers.any { it.id == peer && it.diskUrl.isEmpty() }) {
@@ -95,7 +98,7 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
     }
 
     internal fun internetConnecting(peer:String) {
-        links.update { it + (peer to LinkState(connecting=true)) }
+        if(!BackgroundConnection.directRestrictedNow()) links.update { it + (peer to LinkState(connecting=true)) }
     }
 
     internal fun internetRoute(peer:String,details:InternetLinkDetails) {
@@ -124,8 +127,18 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
             supervisorScope {
                 var listenerJob: Job? = null
                 val peers = mutableMapOf<String,Job>()
-                repo.state.collect { state ->
-                    val directPeers = state.peers.filter { it.diskUrl.isEmpty() || it.host.isNotBlank() }
+                combine(repo.state,BackgroundConnection.directRestricted) { state, restricted ->
+                    restricted to state.peers
+                }.collect { (restricted, configuredPeers) ->
+                    val directPeers = if(restricted) emptyList() else configuredPeers.filter { it.diskUrl.isEmpty() || it.host.isNotBlank() }
+                    val directIds=directPeers.mapTo(hashSetOf()) { it.id }
+                    (peers.keys-directIds).forEach { peers.remove(it)?.cancel() }
+                    if(restricted) {
+                        sockets.forEach { runCatching { it.close() } }
+                        typing.value=null
+                        listener.value="Обмен через Яндекс Диск"
+                        links.update { states -> states.filterValues { !it.connected && !it.connecting } }
+                    }
                     val legacy = directPeers.isNotEmpty()
                     if(legacy && listenerJob?.isActive != true) listenerJob = launch { listen() }
                     if(!legacy && listenerJob != null) { listenerJob?.cancel(); listenerJob = null; runCatching { server?.close() }; server = null }
@@ -136,7 +149,7 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
                             val current = repo.state.value.peers.find { it.id == peer.id && (it.diskUrl.isEmpty() || it.host.isNotBlank()) } ?: break
                             val beforeExchange=repo.state.value
                             val wasTyping = typingFor(peer.id)
-                            try { permits.withPermit { exchange(current) } }
+                            try { permits.withPermit { if(!BackgroundConnection.directRestrictedNow()) exchange(current) } }
                             catch (e: CancellationException) { throw e }
                             catch (e: Exception) { links.update { it + (peer.id to LinkState(detail = if(e is javax.net.ssl.SSLException) "Не удалось подтвердить ключ. Обменяйтесь приглашениями." else "Нет прямого маршрута. Очередь сохранена.")) } }
                             val pending = callQueue.any { it.first == peer.id } || repo.state.value.events.any {
@@ -186,15 +199,20 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
         listener.value = "Остановлен: приложение в фоне"
     }
     private suspend fun listen() = coroutineScope {
+        if(BackgroundConnection.directRestrictedNow()) return@coroutineScope
+        var bound:SSLServerSocket?=null
         try {
             val socket = repo.identity.context { repo.state.value.peers.map { it.id }.toSet() }.serverSocketFactory.createServerSocket() as SSLServerSocket
+            bound=socket
             server = socket
+            if(BackgroundConnection.directRestrictedNow()) return@coroutineScope
             socket.reuseAddress = true; socket.needClientAuth = true; socket.enabledProtocols = arrayOf("TLSv1.3")
             socket.soTimeout = 1_000; socket.bind(InetSocketAddress(listenPort))
             listener.value = "Принимаем подключения · порт $listenPort"
             val incomingPermits = Semaphore(4)
-            while(isActive) {
+            while(isActive && !BackgroundConnection.directRestrictedNow()) {
                 val client = try { socket.accept() as SSLSocket } catch (_: SocketTimeoutException) { continue }
+                if(BackgroundConnection.directRestrictedNow()) { client.close(); break }
                 if(!incomingPermits.tryAcquire()) { client.close(); continue }
                 sockets.add(client)
                 launch {
@@ -227,7 +245,12 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
                 }
             }
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { listener.value = "Не удалось открыть порт. Вернитесь в приложение для повтора." }
+        catch (_: Exception) {
+            if(!BackgroundConnection.directRestrictedNow()) listener.value = "Не удалось открыть порт. Вернитесь в приложение для повтора."
+        } finally {
+            runCatching { bound?.close() }
+            if(server===bound) server=null
+        }
     }
     private val sentTintRevision=ConcurrentHashMap<String,Long>()
     private val lastMacroExchange=ConcurrentHashMap<String,Long>()
@@ -257,6 +280,7 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
         sockets.add(socket)
         val deadline = scope.launch { delay(30_000); runCatching { socket.close() } }
         try { socket.use {
+            if(BackgroundConnection.directRestrictedNow()) return
             it.soTimeout = 10_000; it.enabledProtocols = arrayOf("TLSv1.3"); it.connect(InetSocketAddress(peer.host,peer.port),4_000); it.startHandshake()
             writeFrame(DataOutputStream(it.outputStream),codec.encodeToString(packet))
             val reply = codec.decodeFromString<Reply>(readFrame(DataInputStream(it.inputStream)))

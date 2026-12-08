@@ -133,7 +133,7 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         requestedInvitation.value=invitationFrom(intent)
         if(BuildConfig.GROUP_BOT) return
-        requestedChat.value=intent.getStringExtra("chat")
+        requestedChat.value=notificationChat(intent)
         requestedCall.value=(application as SubmarineApp).incomingCalls.takeAnswer(intent)
         acceptRequestedCallIfUnlocked()
     }
@@ -148,7 +148,7 @@ class MainActivity : ComponentActivity() {
             } } }
             return
         }
-        requestedChat.value = intent.getStringExtra("chat")
+        requestedChat.value = notificationChat(intent)
         requestedCall.value = app.incomingCalls.takeAnswer(intent) ?: savedInstanceState?.getString("verifiedPendingAnswer")
         acceptRequestedCallIfUnlocked()
         setContent {
@@ -174,6 +174,9 @@ class MainActivity : ComponentActivity() {
         } }
 
     }
+
+    private fun notificationChat(intent:Intent):String? =
+        intent.getStringExtra("chat")?.also { BackgroundConnection.recheckDirectAccess() }
 }
 
 @OptIn(ExperimentalMaterial3Api::class,ExperimentalLayoutApi::class)
@@ -556,7 +559,7 @@ class MainActivity : ComponentActivity() {
         if(screenId!=null && conversationWallpaper.isNotEmpty()) {
             SceneWallpaper(chatWallpaper,brightness=state.conversationWallpaperBrightness("chat",conversationWallpaper.isOceanWallpaper),
                 regions=sceneBackdrop,oceanBase=conversationWallpaper.isOceanWallpaper)
-            WallpaperStatusBar(state.conversationPanelOpacity)
+            if(state.conversationChrome==ConversationChrome.FLOATING) WallpaperTopFade()
         }
         val screenInsets=if(screenId!=null) WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
             else ScaffoldDefaults.contentWindowInsets
@@ -628,7 +631,7 @@ class MainActivity : ComponentActivity() {
                 val layoutDirection=androidx.compose.ui.platform.LocalLayoutDirection.current
                 val sectionPadding=if(contactsScreen || screenChat!=null) PaddingValues(
                     start=padding.calculateStartPadding(layoutDirection),
-                    top=padding.calculateTopPadding(),
+                    top=if(screenChat==null) padding.calculateTopPadding() else 0.dp,
                     end=padding.calculateEndPadding(layoutDirection)
                 ) else padding
                 Column(Modifier.fillMaxSize().padding(sectionPadding)) {
@@ -660,6 +663,7 @@ class MainActivity : ComponentActivity() {
                     },quote,editing != null,selectedFiles,busy,
                         back = { openChatList() },videoOverlay={ visible -> chatVideo(screenChat,visible,false) },
                         navigationInset=padding.calculateBottomPadding(),
+                        statusInset=padding.calculateTopPadding(),
                         sharedHistoryBackdrop=menuHistoryBackdrop.takeIf { isCurrentChat },preparedHistory=history,
                         attachmentJump=attachmentJump?.takeIf { isCurrentChat && it.first==chat }?.second,
                         onAttachmentJump={ attachmentJump=null },
@@ -865,7 +869,7 @@ class MainActivity : ComponentActivity() {
                     QuickCommand(stringResource(LocalizedStrings.ui_forward),Icons.AutoMirrored.Outlined.Forward) { beginForward(listOf(message)); messageMenu = null }
                     if(message.base.origin == repo.identity.id && !message.deleted && message.base.attachment?.isVideoCircle!=true) {
                         QuickCommand(stringResource(LocalizedStrings.ui_edit),Icons.Outlined.Edit) { composer.startEdit(message); messageMenu = null }
-                        
+
                     }
                 }
             }
@@ -886,14 +890,19 @@ class MainActivity : ComponentActivity() {
                 Text(stringResource(LocalizedStrings.ui_all_of_the_messages_in_this_dialog))
             }
         } }
-        confirmDelete?.let { chosen -> FrostedAlertDialog(onDismissRequest = { confirmDelete = null },title = { Text(stringResource(LocalizedStrings.ui_delete_messages_1_s, chosen.size)) },text = { Column {
+        confirmDelete?.let { chosen -> FrostedAlertDialog(onDismissRequest = { confirmDelete = null },title = { Text(stringResource(LocalizedStrings.ui_delete_messages_1_s, chosen.size)) },text = { Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Text(stringResource(LocalizedStrings.ui_deleting_itself_hides_messages_only_on_this))
-            DialogAction(stringResource(LocalizedStrings.extra_it_s_mine),Icons.Outlined.DeleteOutline) { action { repo.deleteMessages(chosen,false); confirmDelete = null; selectedMessages = emptySet() } }
+            DialogAction(stringResource(LocalizedStrings.extra_it_s_mine),Icons.Outlined.DeleteOutline,
+                ButtonDefaults.filledTonalButtonColors()) { action { repo.deleteMessages(chosen,false); confirmDelete = null; selectedMessages = emptySet() } }
             if(chosen.all { it.base.origin == repo.identity.id && !it.deleted } && chosen.any { it.base.chatId != repo.identity.id }) {
-                DialogAction(stringResource(LocalizedStrings.extra_everyone),Icons.Outlined.DeleteForever) { action { repo.deleteMessages(chosen,true); confirmDelete = null; selectedMessages = emptySet(); snack.showSnackbar("Удаление добавлено в очередь") } }
+                DialogAction(stringResource(LocalizedStrings.extra_everyone),Icons.Outlined.DeleteForever,
+                    ButtonDefaults.filledTonalButtonColors(containerColor=MaterialTheme.colorScheme.errorContainer,
+                        contentColor=MaterialTheme.colorScheme.onErrorContainer)) {
+                    action { repo.deleteMessages(chosen,true); confirmDelete = null; selectedMessages = emptySet(); snack.showSnackbar("Удаление добавлено в очередь") }
+                }
                 Text(stringResource(LocalizedStrings.ui_the_request_will_come_back_when_you),style = MaterialTheme.typography.bodySmall)
             } else if(chosen.any { it.base.origin != repo.identity.id }) Text(stringResource(LocalizedStrings.ui_everyone_can_only_delete_their_messages),style = MaterialTheme.typography.bodySmall)
-        } },confirmButton = { TextButton(onClick = { confirmDelete = null }) { Text(stringResource(LocalizedStrings.ui_cancellation)) } }) }
+        } },confirmButton = { FilledTonalButton(onClick = { confirmDelete = null }) { Text(stringResource(LocalizedStrings.ui_cancellation)) } }) }
 
         if(saveChoice.isNotEmpty()) FrostedAlertDialog(onDismissRequest = { saveChoice = emptyList(); saveCurrent = null },title = { Text(stringResource(LocalizedStrings.ui_save_the_photo)) },text = {
             Column {
@@ -1096,11 +1105,14 @@ private class UnreadChatJump {
     }
     val currentKeys by rememberUpdatedState(keys)
     val bannerContext = LocalContext.current
-    val uptime=(bannerContext.applicationContext as SubmarineApp).connectionUptime
+    val submarineApp=bannerContext.applicationContext as SubmarineApp
+    val uptime=submarineApp.connectionUptime
     val bannerPreferences = remember { bannerContext.getSharedPreferences("ui_preferences",android.content.Context.MODE_PRIVATE) }
     var showWelcome by remember { mutableStateOf(!bannerPreferences.getBoolean("welcome_dismissed",false)) }
     var scene by remember { mutableStateOf(false) }
     if(scene) {
+        var consecutiveTaps by remember { mutableIntStateOf(0) }
+        var lastTapAt by remember { mutableLongStateOf(-1L) }
         val shape=RoundedCornerShape(28.dp)
         val useGlass=LocalBlurRadius.current>0f && (LocalCardBackdrop.current!=null || listContentBackdrop!=null)
         FrostedAlertDialog(onDismissRequest = { scene = false },title = {
@@ -1113,9 +1125,22 @@ private class UnreadChatJump {
         shape=shape,modifier=if(useGlass) Modifier.cardBackdrop(shape,listContentBackdrop,minimumBlur=10.dp) else Modifier,
         minimumContainerOpacity=if(useGlass) .80f else .96f,useWindowFrost=false,
         text = { Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.spacedBy(24.dp)) {
-            ConnectionSubmarine(serviceAccess,Modifier.size(220.dp),rounded=state.roundedSubmarine,
+            val resetOnTap=if(state.contactSubmarineTimer) Modifier.clickable(
+                interactionSource=null,indication=null
+            ) {
+                val now=android.os.SystemClock.elapsedRealtime()
+                if(uptime.elapsed(now)==null) return@clickable
+                consecutiveTaps=if(lastTapAt>=0 && now-lastTapAt<=450L) consecutiveTaps+1 else 1
+                lastTapAt=now
+                if(consecutiveTaps==5) {
+                    submarineApp.connectionBezelResetAt=now
+                    consecutiveTaps=0
+                }
+            } else Modifier
+            ConnectionSubmarine(serviceAccess,Modifier.size(220.dp).then(resetOnTap),rounded=state.roundedSubmarine,
                 portholeStyle=state.videoPorthole.takeUnless { state.contactSubmarineTimer },shine=state.contactSubmarineShine,
-                bezelUptime=uptime.takeIf { state.contactSubmarineTimer },bezelRange=state.connectionBezelRange)
+                bezelUptime=uptime.takeIf { state.contactSubmarineTimer },bezelRange=state.connectionBezelRange,
+                bezelResetAt=submarineApp.connectionBezelResetAt)
             ConnectionDuration(uptime)
             NetworkStatusRow(stringResource(LocalizedStrings.ui_access_to_the_global_network),networkStatus.google)
             NetworkStatusRow(stringResource(LocalizedStrings.ui_access_to_the_yandex_disk_api),networkStatus.disk)
@@ -1221,7 +1246,7 @@ private class UnreadChatJump {
                         portholeStyle=state.videoPorthole.takeIf { state.contactSubmarineRim && state.contactSubmarinePorthole },
                         thinRim=state.contactSubmarineRim && !state.contactSubmarinePorthole,shine=state.contactSubmarineShine,
                         bezelUptime=uptime.takeIf { state.contactSubmarineTimer },bezelRange=state.connectionBezelRange,
-                        animateCompact=state.animateCompactSubmarine)
+                        animateCompact=state.animateCompactSubmarine,bezelResetAt=submarineApp.connectionBezelResetAt)
                 }
                 SantaSubmarineHat(state.holiday,Modifier.align(Alignment.TopEnd).offset(x=(-5).dp,y=(-20).dp).size(48.dp,43.dp))
             }
@@ -1241,7 +1266,7 @@ private class UnreadChatJump {
             }
         }
         if(currentFolder!=null && showFolders && !ordering && keys.isEmpty()) item {
-            val shape=RoundedCornerShape(18.dp)
+            val shape=androidx.compose.foundation.shape.CircleShape
             val blurred=LocalBlurRadius.current>0f
             val base=MaterialTheme.colorScheme.secondaryContainer
             Surface(onClick={folderEditor=currentFolder.id},shape=shape,
@@ -1358,12 +1383,13 @@ private class UnreadChatJump {
     }
 }
 @Composable internal fun ChatRow(name: String,preview: String,saved: Boolean,online: Boolean,unread: Int = 0,photo: String = "",actor:String?=null,eventPreview:Boolean=false,opacity:Float=.70f,compact:Boolean=false,redBadge:Boolean=false,alert:ConversationAlert?=null,showBackground:Boolean=true,click: ()->Unit) {
-    val shape = RoundedCornerShape(22.dp)
+    val shape = androidx.compose.foundation.shape.CircleShape
+    val avatarSize=if(compact) 46.dp else 60.dp
     val rowGap by animateDpAsState(if(showBackground) 4.dp else 0.dp,tween(200),label="contact row spacing")
     val avatarInset by animateDpAsState(when {
         !showBackground -> 4.dp
-        compact -> 5.dp
-        else -> 8.dp
+        compact -> 7.dp
+        else -> 9.dp
     },tween(200),label="contact avatar inset")
     val endInset by animateDpAsState(if(showBackground) 16.dp else 4.dp,tween(200),label="contact row end inset")
     val colors=MaterialTheme.colorScheme
@@ -1377,7 +1403,7 @@ private class UnreadChatJump {
             .border(1.dp,colors.outline.copy(alpha=.12f),shape))
     }
     Row(Modifier.fillMaxWidth().animateContentSize().padding(start=avatarInset,end=endInset,top=avatarInset,bottom=avatarInset),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(if(compact) 10.dp else 14.dp)) {
-        Avatar(name,saved,photo,size=if(compact) 40.dp else 56.dp,actor=actor,animateActivityChanges=false,directLink=online)
+        Avatar(name,saved,photo,size=avatarSize,actor=actor,animateActivityChanges=false,directLink=online)
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(if(compact) 1.dp else 5.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
                 Text(name,color=nickColor(actor,MaterialTheme.colorScheme.surfaceContainer),
@@ -1514,7 +1540,13 @@ private class UnreadChatJump {
     }
     if(confirmSignOut) ProfileSignOutDialog(close={confirmSignOut=false},signOut=signOut)
 }
-@Composable private fun DialogAction(label: String,icon: ImageVector,action: ()->Unit) { TextButton(onClick = action,modifier = Modifier.fillMaxWidth()) { Icon(icon,null,Modifier.size(20.dp)); Spacer(Modifier.width(12.dp)); Text(label,Modifier.weight(1f)) } }
+@Composable private fun DialogAction(label:String,icon:ImageVector,colors:ButtonColors=ButtonDefaults.textButtonColors(),action:()->Unit) {
+    TextButton(onClick=action,modifier=Modifier.fillMaxWidth(),colors=colors) {
+        Icon(icon,null,Modifier.size(20.dp))
+        Spacer(Modifier.width(12.dp))
+        Text(label,Modifier.weight(1f))
+    }
+}
 
 private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val image:androidx.compose.ui.graphics.ImageBitmap?)
 

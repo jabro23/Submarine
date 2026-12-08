@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -37,6 +38,9 @@ private const val DISK_BATCH_LEASE_MS=30*60_000L
 private const val DISK_BATCH_RETRY_MS=120_000L
 internal const val DISK_CAPABILITIES_PREFIX="capabilities-"
 private const val PUSH_CAPABILITY_DATA="submarine-push-v2/"
+
+internal fun isDiskControlFile(name:String):Boolean = name==MACRO_VALUES_FILE || name==INTERNET_SIGNAL_FILE ||
+    name==INTERNET_PROBE_FILE || name==INTERNET_PROOF_FILE
 
 internal fun historyPacketTime(name:String,modified:String,cutoff:Long):Long? {
     if(cutoff<=0 || name==MACRO_VALUES_FILE || name==INTERNET_SIGNAL_FILE || name.startsWith("call-") || name.startsWith("ack-") ||
@@ -64,6 +68,7 @@ internal fun currentCloudProfileFiles(names:List<String>,modified:Map<String,Str
 
 @Serializable private data class CloudPayload(val packet: Packet? = null,val ack: String? = null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val internet:InternetSignal?=null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val directReadiness:DirectReadiness?=null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val groupBlob:GroupBlobKey?=null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val batchCap:Boolean=false,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val batchHelloAt:Long=0L,
@@ -106,9 +111,16 @@ class DiskTransport internal constructor(
     private val historyArchive=DiskHistoryArchive(repo,api,receipts)
     private val scope = CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private val internetSignals=java.util.concurrent.ConcurrentHashMap<String,InternetSignal>()
+    private val internetProbes=ConcurrentHashMap<String,DirectReadiness>()
+    private val internetProofRequests=ConcurrentHashMap<String,DirectReadiness>()
     private val internetRetryAt=ConcurrentHashMap<String,Long>()
     private val internet=if(app.submarine.BuildConfig.GROUP_BOT) null else InternetMessages(context,repo,announce={ peer,signal ->
-        internetSignals[peer]=signal
+        if(!app.submarine.BackgroundConnection.directRestrictedNow()) {
+            internetSignals[peer]=signal
+            wake.trySend(Unit)
+        }
+    },probePeer={ peer,probe ->
+        internetProbes[peer]=probe
         wake.trySend(Unit)
     },online=direct::internetLink,connecting=direct::internetConnecting,callOffer=direct::acceptCloudSignal,reportRoute=direct::internetRoute)
     internal val directInTransit=internet?.inTransit ?: MutableStateFlow(emptySet())
@@ -117,6 +129,12 @@ class DiskTransport internal constructor(
     internal fun focusInternetChat(peer:String?) { internet?.focus(peer) }
     internal fun inspectInternetChat(peer:String) { internet?.inspect(peer) }
     internal fun noteInternetTyping(peer:String,active:Boolean) { internet?.typing(peer,active) }
+    internal fun cancelPendingInternetAfterCall(peer:String) {
+        internet?.cancelPendingAfterCall(peer)
+        internetProbes.remove(peer)
+        internetProofRequests.remove(peer)
+        internetSignals.remove(peer)
+    }
     private var job: Job? = null
     @Volatile private var progress: CloudProgress? = null
     private val signalQueue = CopyOnWriteArrayList<Pair<String,CallSignal>>()
@@ -322,6 +340,7 @@ class DiskTransport internal constructor(
         directOffers.values.forEach { it.cancel() }
         directOffers.clear()
         signalQueue.clear(); retryAfter.clear(); failures.clear()
+        internetProbes.clear(); internetProofRequests.clear()
         updateProgress { CloudProgress() }
         status.value = "Папка Submarine удалена с Диска. Локальная история сохранена. Старые приглашения больше не работают."
         status.value
@@ -334,6 +353,8 @@ class DiskTransport internal constructor(
         macroRead.keys.removeAll { it.startsWith("$id:") }
         macroUploaded.remove(id)
         internetSignals.remove(id)
+        internetProbes.remove(id)
+        internetProofRequests.remove(id)
         internetRetryAt.remove(id)
         profileUploaded.remove(id)
         attachmentJobs.filterKeys { it.startsWith(id+":") }.values.forEach { it.cancelAndJoin() }
@@ -345,7 +366,8 @@ class DiskTransport internal constructor(
     } }
     fun signal(peer: String,signal: CallSignal) {
         val directLink=internet
-        if(signal.kind==CallSignalKind.OFFER && directLink!=null && directOffers.size<32 &&
+        if(signal.kind==CallSignalKind.OFFER && !app.submarine.BackgroundConnection.directRestrictedNow() &&
+            directLink!=null && directOffers.size<32 &&
             direct.links.value[peer]?.connected==true) {
             val key=peer to signal.callId
             val offer=scope.launch(start=CoroutineStart.LAZY) {
@@ -370,6 +392,7 @@ class DiskTransport internal constructor(
         if(signalQueue.size>=256) return@synchronized false
         signalQueue.add(peer to signal)
         wake.trySend(Unit)
+        if(signal.kind==CallSignalKind.OFFER || signal.kind==CallSignalKind.ANSWER) receiveWake.trySend(Unit)
         true
     }
     fun discardCall(peer: String,id: String) {
@@ -415,9 +438,12 @@ class DiskTransport internal constructor(
                         .distinctUntilChanged().collect { refreshScheduledMacros() }
                 }
                 launch {
-                    repo.state.map { it.internetMessages }.distinctUntilChanged().collectLatest { enabled ->
+                    combine(repo.state.map { it.internetMessages },app.submarine.BackgroundConnection.directRestricted) { internetEnabled, restricted ->
+                        internetEnabled && !restricted
+                    }.distinctUntilChanged().collectLatest { enabled ->
                         if(!enabled) {
                             internetSignals.clear()
+                            internetProbes.clear()
                             internet?.stop()
                         } else coroutineScope {
                             launch {
@@ -434,13 +460,20 @@ class DiskTransport internal constructor(
                     }
                 }
                 val receiver = launch {
-                    combine(app.submarine.BackgroundConnection.visibleState,repo.state.map { it.backgroundPollSeconds }.distinctUntilChanged()) { visible, seconds ->
-                        diskIdlePollLimit(visible,seconds)
-                    }.distinctUntilChanged().collectLatest { limit ->
+                    val calls=(context.applicationContext as? app.submarine.SubmarineApp)
+                        ?.takeIf { !app.submarine.BuildConfig.GROUP_BOT && it.repository===repo }?.calls
+                    val handshakePeer=calls?.state?.map { call ->
+                        call?.takeIf { it.phase==CallPhase.OUTGOING || it.phase==CallPhase.INCOMING ||
+                            it.phase==CallPhase.CONNECTING }?.peer
+                    } ?: flowOf(null)
+                    combine(app.submarine.BackgroundConnection.visibleState,repo.state.map { it.backgroundPollSeconds }.distinctUntilChanged(),
+                        handshakePeer) { visible,seconds,peer ->
+                        peer to diskIdlePollLimit(visible || peer!=null,seconds)
+                    }.distinctUntilChanged().collectLatest { (peer,limit) ->
                         var interval=ACTIVE_DISK_POLL_MS
                         while(isActive) {
                             val before=receipts.revision
-                            receiveOnce()
+                            if(peer==null) receiveOnce() else pollRecentCalls(peer)
                             if(receipts.revision != before) interval=ACTIVE_DISK_POLL_MS
                             val rateLimit=api.rateLimitRemainingMillis()
                             val interrupted=if(rateLimit>0) {
@@ -486,6 +519,8 @@ class DiskTransport internal constructor(
         job = null
         internet?.stop()
         internetSignals.clear()
+        internetProbes.clear()
+        internetProofRequests.clear()
         profileJobs.values.forEach { it.cancel() }
         attachmentJobs.values.forEach { it.cancel() }
     }
@@ -520,14 +555,14 @@ class DiskTransport internal constructor(
         Unit
     }
 
-    internal suspend fun pollRecentCalls() = receiveMutex.withLock {
+    internal suspend fun pollRecentCalls(peerId:String?=null) = receiveMutex.withLock {
         withContext(Dispatchers.IO) {
             val own=repo.state.value
             if(!own.callsEnabled || own.diskUrl.isEmpty() || api.rateLimitRemainingMillis()>0L) return@withContext
             try { loadProgress() }
             catch(e:CancellationException) { throw e }
             catch(_:Exception) { return@withContext }
-            exchangeDiskPeers(own.peers.filter { it.diskUrl.isNotEmpty() }) { peer ->
+            exchangeDiskPeers(own.peers.filter { it.diskUrl.isNotEmpty() && (peerId==null || it.id==peerId) }) { peer ->
                 if(api.rateLimitRemainingMillis()>0L) return@exchangeDiskPeers
                 try { receivePeer(peer,onlyCalls=true) }
                 catch(e:CancellationException) { throw e }
@@ -743,7 +778,8 @@ class DiskTransport internal constructor(
         val compressed = java.io.ByteArrayOutputStream().also { output -> java.util.zip.DeflaterOutputStream(output).use {
             it.write(codec.encodeToString(payload.copy(batchCap=true)).toByteArray())
         } }.toByteArray()
-        if(name==LIVE_PROFILE || name==MACRO_VALUES_FILE || name==INTERNET_SIGNAL_FILE) {
+        if(name==LIVE_PROFILE || name==MACRO_VALUES_FILE || name==INTERNET_SIGNAL_FILE ||
+            name==INTERNET_PROBE_FILE || name==INTERNET_PROOF_FILE) {
             mailbox.upload("$root/$name",repo.cloudCrypto.encrypt(peer,compressed))
             return
         }
@@ -881,8 +917,11 @@ class DiskTransport internal constructor(
         val pendingNames = names.filter {
             val marker = peer.id+":"+it
             if(!contact && (it==INTERNET_SIGNAL_FILE || it==MACRO_VALUES_FILE || it.startsWith("call-") || it.startsWith("00000000-"))) return@filter false
-            if(it==MACRO_VALUES_FILE || it==INTERNET_SIGNAL_FILE) {
-                if(it==INTERNET_SIGNAL_FILE && (internet==null || !state.internetMessages || !app.submarine.BackgroundConnection.visible)) return@filter false
+            if(isDiskControlFile(it)) {
+                if((it==INTERNET_PROBE_FILE || it==INTERNET_PROOF_FILE) &&
+                    (!contact || internet==null || !app.submarine.BackgroundConnection.visible)) return@filter false
+                if(it==INTERNET_SIGNAL_FILE && (internet==null || !state.internetMessages || !app.submarine.BackgroundConnection.visible ||
+                    app.submarine.BackgroundConnection.directRestrictedNow())) return@filter false
                 val revision=timestamps[it].orEmpty()
                 val last=macroRead[marker]
                 return@filter (last==null || if(revision.isEmpty()) last.second<=android.os.SystemClock.elapsedRealtime() else last.first!=revision) &&
@@ -895,7 +934,7 @@ class DiskTransport internal constructor(
         }.sortedBy { when {
             it.startsWith("call-0-") -> 0
             it.startsWith("call-") -> 1
-            it==INTERNET_SIGNAL_FILE || it.startsWith(DISK_CAPABILITIES_PREFIX) -> 2
+            it==INTERNET_PROBE_FILE || it==INTERNET_PROOF_FILE || it==INTERNET_SIGNAL_FILE -> 2
             it==MACRO_VALUES_FILE -> 4
             it.startsWith("00000000-") -> 5
             else -> 3
@@ -914,6 +953,18 @@ class DiskTransport internal constructor(
                 java.util.zip.InflaterInputStream(java.io.ByteArrayInputStream(compressed)).use { input -> val buffer = ByteArray(16384); while(true) { val n = input.read(buffer); if(n < 0) break; require(plain.size()+n <= MAX_FRAME); plain.write(buffer,0,n) } }
                 val payload = transportCodec.decodeFromString<CloudPayload>(plain.toString("UTF-8"))
                 if(onlyCalls && payload.packet?.call==null) continue
+                if(name==INTERNET_PROBE_FILE || name==INTERNET_PROOF_FILE) {
+                    if(!historyOnly && contact) payload.directReadiness?.let { readiness ->
+                        if(name==INTERNET_PROBE_FILE && readiness.available==null && readiness.valid()) {
+                            internetProofRequests[peer.id]=readiness
+                            wake.trySend(Unit)
+                        } else if(name==INTERNET_PROOF_FILE) internet?.acceptProof(peer.id,readiness)
+                    }
+                    macroRead[marker]=timestamps[name].orEmpty() to (android.os.SystemClock.elapsedRealtime()+60_000)
+                    packetFailures.remove(marker)
+                    packetRetryAfter.remove(marker)
+                    continue
+                }
                 if(name.startsWith(DISK_CAPABILITIES_PREFIX)) {
                     val feature=payload.packet?.data
                     if(feature?.startsWith(PUSH_CAPABILITY_DATA)==true) {
@@ -1044,6 +1095,28 @@ class DiskTransport internal constructor(
         }
     }
 
+    private suspend fun publishDirectReadiness(peer:Peer) {
+        val now=android.os.SystemClock.elapsedRealtime()
+        if((internetRetryAt[peer.id] ?: 0L)>now) return
+        try {
+            internetProofRequests[peer.id]?.let { probe ->
+                val proof=internet?.answerProbe(peer.id,probe)
+                if(proof!=null) upload(peer,INTERNET_PROOF_FILE,CloudPayload(directReadiness=proof))
+                internetProofRequests.remove(peer.id,probe)
+            }
+            internetProbes[peer.id]?.let { probe ->
+                if(probe.valid() && repo.state.value.internetMessages &&
+                    app.submarine.BackgroundConnection.visible && !app.submarine.BackgroundConnection.directRestrictedNow())
+                    upload(peer,INTERNET_PROBE_FILE,CloudPayload(directReadiness=probe))
+                internetProbes.remove(peer.id,probe)
+            }
+        } catch(e:CancellationException) { throw e }
+        catch(e:Exception) {
+            internetRetryAt[peer.id]=now+15_000
+            app.submarine.Diagnostics.warning { "direct messages: readiness upload failed (${e.javaClass.simpleName})" }
+        }
+    }
+
     private suspend fun syncPeer(peer: Peer) {
         val own = repo.state.value
         val contact=own.peers.any { it.id==peer.id }
@@ -1057,7 +1130,8 @@ class DiskTransport internal constructor(
         val texts=eligible.filter { it.attachment==null && (attachmentRetry[it.id] ?: 0L)<=now }
         val urgent=urgentDiskText(texts,System.currentTimeMillis())
         if(urgent!=null && signalQueue.none { it.first==peer.id } && urgent.id in repo.state.value.outbox &&
-            !(contact && own.internetMessages && internet?.dispatch(peer.id,urgent)==true)) {
+            !(contact && own.internetMessages && !app.submarine.BackgroundConnection.directRestrictedNow() &&
+                internet?.dispatch(peer.id,urgent)==true)) {
             uploadTextBatch(peer,listOf(Packet(name=own.name,status=publishedStatus,event=urgent)))
         }
         if((peer.id in pendingBatchHello || !batchSupported && texts.size>=3) &&
@@ -1098,7 +1172,8 @@ class DiskTransport internal constructor(
         var textBytes=0
         for(event in candidates.take(if(batchSupported) DISK_BATCH_EVENTS else 2)) {
             if(signalQueue.any { it.first == peer.id }) { wake.trySend(Unit); break }
-            if(event.id !in repo.state.value.outbox || (contact && own.internetMessages && internet?.dispatch(peer.id,event)==true)) continue
+            if(event.id !in repo.state.value.outbox || (contact && own.internetMessages &&
+                    !app.submarine.BackgroundConnection.directRestrictedNow() && internet?.dispatch(peer.id,event)==true)) continue
             val packet=Packet(name=own.name,status=publishedStatus,event=event)
             val size=if(batchSupported) codec.encodeToString(packet).encodeToByteArray().size else 0
             if(batchSupported && event.id !in progress!!.batchFallback && event.canBatchDiskText() && textBytes+size<=DISK_BATCH_TEXT_BYTES) {
@@ -1115,8 +1190,10 @@ class DiskTransport internal constructor(
             val packets=sendToDisk.filter { requireNotNull(it.event).id in repo.state.value.outbox }
             if(packets.isNotEmpty()) uploadTextBatch(peer,packets)
         }
+        if(contact) publishDirectReadiness(peer)
         if(contact) internetSignals[peer.id]?.let { signal ->
-            if(!own.internetMessages || !signal.valid()) internetSignals.remove(peer.id,signal)
+            if(!own.internetMessages || app.submarine.BackgroundConnection.directRestrictedNow() || !signal.valid())
+                internetSignals.remove(peer.id,signal)
             else if((internetRetryAt[peer.id] ?: 0L)<=android.os.SystemClock.elapsedRealtime()) try {
                 upload(peer,INTERNET_SIGNAL_FILE,CloudPayload(internet=signal))
                 app.submarine.Diagnostics.info { "direct messages: sent ${if(signal.offer) "offer" else "answer"} via Disk" }

@@ -20,6 +20,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 import java.security.KeyStore
+import java.util.concurrent.atomic.AtomicInteger
 
 class InternetMessagesTest {
     @Test fun encryptedDirectDeliveryAndCloudReplayUseTheSameEvent()=runBlocking<Unit> {
@@ -45,11 +46,24 @@ class InternetMessagesTest {
         bob.addPeer(bob.parseInvitation(alice.invitation()),"")
         val aliceLink=MutableStateFlow<Boolean?>(null)
         val bobLink=MutableStateFlow<Boolean?>(null)
+        val readiness=MutableStateFlow<Boolean?>(null)
+        val aliceAttempts=AtomicInteger()
+        val probeCount=AtomicInteger()
         val receivedOffer=MutableStateFlow<CallSignal?>(null)
         lateinit var one:InternetMessages
         lateinit var two:InternetMessages
-        one=InternetMessages(context,alice,{ _,signal -> launch { two.accept(alice.identity.id,signal) } },online={ _,typing -> aliceLink.value=typing })
-        two=InternetMessages(context,bob,{ _,signal -> launch { one.accept(bob.identity.id,signal) } },online={ _,typing -> bobLink.value=typing },
+        one=InternetMessages(context,alice,{ _,signal -> launch { two.accept(alice.identity.id,signal) } },
+            probePeer={ peer,probe -> probeCount.incrementAndGet(); launch {
+                two.answerProbe(alice.identity.id,probe)?.let { proof ->
+                    one.acceptProof(peer,proof)
+                    readiness.value=proof.available
+                }
+            } },
+            online={ _,typing -> aliceLink.value=typing },connecting={ aliceAttempts.incrementAndGet() })
+        two=InternetMessages(context,bob,{ _,signal -> launch { one.accept(bob.identity.id,signal) } },
+            probePeer={ peer,probe -> launch {
+                one.answerProbe(bob.identity.id,probe)?.let { proof -> two.acceptProof(peer,proof) }
+            } },online={ _,typing -> bobLink.value=typing },
             callOffer={ peer,signal ->
                 assertEquals(alice.identity.id,peer)
                 receivedOffer.value=signal
@@ -57,7 +71,22 @@ class InternetMessagesTest {
             })
         try {
             BackgroundConnection.visible=true
+            bob.internetMessages(false)
             one.focus(bob.identity.id).join()
+            one.visibilityChanged(true)
+            one.typing(bob.identity.id,true).join()
+            one.typing(bob.identity.id,false).join()
+            assertEquals("Opening the chat, returning to it and typing must not probe",0,probeCount.get())
+            alice.send(bob.identity.id,"Direct message on both routes")
+            val original=alice.state.value.events.single()
+            assertFalse(one.dispatch(bob.identity.id,original))
+            withTimeout(5_000) { readiness.first { it==false } }
+            assertEquals("A negative reply must leave WebRTC idle",0,aliceAttempts.get())
+            assertNull(aliceLink.value)
+            bob.internetMessages(true)
+            one.stop().join()
+            one.visibilityChanged(true)
+            assertFalse(one.dispatch(bob.identity.id,original))
             withTimeout(25_000) {
                 aliceLink.first { it!=null }
                 bobLink.first { it!=null }
@@ -79,8 +108,6 @@ class InternetMessagesTest {
             withTimeout(5_000) { bobLink.first { it==true } }
             one.typing(bob.identity.id,false).join()
             withTimeout(5_000) { bobLink.first { it==false } }
-            alice.send(bob.identity.id,"Direct message on both routes")
-            val original=alice.state.value.events.single()
             assertTrue(one.dispatch(bob.identity.id,original))
             withTimeout(5_000) { alice.state.first { original.id in it.delivered } }
             assertEquals(original.id,bob.receive(alice.identity.id,Packet(name="Alice",status="",event=original)))
@@ -92,6 +119,7 @@ class InternetMessagesTest {
             assertFalse(one.dispatch(bob.identity.id,alice.state.value.events.last()))
             BackgroundConnection.visible=true
             one.visibilityChanged(true)
+            assertFalse(one.dispatch(bob.identity.id,alice.state.value.events.last()))
             withTimeout(25_000) { aliceLink.first { it!=null } }
             one.typing(bob.identity.id,true).join()
             withTimeout(5_000) { bobLink.first { it==true } }

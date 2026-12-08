@@ -75,6 +75,15 @@ import java.util.concurrent.atomic.AtomicReference
 class ConversationToolsUiTest {
     private val instrumentation=InstrumentationRegistry.getInstrumentation()
 
+    @Test fun extraGlassCompilesOnTheDevice() {
+        org.junit.Assume.assumeTrue(app.submarine.ui.supportsLiquidGlass)
+        instrumentation.runOnMainSync {
+            val pass=app.submarine.ui.panelBackdropPass(androidx.compose.ui.geometry.Size(420f,160f),
+                2f,8f,app.submarine.core.GlassStyle.EXTRA,cornerRadius=48f)
+            assertFalse("Extra glass fell back to plain blur",pass.effect is androidx.compose.ui.graphics.BlurEffect)
+        }
+    }
+
     @Test fun submarinePortholeAndHighlightAreVisible() {
         val rim=mutableStateOf(0)
         val frame=AtomicReference<Rect>()

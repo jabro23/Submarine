@@ -1,10 +1,19 @@
 package app.submarine.push
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -13,6 +22,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.submarine.R
 import app.submarine.SubmarineApp
@@ -24,17 +37,30 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.launch
 
-@Composable internal fun PushRelaySettings() {
+@Composable internal fun PushRelaySettings(compact:Boolean=false) {
     val context=LocalContext.current
     val relay=(context.applicationContext as SubmarineApp).pushRelay
     val scope=rememberCoroutineScope()
     val status by relay.status.collectAsStateWithLifecycle()
+    if(compact && !relay.supported) return
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    val notifications=remember(context) { NotificationManagerCompat.from(context) }
+    var notificationsAllowed by remember { mutableStateOf(notifications.areNotificationsEnabled()) }
+    DisposableEffect(lifecycle,notifications) {
+        val observer=LifecycleEventObserver { _,event ->
+            if(event==Lifecycle.Event.ON_RESUME) notificationsAllowed=notifications.areNotificationsEnabled()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
     var setup by remember { mutableStateOf(false) }
     var standard by remember { mutableStateOf(relay.standard!=null) }
     var ticketText by remember { mutableStateOf("") }
     var candidate by remember { mutableStateOf<RelayTicket?>(null) }
     var invalid by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    var details by remember { mutableStateOf(false) }
+    var manual by remember { mutableStateOf(false) }
     val stateText=when(status.stage) {
         RelayStage.OFF -> R.string.push_off
         RelayStage.CONNECTING -> R.string.push_checking
@@ -53,7 +79,7 @@ import kotlinx.coroutines.launch
         FirebaseStage.TOKEN_READY -> R.string.push_firebase_token_ready
         FirebaseStage.UNAVAILABLE -> R.string.push_firebase_unavailable
     }
-    fun resetSetup() { setup=false; ticketText=""; candidate=null; invalid=false }
+    fun resetSetup() { setup=false; ticketText=""; candidate=null; invalid=false; manual=false }
     fun runAction(block:suspend ()->Unit) {
         scope.launch {
             busy=true
@@ -76,26 +102,48 @@ import kotlinx.coroutines.launch
     }
     Text(stringResource(R.string.push_title),style=MaterialTheme.typography.titleLarge)
     Text(stringResource(R.string.push_description),style=MaterialTheme.typography.bodyMedium)
-    Text(stringResource(R.string.push_firebase_status,stringResource(firebaseText)),style=MaterialTheme.typography.bodyMedium)
     if(!relay.supported) {
+        Text(stringResource(firebaseText),style=MaterialTheme.typography.bodyMedium)
         return
     }
-    Row(verticalAlignment=Alignment.CenterVertically) {
+    if(!compact) Row(verticalAlignment=Alignment.CenterVertically) {
         Text(stringResource(R.string.push_enable),Modifier.weight(1f))
         Switch(checked=status.enabled,onCheckedChange={ enabled ->
             if(enabled) setup=true else runAction { relay.disable() }
         },enabled=!busy)
     }
-    Text(stringResource(R.string.push_relay_status,stringResource(stateText)),style=MaterialTheme.typography.bodyMedium)
-    if(status.fingerprint.isNotBlank()) Text(stringResource(R.string.push_fingerprint,status.fingerprint),
-        style=MaterialTheme.typography.bodySmall)
-    FilledTonalButton(onClick={setup=true},enabled=!busy) { Text(stringResource(R.string.push_configure)) }
-    if(status.enabled) FilledTonalButton(onClick={runAction { relay.check() }},enabled=!busy) {
-        Text(stringResource(R.string.push_check))
+    if(!compact || status.enabled) {
+        PushCheck(notificationsAllowed,if(notificationsAllowed) R.string.push_notifications_allowed else R.string.push_notifications_blocked)
+        PushCheck(status.stage==RelayStage.REGISTERED,stateText)
+        if(status.enabled) PushCheck(status.receivedPush,
+            if(status.receivedPush) R.string.push_received else R.string.push_awaiting_first)
     }
-    if(status.enabled) {
-        FilledTonalButton(onClick={relay.scheduleMaintenance(force=true)},enabled=!busy) { Text(stringResource(R.string.push_register_again)) }
-        FilledTonalButton(onClick={runAction { relay.disable() }},enabled=!busy) { Text(stringResource(R.string.push_revoke)) }
+    if((compact && !status.enabled) || status.stage==RelayStage.AUTH_FAILED) {
+        FilledTonalButton(onClick={setup=true},enabled=!busy) {
+            Text(stringResource(if(status.enabled) R.string.push_configure else R.string.push_enable))
+        }
+    }
+    if(!compact) {
+        Column {
+            TextButton(onClick={details=!details}) {
+                Text(stringResource(if(details) R.string.push_hide_advanced else R.string.push_show_advanced))
+            }
+            AnimatedVisibility(details,
+                enter=expandVertically(tween(220),expandFrom=Alignment.Top)+fadeIn(tween(150)),
+                exit=shrinkVertically(tween(220),shrinkTowards=Alignment.Top)+fadeOut(tween(140))) {
+                Column(Modifier.padding(top=4.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.push_firebase_status,stringResource(firebaseText)),style=MaterialTheme.typography.bodyMedium)
+                    if(status.fingerprint.isNotBlank()) Text(stringResource(R.string.push_fingerprint,status.fingerprint),
+                        style=MaterialTheme.typography.bodySmall)
+                    FilledTonalButton(onClick={setup=true},enabled=!busy) { Text(stringResource(R.string.push_configure)) }
+                    if(status.enabled) {
+                        FilledTonalButton(onClick={runAction { relay.check() }},enabled=!busy) { Text(stringResource(R.string.push_check)) }
+                        FilledTonalButton(onClick={relay.scheduleMaintenance(force=true)},enabled=!busy) { Text(stringResource(R.string.push_register_again)) }
+                        FilledTonalButton(onClick={runAction { relay.disable() }},enabled=!busy) { Text(stringResource(R.string.push_revoke)) }
+                    }
+                }
+            }
+        }
     }
     if(setup) MediaDialogWithAction(::resetSetup,blurBehind=false) { interactive,dismiss ->
         val shape=RoundedCornerShape(26.dp)
@@ -103,15 +151,16 @@ import kotlinx.coroutines.launch
             color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
             Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 Text(stringResource(R.string.push_configure),style=MaterialTheme.typography.titleLarge)
-                Row(verticalAlignment=Alignment.CenterVertically) {
+                Text(stringResource(R.string.push_setup_qr_hint),style=MaterialTheme.typography.bodyMedium)
+                if(manual) Row(verticalAlignment=Alignment.CenterVertically) {
                     RadioButton(standard,{standard=true;candidate=null;invalid=false},enabled=relay.standard!=null && interactive)
                     Text(stringResource(R.string.push_standard))
                 }
-                Row(verticalAlignment=Alignment.CenterVertically) {
+                if(manual) Row(verticalAlignment=Alignment.CenterVertically) {
                     RadioButton(!standard,{standard=false;candidate=null;invalid=false},enabled=interactive)
                     Text(stringResource(R.string.push_custom))
                 }
-                if(relay.standard==null) Text(stringResource(R.string.push_no_standard),style=MaterialTheme.typography.bodySmall)
+                if(manual && relay.standard==null) Text(stringResource(R.string.push_no_standard),style=MaterialTheme.typography.bodySmall)
                 FilledTonalButton(onClick={
                     candidate=null
                     invalid=false
@@ -119,7 +168,10 @@ import kotlinx.coroutines.launch
                         .setDesiredBarcodeFormats(ScanOptions.QR_CODE).setPrompt(scanPrompt)
                         .setBeepEnabled(false).setOrientationLocked(false))
                 },enabled=interactive && !busy) { Text(scanPrompt) }
-                OutlinedTextField(ticketText,{ticketText=it.take(16_384);candidate=null;invalid=false},Modifier.fillMaxWidth(),
+                if(!manual) TextButton(onClick={ manual=true },enabled=interactive) {
+                    Text(stringResource(R.string.push_enter_ticket))
+                }
+                if(manual) OutlinedTextField(ticketText,{ticketText=it.take(16_384);candidate=null;invalid=false},Modifier.fillMaxWidth(),
                     label={Text(stringResource(R.string.push_ticket))},singleLine=true,visualTransformation=PasswordVisualTransformation(),
                     enabled=interactive)
                 if(invalid) Text(stringResource(R.string.push_incompatible),color=MaterialTheme.colorScheme.error)
@@ -130,7 +182,7 @@ import kotlinx.coroutines.launch
                 }
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp,Alignment.End)) {
                     FilledTonalButton(onClick={dismiss(null)}) { Text(stringResource(R.string.ui_cancellation)) }
-                    Button(enabled=(candidate!=null || ticketText.isNotBlank()) && interactive,onClick={
+                    if(manual || candidate!=null) Button(enabled=(candidate!=null || ticketText.isNotBlank()) && interactive,onClick={
                         if(ticket!=null) dismiss { runAction { relay.enable(ticket) } }
                         else {
                             candidate=runCatching { relay.preview(ticketText,standard) }.getOrNull()
@@ -140,5 +192,13 @@ import kotlinx.coroutines.launch
                 }
             }
         }
+    }
+}
+
+@Composable private fun PushCheck(done:Boolean,label:Int) {
+    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)) {
+        val tint=if(done) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+        Icon(if(done) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,null,Modifier.size(19.dp),tint=tint)
+        Text(stringResource(label),style=MaterialTheme.typography.bodyMedium)
     }
 }

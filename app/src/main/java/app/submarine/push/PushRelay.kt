@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -29,7 +30,7 @@ import kotlin.coroutines.resumeWithException
 internal enum class RelayStage { OFF, CONNECTING, REGISTERED, OFFLINE, INCOMPATIBLE, AUTH_FAILED, UNCONFIRMED, REVOKE_PENDING }
 internal enum class FirebaseStage { UNCONFIGURED, NO_PLAY_SERVICES, OFF, CHECKING, TOKEN_READY, UNAVAILABLE }
 internal data class RelayUiState(val enabled:Boolean=false,val stage:RelayStage=RelayStage.OFF,val fingerprint:String="",
-    val firebase:FirebaseStage=FirebaseStage.OFF)
+    val firebase:FirebaseStage=FirebaseStage.OFF,val receivedPush:Boolean=false)
 
 private class PushLane(private val capacity:Int,private val ttl:Long) {
     val signal=Channel<Unit>(Channel.CONFLATED)
@@ -69,6 +70,8 @@ internal class PushRelay(private val app:SubmarineApp) {
         else -> FirebaseStage.OFF
     }))
     val status=state.asStateFlow()
+    private val checking=MutableStateFlow(false)
+    val checkingMessages=checking.asStateFlow()
     private val wakes=PushLane(capacity=128,ttl=65_000)
     private val calls=PushLane(capacity=16,ttl=14_000)
     private val refresh=Channel<Boolean>(capacity=Channel.CONFLATED)
@@ -76,6 +79,7 @@ internal class PushRelay(private val app:SubmarineApp) {
     private val peers=android.util.LruCache<String,Pair<String,Long>>(512)
     @Volatile private var nextMaintenance=0L
     @Volatile private var nextNetworkAttempt=0L
+    private var lastRegistrationAt=0L
 
     private fun read():PushSettingsRecord {
         stored?.let { return it }
@@ -103,24 +107,28 @@ internal class PushRelay(private val app:SubmarineApp) {
         return FirebaseMessaging.getInstance()
     }
     private fun status(session:PushSession?,stage:RelayStage) {
-        state.value=state.value.copy(enabled=session!=null,stage=stage,fingerprint=session?.descriptor?.fingerprint().orEmpty())
+        synchronized(received) {
+            val confirmed=session?.registered==true && prefs.getString("received-on-device",null)==session.device
+            state.update { it.copy(enabled=session!=null,stage=stage,
+                fingerprint=session?.descriptor?.fingerprint().orEmpty(),receivedPush=confirmed) }
+        }
     }
 
     private suspend fun firebaseToken():String {
-        state.value=state.value.copy(firebase=FirebaseStage.CHECKING)
+        state.update { it.copy(firebase=FirebaseStage.CHECKING) }
         try {
             val token=withTimeout(10_000) { messaging().token.result() }
             check(token.isNotBlank())
-            state.value=state.value.copy(firebase=FirebaseStage.TOKEN_READY)
+            state.update { it.copy(firebase=FirebaseStage.TOKEN_READY) }
             return token
         } catch(e:TimeoutCancellationException) {
-            state.value=state.value.copy(firebase=FirebaseStage.UNAVAILABLE)
+            state.update { it.copy(firebase=FirebaseStage.UNAVAILABLE) }
             throw e
         } catch(e:CancellationException) {
-            state.value=state.value.copy(firebase=FirebaseStage.OFF)
+            state.update { it.copy(firebase=FirebaseStage.OFF) }
             throw e
         } catch(e:Exception) {
-            state.value=state.value.copy(firebase=FirebaseStage.UNAVAILABLE)
+            state.update { it.copy(firebase=FirebaseStage.UNAVAILABLE) }
             throw e
         }
     }
@@ -153,7 +161,8 @@ internal class PushRelay(private val app:SubmarineApp) {
     }
     fun published(recipient:String,call:Boolean) {
         if(!supported || !state.value.enabled || !recipient.isHex(64)) return
-        val knownRelay=peers.get(recipient)?.takeIf { System.currentTimeMillis()-it.second<7*86400_000L }?.first
+        val knownRelay=peers.get(recipient)?.takeIf { it.first.isNotEmpty() &&
+            System.currentTimeMillis()-it.second<7*86400_000L }?.first
         if(knownRelay!=null && knownRelay!=capability()) return
         if(call) calls.offer(recipient) else wakes.offer(recipient)
     }
@@ -200,7 +209,7 @@ internal class PushRelay(private val app:SubmarineApp) {
         val old=read()
         save(PushSettingsRecord(null,(old.revocations+listOfNotNull(old.active)).distinctBy { it.device }.takeLast(8)))
         PushWakeJob.cancel(app)
-        state.value=state.value.copy(firebase=FirebaseStage.OFF)
+        state.update { it.copy(firebase=FirebaseStage.OFF) }
         status(null,if(read().revocations.isEmpty()) RelayStage.OFF else RelayStage.REVOKE_PENDING)
         runCatching { messaging().isAutoInitEnabled=false }
         // Deleting the local registration also prevents deliveries while the relay is unreachable.
@@ -267,7 +276,7 @@ internal class PushRelay(private val app:SubmarineApp) {
             if(pending!=latest.revocations) save(latest.copy(revocations=pending))
             val active=read().active
             if(active==null) {
-                state.value=state.value.copy(firebase=FirebaseStage.OFF)
+                state.update { it.copy(firebase=FirebaseStage.OFF) }
                 status(null,if(pending.isEmpty()) RelayStage.OFF else RelayStage.REVOKE_PENDING)
                 return@withLock
             }
@@ -284,7 +293,9 @@ internal class PushRelay(private val app:SubmarineApp) {
             val fcmToken=firebaseToken()
             val grants=pushGrants(repo.state.value,active.profile)
             val key=digest((fcmToken+"\n"+grants.toString()).toByteArray())
-            if(!force && active.registered && active.until-now>6*86400_000L && active.registrationKey==key) {
+            // FCM's initial onNewToken can schedule another pass while registration is in progress.
+            if((!force || now-lastRegistrationAt<12_000) && active.registered &&
+                active.until-now>6*86400_000L && active.registrationKey==key) {
                 status(active,RelayStage.REGISTERED)
                 return@withLock
             }
@@ -310,6 +321,7 @@ internal class PushRelay(private val app:SubmarineApp) {
                 require(ack.optString("result")=="registered" && ack.getLong("until")>now)
                 val registered=active.copy(until=ack.getLong("until"),refreshToken=auth.refresh,registered=true,registrationKey=key)
                 save(read().copy(active=registered))
+                lastRegistrationAt=System.currentTimeMillis()
                 status(registered,RelayStage.REGISTERED)
                 return@withLock
             }
@@ -339,7 +351,7 @@ internal class PushRelay(private val app:SubmarineApp) {
                     break
                 } catch(e:CancellationException) { throw e }
                 catch(e:Exception) {
-                    if(e is RelayHttpError && e.code==403) {
+                    if(e is RelayHttpError && (e.code==401 || e.code==403)) {
                         if(attempt==1) break
                         delay(if(kind=="call") 5500 else 3600)
                     } else {
@@ -355,17 +367,30 @@ internal class PushRelay(private val app:SubmarineApp) {
     fun acceptsWake():Boolean = supported && !app.profileSession.signedOut.value &&
         prefs.getLong("deadline",0L)>System.currentTimeMillis() && prefs.getString("device",null)!=null
 
+    suspend fun checkMessagesFromPush() {
+        checking.value=true
+        try { app.disk.syncOnce() }
+        finally { checking.value=false }
+    }
+
     fun receive(message:RemoteMessage) {
         if(!acceptsWake()) return
         val data=message.data
+        val device=prefs.getString("device",null) ?: return
         val now=System.currentTimeMillis()
-        if(data["spr_v"]!="2" || data["device"]!=prefs.getString("device",null) || data["relay"]!=prefs.getString("relay",null)) return
+        if(data["spr_v"]!="2" || data["device"]!=device || data["relay"]!=prefs.getString("relay",null)) return
         val event=data["event_id"]?.takeIf { it.isHex(32) } ?: return
         val kind=data["kind"]?.takeIf { it=="call" || it=="wake" } ?: return
         val expiry=data["expires"]?.toLongOrNull()?.takeIf { it in now+1..now+125_000 } ?: return
         synchronized(received) {
-            if((received.get(event) ?: 0)>now) return
-            if(PushWakeJob.enqueue(app,kind=="call",message.priority==RemoteMessage.PRIORITY_HIGH,expiry)) received.put(event,expiry)
+            if((received.get(event) ?: 0)>now || prefs.getString("device",null)!=device) return
+            if(PushWakeJob.enqueue(app,kind=="call",message.priority==RemoteMessage.PRIORITY_HIGH,expiry)) {
+                received.put(event,expiry)
+                if(prefs.getString("received-on-device",null)!=device) {
+                    prefs.edit().putString("received-on-device",device).apply()
+                    state.update { if(it.enabled) it.copy(receivedPush=true) else it }
+                }
+            }
         }
     }
 }

@@ -11,4 +11,10 @@ internal data class ConnectionUptime(val startedAt:Long?=null,val interruptedAt:
     fun elapsed(now:Long):Long? =
         startedAt?.takeUnless { interruptedAt!=null && now-interruptedAt>=10_000L }
             ?.let { (now-it).coerceAtLeast(0L) }
+
+    fun bezelElapsed(now:Long,resetAt:Long?):Long? {
+        val total=elapsed(now) ?: return null
+        val start=startedAt ?: return null
+        return resetAt?.takeIf { it>=start }?.let { (now-it).coerceAtLeast(0L) } ?: total
+    }
 }

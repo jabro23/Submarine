@@ -6,12 +6,14 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.*
 import app.submarine.data.Repository
 import app.submarine.net.DirectTransport
+import app.submarine.net.Identity
 import app.submarine.net.YandexAccount
 import app.submarine.ui.EmojiHistory
 import kotlinx.coroutines.runBlocking
@@ -21,6 +23,71 @@ import org.junit.Test
 import java.io.File
 
 class ChatInteractionTest {
+    @Test fun anOffscreenReactionOpensItsMessageAndClearsTheCounter() = runBlocking {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val app=ins.targetContext
+        val id=newId()
+        val root=File(app.cacheDir,"reaction-test-$id").apply { mkdirs() }
+        fun sandbox(name:String)=object:ContextWrapper(app) {
+            override fun getFilesDir()=File(root,name).apply { mkdirs() }
+        }
+        fun find(node:AccessibilityNodeInfo?,label:String):AccessibilityNodeInfo? {
+            if(node==null) return null
+            if(node.text?.contains(label)==true || node.contentDescription?.contains(label)==true) return node
+            for(index in 0 until node.childCount) find(node.getChild(index),label)?.let { return it }
+            return null
+        }
+        fun waitFor(label:String):AccessibilityNodeInfo {
+            repeat(80) {
+                find(ins.uiAutomation.rootInActiveWindow,label)?.let { return it }
+                Thread.sleep(100)
+            }
+            throw AssertionError("Missing UI label: $label")
+        }
+        val me=Repository(sandbox("me"),Identity("reaction-test-me-$id"))
+        val other=Repository(sandbox("peer"),Identity("reaction-test-peer-$id"))
+        try {
+            me.load()
+            other.load()
+            val chat=other.identity.id
+            me.addPeer(me.parseInvitation(other.invitation()),"127.0.0.1")
+            repeat(36) { me.send(chat,"Reaction fixture $it") }
+            val target=me.state.value.events.first { it.kind==Kind.MESSAGE }.messageId
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent {
+                    MaterialTheme {
+                        val state=me.state.collectAsState().value
+                        ChatScreen(repo=me,chat=chat,peer=state.peers.first(),messages=messages(state,chat,me.identity.id),
+                            link=null,draft="",onDraft={},quote="",editing=false,files=emptyList(),busy=false,back={},
+                            cancel={},attach={},send={},call={},exportHistory={},clearHistory={},replySelection={},
+                            forwardSelection={},selected=emptySet(),toggle={},clearSelection={},deleteSelection={},
+                            editSelection={},menu={},open={},save={},info={})
+                    }
+                } }
+                waitFor("Reaction fixture 35")
+                val reaction=Event(chatId=me.identity.id,origin=chat,kind=Kind.REACTION,targetAuthor=me.identity.id,
+                    messageId=target,revision=1,text=reactionChoices.first())
+                me.receive(chat,Packet(name="Peer",status="",event=reaction))
+                val label=app.getString(R.string.unread_reactions_button,1)
+                var button=waitFor(label)
+                while(!button.isClickable && button.parent!=null) button=button.parent
+                assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                waitFor("Reaction fixture 0")
+                kotlinx.coroutines.withTimeout(5_000) {
+                    while(me.state.value.unreadReactions[chat].orEmpty().isNotEmpty()) kotlinx.coroutines.delay(100)
+                }
+            }
+        } finally {
+            check(root.canonicalFile.parentFile==app.cacheDir.canonicalFile)
+            root.deleteRecursively()
+            java.security.KeyStore.getInstance("AndroidKeyStore").apply {
+                load(null)
+                deleteEntry("reaction-test-me-$id")
+                deleteEntry("reaction-test-peer-$id")
+            }
+        }
+    }
+
     @Test fun diskSignInNoticeOpensQuickSetupFromAnOutgoingChat() = runBlocking {
         val ins=InstrumentationRegistry.getInstrumentation()
         val app=ins.targetContext
@@ -91,7 +158,8 @@ class ChatInteractionTest {
     @Test fun incomingPreservesHistoryAndOutgoingReturnsToBottom() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val app = instrumentation.targetContext
-        val root = File(app.cacheDir,"chat-scroll-${newId()}").apply { mkdirs() }
+        val chat=newId()
+        val root = File(app.cacheDir,"chat-scroll-$chat").apply { mkdirs() }
         val context = object : ContextWrapper(app) { override fun getFilesDir() = root }
         fun find(node: AccessibilityNodeInfo?,predicate: (AccessibilityNodeInfo)->Boolean): AccessibilityNodeInfo? {
             if(node == null) return null
@@ -114,19 +182,21 @@ class ChatInteractionTest {
             }
             Thread.sleep(400)
         }
-        fun text(value: String) = find(instrumentation.uiAutomation.rootInActiveWindow) { it.text?.toString()?.contains(value) == true }
+        fun text(value: String) = find(instrumentation.uiAutomation.rootInActiveWindow) {
+            it.text?.contains(value)==true || it.contentDescription?.contains(value)==true
+        }
         fun waitFor(value: String) {
             repeat(30) { if(text(value) != null) return; Thread.sleep(100) }
             fail("Missing UI text: $value")
         }
         try {
             val repo = Repository(context); repo.load()
-            fun message(label: String,author: String = "peer") = Message(Event(chatId = "peer",origin = author,text = label),label,false,false,true,false)
+            fun message(label: String,author: String = "peer") = Message(Event(chatId = chat,origin = author,text = label),label,false,false,true,false)
             val history = mutableStateOf((0..59).map { message("Fixture message $it") })
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { activity -> activity.setContent {
                     MaterialTheme {
-                        ChatScreen(repo = repo,chat = "peer",peer = null,messages = history.value,link = null,draft = "",onDraft = {},quote = "",editing = false,files = emptyList(),busy = false,
+                        ChatScreen(repo = repo,chat = chat,peer = null,messages = history.value,link = null,draft = "",onDraft = {},quote = "",editing = false,files = emptyList(),busy = false,
                             back = {},cancel = {},attach = {},send = {},call = {},exportHistory = {},clearHistory = {},replySelection = {},forwardSelection = {},selected = emptySet(),toggle = {},clearSelection = {},deleteSelection = {},editSelection = {},menu = {},open = {},save = {},info = {})
                     }
                 } }

@@ -70,7 +70,7 @@ internal suspend fun LazyListState.followGrowingTail(index:Int,following:()->Boo
     }
 }
 
-@Composable internal fun LatestMessagesButton(visible:Boolean,pending:Int,compact:Boolean,modifier:Modifier,jump:()->Unit) {
+@Composable internal fun LatestMessagesButton(visible:Boolean,pending:Int,compact:Boolean,modifier:Modifier=Modifier,jump:()->Unit) {
     val obstacles=LocalPlayerObstacles.current
     val expanded by androidx.compose.animation.core.animateFloatAsState(
         if(compact) 0f else 1f,tween(220),label="Latest messages button width")

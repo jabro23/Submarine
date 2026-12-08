@@ -5,6 +5,7 @@ import android.os.Build
 import android.util.LruCache
 import androidx.annotation.RequiresApi
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.RenderEffect
@@ -27,18 +28,20 @@ internal fun VaultState.activeInterfaceBlur():Float {
 }
 
 internal data class PanelBackdropPass(val viewport:IntSize,val bleed:Int,val effect:RenderEffect)
-private data class LensKey(val size:Size,val bleed:Int,val bend:Float,val scatter:Float,val blur:Float?,val softenAfterRefraction:Boolean,
-    val cornerRadius:Float?,val reflections:Boolean,val refractionDepth:Float?)
+private data class LensKey(val extra:Boolean,val size:Size,val bleed:Int,val bend:Float,val scatter:Float,val blur:Float?,val softenAfterRefraction:Boolean,
+    val cornerRadius:Float?,val reflections:Boolean,val refractionDepth:Float?,val corners:RoundRect?,
+    val joinAbove:Boolean,val joinBelow:Boolean)
 private val glassEffects=LruCache<LensKey,RenderEffect>(48)
 
 internal fun panelBackdropPass(size:Size,pixelsPerDp:Float,blurPixels:Float,style:GlassStyle,
     minimumBlurPixels:Float=0f,cornerRadius:Float?=null,reflections:Boolean=false,
-    refractionDepthDp:Float?=null):PanelBackdropPass {
+    refractionDepthDp:Float?=null,corners:RoundRect?=null,joinAbove:Boolean=false,joinBelow:Boolean=false):PanelBackdropPass {
     val (bend,scatter)=when(style) {
         GlassStyle.CLASSIC -> 0f to 0f
         GlassStyle.SOFT -> 4f to 0f
         GlassStyle.MEDIUM -> 10f to 2f
         GlassStyle.STRONG -> 17f to 6f
+        GlassStyle.EXTRA -> 24f to 2f
     }
     val displacement=minOf(bend,refractionDepthDp ?: bend)*pixelsPerDp
     val blur=maxOf(blurPixels,minimumBlurPixels,.1f)
@@ -49,8 +52,9 @@ internal fun panelBackdropPass(size:Size,pixelsPerDp:Float,blurPixels:Float,styl
     val bleed=ceil(blurBleed+displacement+2*softness).toInt()
     val viewport=IntSize(size.width.roundToInt()+2*bleed,size.height.roundToInt()+2*bleed)
     val lens=if(style!=GlassStyle.CLASSIC && supportsLiquidGlass && size.width>0f && size.height>0f) {
-        val key=LensKey(size,bleed,displacement,softness,lensBlur,softenAfterRefraction,cornerRadius,reflections,
-            refractionDepthDp?.times(pixelsPerDp))
+        val extra=style==GlassStyle.EXTRA
+        val key=LensKey(extra,size,bleed,displacement,softness,lensBlur,softenAfterRefraction,cornerRadius,reflections,
+            refractionDepthDp?.times(pixelsPerDp),corners.takeIf { extra },extra && joinAbove,extra && joinBelow)
         glassEffects.get(key) ?: runCatching { glassEffect(key) }.getOrNull()?.also { glassEffects.put(key,it) }
     } else null
     return PanelBackdropPass(viewport,bleed,lens ?: BlurEffect(blur,blur,TileMode.Decal))
@@ -58,13 +62,22 @@ internal fun panelBackdropPass(size:Size,pixelsPerDp:Float,blurPixels:Float,styl
 
 @RequiresApi(33)
 private fun glassEffect(key:LensKey):RenderEffect {
-    val shader=RuntimeShader(LIQUID_GLASS_SHADER)
+    val shader=RuntimeShader(if(key.extra) EXTRA_GLASS_SHADER else LIQUID_GLASS_SHADER)
     shader.setFloatUniform("panelSize",key.size.width,key.size.height)
     shader.setFloatUniform("margin",key.bleed.toFloat())
     shader.setFloatUniform("bend",key.bend)
     shader.setFloatUniform("scatter",key.scatter)
-    shader.setFloatUniform("cornerRadius",key.cornerRadius ?: -1f)
-    shader.setFloatUniform("reflections",if(key.reflections) 1f else 0f)
+    if(key.extra) {
+        val corners=key.corners
+        val radius=key.cornerRadius ?: 0f
+        shader.setFloatUniform("cornerRadii",corners?.topLeftCornerRadius?.x ?: radius,
+            corners?.topRightCornerRadius?.x ?: radius,corners?.bottomRightCornerRadius?.x ?: radius,
+            corners?.bottomLeftCornerRadius?.x ?: radius)
+        shader.setFloatUniform("joinedEdges",if(key.joinAbove) 1f else 0f,if(key.joinBelow) 1f else 0f)
+    } else {
+        shader.setFloatUniform("cornerRadius",key.cornerRadius ?: -1f)
+        shader.setFloatUniform("reflections",if(key.reflections) 1f else 0f)
+    }
     shader.setFloatUniform("refractionDepth",key.refractionDepth ?: 0f)
     val lens=android.graphics.RenderEffect.createRuntimeShaderEffect(shader,"scene")
     val effect=key.blur?.let { blur ->
@@ -75,6 +88,102 @@ private fun glassEffect(key:LensKey):RenderEffect {
     } ?: lens
     return effect.asComposeRenderEffect()
 }
+
+@RequiresApi(33)
+internal fun submarineRimEffect(size:Size,rimPixels:Float):RenderEffect? = runCatching {
+    val shader=RuntimeShader(SUBMARINE_RIM_SHADER)
+    shader.setFloatUniform("panelSize",size.width,size.height)
+    shader.setFloatUniform("rimWidth",rimPixels)
+    android.graphics.RenderEffect.createRuntimeShaderEffect(shader,"scene").asComposeRenderEffect()
+}.getOrNull()
+
+private const val SUBMARINE_RIM_SHADER="""
+    uniform shader scene;
+    uniform float2 panelSize;
+    uniform float rimWidth;
+
+    half4 main(float2 p) {
+        half4 original = scene.eval(p);
+        float2 delta = p - panelSize * 0.5;
+        float radius = length(delta);
+        float edgeDistance = min(panelSize.x, panelSize.y) * 0.5 - radius;
+        if (edgeDistance < 0.0 || edgeDistance >= rimWidth) return original;
+        float edge = 1.0 - smoothstep(0.0, rimWidth, edgeDistance);
+        float2 normal = delta / max(0.001, radius);
+        float2 tangent = float2(-normal.y, normal.x);
+        float2 ray = p - normal * rimWidth * (1.8 + 1.6 * edge);
+        float2 split = (normal * 0.56 + tangent * 0.83) * rimWidth * (1.8 + 1.6 * edge);
+        half4 center = scene.eval(ray);
+        half4 red = scene.eval(ray - split);
+        half4 blue = scene.eval(ray + split);
+        half3 dispersed = min(half3(red.r, center.g, blue.b), half3(center.a));
+        float light = max(dot(normal, float2(-0.49, -0.87)), 0.0);
+        return mix(original, half4(dispersed, center.a), half(edge * (0.56 + light * 0.39)));
+    }
+"""
+
+private const val EXTRA_GLASS_SHADER="""
+    uniform shader scene;
+    uniform float2 panelSize;
+    uniform float margin;
+    uniform float bend;
+    uniform float scatter;
+    uniform float4 cornerRadii;
+    uniform float2 joinedEdges;
+    uniform float refractionDepth;
+
+    half4 main(float2 p) {
+        float2 halfSize = max(panelSize * 0.5, float2(1.0));
+        float2 delta = p - float2(margin) - halfSize;
+        float radius = delta.y < 0.0 ? (delta.x < 0.0 ? cornerRadii.x : cornerRadii.y)
+            : (delta.x < 0.0 ? cornerRadii.w : cornerRadii.z);
+        radius = clamp(radius, 0.0, min(halfSize.x, halfSize.y));
+        float2 q = abs(delta) - halfSize + float2(radius);
+        float2 corner = max(q, float2(0.0));
+        float cornerLength = length(corner);
+        float edgeDistance = radius - cornerLength - min(max(q.x, q.y), 0.0);
+        float reach = clamp(bend * 1.65, 1.0, max(1.0, min(halfSize.x, halfSize.y) * 0.88));
+        if (refractionDepth > 0.0) reach = min(reach, refractionDepth);
+        float rim = 1.0 - smoothstep(0.0, reach, edgeDistance);
+
+        half4 color = scene.eval(p) * 0.5
+            + (scene.eval(p + float2(scatter, scatter)) + scene.eval(p - float2(scatter, scatter))) * 0.25;
+        if (rim <= 0.0) return color;
+
+        // The signed-distance gradient turns with the outline, even at rounded corners.
+        float2 normal = q.x > q.y ? float2(sign(delta.x), 0.0) : float2(0.0, sign(delta.y));
+        if (cornerLength > 0.001) normal = corner * sign(delta) / cornerLength;
+        // A joined bubble has an optical edge along the exposed sides, with no lip across the join.
+        float seam = delta.y < 0.0 ? joinedEdges.x : joinedEdges.y;
+        float exposed = 1.0 - seam * smoothstep(0.25, 0.92, abs(normal.y));
+        rim *= exposed;
+        float2 tangent = float2(-normal.y, normal.x);
+        float shift = min(bend, reach * 0.58) * rim * rim;
+        float2 through = p - normal * shift;
+        float spread = (scatter + shift * 0.17) * rim;
+        half4 center = scene.eval(through);
+        half4 warm = scene.eval(through - normal * spread);
+        half4 cool = scene.eval(through + normal * spread);
+        half3 dispersed = min(half3(warm.r, center.g, cool.b), half3(center.a));
+        center.rgb = mix(center.rgb, dispersed, half(rim * 0.66));
+        color = mix(color, center, half(smoothstep(0.0, 0.55, rim)));
+
+        // Fold a strip of the backdrop from outside the bevel into the glass.
+        float2 reflection = p + normal * (max(edgeDistance, 0.0) + bend * (0.25 + 0.69 * (1.0 - rim)));
+        float2 along = tangent * (scatter + bend * 0.08);
+        half4 reflected = (scene.eval(reflection - along) + scene.eval(reflection + along)) * 0.5;
+        float facing = dot(normal, float2(-0.45, -0.893));
+        float reflectance = rim * rim * rim * (0.34 + 0.18 * facing);
+        color = mix(color, reflected + color * half(1.0 - reflected.a), half(reflectance));
+
+        float edge = exposed * (1.0 - smoothstep(0.0, max(1.0, min(reach * 0.16, scatter * 2.2)), edgeDistance));
+        float light = clamp(dot(float3(reflected.rgb), float3(0.21, 0.72, 0.07)), 0.0, 1.0);
+        float glint = edge * edge * (0.09 + max(facing, 0.0) * (0.28 + light * 0.24));
+        float shade = max(-facing, 0.0) * rim * rim * 0.22;
+        color.rgb = mix(color.rgb * half(1.0 - shade), half3(color.a), half(glint));
+        return color;
+    }
+"""
 
 private const val LIQUID_GLASS_SHADER="""
     uniform shader scene;

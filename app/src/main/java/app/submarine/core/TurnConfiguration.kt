@@ -6,6 +6,10 @@ import java.net.URI
 @Serializable data class TurnServer(val urls: List<String>,val username: String,val credential: String)
 @Serializable data class TurnConfiguration(val servers: List<TurnServer>,val obtainedAt: Long,val validUntil: Long)
 
+internal fun TurnServer.connectionUrls():List<String> = urls.flatMap { url ->
+    if(url.startsWith("turn:") && '?' !in url) listOf("$url?transport=tcp",url) else listOf(url)
+}.distinct()
+
 fun validVkCallLink(value: String): Boolean = runCatching {
     val uri=URI(value)
     uri.scheme=="https" && uri.host in setOf("vk.ru","vk.com") && uri.userInfo==null && uri.port==-1 &&

@@ -16,12 +16,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import app.submarine.core.validVkCallLink
 import app.submarine.net.CallState
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import java.io.IOException
-import java.net.URL
-import javax.net.ssl.HttpsURLConnection
+import app.submarine.net.VkLoginRequired
+import app.submarine.net.VkVerificationRequired
+import app.submarine.net.trustedVkPage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun TurnRecoveryScreen(call: CallState, name: String, close: () -> Unit, retry: () -> Unit) {
@@ -33,22 +34,26 @@ internal fun TurnRecoveryScreen(call: CallState, name: String, close: () -> Unit
     val invitation=vault.contactVkInvites[call.peer]?.link.orEmpty()
     var openError by remember(invitation) { mutableStateOf(false) }
     val expired = turnStatus.message == app.submarine.net.VK_LINK_EXPIRED
-    val siteStatus by produceState("Проверяем связь с VK…", call.id) {
-        value = withContext(Dispatchers.IO) {
-            val connection = URL("https://vk.ru/").openConnection() as HttpsURLConnection
-            try {
-                connection.requestMethod = "HEAD"
-                connection.instanceFollowRedirects = false
-                connection.connectTimeout = 4000
-                connection.readTimeout = 4000
-                if (connection.responseCode in 200..399) "Сайт VK доступен"
-                else "Проверка сайта vk.ru · HTTP ${connection.responseCode}"
-            } catch (_: IOException) {
-                "Сайт VK сейчас не отвечает"
-            } finally {
-                connection.disconnect()
-            }
-        }
+    val scope=rememberCoroutineScope()
+    var checking by remember(call.id) { mutableStateOf(false) }
+    var checkStatus by rememberSaveable(call.id) { mutableStateOf("") }
+    var verificationPage by rememberSaveable(call.id) { mutableStateOf<String?>(null) }
+    val checkedMessage=stringResource(LocalizedStrings.vk_turn_updated)
+    val verificationMessage=stringResource(LocalizedStrings.vk_verify_turn_connection)
+    fun openCheck(page:String?) {
+        verificationPage=page?.takeIf(::trustedVkPage)
+            ?: turnStatus.link.takeIf(::validVkCallLink)
+        if(verificationPage==null) settingsOpen=true
+    }
+    verificationPage?.let { page ->
+        VkTurnSettings(authorizationPage=page,onAuthorized={
+            checkStatus=checkedMessage
+            verificationPage=null
+        },onAuthorizationError={ reason ->
+            checkStatus=reason
+            verificationPage=null
+            settingsOpen=true
+        },onClose={ verificationPage=null })
     }
     Column(Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
@@ -61,11 +66,38 @@ internal fun TurnRecoveryScreen(call: CallState, name: String, close: () -> Unit
         Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
             Column(Modifier.fillMaxWidth().animateContentSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(if(expired) app.submarine.net.VK_LINK_EXPIRED else call.detail)
-                Crossfade(targetState = siteStatus, label = "vkReachability") { Text(it, style = MaterialTheme.typography.labelLarge) }
+                if(checkStatus.isNotEmpty()) Text(checkStatus,style=MaterialTheme.typography.labelLarge)
             }
         }
+        Button(enabled=turnStatus.ready && !checking && verificationPage==null,onClick={
+            scope.launch {
+                if(!turnStatus.enabled || !validVkCallLink(turnStatus.link) || expired) {
+                    settingsOpen=true
+                    return@launch
+                }
+                checking=true
+                checkStatus=""
+                try {
+                    submarine.vkTurn.refresh()
+                    checkStatus=checkedMessage
+                } catch(e:CancellationException) { throw e }
+                catch(e:VkVerificationRequired) {
+                    checkStatus=verificationMessage
+                    openCheck(e.page)
+                } catch(e:VkLoginRequired) {
+                    checkStatus=verificationMessage
+                    openCheck(e.page)
+                } catch(e:Exception) {
+                    checkStatus=submarine.vkTurn.state.value.message
+                    settingsOpen=true
+                } finally { checking=false }
+            }
+        }) {
+            Text(stringResource(if(checking) LocalizedStrings.vk_turn_checking else LocalizedStrings.vk_check_turn))
+        }
         FilledTonalButton(onClick = { settingsOpen = !settingsOpen }) {
-            Text(if (settingsOpen) stringResource(LocalizedStrings.ui_hide_the_vk_settings) else if(expired) stringResource(LocalizedStrings.ui_replace_the_reference_vk) else stringResource(LocalizedStrings.ui_get_connected_to_vk))
+            Text(stringResource(if(settingsOpen) LocalizedStrings.ui_hide_the_vk_settings
+                else if(expired) LocalizedStrings.ui_replace_the_reference_vk else LocalizedStrings.vk_turn_open_settings))
         }
         AnimatedVisibility(settingsOpen, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             VkTurnSettings()

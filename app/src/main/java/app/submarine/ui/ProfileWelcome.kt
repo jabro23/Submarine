@@ -112,6 +112,7 @@ import kotlinx.coroutines.launch
                 Text(stringResource(LocalizedStrings.ui_in_quick_settings_you_can_turn_on),
                     color=MaterialTheme.colorScheme.onSurfaceVariant)
                 EconomyReceptionSettings(showHintWhenOff=true)
+                app.submarine.push.PushRelaySettings(compact=true)
                 Button(onClick=open,modifier=Modifier.fillMaxWidth().heightIn(min=56.dp),shape=RoundedCornerShape(18.dp)) {
                     Text(stringResource(LocalizedStrings.ui_open_quick_setup_2),Modifier.weight(1f))
                     Icon(Icons.AutoMirrored.Outlined.ArrowForward,null)

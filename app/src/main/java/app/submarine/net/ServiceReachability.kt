@@ -7,13 +7,17 @@ import android.net.NetworkCapabilities
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import org.json.JSONObject
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 data class ProbeResult(val available: Boolean, val elapsedMs: Long? = null, val timeout: Boolean = false)
-data class NetworkStatus(val access: ServiceAccess = ServiceAccess.CHECKING, val google: ProbeResult? = null, val disk: ProbeResult? = null)
+data class NetworkStatus(val access: ServiceAccess = ServiceAccess.CHECKING, val google: ProbeResult? = null,
+    val disk: ProbeResult? = null, val network:Network?=null, val generation:Long=0)
 
 enum class ServiceAccess { CHECKING, GOOGLE, DISK_ONLY, UNREACHABLE }
 fun serviceAccess(google: Boolean, disk: Boolean) = when {
@@ -21,17 +25,27 @@ fun serviceAccess(google: Boolean, disk: Boolean) = when {
     disk -> ServiceAccess.DISK_ONLY
     else -> ServiceAccess.UNREACHABLE
 }
+internal val NetworkStatus.directAccessConfirmed:Boolean
+    get() = access==ServiceAccess.GOOGLE && google?.available==true
+
+internal fun NetworkStatus.permitsDirectOn(activeNetwork:Network?):Boolean =
+    activeNetwork!=null && network==activeNetwork && directAccessConfirmed
 
 /** Reachability only: a Disk 401 proves the API responded, not that file transfers work. */
 class ServiceReachability(context: Context) {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
-    val states = flow {
+    fun states(refresh:Flow<Unit> = emptyFlow(),onNetworkChanged:(Long)->Unit={}) = flow {
         coroutineScope {
             val changes = Channel<Unit>(Channel.CONFLATED)
+            val generation=AtomicLong()
+            fun invalidate() {
+                onNetworkChanged(generation.incrementAndGet())
+                changes.trySend(Unit)
+            }
             val knownCapabilities = ConcurrentHashMap<Network, Int>()
             val callback = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) { changes.trySend(Unit) }
-                override fun onLost(network: Network) { knownCapabilities.remove(network); changes.trySend(Unit) }
+                override fun onAvailable(network: Network) { invalidate() }
+                override fun onLost(network: Network) { knownCapabilities.remove(network); invalidate() }
                 override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
                     val bits = listOf(
                         NetworkCapabilities.NET_CAPABILITY_INTERNET,
@@ -40,17 +54,26 @@ class ServiceReachability(context: Context) {
                     ).fold(0) { flags, capability ->
                         (flags shl 1) or if (capabilities.hasCapability(capability)) 1 else 0
                     }
-                    if (knownCapabilities.put(network, bits) != bits) changes.trySend(Unit)
+                    if (knownCapabilities.put(network, bits) != bits) invalidate()
                 }
             }
             connectivity.registerDefaultNetworkCallback(callback)
+            val manualRefresh=launch(start=CoroutineStart.UNDISPATCHED) { refresh.collect { invalidate() } }
             var status = NetworkStatus()
+            var observedGeneration=-1L
             var unsuccessful = 0
             try {
                 while(isActive) {
+                    val network=connectivity.activeNetwork
+                    val version=generation.get()
+                    if(status.network!=network || observedGeneration!=version) {
+                        status=NetworkStatus(network=network,generation=version)
+                        observedGeneration=version
+                        emit(status)
+                    }
                     val results = Channel<Pair<Boolean,ProbeResult>>(2)
-                    launch(Dispatchers.IO) { results.send(true to probe(true)) }
-                    launch(Dispatchers.IO) { results.send(false to probe(false)) }
+                    launch(Dispatchers.IO) { results.send(true to probe(true,network)) }
+                    launch(Dispatchers.IO) { results.send(false to probe(false,network)) }
                     var google: Boolean? = null
                     var disk: Boolean? = null
                     repeat(2) {
@@ -58,12 +81,12 @@ class ServiceReachability(context: Context) {
                         if(isGoogle) google = available.available else disk = available.available
                         val access = when {
                             google == true -> ServiceAccess.GOOGLE
-                            disk == true -> ServiceAccess.DISK_ONLY
+                            google == false && disk == true -> ServiceAccess.DISK_ONLY
                             google == false && disk == false -> ServiceAccess.UNREACHABLE
                             else -> status.access
                         }
                         status = if(isGoogle) status.copy(access = access,google = available) else status.copy(access = access,disk = available)
-                        emit(status)
+                        if(connectivity.activeNetwork==network && generation.get()==version) emit(status)
                     }
                     results.close()
                     unsuccessful = if (status.access == ServiceAccess.GOOGLE) 0 else (unsuccessful + 1).coerceAtMost(4)
@@ -72,6 +95,7 @@ class ServiceReachability(context: Context) {
                     delay(500) // Coalesce network handover notifications.
                 }
             } finally {
+                manualRefresh.cancel()
                 connectivity.unregisterNetworkCallback(callback)
                 changes.close()
             }

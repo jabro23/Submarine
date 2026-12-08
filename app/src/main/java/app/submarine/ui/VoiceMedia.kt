@@ -12,6 +12,7 @@ import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.ui.semantics.*
@@ -32,6 +33,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.boundsInRoot
@@ -141,6 +146,29 @@ import java.io.File
 
 private enum class RecordGesture { Tap, Switch, Cancel }
 
+@Composable internal fun Modifier.composerActionFlash(enabled:Boolean,ink:Color):Modifier {
+    val scope=rememberCoroutineScope()
+    val flash=remember { Animatable(0f) }
+    return pointerInput(enabled) {
+        if(!enabled) return@pointerInput
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
+            scope.launch {
+                flash.snapTo(1f)
+                flash.animateTo(0f,tween(230))
+            }
+        }
+    }.drawWithContent {
+        drawContent()
+        val strength=flash.value
+        if(strength>0f) {
+            val radius=minOf(20.dp.toPx(),size.minDimension*.44f)
+            drawCircle(ink.copy(alpha=strength*.19f),radius)
+            drawCircle(ink.copy(alpha=strength*.63f),radius,style=Stroke(1.5.dp.toPx()))
+        }
+    }
+}
+
 @Composable internal fun VoiceRecordButton(
     repo:Repository,allowVoice:Boolean,allowCircle:Boolean,canSend:Boolean,send:()->Unit,
     attach:(Attachment)->Unit,extraWidth:Dp,inputHeight:Dp,sendCircle:(suspend (Attachment)->Unit)?=null,
@@ -154,7 +182,6 @@ private enum class RecordGesture { Tap, Switch, Cancel }
     val videoRecordingChange by rememberUpdatedState(onVideoRecording)
     val latest by rememberUpdatedState(attach)
     val deliverCircle by rememberUpdatedState(sendCircle)
-    val tap by rememberUpdatedState { if(enabled && canSend) send() }
     val acceptsRecording by rememberUpdatedState(enabled && canRecord)
     val scope=rememberCoroutineScope()
     val keyboard=androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
@@ -166,8 +193,10 @@ private enum class RecordGesture { Tap, Switch, Cancel }
     val mediaSettings by repo.state.collectAsState()
     val porthole=mediaSettings.videoPorthole
     val holdVideo=mediaSettings.holdVideoCircle
+    val switchOnTap by rememberUpdatedState(mediaSettings.tapSwitchRecordingMode)
     val video=allowCircle && (!allowVoice || preferVideo)
     val sendLabel=stringResource(LocalizedStrings.ui_send)
+    val switchLabel=stringResource(LocalizedStrings.recording_switch_action)
     val recordLabel=stringResource(if(video) LocalizedStrings.ui_video_message else LocalizedStrings.ui_voice_message)
     var modeChange by remember { mutableIntStateOf(0) }
     var modePopup by remember { mutableStateOf(false) }
@@ -188,6 +217,10 @@ private enum class RecordGesture { Tap, Switch, Cancel }
         scope.launch { repo.lastVideoMode(choice) }
         modeChange++
         view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+    }
+    val tap by rememberUpdatedState {
+        if(enabled && canSend) send()
+        else if(switchOnTap && acceptsRecording && allowVoice && allowCircle) switchMode()
     }
     val request=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         android.widget.Toast.makeText(context,if(it.values.all {granted->granted}) "Удерживайте кнопку для записи"
@@ -323,6 +356,9 @@ private enum class RecordGesture { Tap, Switch, Cancel }
         if(started>0) MaterialTheme.colorScheme.errorContainer else androidx.compose.ui.graphics.Color.Transparent,
         label="recordControlColor"
     )
+    val accent=if(started>0L) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+    val ink=if(!floating) MaterialTheme.colorScheme.primary
+        else if(started>0L) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary
     Surface(Modifier.padding(start=6.dp).width(48.dp+extraWidth).height(inputHeight),
         shape=RoundedCornerShape(23.dp),color=container) {
         Box(Modifier.fillMaxSize()) {
@@ -334,12 +370,14 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                 }
             }
             Box(contentAlignment=Alignment.Center,modifier=Modifier.align(Alignment.CenterEnd).width(48.dp).fillMaxHeight()
+                .composerActionFlash(enabled,ink)
                 .onGloballyPositioned { recordControl=it.boundsInRoot().center }.semantics {
                 role=Role.Button
                 contentDescription=if(canSend) sendLabel else recordLabel
                 if(!enabled) disabled()
                 if(enabled && canSend) onClick(sendLabel) { tap(); true }
-                if(enabled && canRecord && allowVoice && allowCircle) customActions=listOf(CustomAccessibilityAction("Сменить режим записи") {
+                else if(switchOnTap && acceptsRecording && allowVoice && allowCircle) onClick(switchLabel) { tap(); true }
+                if(enabled && canRecord && allowVoice && allowCircle) customActions=listOf(CustomAccessibilityAction(switchLabel) {
                     switchMode()
                     true
                 })
@@ -358,7 +396,7 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                             result=when {
                                 change==null || change.isConsumed -> RecordGesture.Cancel
                                 delta!=null && delta.y<=-swipeDistance && abs(delta.y)>abs(delta.x) ->
-                                    if(acceptsRecording && allowVoice && allowCircle) RecordGesture.Switch else RecordGesture.Cancel
+                                    if(!switchOnTap && acceptsRecording && allowVoice && allowCircle) RecordGesture.Switch else RecordGesture.Cancel
                                 delta!=null && abs(delta.x)>swipeDistance -> RecordGesture.Cancel
                                 change.changedToUpIgnoreConsumed() -> RecordGesture.Tap
                                 else -> null
@@ -391,9 +429,6 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                     }
                 }
             }) {
-                val accent=if(started>0L) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                val ink=if(!floating) MaterialTheme.colorScheme.primary
-                    else if(started>0L) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary
                 Box(Modifier.size(44.dp).then(if(floating) Modifier.background(accent,CircleShape) else Modifier),
                     contentAlignment=Alignment.Center) {
                 Crossfade(when {
@@ -401,7 +436,8 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                     video -> Icons.Outlined.Videocam
                     else -> Icons.Outlined.Mic
                 },animationSpec=tween(160),label="Composer action") { icon ->
-                    Icon(icon,null,tint=ink)
+                    Icon(icon,null,modifier=if(floating && icon==Icons.AutoMirrored.Outlined.Send) Modifier.offset(x=1.dp)
+                        else Modifier,tint=ink)
                 }
                 }
             }

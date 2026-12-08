@@ -28,6 +28,7 @@ class SubmarineApp : Application() {
     private val incomingScope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     internal val pendingIncoming=app.submarine.core.PendingIncomingMessages(incomingScope)
     internal var connectionUptime by mutableStateOf(ConnectionUptime())
+    internal var connectionBezelResetAt by mutableStateOf<Long?>(null)
 
     internal fun signOutOfProfile() {
         if(profileSession.signedOut.value) return
@@ -69,6 +70,7 @@ class SubmarineApp : Application() {
         }
         androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(app.submarine.ui.AudioNotice.visibilityObserver)
         Diagnostics.load(this)
+        BackgroundConnection.monitorReachability(this, incomingScope)
         appLock.start()
         pushRelay.start()
         androidx.core.content.ContextCompat.registerReceiver(this,object:android.content.BroadcastReceiver() {

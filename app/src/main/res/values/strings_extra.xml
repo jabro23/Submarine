@@ -5,6 +5,7 @@
     <string name="glass_style_soft">Liquid Glass · слабый + размытие</string>
     <string name="glass_style_medium">Liquid Glass · средний</string>
     <string name="glass_style_strong">Liquid Glass · сильный</string>
+    <string name="glass_style_extra">Liquid Glass · экстра</string>
     <string name="glass_highlight_style">Стиль блика</string>
     <string name="glass_highlight_none">Без бликов</string>
     <string name="glass_highlight_original">Исходный</string>

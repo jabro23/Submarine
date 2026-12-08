@@ -26,6 +26,18 @@ import kotlinx.coroutines.launch
 
 internal const val PENDING_INCOMING_ROW="incoming-placeholder"
 
+@Composable internal fun IncomingPushProgress() {
+    val app=LocalContext.current.applicationContext as? SubmarineApp ?: return
+    val checking by app.pushRelay.checkingMessages.collectAsState()
+    androidx.compose.animation.AnimatedVisibility(checking,enter=fadeIn(tween(180)),exit=fadeOut(tween(180))) {
+        Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=5.dp),
+            horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
+            CircularProgressIndicator(Modifier.size(14.dp),strokeWidth=2.dp)
+            Text(stringResource(R.string.push_checking_incoming),style=MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
 @Composable internal fun rememberIncomingHints(chat:String):List<PendingIncoming> {
     val app=LocalContext.current.applicationContext as? SubmarineApp ?: return emptyList()
     val pending by app.pendingIncoming.items.collectAsState()

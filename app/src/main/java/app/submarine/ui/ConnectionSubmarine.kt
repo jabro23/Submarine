@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -15,6 +16,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -33,7 +36,8 @@ import app.submarine.core.VideoPortholeStyle
 /** Animate depth and light inside the fixed-size scene. */
 @Composable internal fun ConnectionSubmarine(access: ServiceAccess, modifier: Modifier = Modifier, compact:Boolean=false,rounded:Boolean=true,
     portholeStyle:VideoPortholeStyle?=null,thinRim:Boolean=false,shine:Boolean=false,
-    bezelUptime:ConnectionUptime?=null,bezelRange:ConnectionBezelRange=ConnectionBezelRange.MINUTES_60,animateCompact:Boolean=true) {
+    bezelUptime:ConnectionUptime?=null,bezelRange:ConnectionBezelRange=ConnectionBezelRange.HOURS_3,animateCompact:Boolean=true,
+    bezelResetAt:Long?=null) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val depth = remember { Animatable(0f) }
     val light = remember { Animatable(0f) }
@@ -63,8 +67,18 @@ import app.submarine.core.VideoPortholeStyle
         ServiceAccess.UNREACHABLE -> "Субмарина под водой, связь не подтверждена"
         ServiceAccess.CHECKING -> "Субмарина ожидает проверки связи"
     }
+    val accent=MaterialTheme.colorScheme.primary
     val rim=when {
-        thinRim -> Modifier.border(1.5.dp,MaterialTheme.colorScheme.primary.copy(alpha=.74f),CircleShape)
+        thinRim -> Modifier.border(2.5.dp,Brush.sweepGradient(
+            0f to Color.White.copy(alpha=.27f),
+            .20f to Color(0xFF36535E).copy(alpha=.55f),
+            .43f to Color.White.copy(alpha=.40f),
+            .64f to Color.White.copy(alpha=.43f),
+            .77f to Color.White.copy(alpha=.15f),
+            .86f to accent.copy(alpha=.24f),
+            .93f to Color.White.copy(alpha=.33f),
+            1f to Color.White.copy(alpha=.27f)
+        ),CircleShape)
         !compact -> Modifier.border(1.dp,Color(0xFF36535E),CircleShape)
         else -> Modifier
     }
@@ -72,9 +86,31 @@ import app.submarine.core.VideoPortholeStyle
     val far = ImageBitmap.imageResource(R.drawable.submarine_kelp_far)
     val near = ImageBitmap.imageResource(R.drawable.submarine_kelp_near)
     val glint by animateFloatAsState(if(shine) 1f else 0f,tween(220),label="Submarine glass highlight")
+    val bezelSeconds=bezelUptime?.let { elapsedConnectionSeconds(it,bezelResetAt) }
+    val full=bezelSeconds!=null && bezelSeconds>=bezelRange.minutes*60L
+    val overflow by animateFloatAsState(if(full) 1f else 0f,tween(320),label="Bubble opacity")
+    val bubbles=if((full || overflow>0f) && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+        rememberInfiniteTransition(label="Porthole bubbles").animateFloat(0f,1f,
+            infiniteRepeatable(tween(2500,easing=LinearEasing)),label="Bubble rise")
+    } else null
+    val sceneLayer=if(thinRim && android.os.Build.VERSION.SDK_INT>=33) rememberGraphicsLayer() else null
     Box(sceneModifier) {
-        Canvas(Modifier.matchParentSize()) {
-            drawDetailedSubmarine(phase.value,depth.value,light.value,far,near,compact,rounded)
+        val lens=if(sceneLayer==null) Modifier else Modifier.drawWithCache {
+            val effect=if(android.os.Build.VERSION.SDK_INT>=33 && size.minDimension>0f) {
+                submarineRimEffect(size,4.2.dp.toPx())
+            } else null
+            sceneLayer.renderEffect=effect
+            onDrawWithContent {
+                if(effect==null) drawContent()
+                else {
+                    sceneLayer.record { this@onDrawWithContent.drawContent() }
+                    drawLayer(sceneLayer)
+                }
+            }
+        }
+        Canvas(Modifier.matchParentSize().then(lens)) {
+            drawDetailedSubmarine(phase.value,depth.value,light.value,far,near,compact,rounded,
+                bubbles?.value ?: .35f,overflow)
         }
         Canvas(Modifier.matchParentSize()) {
             if(glint>0f) {
@@ -88,7 +124,7 @@ import app.submarine.core.VideoPortholeStyle
                     alpha=glint,style=Stroke(size.minDimension*.037f,cap=StrokeCap.Round))
             }
         }
-        if(bezelUptime!=null) ConnectionTimerBezel(bezelUptime,bezelRange,Modifier.matchParentSize())
-        else if(portholeStyle!=null) VideoPorthole(portholeStyle,Modifier.matchParentSize())
+        if(bezelUptime==null && portholeStyle!=null) VideoPorthole(portholeStyle,Modifier.matchParentSize())
+        ConnectionTimerBezel(bezelSeconds,bezelRange,Modifier.matchParentSize())
     }
 }

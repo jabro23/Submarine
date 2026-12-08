@@ -3,6 +3,9 @@ package app.submarine
 import android.app.*
 import app.submarine.net.CallPhase
 import app.submarine.net.ServiceReachability
+import app.submarine.net.NetworkStatus
+import app.submarine.net.ServiceAccess
+import app.submarine.net.permitsDirectOn
 import android.content.*
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
@@ -13,17 +16,48 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 
 object BackgroundConnection {
     val active = MutableStateFlow(false)
     val status = MutableStateFlow("Фоновая связь остановлена")
     val visibleState = MutableStateFlow(false)
     internal val diskOnly = MutableStateFlow(false)
+    internal val reachability=MutableStateFlow(NetworkStatus())
+    private val reachabilityRefresh=MutableSharedFlow<Unit>(extraBufferCapacity=1)
+    @Volatile private var connectivity:ConnectivityManager?=null
+    internal val directRestricted = combine(diskOnly,reachability) { disk, status ->
+        disk || !status.permitsDirectOn(connectivity?.activeNetwork)
+    }.distinctUntilChanged()
+    internal fun directRestrictedNow() = diskOnly.value ||
+        !reachability.value.permitsDirectOn(connectivity?.activeNetwork)
+    internal fun recheckDirectAccess() {
+        reachability.update { it.copy(access=ServiceAccess.CHECKING,google=null) }
+        reachabilityRefresh.tryEmit(Unit)
+    }
+    internal fun monitorReachability(context:Context,scope:CoroutineScope) {
+        connectivity=context.getSystemService(ConnectivityManager::class.java)
+        scope.launch {
+            ServiceReachability(context).states(
+                refresh=reachabilityRefresh,
+                onNetworkChanged={ generation ->
+                    reachability.update { current ->
+                        if(generation>current.generation) NetworkStatus(generation=generation) else current
+                    }
+                }
+            ).collect { status ->
+                reachability.update { current ->
+                    if(status.generation>=current.generation && status.network==connectivity?.activeNetwork) status else current
+                }
+            }
+        }
+    }
     var visible: Boolean
         get() = visibleState.value
         set(value) { visibleState.value = value }
@@ -46,7 +80,7 @@ object BackgroundConnection {
         catch(_: Exception) { active.value = false; status.value = "Android не разрешил фоновую связь. Откройте приложение и разрешите работу без ограничений батареи." }
     }
     fun releaseTransportIfUnused(app: SubmarineApp) {
-        if(!visible && (!active.value || diskOnly.value) && !callRequiresTransport(app.calls.state.value?.phase)) app.transport.stop()
+        if(!visible && (!active.value || directRestrictedNow()) && !callRequiresTransport(app.calls.state.value?.phase)) app.transport.stop()
     }
 
     internal fun callRequiresTransport(phase:CallPhase?):Boolean =
@@ -101,7 +135,7 @@ class ConnectionService: Service() {
             val app = application as SubmarineApp
             app.repository.ready.first { it }
             launch {
-                combine(BackgroundConnection.visibleState,BackgroundConnection.diskOnly,
+                combine(BackgroundConnection.visibleState,BackgroundConnection.directRestricted,
                     app.calls.state.map { BackgroundConnection.callRequiresTransport(it?.phase) }.distinctUntilChanged()) { visible,restricted,inCall ->
                     restricted && !visible && !inCall
                 }.distinctUntilChanged().collectLatest { onlyDisk ->

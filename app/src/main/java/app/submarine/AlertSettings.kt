@@ -6,8 +6,12 @@ import app.submarine.ui.SettingsHint
 import app.submarine.ui.Toggle
 import android.app.*
 import android.content.Context
+import android.content.Intent
 import android.media.AudioAttributes
 import android.media.RingtoneManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.runtime.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -23,12 +27,25 @@ object AlertSettings {
     fun channel(context: Context,call: Boolean,withoutSound:Boolean=false): String {
         val prefix = if(call) "call" else "message"
         val sound = !withoutSound && enabled(context,"${prefix}_sound"); val vibration = enabled(context,"${prefix}_vibration")
-        val id = "${prefix}_alerts_${sound}_${vibration}"
+        val previousId = "${prefix}_alerts_${sound}_${vibration}"
+        val manager=context.getSystemService(NotificationManager::class.java)
+        val defaultSound=RingtoneManager.getDefaultUri(if(call) RingtoneManager.TYPE_RINGTONE else RingtoneManager.TYPE_NOTIFICATION)
+        val previous=manager.getNotificationChannel(previousId)
+        val keepPrevious=previous!=null && (previous.hasUserSetImportance() ||
+            (Build.VERSION.SDK_INT>=30 && previous.hasUserSetSound()) ||
+            previous.sound!=defaultSound || previous.shouldVibrate()!=vibration)
+        val useSonar=!call && sound && !keepPrevious
+        val id=if(useSonar) "message_alerts_sonar_${vibration}" else previousId
+        val notificationSound=when {
+            !sound -> null
+            useSonar -> Uri.parse("android.resource://${context.packageName}/raw/sonar_waiting")
+            else -> defaultSound
+        }
         val channel = NotificationChannel(id,if(call) "Входящие звонки" else "Входящие сообщения",NotificationManager.IMPORTANCE_HIGH)
         channel.enableVibration(vibration)
-        channel.setSound(if(sound) RingtoneManager.getDefaultUri(if(call) RingtoneManager.TYPE_RINGTONE else RingtoneManager.TYPE_NOTIFICATION) else null,
+        channel.setSound(notificationSound,
             AudioAttributes.Builder().setUsage(if(call) AudioAttributes.USAGE_NOTIFICATION_RINGTONE else AudioAttributes.USAGE_NOTIFICATION).build())
-        context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        manager.createNotificationChannel(channel)
         return id
     }
 }
@@ -55,11 +72,26 @@ object AlertSettings {
 
 @Composable private fun SoundOptions(options:List<Pair<String,String>>) {
     val context=LocalContext.current
+    var messageSound by remember { mutableStateOf(AlertSettings.enabled(context,"message_sound")) }
     app.submarine.ui.SettingsHeading(stringResource(LocalizedStrings.ui_sound_and_vibration))
     Spacer(Modifier.height(12.dp))
     options.forEach { (key,label) ->
         var checked by remember { mutableStateOf(AlertSettings.enabled(context,key)) }
-        Toggle(label,checked) { checked = it; context.getSharedPreferences("alerts",0).edit().putBoolean(key,it).apply() }
+        Toggle(label,checked) {
+            checked=it
+            if(key=="message_sound") messageSound=it
+            context.getSharedPreferences("alerts",0).edit().putBoolean(key,it).apply()
+        }
+    }
+    if(messageSound && options.any { it.first=="message_sound" }) {
+        app.submarine.ui.SettingsActionButton(stringResource(R.string.message_notification_sound_picker)) {
+            val channel=AlertSettings.channel(context,false)
+            runCatching { context.startActivity(Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE,context.packageName)
+                .putExtra(Settings.EXTRA_CHANNEL_ID,channel)) }
+            .onFailure { context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE,context.packageName)) }
+        }
     }
 }
 

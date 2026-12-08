@@ -45,6 +45,8 @@ class CallController(private val context: Context,private val repo: Repository,p
     private var activeTurn: TurnConfiguration? = null
     private val turnStore get() = (context.applicationContext as app.submarine.SubmarineApp).vkTurn
     private var preparing: String? = null
+    private var serviceStart: Pair<String,CompletableDeferred<Boolean>>? = null
+    private var foregroundCallId: String? = null
     private var remoteOffer: String? = null
     private val waitingTone = CallWaitingTone(context)
     internal val sonarLoop get() = waitingTone.loop
@@ -59,6 +61,7 @@ class CallController(private val context: Context,private val repo: Repository,p
     private val pendingIce = mutableListOf<IceCandidate>()
     private var remoteSet = false
     private var localAnnounced = false
+    private var iceGathered=CompletableDeferred<Unit>()
     private val localIce = mutableListOf<IceCandidate>()
     private val audio = context.getSystemService(AudioManager::class.java)
     private var oldMode = AudioManager.MODE_NORMAL
@@ -126,23 +129,28 @@ class CallController(private val context: Context,private val repo: Repository,p
                 preparing = s.id
                 if(!s.incoming && runCatching { prepareAudioRoute(s) }.isSuccess) {
                     proximity.start()
-                    waitingTone.start()
                 }
                 val config = try {
-                    if(s.incoming) activeTurn?.takeIf { turnStore.enabled() && validTurnConfiguration(it) } else if(direct) null else authorizedTurn ?: outgoingTurn()
+                    if(s.incoming) {
+                        val enabled=turnStore.enabled()
+                        activeTurn?.takeIf { enabled && validTurnConfiguration(it) }
+                            ?: if(enabled && app.submarine.BackgroundConnection.directRestrictedNow()) outgoingTurn() else null
+                    } else if(direct) null else authorizedTurn ?: outgoingTurn()
                 } catch(e: CancellationException) {
                     throw e
                 } catch(e: VkVerificationRequired) {
-                    if(mutable.value?.id==s.id && mutable.value?.phase==CallPhase.PERMISSION && !s.incoming) {
+                    if(mutable.value?.id==s.id && mutable.value?.phase==CallPhase.PERMISSION) {
                         val page=e.page.takeIf { it.isNotEmpty() }
-                        pauseForVk(s,if(page==null) "VK запросил проверку, но не передал ссылку на неё. Можно открыть приглашение VK вручную." else "Ожидаем подтверждения VK",page,needsSetup=page==null)
+                        if(s.incoming) finish("VK запросил проверку для обновления параметров принимающего телефона.",true,turnFailure=true)
+                        else pauseForVk(s,if(page==null) "VK запросил проверку, но не передал ссылку на неё. Можно открыть приглашение VK вручную." else "Ожидаем подтверждения VK",page,needsSetup=page==null)
                     }
                     return@launch
                 } catch(e: VkLoginRequired) {
                     if(mutable.value?.id==s.id && mutable.value?.phase==CallPhase.PERMISSION) {
                         val callLink=turnStore.state.value.link.takeIf(::validVkCallLink) ?: receivedVkLink(s)
                         val page=callLink ?: e.page?.takeIf(::trustedVkPage)
-                        pauseForVk(s,"VK просит войти в аккаунт, чтобы продолжить звонок. Откройте страницу VK, войдите и повторите звонок.",
+                        if(s.incoming) finish("VK просит подтвердить вход на принимающем телефоне.",true,turnFailure=true)
+                        else pauseForVk(s,"VK просит войти в аккаунт, чтобы продолжить звонок. Откройте страницу VK, войдите и повторите звонок.",
                             page,needsSetup=callLink==null,needsLogin=true)
                     }
                     return@launch
@@ -161,8 +169,20 @@ class CallController(private val context: Context,private val repo: Repository,p
                     return@launch
                 }
                 if(!repo.state.value.callsEnabled || mutable.value?.id != s.id || mutable.value?.phase != CallPhase.PERMISSION) return@launch
+                if(config==null && app.submarine.BackgroundConnection.directRestrictedNow()) {
+                    val detail="Для голосового канала в этой сети нужны параметры VK TURN."
+                    if(s.incoming) finish(detail,true,turnFailure=true)
+                    else pauseForVk(s,detail,null,needsSetup=true)
+                    return@launch
+                }
                 activeTurn = config
-                ContextCompat.startForegroundService(context,Intent(context,CallService::class.java))
+                if(!awaitCallService(s.id)) {
+                    if(mutable.value?.id==s.id && mutable.value?.phase==CallPhase.PERMISSION) {
+                        finish("Не удалось запустить службу звонка. Откройте приложение и повторите вызов.",true)
+                    }
+                    return@launch
+                }
+                if(mutable.value?.id!=s.id || mutable.value?.phase!=CallPhase.PERMISSION) return@launch
                 configure(s)
                 proximity.start()
                 mutable.value = s.copy(phase = if(s.incoming) CallPhase.CONNECTING else CallPhase.OUTGOING,detail = if(s.incoming) "Устанавливаем соединение" else "Вызываем собеседника")
@@ -170,8 +190,31 @@ class CallController(private val context: Context,private val repo: Repository,p
                 timeout(s.id,if(s.incoming) 45_000 else CALL_RING_TIMEOUT_MS)
                 if(s.incoming) setRemote(SessionDescription(SessionDescription.Type.OFFER,remoteOffer ?: error("Нет приглашения"))) { createDescription(false) }
                 else createDescription(true)
-            } catch(e: CancellationException) { throw e } catch(_: Exception) { finish("Не удалось открыть аудио. Проверьте разрешение микрофона и повторите звонок.",true) }
+            } catch(e: CancellationException) { throw e } catch(e: Exception) {
+                app.submarine.Diagnostics.warning { "call preparation failed (${e.javaClass.simpleName})" }
+                if(mutable.value?.id==s.id) finish("Не удалось открыть аудио. Проверьте разрешение микрофона и повторите звонок.",true)
+            }
         }
+    }
+    private suspend fun awaitCallService(id:String):Boolean {
+        val ready=CompletableDeferred<Boolean>()
+        serviceStart=id to ready
+        try {
+            ContextCompat.startForegroundService(context,Intent(context,CallService::class.java)
+                .putExtra(CallService.EXTRA_CALL_ID,id))
+            return withTimeoutOrNull(8_000L) { ready.await() } == true
+        } finally {
+            if(serviceStart?.second===ready) serviceStart=null
+        }
+    }
+
+    internal fun callServiceStarted(id:String,promoted:Boolean):Boolean {
+        val ready=serviceStart?.takeIf { it.first==id }?.second ?: return false
+        val call=mutable.value
+        val active=promoted && call?.id==id && call.phase==CallPhase.PERMISSION && !ready.isCompleted
+        if(active) foregroundCallId=id
+        ready.complete(active)
+        return active
     }
     private fun receivedVkLink(call:CallState):String? {
         val state=repo.state.value
@@ -228,15 +271,21 @@ class CallController(private val context: Context,private val repo: Repository,p
             factory=builder.createPeerConnectionFactory()
         }
         prepareAudioRoute(call)
-        val config = PeerConnection.RTCConfiguration(activeTurn?.servers?.map { server -> PeerConnection.IceServer.builder(server.urls.map { it.substringBefore('?')+"?transport=tcp" }.distinct()).setUsername(server.username).setPassword(server.credential).createIceServer() } ?: listOf(
+        val restricted=app.submarine.BackgroundConnection.directRestrictedNow()
+        val config = PeerConnection.RTCConfiguration(activeTurn?.servers?.map { server ->
+            PeerConnection.IceServer.builder(server.connectionUrls()).setUsername(server.username)
+                .setPassword(server.credential).createIceServer()
+        } ?: if(restricted) emptyList() else listOf(
             PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer(),
             PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer()))
-        if(activeTurn!=null) config.iceTransportsType=PeerConnection.IceTransportsType.RELAY
+        if(activeTurn!=null || restricted) config.iceTransportsType=PeerConnection.IceTransportsType.RELAY
         config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
         if(repo.state.value.experimentalVideo && (!call.incoming || remoteOffer?.contains("m=video ")==true)) {
             video=egl?.let { CallVideo(context,it,factory!!) }
         }
         val remoteFrames=video?.remote
+        val gathered=CompletableDeferred<Unit>()
+        iceGathered=gathered
         pc = factory!!.createPeerConnection(config,object : PeerConnection.Observer {
             override fun onSignalingChange(s: PeerConnection.SignalingState) { app.submarine.Diagnostics.info { "rtc signaling=$s" } }
             override fun onIceConnectionChange(s: PeerConnection.IceConnectionState) {
@@ -250,8 +299,10 @@ class CallController(private val context: Context,private val repo: Repository,p
                             mutable.value = mutable.value!!.copy(phase = CallPhase.ACTIVE,connectedAt = mutable.value!!.connectedAt.takeIf { it > 0 } ?: SystemClock.elapsedRealtime(),detail = "Защищённый голосовой канал")
                             pollStats(call.id)
                         }
-                        PeerConnection.IceConnectionState.FAILED -> if(activeTurn != null && mutable.value?.connectedAt == 0L) {
-                            finish("Через VK TURN не удалось соединить устройства. Проверьте сеть на обоих телефонах.",true,turnFailure=true)
+                        PeerConnection.IceConnectionState.FAILED -> if(activeTurn!=null && mutable.value?.connectedAt==0L) {
+                            // Disk can deliver the answer after the first unsuccessful connectivity checks.
+                            if(mutable.value?.phase==CallPhase.CONNECTING)
+                                mutable.value=mutable.value?.copy(detail="Ожидаем согласования канала через VK TURN")
                         } else finish("Не удалось установить голосовой канал. Проверьте доступность сети на обоих устройствах.",true)
                         PeerConnection.IceConnectionState.DISCONNECTED -> { if(mutable.value?.phase == CallPhase.ACTIVE) scope.launch { app.submarine.ui.playCallCue(false) }; mutable.value = mutable.value!!.copy(phase = CallPhase.CONNECTING,detail = "Восстанавливаем соединение"); timeout(call.id,45_000) }
                         else -> Unit
@@ -259,7 +310,10 @@ class CallController(private val context: Context,private val repo: Repository,p
                 }
             }
             override fun onIceConnectionReceivingChange(receiving: Boolean) {}
-            override fun onIceGatheringChange(s: PeerConnection.IceGatheringState) { app.submarine.Diagnostics.info { "rtc gathering=$s" } }
+            override fun onIceGatheringChange(s: PeerConnection.IceGatheringState) {
+                if(s==PeerConnection.IceGatheringState.COMPLETE) gathered.complete(Unit)
+                app.submarine.Diagnostics.info { "rtc gathering=$s" }
+            }
             override fun onIceCandidate(c: IceCandidate) { app.submarine.Diagnostics.info { "rtc local candidate type="+c.sdp.substringAfter(" typ ","unknown").substringBefore(" ") }; scope.launch { if(mutable.value?.id == call.id && mutable.value?.phase != CallPhase.ENDED) if(localAnnounced) send(CallSignalKind.ICE,c.sdp,c.sdpMid.orEmpty(),c.sdpMLineIndex) else if(localIce.size < 128) localIce.add(c) } }
             override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) {}
             override fun onAddStream(stream: MediaStream) {}
@@ -324,9 +378,10 @@ class CallController(private val context: Context,private val repo: Repository,p
     }
     private fun createDescription(offer: Boolean) {
         val callback = observer(onCreated = { sdp -> pc?.setLocalDescription(observer(onSet = { val session = mutable.value?.id
+            val gathered=iceGathered
             scope.launch {
                 // Disk signaling has high per-packet latency: include gathered candidates in SDP.
-                delay(1200)
+                withTimeoutOrNull(1200) { gathered.await() }
                 if(mutable.value?.id != session || mutable.value?.phase == CallPhase.ENDED) return@launch
                 val description = pc?.localDescription?.description ?: return@launch
                 val body=if(offer && mutable.value?.videoRequest==true) description.replaceFirst("m=", "a=x-submarine-video-call:1\r\nm=") else description
@@ -405,7 +460,17 @@ class CallController(private val context: Context,private val repo: Repository,p
             ?.takeIf { it.repository===repo }?.incomingCalls?.postMissed(log)
     }
 
-    private fun timeout(id: String,waitMillis: Long = CALL_RING_TIMEOUT_MS) { deadline?.cancel(); deadline = scope.launch { delay(waitMillis); if(mutable.value?.id == id && mutable.value?.phase != CallPhase.ACTIVE) finish("Нет ответа или недоступен канал связи",true) } }
+    private fun timeout(id:String,waitMillis:Long=CALL_RING_TIMEOUT_MS) {
+        deadline?.cancel()
+        deadline=scope.launch {
+            delay(waitMillis)
+            val current=mutable.value?.takeIf { it.id==id && it.phase!=CallPhase.ACTIVE } ?: return@launch
+            val turnFailed=activeTurn!=null && current.phase==CallPhase.CONNECTING && current.connectedAt==0L
+            val reason=if(turnFailed) "Не удалось установить голосовой канал через VK TURN."
+                else "Нет ответа или недоступен канал связи"
+            finish(reason,true,turnFailure=turnFailed)
+        }
+    }
     private fun pollStats(id: String) {
         if(stats?.isActive == true) return
         stats = scope.launch { while(isActive && mutable.value?.id == id) {
@@ -571,6 +636,7 @@ class CallController(private val context: Context,private val repo: Repository,p
         closedCalls["${s.peer}:${s.id}"] = System.currentTimeMillis()
         recorder?.stop(); recorder=null
         transport.discardCall(s.peer,s.id)
+        if(s.connectedAt==0L) transport.disk?.cancelPendingInternetAfterCall(s.peer)
         if(notify && (s.phase != CallPhase.PERMISSION || s.incoming)) send(CallSignalKind.END)
         deadline?.cancel(); stats?.cancel(); stats = null
         room?.close(); room=null
@@ -580,7 +646,11 @@ class CallController(private val context: Context,private val repo: Repository,p
         pc?.close(); pc?.dispose(); video?.release(); video=null; pc = null; track?.dispose(); track = null; source?.dispose(); source = null
         pendingIce.clear(); localIce.clear(); localAnnounced = false; remoteSet = false; remoteOffer = null; activeTurn=null
         releaseAudioRoute()
-        context.stopService(Intent(context,CallService::class.java))
+        serviceStart?.takeIf { it.first==s.id }?.second?.complete(false)
+        if(foregroundCallId==s.id) {
+            foregroundCallId=null
+            context.stopService(Intent(context,CallService::class.java))
+        }
         val result = if(s.connectedAt > 0) reason else when {
             reason == "Звонок завершён" && notify && s.incoming -> "Входящий вызов отклонён"
             reason == "Звонок завершён" && notify -> "Исходящий вызов отменён"

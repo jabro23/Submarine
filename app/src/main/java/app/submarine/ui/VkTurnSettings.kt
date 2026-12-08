@@ -229,7 +229,10 @@ private fun vkLoginHint(context: android.content.Context, stage: String): String
                 loginHint=""
                 challenge=false
                 open=true
-            } },enabled=state.ready && !open && !locked && validVkCallLink(link) && (!state.prepared || link!=state.link)) { Text(stringResource(LocalizedStrings.ui_connect_to_vk_pass_captcha)) }
+            } },enabled=state.ready && !open && validVkCallLink(link)) {
+                Text(stringResource(if(state.prepared && link==state.link) LocalizedStrings.vk_turn_reconnect
+                    else LocalizedStrings.ui_connect_to_vk_pass_captcha))
+            }
             if(open) {
                 Text(loginHint.ifEmpty { stringResource(LocalizedStrings.ui_vk_waiting_login) })
                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {

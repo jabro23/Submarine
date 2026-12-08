@@ -6,6 +6,27 @@ import kotlinx.serialization.Serializable
 enum class MessageRoute { DISK, WEBRTC, LAN, WEBRTC_RELAY }
 
 @Serializable
+data class UnreadReaction(val message:String,val actor:String,val emoji:String)
+
+internal fun VaultState.withReactionUpdate(chat:String,message:String,actor:String,previous:String?,current:String?):VaultState {
+    val before=previous.reactionSet()
+    val after=current.reactionSet()
+    if(before==after) return this
+    val retained=unreadReactions[chat].orEmpty().filterNot {
+        it.message==message && it.actor==actor && it.emoji !in after
+    }
+    val added=(after-before).map { UnreadReaction(message,actor,it) }
+    return withUnreadReactions(chat,(retained+added).takeLast(512))
+}
+
+internal fun VaultState.withUnreadReactions(chat:String,remaining:List<UnreadReaction>):VaultState =
+    copy(unreadReactions=if(remaining.isEmpty()) unreadReactions-chat else unreadReactions+(chat to remaining))
+
+internal fun VaultState.migrateConversationChrome():VaultState =
+    if(conversationChromeMigrated) this
+    else copy(conversationChrome=ConversationChrome.FLOATING,conversationChromeMigrated=true)
+
+@Serializable
 data class ConversationAlert(
     val silent: Boolean = false,
     val disabled: Boolean = false,

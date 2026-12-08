@@ -191,7 +191,8 @@ internal fun joinedWallpaperSampleOrigin(bounds:Rect,wallpaperOrigin:Offset):Off
 @Composable internal fun Modifier.messageBackdrop(shape:Shape,joinAbove:Boolean=false,joinBelow:Boolean=false,
     joinedBubble:JoinedBubble?=null):Modifier {
     if(!LocalBlurMessageBubbles.current) return this
-    val backdrop=LocalJoinedMessageBackdrop.current
+    // Extra needs the exact outline of each row to refract along its individual corners.
+    val backdrop=LocalJoinedMessageBackdrop.current.takeUnless { LocalGlassStyle.current==GlassStyle.EXTRA }
     var group by remember(backdrop,joinedBubble) { mutableStateOf<JoinedMessageGlass?>(null) }
     if(backdrop!=null && joinedBubble!=null) DisposableEffect(backdrop,joinedBubble) {
         val glass=backdrop.attach(joinedBubble.group)
@@ -241,9 +242,6 @@ internal enum class GlassPanelEdge { TOP, BOTTOM }
     }
 }
 
-@Composable internal fun Modifier.glassSystemBar():Modifier =
-    cardBackdrop(androidx.compose.ui.graphics.RectangleShape,null,false)
-
 @Composable private fun Modifier.cardBackdrop(shape:Shape,edge:GlassPanelEdge?,showShine:Boolean,
     joinAbove:Boolean=false,joinBelow:Boolean=false,scroll:ScrolledBackdrop?=LocalScrolledBackdrop.current,
     minimumBlur:Dp=0.dp,roundUnevenCorners:Boolean=false,joined:JoinedMessageGlass?=null,joinedRow:String?=null):Modifier {
@@ -281,7 +279,8 @@ internal enum class GlassPanelEdge { TOP, BOTTOM }
             if(joinBelow) addRect(Rect(inset,size.height-strokeWidth,size.width-inset,size.height))
         } else null
         val pass=glassLayer?.let {
-            panelBackdropPass(size,density,radius.dp.toPx(),style,minimumBlur.toPx(),cornerRadius,reflections=volumeHighlight)
+            panelBackdropPass(size,density,radius.dp.toPx(),style,minimumBlur.toPx(),cornerRadius,reflections=volumeHighlight,
+                corners=roundRect,joinAbove=joinAbove,joinBelow=joinBelow)
                 .also { pass -> it.renderEffect=pass.effect }
         }
         val shine=if(drawShine && (pass!=null || joined!=null) && style!=GlassStyle.CLASSIC &&
@@ -291,6 +290,7 @@ internal enum class GlassPanelEdge { TOP, BOTTOM }
                 GlassStyle.SOFT -> .22f
                 GlassStyle.MEDIUM -> .34f
                 GlassStyle.STRONG -> .46f
+                GlassStyle.EXTRA -> .42f
             }
             Brush.linearGradient(
                 listOf(Color.White.copy(alpha=shineOpacity),Color.Transparent,Color.White.copy(alpha=shineOpacity*.38f)),
@@ -378,6 +378,7 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
         GlassStyle.SOFT -> .76f
         GlassStyle.MEDIUM -> .65f
         GlassStyle.STRONG -> .56f
+        GlassStyle.EXTRA -> .43f
     }
     return paletteGlassColor(base).copy(alpha=minOf(base.alpha,alpha,maxAlpha))
 }

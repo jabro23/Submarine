@@ -3,6 +3,13 @@
     <string name="push_title">Push notifications</string>
     <string name="push_description">Help Submarine check for incoming messages and calls sooner while in the background.</string>
     <string name="push_enable">Enable push</string>
+    <string name="push_notifications_allowed">Android notifications allowed</string>
+    <string name="push_notifications_blocked">Android notifications are off</string>
+    <string name="push_received">Push delivery confirmed</string>
+    <string name="push_awaiting_first">Waiting for the first push</string>
+    <string name="push_show_advanced">Advanced settings</string>
+    <string name="push_hide_advanced">Hide advanced settings</string>
+    <string name="push_setup_qr_hint">Initial setup requires a one-time relay QR code.</string>
     <string name="push_off">Push is off</string>
     <string name="push_checking">Connecting to the relay…</string>
     <string name="push_registered">Device registered</string>
@@ -30,6 +37,9 @@
     <string name="push_no_standard">This build has no default relay configured</string>
     <string name="push_ticket">Connection ticket</string>
     <string name="push_scan_qr">Scan connection QR code</string>
+    <string name="push_enter_ticket">Enter connection details manually</string>
+    <string name="push_checking_incoming">Checking for incoming messages…</string>
+    <string name="message_notification_sound_picker">Choose message sound</string>
     <string name="push_trust_hint">Verify the fingerprint with the relay operator before connecting</string>
     <string name="push_verify_ticket">Check ticket</string>
     <string name="push_confirm">Connect</string>

@@ -65,7 +65,8 @@ import app.submarine.core.*
     }
 }
 
-@Composable fun DeliveryMark(label:String, mode:String,style:androidx.compose.ui.text.TextStyle=MaterialTheme.typography.labelSmall) {
+@Composable fun DeliveryMark(label:String, mode:String,style:androidx.compose.ui.text.TextStyle=MaterialTheme.typography.labelSmall,
+    showTransport:Boolean=true) {
     val read = label == "прочитано"
     val pending = label == "в очереди"
     val direct = label == "через WebRTC"
@@ -102,12 +103,12 @@ import app.submarine.core.*
             diskSending -> Color(0xffd69c22)
             else -> MaterialTheme.colorScheme.onSurfaceVariant
         }
-        if(direct) Icon(Icons.Outlined.Language,displayed,Modifier.size(size),tint=Color(0xff29b6f6))
-        else if(pending || uploaded || diskSending) Canvas(Modifier.size(size).semantics { contentDescription=displayed }) {
+        if(direct && showTransport) Icon(Icons.Outlined.Language,displayed,Modifier.size(size),tint=Color(0xff29b6f6))
+        else if(pending || uploaded || diskSending || direct) Canvas(Modifier.size(size).semantics { contentDescription=displayed }) {
             val side = this.size.minDimension * (if (pending) 0.90f else 0.94f)
             val x=(this.size.width-side)/2
             val y=(this.size.height-side)/2
-            if(pending || diskSending) {
+            if(pending || diskSending || direct) {
                 val stroke=side*0.13f
                 drawCircle(color,radius=side*0.425f,center=Offset(x+side/2,y+side/2),style=androidx.compose.ui.graphics.drawscope.Stroke(stroke))
                 val center=Offset(x+side/2,y+side/2)
@@ -250,7 +251,8 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
     }
 }
 
-@Composable internal fun ChatHeaderName(name:String,modifier:Modifier=Modifier,color:Color=LocalContentColor.current,alert:ConversationAlert?=null) {
+@Composable internal fun ChatHeaderName(name:String,modifier:Modifier=Modifier,color:Color=LocalContentColor.current,
+    alert:ConversationAlert?=null,compact:Boolean=false) {
     var clipped by remember(name) { mutableStateOf(false) }
     val rtl=androidx.compose.ui.platform.LocalLayoutDirection.current==androidx.compose.ui.unit.LayoutDirection.Rtl
     val fade=if(!clipped) Modifier else Modifier.graphicsLayer { compositingStrategy=CompositingStrategy.Offscreen }.drawWithCache {
@@ -261,13 +263,14 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
     }
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
         Text(name.replace('\n',' ').replace('\r',' '),Modifier.weight(1f,fill=false).then(fade).then(modifier),
-            color=color,style=MaterialTheme.typography.titleMedium,maxLines=1,softWrap=false,
+            color=color,style=MaterialTheme.typography.titleMedium.withHeaderLineHeight(compact),maxLines=1,softWrap=false,
             overflow=androidx.compose.ui.text.style.TextOverflow.Clip,onTextLayout={clipped=it.didOverflowWidth})
         ConversationAlertIcon(alert,Modifier.padding(start=5.dp))
     }
 }
 
-@Composable fun ContactSubtitle(text: String,style:androidx.compose.ui.text.TextStyle=MaterialTheme.typography.labelSmall,color:Color=MaterialTheme.colorScheme.primary) = key(text) {
+@Composable fun ContactSubtitle(text:String,style:androidx.compose.ui.text.TextStyle=MaterialTheme.typography.labelSmall,
+    color:Color=MaterialTheme.colorScheme.primary,compact:Boolean=false) = key(text) {
     val scroll = rememberScrollState()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val pixelsPerSecond = with(LocalDensity.current) { 36.dp.toPx() }
@@ -286,7 +289,8 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
             }
         }
     }
-    Text(text, Modifier.horizontalEdgeFade(scroll).horizontalScroll(scroll, enabled = false), maxLines = 1, softWrap = false,style=style,color=color)
+    Text(text, Modifier.horizontalEdgeFade(scroll).horizontalScroll(scroll, enabled = false), maxLines = 1, softWrap = false,
+        style=style.withHeaderLineHeight(compact),color=color)
 }
 @Composable internal fun messageBubbleShape(style:BubbleStyle,mine:Boolean,width:Int?,above:Int?,below:Int?,outgoingCallBelow:Boolean=false,
     joinAbove:Boolean=false,joinBelow:Boolean=false): androidx.compose.foundation.shape.RoundedCornerShape {
@@ -325,9 +329,28 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
     }
 }
 
-@Composable private fun DirectDeliveryIcon() {
-    Icon(Icons.Outlined.Language,stringResource(LocalizedStrings.direct_transfer),Modifier.size(12.dp),
-        tint=MaterialTheme.colorScheme.onSurfaceVariant)
+internal enum class MessageTransportMarker { DIRECT, YANDEX }
+
+internal fun MessageRoute.marker():MessageTransportMarker? = when(this) {
+    MessageRoute.LAN,MessageRoute.WEBRTC -> MessageTransportMarker.DIRECT
+    MessageRoute.DISK -> MessageTransportMarker.YANDEX
+    MessageRoute.WEBRTC_RELAY -> null
+}
+
+@Composable private fun MessageTransportIcon(marker:MessageTransportMarker) {
+    when(marker) {
+        MessageTransportMarker.DIRECT -> Icon(Icons.Outlined.Language,stringResource(LocalizedStrings.direct_transfer),
+            Modifier.size(12.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant)
+        MessageTransportMarker.YANDEX -> {
+            val label=stringResource(LocalizedStrings.through_yandex_disk)
+            val letterSize=with(LocalDensity.current) { 9.dp.toSp() }
+            Box(Modifier.size(12.dp).background(Color(0xffd93626),CircleShape)
+                .clearAndSetSemantics { contentDescription=label },contentAlignment=Alignment.Center) {
+                Text("Я",color=Color.White,fontSize=letterSize,lineHeight=letterSize,
+                    fontWeight=androidx.compose.ui.text.font.FontWeight.Bold,maxLines=1,softWrap=false)
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class,ExperimentalAnimatableApi::class)
@@ -345,7 +368,8 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
     naturalWidth:((Int)->Unit)?=null,
     saveGif:(()->Unit)?=null,
     floatingMetadata:Boolean=false,
-    directDelivery:Boolean=false,
+    transport:MessageTransportMarker?=null,
+    showTransport:Boolean=true,
     reactions:(@Composable ()->Unit)?=null,
     body:@Composable ColumnScope.()->Unit
 ) {
@@ -361,13 +385,13 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
                     Text(stringResource(LocalizedStrings.ui_edited),style=MaterialTheme.typography.labelSmall)
                 }
                 if(timestamp!=null || delivery!=null) CircleMetadata {
-                    if(directDelivery) DirectDeliveryIcon()
+                    if(transport!=null) MessageTransportIcon(transport)
                     if(delivery!=null && mode=="Расширенный") {
-                        DeliveryMark(delivery,mode)
+                        DeliveryMark(delivery,mode,showTransport=showTransport)
                         if(timestamp!=null) Text("·",style=MaterialTheme.typography.labelSmall)
                     }
                     if(timestamp!=null) Text(timestamp,style=MaterialTheme.typography.labelSmall)
-                    if(delivery!=null && mode!="Расширенный") DeliveryMark(delivery,mode)
+                    if(delivery!=null && mode!="Расширенный") DeliveryMark(delivery,mode,showTransport=showTransport)
                 }
             }
             if(reactions!=null) Box(Modifier.padding(top=6.dp,bottom=3.dp)) { reactions() }
@@ -398,14 +422,14 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
     androidx.compose.ui.layout.Layout(modifier=modifier.clipToBounds(),content={
         Column(verticalArrangement=Arrangement.spacedBy(spacing),content=body)
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
-            if(directDelivery) DirectDeliveryIcon()
+            if(transport!=null) MessageTransportIcon(transport)
             if(extended && timestamp==null) Text(delivery!!,style=style)
             else if(extended) {
-                Box(Modifier.widthIn(min=statusWidth),contentAlignment=Alignment.CenterEnd) { DeliveryMark(delivery!!,mode,style) }
+                Box(Modifier.widthIn(min=statusWidth),contentAlignment=Alignment.CenterEnd) { DeliveryMark(delivery!!,mode,style,showTransport) }
                 Text("·",style=style)
             }
             if(timestamp!=null) Text(timestamp,style=style,maxLines=1,softWrap=false)
-            if(!extended && delivery!=null) Box(Modifier.widthIn(min=16.dp),contentAlignment=Alignment.CenterEnd) { DeliveryMark(delivery,mode,style) }
+            if(!extended && delivery!=null) Box(Modifier.widthIn(min=16.dp),contentAlignment=Alignment.CenterEnd) { DeliveryMark(delivery,mode,style,showTransport) }
         }
         if(edited) Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
             Icon(Icons.Outlined.Edit,null,Modifier.size(12.dp))

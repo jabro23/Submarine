@@ -10,6 +10,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.submarine.BackgroundConnection
 import app.submarine.R
 import app.submarine.net.LinkState
 import kotlinx.coroutines.delay
@@ -20,6 +22,13 @@ private enum class TransportNotice(val text:Int) {
 }
 
 @Composable internal fun ConversationTransportNotice(link:LinkState?,diskAvailable:Boolean,hidden:Boolean) {
+    val restricted by BackgroundConnection.directRestricted.collectAsStateWithLifecycle(initialValue=true)
+    key(restricted) {
+        TransportNoticeContent(link.takeUnless { restricted },diskAvailable,hidden)
+    }
+}
+
+@Composable private fun TransportNoticeContent(link:LinkState?,diskAvailable:Boolean,hidden:Boolean) {
     val route=when {
         link?.connecting==true -> TransportNotice.Connecting
         link?.connected==true && link.internetDetails?.relayed==true -> TransportNotice.Relay

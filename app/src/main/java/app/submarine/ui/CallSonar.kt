@@ -1,6 +1,5 @@
 package app.submarine.ui
 
-import android.os.SystemClock
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
@@ -23,6 +22,7 @@ import app.submarine.net.CallState
 import kotlin.math.cos
 
 private enum class WaitingEffect { STILL, RING, SCAN, CONNECT }
+private const val SONAR_PING_START_MS=90
 
 @Composable
 internal fun CallSonar(call: CallState, controller: CallController) {
@@ -36,18 +36,19 @@ internal fun CallSonar(call: CallState, controller: CallController) {
     val ink = if (MaterialTheme.colorScheme.surface.luminance() > .5f) Color(0xff207750) else Color(0xff82eaa4)
     Crossfade(effect, modifier = Modifier.requiredSize(140.dp), animationSpec = tween(240), label = "callEffect") { mode ->
         if (mode == WaitingEffect.STILL) return@Crossfade
-        val loop = if (mode == WaitingEffect.SCAN) controller.sonarLoop.collectAsState().value else null
-        key(call.id, loop) {
-            val period = loop?.durationMs ?: if (mode == WaitingEffect.RING) 2000 else 2200
-            val offset = remember { loop?.let { ((SystemClock.elapsedRealtime() - it.startMs) % period).toInt() } ?: 0 }
+        val playback = if(mode==WaitingEffect.SCAN) controller.sonarLoop.collectAsState() else null
+        key(call.id) {
+            val period = if (mode == WaitingEffect.RING) 2000 else 2200
             val progress = rememberInfiniteTransition(label = "callWaiting").animateFloat(
-                0f, 1f, infiniteRepeatable(tween(period, easing = LinearEasing),
-                    initialStartOffset = StartOffset(offset, StartOffsetType.FastForward)), label = "sonarPhase"
+                0f, 1f, infiniteRepeatable(tween(period,easing=LinearEasing)),label="sonarPhase"
             )
             val beam = remember(ink) { Brush.sweepGradient(0f to Color.Transparent, .78f to Color.Transparent,
                 .995f to ink.copy(alpha = .55f), 1f to Color.Transparent) }
             Canvas(Modifier.requiredSize(140.dp)) {
-                val t = progress.value
+                val frame = progress.value
+                val loop=playback?.value
+                val audioMs=loop?.positionMs(System.nanoTime())
+                val t=if(loop!=null && audioMs!=null) audioMs/loop.durationMs else frame
                 val radius = 68.dp.toPx()
                 when (mode) {
                     WaitingEffect.RING -> {
@@ -58,7 +59,14 @@ internal fun CallSonar(call: CallState, controller: CallController) {
                         drawCircle(ink.copy(alpha = .16f), radius, style = Stroke(1.dp.toPx()))
                         drawCircle(ink.copy(alpha = .10f), 59.dp.toPx(), style = Stroke(1.dp.toPx()))
                         rotate(t * 360f) { drawCircle(beam, radius) }
-                        drawCircle(ink.copy(alpha = .75f * (1 - t)), (50 + 18 * t).dp.toPx(), style = Stroke(1.5.dp.toPx()))
+                        if(loop!=null && audioMs!=null) {
+                            // The first audible attack in sonar_waiting.mp3 begins at 90 ms.
+                            val elapsed=audioMs-SONAR_PING_START_MS
+                            if(elapsed>=0 && loop.durationMs>SONAR_PING_START_MS) {
+                                val pulse=(elapsed/(loop.durationMs-SONAR_PING_START_MS)).coerceIn(0f,1f)
+                                drawCircle(ink.copy(alpha=.75f*(1-pulse)),(50+18*pulse).dp.toPx(),style=Stroke(1.5.dp.toPx()))
+                            }
+                        }
                     }
                     WaitingEffect.CONNECT -> {
                         val r = 58.dp.toPx()

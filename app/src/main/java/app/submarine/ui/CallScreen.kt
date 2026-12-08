@@ -249,6 +249,7 @@ import kotlinx.coroutines.launch
                     }
                 }
                 if(call.awaitingVk && attempt==null) {
+                    val directRestricted by app.submarine.BackgroundConnection.directRestricted.collectAsState(initial=true)
                     if(call.needsVkLogin) {
                         FilledTonalButton(onClick={ controller.openAuthorization(call.id, call.verificationPage ?: app.submarine.net.VK_MOBILE_LOGIN) }) { Text(stringResource(LocalizedStrings.ui_vk_sign_in)) }
                     } else if(call.needsVkSetup && call.verificationPage==null) {
@@ -263,7 +264,9 @@ import kotlinx.coroutines.launch
                         FilledTonalButton(onClick={controller.openAuthorization(call.id,page)}) { Text(stringResource(LocalizedStrings.ui_open_the_vk_check)) }
                     }
                     FilledTonalButton(onClick={controller.resumeAfterVk(call.id)}) { Text(stringResource(LocalizedStrings.ui_repeat_through_vk_turn)) }
-                    OutlinedButton(onClick={controller.resumeAfterVk(call.id,direct=true)}) { Text(stringResource(LocalizedStrings.ui_call_directly)) }
+                    if(!directRestricted) OutlinedButton(onClick={controller.resumeAfterVk(call.id,direct=true)}) {
+                        Text(stringResource(LocalizedStrings.ui_call_directly))
+                    }
                 }
                 if(call.phase == CallPhase.PERMISSION && !micGranted) {
                     Button(onClick = { requestMic() }) { Text(stringResource(LocalizedStrings.ui_allow_the_microphone)) }

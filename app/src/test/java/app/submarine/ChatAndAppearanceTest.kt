@@ -5,11 +5,16 @@ import androidx.compose.ui.geometry.Rect
 import app.submarine.core.HolidayMode
 import app.submarine.core.GlassHighlight
 import app.submarine.core.ConversationChrome
+import app.submarine.core.ConnectionBezelRange
 import app.submarine.core.HeaderEqualizerEffect
 import app.submarine.core.VaultState
 import app.submarine.core.CONVERSATION_PANEL_OPACITY
 import app.submarine.core.conversationPanelOpacity
 import app.submarine.core.codec
+import app.submarine.core.migrateConversationChrome
+import app.submarine.core.reactionChoices
+import app.submarine.core.withReactionUpdate
+import app.submarine.core.withUnreadReactions
 import app.submarine.net.reachabilityInterval
 import app.submarine.net.ConnectionUptime
 import app.submarine.net.ServiceAccess
@@ -25,6 +30,23 @@ import java.time.LocalDate
 import java.util.Locale
 
 class ChatAndAppearanceTest {
+    @Test fun anUpgradeSelectsModernChromeOnlyOnce() {
+        val upgraded=VaultState(conversationChrome=ConversationChrome.CLASSIC).migrateConversationChrome()
+        assertEquals(ConversationChrome.FLOATING,upgraded.conversationChrome)
+        val chosen=upgraded.copy(conversationChrome=ConversationChrome.CLASSIC)
+        assertSame(chosen,chosen.migrateConversationChrome())
+    }
+
+    @Test fun unreadReactionsCountAdditionsAndDiscardRemovedReactions() {
+        val (first,second)=reactionChoices
+        val unread=VaultState().withReactionUpdate("chat","message","actor",null,first)
+        assertEquals(listOf(first),unread.unreadReactions.getValue("chat").map { it.emoji })
+        val read=unread.withUnreadReactions("chat",emptyList())
+        val later=read.withReactionUpdate("chat","message","actor",first,"$first $second")
+        assertEquals(listOf(second),later.unreadReactions.getValue("chat").map { it.emoji })
+        assertTrue(later.withReactionUpdate("chat","message","actor","$first $second",first).unreadReactions.isEmpty())
+    }
+
     @Test fun connectionTimeSurvivesAHandoverButResetsAfterTenSecondsOffline() {
         val connected=ConnectionUptime().observe(ServiceAccess.GOOGLE,1000L)
         val handover=connected.observe(ServiceAccess.CHECKING,2000L)
@@ -36,12 +58,27 @@ class ChatAndAppearanceTest {
         assertEquals(500L,interrupted.observe(ServiceAccess.GOOGLE,21_000L).elapsed(21_500L))
     }
 
+    @Test fun resettingTheBezelDoesNotResetTheConnection() {
+        val connected=ConnectionUptime().observe(ServiceAccess.GOOGLE,1000L)
+        val resetAt=4_000L
+        assertEquals(0L,connected.bezelElapsed(resetAt,resetAt))
+        val transferred=connected.observe(ServiceAccess.DISK_ONLY,5_000L)
+        assertEquals(5_000L,transferred.elapsed(6_000L))
+        assertEquals(2_000L,transferred.bezelElapsed(6_000L,resetAt))
+        val offline=transferred.observe(ServiceAccess.UNREACHABLE,7_000L)
+        assertNull(offline.bezelElapsed(17_000L,resetAt))
+        val reconnected=offline.observe(ServiceAccess.GOOGLE,18_000L)
+        assertEquals(500L,reconnected.bezelElapsed(18_500L,resetAt))
+    }
+
     @Test fun conversationAppearanceDefaults() {
         val settings=codec.decodeFromString<VaultState>("{}")
         assertTrue(settings.attachmentInsideComposer)
         assertEquals("Пузырьки",settings.deliveryMode)
         assertTrue(settings.blurMessageBubbles)
-        assertTrue(settings.contactSubmarineRim)
+        assertFalse(settings.contactSubmarineRim)
+        assertTrue(settings.contactSubmarineTimer)
+        assertEquals(ConnectionBezelRange.HOURS_3,settings.connectionBezelRange)
         assertTrue(settings.contactSubmarineShine)
         assertFalse(settings.contactSubmarinePorthole)
         assertEquals(ConversationChrome.FLOATING,settings.conversationChrome)

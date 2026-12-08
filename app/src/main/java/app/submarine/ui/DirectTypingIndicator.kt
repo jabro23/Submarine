@@ -26,7 +26,7 @@ import androidx.compose.ui.unit.dp
 import app.submarine.R.string as Strings
 
 @Composable
-internal fun DirectTypingIndicator() {
+internal fun DirectTypingIndicator(compact:Boolean=false) {
     val motion = rememberInfiniteTransition(label = "Typing pencil")
     val offset by motion.animateFloat(-1f, 1f, infiniteRepeatable(tween(520), RepeatMode.Reverse), label = "Pencil stroke")
     val color = MaterialTheme.colorScheme.primary
@@ -38,6 +38,6 @@ internal fun DirectTypingIndicator() {
         }
         Text(stringResource(Strings.status_typing),
             modifier=Modifier.horizontalEdgeFade(labelScroll).horizontalScroll(labelScroll,enabled=false),
-            color=color,style=MaterialTheme.typography.labelMedium,maxLines=1,softWrap=false)
+            color=color,style=MaterialTheme.typography.labelMedium.withHeaderLineHeight(compact),maxLines=1,softWrap=false)
     }
 }

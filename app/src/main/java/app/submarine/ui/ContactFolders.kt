@@ -87,7 +87,7 @@ import app.submarine.UnreadBadge
                     .combinedClickable(onClick={select(folder.id)},onLongClickLabel=stringResource(LocalizedStrings.ui_set_up_a_folder),onLongClick={edit(folder)}))
             }
         }
-        val shape=RoundedCornerShape(24.dp)
+        val shape=CircleShape
         Surface(modifier=Modifier.align(Alignment.CenterEnd).onSizeChanged { optionsWidth=it.width }
             .clip(shape).cardBackdrop(shape,scrolledBackdrop.takeUnless { compact }),
             shape=shape,color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
@@ -129,30 +129,31 @@ import app.submarine.UnreadBadge
 @Composable private fun FolderTile(
     label:String,emoji:String?,selected:Boolean,unread:Int,redUnread:Boolean,modifier:Modifier,showLabel:Boolean=true
 ) {
-    val shape=RoundedCornerShape(18.dp)
     val badgeVisible=unread>0 && !selected
     val endPadding by animateDpAsState(
-        if(badgeVisible) (if(unread>99) 32.dp else 26.dp) else if(showLabel) 12.dp else 5.dp,
+        if(!showLabel) 5.dp else if(badgeVisible) (if(unread>99) 32.dp else 26.dp) else 12.dp,
         label="folderUnreadInset"
     )
     var lastUnread by remember { mutableIntStateOf(0) }
     SideEffect { if(unread>0) lastUnread=unread }
-    Surface(modifier=modifier.cardBackdrop(shape),shape=shape,color=frostedTint(if(selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer)) {
-        Box {
-        Row(Modifier.padding(start=5.dp,end=endPadding,top=5.dp,bottom=5.dp),verticalAlignment=Alignment.CenterVertically) {
-            Box(Modifier.size(38.dp).background(MaterialTheme.colorScheme.secondaryContainer,CircleShape),contentAlignment=Alignment.Center) {
-                if(emoji==null) Icon(Icons.Outlined.Folder,if(showLabel) null else label,Modifier.size(20.dp))
-                else Text(emoji,fontSize=24.sp,maxLines=1)
-            }
-            AnimatedVisibility(showLabel,enter=expandHorizontally(expandFrom=Alignment.Start)+fadeIn(),
-                exit=shrinkHorizontally(shrinkTowards=Alignment.Start)+fadeOut()) {
-                Text(label,Modifier.padding(start=7.dp).widthIn(max=140.dp),maxLines=1,
-                    overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+    Box(modifier) {
+        Surface(modifier=Modifier.clip(CircleShape).cardBackdrop(CircleShape),shape=CircleShape,
+            color=frostedTint(if(selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer)) {
+            Row(Modifier.padding(start=5.dp,end=endPadding,top=5.dp,bottom=5.dp),verticalAlignment=Alignment.CenterVertically) {
+                Box(Modifier.size(38.dp).background(MaterialTheme.colorScheme.secondaryContainer,CircleShape),contentAlignment=Alignment.Center) {
+                    if(emoji==null) Icon(Icons.Outlined.Folder,if(showLabel) null else label,Modifier.size(20.dp))
+                    else Text(emoji,fontSize=24.sp,maxLines=1)
+                }
+                AnimatedVisibility(showLabel,enter=expandHorizontally(expandFrom=Alignment.Start)+fadeIn(),
+                    exit=shrinkHorizontally(shrinkTowards=Alignment.Start)+fadeOut()) {
+                    Text(label,Modifier.padding(start=7.dp).widthIn(max=140.dp),maxLines=1,
+                        overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
             }
         }
-        AnimatedVisibility(badgeVisible,Modifier.align(Alignment.TopEnd).padding(top=3.dp,end=4.dp),enter=fadeIn(),exit=fadeOut()) {
+        val badgePosition=if(showLabel) Modifier.padding(top=3.dp,end=4.dp) else Modifier.offset(x=4.dp,y=(-2).dp)
+        AnimatedVisibility(badgeVisible,Modifier.align(Alignment.TopEnd).then(badgePosition),enter=fadeIn(),exit=fadeOut()) {
             UnreadBadge(if(unread>0) unread else lastUnread,redUnread,compact=true)
-        }
         }
     }
 }

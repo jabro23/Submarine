@@ -1,5 +1,6 @@
 package app.submarine.ui
 
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
@@ -11,7 +12,7 @@ import kotlin.math.*
 
 internal fun DrawScope.drawDetailedSubmarine(
     travel: Float, depth: Float, light: Float, far: ImageBitmap, near: ImageBitmap,
-    compact: Boolean = false,rounded:Boolean=false
+    compact: Boolean = false,rounded:Boolean=false,bubblePhase:Float=0f,bubbleOpacity:Float=0f
 ) {
     val unit = size.minDimension / 120f
     val motion = if(compact) (travel*5)%1f else travel
@@ -87,10 +88,11 @@ internal fun DrawScope.drawDetailedSubmarine(
         val offsetY=4*depth+1.5f*sin(2*angle)
         val x = 25f + if(compact || rounded) offsetX else round(offsetX)
         val y = 28f + if(compact || rounded) offsetY else round(offsetY)
+        val tilt=2.2f*sin(2*angle)+5f*depth*(1f-depth)
         if(rounded) {
             withTransform({
                 translate(x,y)
-                rotate(2.2f*sin(2*angle)+5f*depth*(1f-depth),Offset(37f,25f))
+                rotate(tilt,hullPivot)
             }) {
                 drawRoundedSubmarine(angle,light)
             }
@@ -133,8 +135,30 @@ internal fun DrawScope.drawDetailedSubmarine(
             val yy=waterline+sin(i*PI.toFloat()/2+angle*3)
             rect(xx,yy,8f,1f,Color(0xffb4e5ed))
         }
+        if(bubbleOpacity>0f) {
+            val port=if(rounded) {
+                val relative=roundedPorthole(2)-hullPivot
+                val radians=tilt*PI.toFloat()/180f
+                hullPivot+Offset(relative.x*cos(radians)-relative.y*sin(radians),
+                    relative.x*sin(radians)+relative.y*cos(radians))
+            } else Offset(38.5f,26.5f)
+            val origin=Offset(x,y)+port
+            val bubbleTint=Color(0xffdcf6fc)
+            repeat(14) { index ->
+                val rise=(bubblePhase+index*.137f)%1f
+                val spread=(index%5-2)*3.2f+sin((rise*1.6f+index*.21f)*PI).toFloat()*4f
+                val center=origin+Offset(spread*rise,-(origin.y-4f)*rise)
+                val fade=FastOutSlowInEasing.transform(minOf(1f,8f*rise,5f*(1f-rise)))
+                val radius=(1.15f+(index%4)*.32f)*(.66f+.56f*rise)
+                drawCircle(bubbleTint,radius,center,alpha=bubbleOpacity*fade*.91f,style=Stroke(radius*.28f))
+                drawCircle(Color.White,radius*.23f,center-Offset(radius*.31f,radius*.30f),alpha=bubbleOpacity*fade*.64f)
+            }
+        }
     }
 }
+
+private val hullPivot=Offset(37f,25f)
+private fun roundedPorthole(port:Int)=Offset(26f+13f*port,26f)
 
 private val skyPaint=Brush.verticalGradient(
     listOf(Color(0xFF66B8E8),Color(0xFFD4F5F6)),startY=0f,endY=65f)
@@ -170,7 +194,7 @@ internal fun DrawScope.drawRoundedSubmarine(angle:Float,light:Float) {
     drawArc(Color(0x65FFE4A0),-72f,143f,false,Offset(50f,19f),Size(13f,16f),style=Stroke(.8f))
     val glassColor=lerp(Color(0xFF235362),Color(0xFFFAD179),light)
     for (port in 0..2) {
-        val center=Offset(26f+13f*port,26f)
+        val center=roundedPorthole(port)
         drawCircle(Color(0xFF794321),5.2f,center)
         drawCircle(Color(0xFFF9D68B),4.6f,center)
         drawCircle(glassColor,3.7f,center)

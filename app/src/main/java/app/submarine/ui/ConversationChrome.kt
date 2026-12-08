@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -27,11 +28,14 @@ import androidx.compose.ui.unit.dp
 
 @Composable internal fun ConversationHeaderPart(floating:Boolean,backdrop:ScrolledBackdrop?,opacity:Float,
     modifier:Modifier=Modifier,circle:Boolean=false,spacing:Dp=0.dp,content:@Composable RowScope.()->Unit) {
-    val surface=if(!floating) Modifier else Modifier.floatingConversationPanel(
+    val surface=if(!floating) Modifier else Modifier.fillMaxHeight().floatingConversationPanel(
         if(circle) CircleShape else RoundedCornerShape(24.dp),backdrop,opacity)
     Row(modifier.then(surface),verticalAlignment=Alignment.CenterVertically,
         horizontalArrangement=Arrangement.spacedBy(spacing),content=content)
 }
+
+internal fun TextStyle.withHeaderLineHeight(compact:Boolean):TextStyle =
+    if(compact) copy(lineHeight=fontSize*1.16f) else this
 
 @Composable internal fun ConversationChromePreview(floating:Boolean) {
     val shape=RoundedCornerShape(22.dp)

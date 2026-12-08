@@ -71,7 +71,7 @@ fun orderedShortcuts(saved:List<String>):List<ChatShortcut> =
 )
 @Serializable data class CallLog(val id: String,val peer: String,val incoming: Boolean,val timestamp: Long,val durationSeconds: Long,val result: String,val connected: Boolean = durationSeconds > 0)
 @Serializable enum class BubbleStyle { ROUND, CORNER, GROUPED }
-@Serializable enum class GlassStyle { CLASSIC, SOFT, MEDIUM, STRONG }
+@Serializable enum class GlassStyle { CLASSIC, SOFT, MEDIUM, STRONG, EXTRA }
 @Serializable enum class GlassHighlight { ORIGINAL, VOLUME }
 @Serializable enum class PopupGlassSource { SCREEN, WALLPAPER }
 @Serializable enum class ConversationChrome { CLASSIC, FLOATING }
@@ -116,6 +116,7 @@ internal fun parseNickTint(data:String?):NickTint? {
     val videoCircles: Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val holdVideoCircle: Boolean = false,
+    val tapSwitchRecordingMode: Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val videoPorthole: VideoPortholeStyle = VideoPortholeStyle.DOUBLE,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
@@ -128,7 +129,7 @@ internal fun parseNickTint(data:String?):NickTint? {
     val interfaceBlurEnabled: Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val interfaceBlur: Float = 8f,
-    val glassStyle: GlassStyle = GlassStyle.STRONG,
+    val glassStyle: GlassStyle = GlassStyle.EXTRA,
     val glassOutline: Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val glassHighlight: GlassHighlight = GlassHighlight.VOLUME,
@@ -165,11 +166,11 @@ internal fun parseNickTint(data:String?):NickTint? {
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val roundedSubmarine: Boolean = true,
     val animateCompactSubmarine:Boolean=true,
-    val contactSubmarineRim:Boolean=true,
+    val contactSubmarineRim:Boolean=false,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
-    val contactSubmarineTimer:Boolean=false,
+    val contactSubmarineTimer:Boolean=true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
-    val connectionBezelRange:ConnectionBezelRange=ConnectionBezelRange.MINUTES_60,
+    val connectionBezelRange:ConnectionBezelRange=ConnectionBezelRange.HOURS_3,
     val contactSubmarinePorthole:Boolean=false,
     val contactSubmarineShine:Boolean=true,
     val conversationWallpaperAccent:Boolean=true,
@@ -240,11 +241,13 @@ internal fun parseNickTint(data:String?):NickTint? {
     val compactChatList:Boolean=true,
     val popupGlassSource:PopupGlassSource=PopupGlassSource.SCREEN,
     val conversationChrome:ConversationChrome=ConversationChrome.FLOATING,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val conversationChromeMigrated:Boolean=false,
     val showContactRowBackground:Boolean=true,
     val showCallRoute:Boolean=false,
     val redUnreadBadges:Boolean=false,
     val conversationAlerts:Map<String,ConversationAlert> = emptyMap(),
     val groupUnread:Map<String,Set<String>> = emptyMap(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val unreadReactions:Map<String,List<UnreadReaction>> = emptyMap(),
     val messageRoutes:Map<String,MessageRoute> = emptyMap(),
     val bubbleStyle:BubbleStyle = BubbleStyle.GROUPED,
     val mergeMinuteMessages:Boolean=false,
