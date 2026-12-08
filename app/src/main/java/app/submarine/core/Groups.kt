@@ -26,6 +26,8 @@ internal fun groupInvitationPreview(text:String):GroupInvitationPreview? {
     return if(validId(id) && title.length in 1..64) GroupInvitationPreview(id,title) else null
 }
 
+internal fun Event.isGroupInvitationNotice():Boolean = kind==Kind.MESSAGE && groupInvitationPreview(text)!=null
+
 internal fun VaultState.groupJoinRequested(group:SubGroup,self:String):Boolean = events.any { event ->
     event.kind==Kind.GROUP && event.origin==self && event.chatId==group.admin &&
         event.isGroupWire("join") && runCatching { codec.decodeFromString<GroupWire>(event.text).group }.getOrNull()==group.id

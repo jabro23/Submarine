@@ -926,8 +926,9 @@ private val groupPortraits=android.util.LruCache<String,String>(48)
 }
 
 @Composable internal fun ConfirmGroupRemoval(title:String,dismiss:()->Unit,leave:Boolean=false,remove:()->Unit) {
-    val deadline=rememberSaveable {android.os.SystemClock.elapsedRealtime()+DESTRUCTIVE_CONFIRMATION_SECONDS*1000L}
-    var seconds by remember {mutableIntStateOf(DESTRUCTIVE_CONFIRMATION_SECONDS)}
+    val duration=if(leave) DESTRUCTIVE_CONFIRMATION_SECONDS else 15
+    val deadline=rememberSaveable(duration) {android.os.SystemClock.elapsedRealtime()+duration*1000L}
+    var seconds by remember(duration) {mutableIntStateOf(duration)}
     LaunchedEffect(deadline) {
         do {
             val remaining=(deadline-android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0)
@@ -962,7 +963,7 @@ private val groupPortraits=android.util.LruCache<String,String>(48)
                         Text(stringResource(LocalizedStrings.ui_you_will_no_longer_receive_messages_from, title),
                             style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         val progress by androidx.compose.animation.core.animateFloatAsState(
-                            1f-seconds.toFloat()/DESTRUCTIVE_CONFIRMATION_SECONDS,tween(300),label="leaveCountdown")
+                            1f-seconds.toFloat()/duration,tween(300),label="leaveCountdown")
                         LinearProgressIndicator(progress={progress},drawStopIndicator={},modifier=Modifier.fillMaxWidth().padding(vertical=4.dp),
                             color=MaterialTheme.colorScheme.error)
                         Button(onClick={finish(false)},enabled=visibility.targetState,modifier=Modifier.fillMaxWidth()) {

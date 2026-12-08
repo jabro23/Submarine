@@ -60,7 +60,7 @@ import androidx.compose.ui.unit.dp
     }
 }
 
-@Composable internal fun GroupInvitationCard(title:String,pending:Boolean,canOpen:Boolean,open:()->Unit) {
+@Composable internal fun GroupInvitationCard(title:String,canOpen:Boolean,waiting:Boolean,open:()->Unit) {
     val colors=MaterialTheme.colorScheme
     Surface(modifier=Modifier.widthIn(max=258.dp).fillMaxWidth(),shape=RoundedCornerShape(20.dp),
         color=colors.surface,border=androidx.compose.foundation.BorderStroke(1.dp,colors.outlineVariant)) {
@@ -72,10 +72,10 @@ import androidx.compose.ui.unit.dp
                     Text(title,style=MaterialTheme.typography.titleMedium,color=colors.onSurface)
                 }
             }
-            if(canOpen) Button(onClick=open,modifier=Modifier.fillMaxWidth().heightIn(min=44.dp),shape=RoundedCornerShape(14.dp),
+            if(canOpen || waiting) Button(onClick=open,enabled=canOpen,modifier=Modifier.fillMaxWidth().heightIn(min=44.dp),shape=RoundedCornerShape(14.dp),
                 contentPadding=PaddingValues(horizontal=14.dp,vertical=8.dp),
                 colors=ButtonDefaults.buttonColors(containerColor=colors.primary,contentColor=colors.onPrimary)) {
-                Text(if(pending) stringResource(LocalizedStrings.ui_see_the_invitation) else stringResource(LocalizedStrings.ui_open_a_team),Modifier.weight(1f))
+                Text(stringResource(if(waiting) LocalizedStrings.group_invitation_waiting else LocalizedStrings.ui_open_a_team),Modifier.weight(1f))
                 Icon(Icons.Outlined.ChevronRight,null,Modifier.size(20.dp))
             }
         }

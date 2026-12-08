@@ -1047,7 +1047,7 @@ class DiskTransport internal constructor(
             markers.forEach(attachmentRetry::remove)
             updateProgress { it.copy(pendingAcks=it.pendingAcks-markers) }
         }
-        val control=texts.firstOrNull { it.isGroupRoutingControl() }
+        val control=texts.firstOrNull { it.isGroupWire("invite") } ?: texts.firstOrNull { it.isGroupRoutingControl() }
         val candidates=listOfNotNull(control)+texts.filter { it!=control && it!=urgent }
         val sendToDisk=mutableListOf<Packet>()
         var textBytes=0
@@ -1199,6 +1199,6 @@ internal fun urgentDiskText(events:List<Event>,now:Long):Event? {
     // Keep draining the oldest events, but give a current message one separate slot.
     val recent=now-600_000L
     if(events.size<3 || oldest.timestamp>=now-120_000L) return null
-    return events.lastOrNull { it.kind==Kind.MESSAGE && it.timestamp>=recent }
-        ?: events.lastOrNull { it.canBatchDiskText() && it.timestamp>=recent }
+    return events.lastOrNull { it.kind==Kind.MESSAGE && !it.isGroupInvitationNotice() && it.timestamp>=recent }
+        ?: events.lastOrNull { it.canBatchDiskText() && !it.isGroupInvitationNotice() && it.timestamp>=recent }
 }

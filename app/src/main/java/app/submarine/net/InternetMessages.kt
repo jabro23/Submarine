@@ -36,7 +36,7 @@ private const val IDLE_TIMEOUT=300_000L
     val session:String,val event:Event?=null,val receipt:String?=null,val typing:Boolean?=null
 )
 
-internal fun Event.canUseInternetMessages():Boolean = attachment==null &&
+internal fun Event.canUseInternetMessages():Boolean = attachment==null && !isGroupInvitationNotice() &&
     (kind!=Kind.GROUP || isGroupWire("meshLine") || isGroupWire("meshReaction"))
 
 /** Reuses the same event IDs, authenticated encryption and receipt path as the Disk mailbox. */

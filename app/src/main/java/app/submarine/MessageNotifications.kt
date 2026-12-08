@@ -58,8 +58,10 @@ object MessageNotifications {
                 posted[id]=entry
                 return
             }
-            val open = Intent(context,MainActivity::class.java).setData(Uri.parse("submarine://chat/$id"))
-                .putExtra("chat",id).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            val destination=invitation?.group?.takeIf { preview } ?: id
+            val open = Intent(context,MainActivity::class.java).setData(Uri.parse("submarine://chat/$destination"))
+                .putExtra("chat",destination).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            val openAction=PendingIntent.getActivity(context,0,open,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             fun action(kind: String, mutable: Boolean): PendingIntent {
                 val intent = Intent(context,NotificationActionReceiver::class.java)
                     .setAction(kind).setData(Uri.parse("submarine://notification/$kind/$id/${invitation?.message.orEmpty()}"))
@@ -82,7 +84,7 @@ object MessageNotifications {
                 .setContentTitle(if(protected) appName else title).setContentText(lines.lastOrNull()?.text ?: count)
                 .setNumber(ids.size).setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setPublicVersion(public)
-                .setContentIntent(PendingIntent.getActivity(context,0,open,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+                .setContentIntent(openAction)
                 .setAutoCancel(true)
             if(preview) {
                 if(invitation!=null) {
@@ -92,7 +94,9 @@ object MessageNotifications {
                         setTextViewText(R.id.invitation_title,title)
                         setTextViewText(R.id.invitation_summary,lines.lastOrNull()?.text ?: count)
                         setViewVisibility(R.id.invitation_actions,if(actions) View.VISIBLE else View.GONE)
+                        setViewVisibility(R.id.invitation_open,if(actions) View.VISIBLE else View.GONE)
                         if(actions) {
+                            setOnClickPendingIntent(R.id.invitation_open,openAction)
                             setOnClickPendingIntent(R.id.invitation_accept,accept)
                             setOnClickPendingIntent(R.id.invitation_decline,decline)
                         }

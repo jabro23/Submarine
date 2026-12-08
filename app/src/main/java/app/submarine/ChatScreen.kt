@@ -399,8 +399,9 @@ import java.util.Locale
                                 } else if(message.base.quote.isNotEmpty()) Surface(color = MaterialTheme.colorScheme.surfaceVariant,shape = RoundedCornerShape(14.dp)) { Text(message.base.quote,Modifier.padding(10.dp),maxLines = 3,overflow = TextOverflow.Ellipsis,style = MaterialTheme.typography.bodySmall) }
                                 message.base.attachment?.takeUnless { it.mime==app.submarine.net.LINK_PREVIEW_MIME }?.let { AttachmentPreview(repo,message.base.origin,it,messageId=message.base.id,visible = rowVisible,onLongPress = { toggle(message) },selecting = selected.isNotEmpty(),save = { save(message) },circleBubbleVisits=circleBubbleVisits,circleAutoplay=autoplayCircle==entry.key) { if(selected.isNotEmpty()) toggle(message) else open(message) } }
                                 val invitePreview=groupInvitationPreview(message.text)
-                                val invitation=invitePreview?.let { preview -> deliveryState.groups.find { it.id==preview.id && !it.closed && it.admin==message.base.origin } }
-                                if(invitePreview!=null) GroupInvitationCard(invitation?.title ?: invitePreview.title,invitation?.invited==true,canOpen=invitation!=null) {
+                                val invitation=invitePreview?.let { preview -> deliveryState.groups.find { it.id==preview.id && it.admin==message.base.origin } }
+                                if(invitePreview!=null) GroupInvitationCard(invitation?.title ?: invitePreview.title,
+                                    canOpen=invitation!=null && !invitation.closed,waiting=invitation==null && !mine) {
                                     openGroup(invitePreview.id)
                                 }
                                 if(invitePreview==null && message.text.isNotEmpty()) {

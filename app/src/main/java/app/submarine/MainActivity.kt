@@ -270,7 +270,7 @@ class MainActivity : ComponentActivity() {
     fun copy(value: String) { (context.getSystemService(ClipboardManager::class.java)).setPrimaryClip(ClipData.newPlainText("Submarine",value)); action { snack.showSnackbar("Приглашение скопировано") } }
     LaunchedEffect(requestedChat,ready) {
         if(ready && requestedChat!=null) {
-            if(state.groups.any { it.id==requestedChat }) { groupPage=requestedChat; dive=false }
+            if(state.groups.any { it.id==requestedChat && !it.closed }) { groupPage=requestedChat; dive=false }
             else if(state.peers.any { it.id==requestedChat }) { openChat(requestedChat); dive=false }
             handledChat()
         }

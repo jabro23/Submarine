@@ -15,13 +15,14 @@ import org.junit.Test
 
 class DeleteContactDialogTest {
     @Test fun contactConfirmationKeepsBothButtonsInPlace() = checkTimer(group=false)
-    @Test fun groupConfirmationWaitsFiveSeconds() = checkTimer(group=true)
+    @Test fun groupDeletionWaitsFifteenSeconds() = checkTimer(group=true)
     @Test fun leaveConfirmationWaitsFiveSeconds() = checkTimer(group=true,leave=true)
 
     private fun checkTimer(group:Boolean,leave:Boolean=false) {
         val instrumentation=InstrumentationRegistry.getInstrumentation()
         val context=instrumentation.targetContext
-        val countdown=(1..5).map {
+        val duration=if(group && !leave) 15 else 5
+        val countdown=(1..duration).map {
             if(leave) "Выйти через $it с" else context.getString(R.string.delete_confirmation_countdown,it)
         }
         val confirm=when {
@@ -55,7 +56,7 @@ class DeleteContactDialogTest {
             val waiting=await { !it.isEnabled && it.text?.toString() in countdown }
             val confirmBounds=bounds(waiting)
             val cancelBounds=if(group) null else bounds(await { it.isEnabled && it.text?.toString()==cancel })
-            SystemClock.sleep(3_500)
+            SystemClock.sleep(duration*1_000L-1_500)
             val ready=await { it.isEnabled && it.text?.toString()==confirm }
             if(!group) {
                 assertEquals(confirmBounds,bounds(ready))

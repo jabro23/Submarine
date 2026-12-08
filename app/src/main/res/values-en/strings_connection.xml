@@ -99,6 +99,7 @@
     <string name="group_status_hint">Shown below the group name</string>
     <string name="group_pick_contacts">Choose from contacts</string>
     <string name="group_invite_members">Invite members</string>
+    <string name="group_invitation_waiting">Waiting for group details</string>
     <string name="group_messages">Group messages</string>
     <string name="group_add_contact">Add to contacts</string>
     <string name="group_accept_request">Accept request</string>
