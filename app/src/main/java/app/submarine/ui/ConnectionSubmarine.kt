@@ -87,12 +87,6 @@ import app.submarine.core.VideoPortholeStyle
     val near = ImageBitmap.imageResource(R.drawable.submarine_kelp_near)
     val glint by animateFloatAsState(if(shine) 1f else 0f,tween(220),label="Submarine glass highlight")
     val bezelSeconds=bezelUptime?.let { elapsedConnectionSeconds(it,bezelResetAt) }
-    val full=bezelSeconds!=null && bezelSeconds>=bezelRange.minutes*60L
-    val overflow by animateFloatAsState(if(full) 1f else 0f,tween(320),label="Bubble opacity")
-    val bubbles=if((full || overflow>0f) && android.animation.ValueAnimator.areAnimatorsEnabled()) {
-        rememberInfiniteTransition(label="Porthole bubbles").animateFloat(0f,1f,
-            infiniteRepeatable(tween(2500,easing=LinearEasing)),label="Bubble rise")
-    } else null
     val sceneLayer=if(thinRim && android.os.Build.VERSION.SDK_INT>=33) rememberGraphicsLayer() else null
     Box(sceneModifier) {
         val lens=if(sceneLayer==null) Modifier else Modifier.drawWithCache {
@@ -109,8 +103,7 @@ import app.submarine.core.VideoPortholeStyle
             }
         }
         Canvas(Modifier.matchParentSize().then(lens)) {
-            drawDetailedSubmarine(phase.value,depth.value,light.value,far,near,compact,rounded,
-                bubbles?.value ?: .35f,overflow)
+            drawDetailedSubmarine(phase.value,depth.value,light.value,far,near,compact,rounded)
         }
         Canvas(Modifier.matchParentSize()) {
             if(glint>0f) {

@@ -1,6 +1,5 @@
 package app.submarine.ui
 
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
@@ -12,7 +11,7 @@ import kotlin.math.*
 
 internal fun DrawScope.drawDetailedSubmarine(
     travel: Float, depth: Float, light: Float, far: ImageBitmap, near: ImageBitmap,
-    compact: Boolean = false,rounded:Boolean=false,bubblePhase:Float=0f,bubbleOpacity:Float=0f
+    compact: Boolean = false,rounded:Boolean=false
 ) {
     val unit = size.minDimension / 120f
     val motion = if(compact) (travel*5)%1f else travel
@@ -134,25 +133,6 @@ internal fun DrawScope.drawDetailedSubmarine(
             val xx = i*15f - (motion*4%1)*15
             val yy=waterline+sin(i*PI.toFloat()/2+angle*3)
             rect(xx,yy,8f,1f,Color(0xffb4e5ed))
-        }
-        if(bubbleOpacity>0f) {
-            val port=if(rounded) {
-                val relative=roundedPorthole(2)-hullPivot
-                val radians=tilt*PI.toFloat()/180f
-                hullPivot+Offset(relative.x*cos(radians)-relative.y*sin(radians),
-                    relative.x*sin(radians)+relative.y*cos(radians))
-            } else Offset(38.5f,26.5f)
-            val origin=Offset(x,y)+port
-            val bubbleTint=Color(0xffdcf6fc)
-            repeat(14) { index ->
-                val rise=(bubblePhase+index*.137f)%1f
-                val spread=(index%5-2)*3.2f+sin((rise*1.6f+index*.21f)*PI).toFloat()*4f
-                val center=origin+Offset(spread*rise,-(origin.y-4f)*rise)
-                val fade=FastOutSlowInEasing.transform(minOf(1f,8f*rise,5f*(1f-rise)))
-                val radius=(1.15f+(index%4)*.32f)*(.66f+.56f*rise)
-                drawCircle(bubbleTint,radius,center,alpha=bubbleOpacity*fade*.91f,style=Stroke(radius*.28f))
-                drawCircle(Color.White,radius*.23f,center-Offset(radius*.31f,radius*.30f),alpha=bubbleOpacity*fade*.64f)
-            }
         }
     }
 }

@@ -54,6 +54,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
@@ -196,6 +199,7 @@ class MainActivity : ComponentActivity() {
     val networkStatus = rememberServiceAccess()
     val serviceAccess = networkStatus.access
     val submarineApp=context.applicationContext as SubmarineApp
+    var portholeBounds by remember { mutableStateOf<Rect?>(null) }
     LaunchedEffect(serviceAccess) {
         submarineApp.connectionUptime=submarineApp.connectionUptime.observe(serviceAccess,android.os.SystemClock.elapsedRealtime())
     }
@@ -709,7 +713,8 @@ class MainActivity : ComponentActivity() {
                 } else when(destination.first) {
                     "chats" -> {
                         ChatsScreen(repo,state,links,serviceAccess,networkStatus,onChat = ::chooseRecipient,forwarding = forwarding,forwardingBusy = forwardingBusy,cancelForward = ::cancelForward,add = { folder -> addingToFolder=folder; if(folder==null) addChoice=true else invite=true },openGroup={groupPage=it},dive = { dive = true },network = { tab = "network" },listContentBackdrop=listContentBackdrop,contactHistories=contactHistories,navigationInset=padding.calculateBottomPadding(),unreadJump=unreadJump,
-                            audioHeaderActive=tab=="chats" && groupPage==null && shownChat==null)
+                            audioHeaderActive=tab=="chats" && groupPage==null && shownChat==null,
+                            onPortholeBounds={ portholeBounds=it })
                     }
                     "network" -> NetworkScreen(repo,transport,state,links,add = { invite = true },edit = { editHost = it },dive = { dive = true })
                     "settings" -> SettingsHome { tab = it }
@@ -922,6 +927,12 @@ class MainActivity : ComponentActivity() {
                 } })
         }
         }
+        BezelOverflowOverlay(
+            activeAnchor=portholeBounds.takeIf { state.contactSubmarineTimer && entryTransition.targetState=="app" &&
+                tab=="chats" && chat==null && groupPage==null && callState==null },
+            uptime=submarineApp.connectionUptime,resetAt=submarineApp.connectionBezelResetAt,
+            range=state.connectionBezelRange,modifier=Modifier.matchParentSize().zIndex(20f)
+        )
         }
         }
     }
@@ -1000,7 +1011,7 @@ private class UnreadChatJump {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable private fun ChatsScreen(repo: Repository,state: VaultState,links: Map<String,LinkState>,serviceAccess: ServiceAccess,networkStatus: app.submarine.net.NetworkStatus,onChat: (String)->Unit,forwarding: List<Message>?,forwardingBusy: Boolean,cancelForward: ()->Unit,add: (String?)->Unit,openGroup:(String)->Unit,dive: ()->Unit,network: ()->Unit,listContentBackdrop:ScrolledBackdrop?,contactHistories:androidx.compose.runtime.State<Map<String,ContactHistorySummary>?>,navigationInset:androidx.compose.ui.unit.Dp,unreadJump:UnreadChatJump,
-    audioHeaderActive:Boolean) {
+    audioHeaderActive:Boolean,onPortholeBounds:(Rect?)->Unit) {
     val orderScope=rememberCoroutineScope()
     var ordering by remember { mutableStateOf(false) }
     var ordered by remember { mutableStateOf(emptyList<String>()) }
@@ -1241,8 +1252,12 @@ private class UnreadChatJump {
                 }
             }
             Box(Modifier.size(96.dp,72.dp),contentAlignment=Alignment.Center) {
+                val latestBounds by rememberUpdatedState(onPortholeBounds)
+                DisposableEffect(Unit) { onDispose { latestBounds(null) } }
                 IconButton(onClick={scene=true},modifier=Modifier.matchParentSize()) {
-                    ConnectionSubmarine(serviceAccess,Modifier.size(72.dp),compact=true,rounded=state.roundedSubmarine,
+                    ConnectionSubmarine(serviceAccess,Modifier.size(72.dp).onGloballyPositioned {
+                        latestBounds(Rect(it.positionInRoot(),Size(it.size.width.toFloat(),it.size.height.toFloat())))
+                    },compact=true,rounded=state.roundedSubmarine,
                         portholeStyle=state.videoPorthole.takeIf { state.contactSubmarineRim && state.contactSubmarinePorthole },
                         thinRim=state.contactSubmarineRim && !state.contactSubmarinePorthole,shine=state.contactSubmarineShine,
                         bezelUptime=uptime.takeIf { state.contactSubmarineTimer },bezelRange=state.connectionBezelRange,
