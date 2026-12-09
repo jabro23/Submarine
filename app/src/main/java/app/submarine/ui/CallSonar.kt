@@ -48,17 +48,17 @@ internal fun CallSonar(call: CallState, controller: CallController) {
                 val frame = progress.value
                 val loop=playback?.value
                 val audioMs=loop?.positionMs(System.nanoTime())
-                val t=if(loop!=null && audioMs!=null) audioMs/loop.durationMs else frame
                 val radius = 68.dp.toPx()
                 when (mode) {
                     WaitingEffect.RING -> {
-                        val pulse = ((1 - cos(t * 2 * Math.PI)) / 2).toFloat()
+                        val pulse = ((1 - cos(frame * 2 * Math.PI)) / 2).toFloat()
                         drawCircle(ink.copy(alpha = .28f + .54f * pulse), (54 + 8 * pulse).dp.toPx(), style = Stroke(2.dp.toPx()))
                     }
                     WaitingEffect.SCAN -> {
                         drawCircle(ink.copy(alpha = .16f), radius, style = Stroke(1.dp.toPx()))
                         drawCircle(ink.copy(alpha = .10f), 59.dp.toPx(), style = Stroke(1.dp.toPx()))
-                        rotate(t * 360f) { drawCircle(beam, radius) }
+                        // Keep the sweep continuous when the audio clock samples or loops.
+                        rotate(frame * 360f) { drawCircle(beam, radius) }
                         if(loop!=null && audioMs!=null) {
                             // The first audible attack in sonar_waiting.mp3 begins at 90 ms.
                             val elapsed=audioMs-SONAR_PING_START_MS
@@ -71,7 +71,7 @@ internal fun CallSonar(call: CallState, controller: CallController) {
                     WaitingEffect.CONNECT -> {
                         val r = 58.dp.toPx()
                         repeat(2) { arc ->
-                            drawArc(ink, t * 360 + arc * 180, 78f, false, center - Offset(r,r), Size(2*r,2*r),
+                            drawArc(ink, frame * 360 + arc * 180, 78f, false, center - Offset(r,r), Size(2*r,2*r),
                                 style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
                         }
                     }
