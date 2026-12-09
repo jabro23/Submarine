@@ -5,6 +5,20 @@
     "spr_v2": {
       "$relay": {
         "info": { ".read": "auth != null && auth.token.firebase.sign_in_provider == 'custom' && auth.token.spr_relay == $relay && auth.token.spr_epoch != null && root.child('spr_v2').child($relay).child('access').child(auth.uid).child('epoch').val() == auth.token.spr_epoch && root.child('spr_v2').child($relay).child('access').child(auth.uid).child('until').val() > now" },
+        "pairingBox": {
+          "$device": {
+            "request": {
+              ".write": "auth != null && auth.uid == $device && auth.token.firebase.sign_in_provider == 'custom' && auth.token.spr_relay == $relay && auth.token.spr_epoch != null && root.child('spr_v2').child($relay).child('pairingOperator').val() == $device && root.child('spr_v2').child($relay).child('access').child($device).child('epoch').val() == auth.token.spr_epoch && root.child('spr_v2').child($relay).child('access').child($device).child('until').val() > now && !data.exists() && !root.child('spr_v2').child($relay).child('pairingBox').child($device).child('reply').exists() && newData.exists()",
+              ".validate": "newData.hasChildren(['data'])",
+              "data": { ".validate": "newData.isString() && newData.val().length <= 4096" },
+              "$other": { ".validate": false }
+            },
+            "reply": {
+              ".read": "auth != null && auth.uid == $device && auth.token.firebase.sign_in_provider == 'custom' && auth.token.spr_relay == $relay && auth.token.spr_epoch != null && root.child('spr_v2').child($relay).child('pairingOperator').val() == $device && root.child('spr_v2').child($relay).child('access').child($device).child('epoch').val() == auth.token.spr_epoch && root.child('spr_v2').child($relay).child('access').child($device).child('until').val() > now",
+              ".write": "auth != null && auth.uid == $device && auth.token.firebase.sign_in_provider == 'custom' && auth.token.spr_relay == $relay && auth.token.spr_epoch != null && root.child('spr_v2').child($relay).child('pairingOperator').val() == $device && root.child('spr_v2').child($relay).child('access').child($device).child('epoch').val() == auth.token.spr_epoch && root.child('spr_v2').child($relay).child('access').child($device).child('until').val() > now && data.exists() && !newData.exists()"
+            }
+          }
+        },
         "status": {
           "$device": {
             ".read": "auth != null && auth.uid == $device && auth.token.firebase.sign_in_provider == 'custom' && auth.token.spr_relay == $relay && auth.token.spr_epoch != null"

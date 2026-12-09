@@ -34,6 +34,8 @@ require(releaseAppearanceWord.matches(Regex("[A-Za-z0-9]{1,64}"))) {
 }
 val sideBySideDebug = providers.gradleProperty("sideBySideDebug").orElse("false").get().toBoolean()
 val groupBot = providers.gradleProperty("submarineGroupBot").orElse("false").get().toBoolean()
+val pairingOperator = providers.environmentVariable("SUBMARINE_PAIRING_OPERATOR").orElse("").get()
+require(pairingOperator.isEmpty() || pairingOperator.matches(Regex("[a-f0-9]{64}")))
 val firebaseClient = rootProject.file(".firebase/google-services.json")
 val firebaseSettings = if (!groupBot && firebaseClient.isFile) {
     val config = JsonSlurper().parse(firebaseClient) as Map<*, *>
@@ -72,6 +74,7 @@ android {
         buildConfigField("boolean", "GROUP_BOT", groupBot.toString())
         buildConfigField("String", "FIREBASE_CLIENT", JsonOutput.toJson(firebaseSettings))
         buildConfigField("String", "STANDARD_PUSH_RELAY", JsonOutput.toJson(standardRelay))
+        buildConfigField("String", "PUSH_PAIRING_OPERATOR", JsonOutput.toJson(pairingOperator))
         minSdk = 29
         targetSdk = 35
         versionCode = buildVersionCode

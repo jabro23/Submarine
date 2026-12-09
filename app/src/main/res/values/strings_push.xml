@@ -3,6 +3,15 @@
     <string name="push_title">Push-уведомления</string>
     <string name="push_description">Помогают приложению быстрее проверить входящие сообщения и звонки в фоне.</string>
     <string name="push_enable">Включить push</string>
+    <string name="push_pair_waiting">Ожидаем подтверждения от владельца Relay</string>
+    <string name="push_pair_queue">Запросов в очереди: %1$d</string>
+    <string name="push_pair_expired">Срок запроса истёк. Можно отправить новый.</string>
+    <string name="push_pair_declined">Владелец Relay отклонил запрос.</string>
+    <string name="push_pair_from">%1$s хочет подключить push</string>
+    <string name="push_pair_sending">Отправляем разрешение на подключение</string>
+    <string name="push_pair_approve">Одобрить</string>
+    <string name="push_pair_decline">Отклонить</string>
+    <string name="push_pair_error">Не удалось завершить подключение. Проверьте доступность Диска и Relay.</string>
     <string name="push_notifications_allowed">Уведомления Android разрешены</string>
     <string name="push_notifications_blocked">Уведомления Android выключены</string>
     <string name="push_received">Получение push подтверждено</string>

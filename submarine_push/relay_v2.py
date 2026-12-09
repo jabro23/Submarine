@@ -12,6 +12,7 @@ import queue
 import re
 import secrets
 import signal
+import sqlite3
 import threading
 import time
 
@@ -51,6 +52,9 @@ CREATE TABLE IF NOT EXISTS v2_push (
 CREATE TABLE IF NOT EXISTS v2_rate(device TEXT,kind TEXT,until INTEGER,PRIMARY KEY(device,kind));
 CREATE TABLE IF NOT EXISTS v2_budget(device TEXT,kind TEXT,day INTEGER,count INTEGER,PRIMARY KEY(device,kind,day));
 CREATE TABLE IF NOT EXISTS v2_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS v2_pairing_approvals (
+ profile TEXT NOT NULL,nonce TEXT NOT NULL,deadline INTEGER NOT NULL,PRIMARY KEY(profile,nonce)
+);
 """
 
 
@@ -300,7 +304,7 @@ def flush_slot(db, remote, signer, now):
                (now+int(backoff(slot["attempts"],base=2,ceiling=300)*1000),*key))
 
 
-def run(config, db, remote, fcm, enc, signer, info):
+def run(config, db, remote, fcm, enc, signer, info, account):
     stop = threading.Event()
     inbox = queue.Queue(maxsize=MAX_DEVICES*len(TTL))
 
@@ -328,10 +332,25 @@ def run(config, db, remote, fcm, enc, signer, info):
                 stop.wait(backoff(failures,ceiling=120))
                 failures+=1
 
+    def pair():
+        from pairing_lab import serve_operator
+        pairing=Realtime(config,remote.oauth)
+        with closing(connect(config.state_db)) as pairing_db, closing(pairing.client):
+            while not stop.is_set():
+                delay=15
+                try:
+                    if not serve_operator(config,pairing_db,pairing,account,info,signer,millis()):
+                        delay=30
+                except REMOTE_FAILURE + (sqlite3.Error,):
+                    delay=30
+                stop.wait(delay)
+
     for event in (signal.SIGTERM,signal.SIGINT):
         signal.signal(event,lambda *_:stop.set())
     worker = threading.Thread(target=listen,daemon=True)
     worker.start()
+    pairing_worker=threading.Thread(target=pair,daemon=True)
+    pairing_worker.start()
     next_heartbeat = next_maintenance = next_send = 0
     heartbeat_failures = 0
     LOG.info("RTDB Relay v2 started")
@@ -374,31 +393,54 @@ def run(config, db, remote, fcm, enc, signer, info):
     finally:
         stop.set()
         worker.join(timeout=48)
+        pairing_worker.join(timeout=10)
     return 0
+
+
+def reserve_tickets(config, db, remote, account, info, count, *, approval=None, now=None, defer=None):
+    if not 1<=count<=MAX_DEVICES:
+        raise ValueError("ticket quantity")
+    now=millis() if now is None else now
+    profile, deadline = None, now+TICKET
+    from relay_transport import AUTH_AUDIENCE
+    result=[]
+    with transaction(db):
+        if count+db.execute("SELECT count(*) FROM v2_devices").fetchone()[0]>MAX_DEVICES:
+            raise ValueError("lease limit")
+        if approval is not None:
+            profile, nonce, deadline = approval
+            if count!=1 or not hex_id(profile,64) or not hex_id(nonce,32) or not now<deadline<=now+TICKET:
+                raise ValueError("pairing approval")
+            db.execute("DELETE FROM v2_pairing_approvals WHERE deadline<=?", (now,))
+            if not db.execute("INSERT OR IGNORE INTO v2_pairing_approvals VALUES (?,?,?)",
+                              (profile,nonce,deadline)).rowcount:
+                raise ValueError("pairing request already approved")
+        tickets=[(secrets.token_hex(32),secrets.token_hex(16)) for _ in range(count)]
+        for device,epoch in tickets:
+            db.execute("INSERT INTO v2_devices(device,epoch,deadline,profile) VALUES (?,?,?,?)",(device,epoch,deadline,profile))
+            issued=now//1000
+            token=account.jwt({"sub":account.email,"aud":AUTH_AUDIENCE,"iat":issued,
+                               "exp":min(issued+3600,(deadline+999)//1000) if approval is not None else issued+3600,
+                               "uid":device,"claims":{"spr_relay":config.relay_id,"spr_epoch":epoch}})
+            result.append({"descriptor":info,"device":device,"epoch":epoch,"until":deadline,"customToken":token})
+        if defer is not None:
+            defer(result[0])
+    if defer is not None:
+        return result
+    try:
+        remote.change("PATCH","access",{device:{"epoch":epoch,"until":deadline} for device,epoch in tickets})
+    except REMOTE_FAILURE:
+        db.executemany("UPDATE v2_devices SET deadline=0 WHERE device=?",((device,) for device,_ in tickets))
+        raise
+    return result
 
 
 def issue_tickets(config, db, remote, account, info, folder, count):
     if not 1<=count<=MAX_DEVICES:
         raise ValueError("ticket quantity")
     folder.mkdir(mode=0o700,parents=True,exist_ok=True)
-    now=millis()
-    with transaction(db):
-        if count+db.execute("SELECT count(*) FROM v2_devices").fetchone()[0]>MAX_DEVICES:
-            raise ValueError("lease limit")
-        tickets=[(secrets.token_hex(32),secrets.token_hex(16)) for _ in range(count)]
-        for device,epoch in tickets:
-            db.execute("INSERT INTO v2_devices(device,epoch,deadline) VALUES (?,?,?)",(device,epoch,now+TICKET))
-    try:
-        remote.change("PATCH","access",{device:{"epoch":epoch,"until":now+TICKET} for device,epoch in tickets})
-    except REMOTE_FAILURE:
-        db.executemany("UPDATE v2_devices SET deadline=0 WHERE device=?",((device,) for device,_ in tickets))
-        raise
-    from relay_transport import AUTH_AUDIENCE
-    for device,epoch in tickets:
-        issued=now//1000
-        token=account.jwt({"sub":account.email,"aud":AUTH_AUDIENCE,"iat":issued,"exp":issued+3600,
-                           "uid":device,"claims":{"spr_relay":config.relay_id,"spr_epoch":epoch}})
-        ticket={"descriptor":info,"device":device,"epoch":epoch,"until":now+TICKET,"customToken":token}
+    for ticket in reserve_tickets(config,db,remote,account,info,count):
+        device=ticket["device"]
         create_private(folder/f"ticket-{device}.json",json_bytes(ticket)+b"\n")
     print(f"Created {count} private connection ticket(s).")
 
@@ -414,6 +456,7 @@ def main():
     issue.add_argument("directory",type=Path)
     issue.add_argument("--count",type=int,default=1)
     commands.add_parser("revoke").add_argument("device")
+    commands.add_parser("pairing-operator").add_argument("device",help="Registered device ID or 'off'")
     args=parser.parse_args()
     os.umask(0o077)
     logging.basicConfig(level=logging.ERROR if args.quiet else logging.INFO,format="%(levelname)s %(message)s")
@@ -438,9 +481,12 @@ def main():
             fcm=Fcm(config,OAuth(fcm_account,FCM_SCOPES))
             with closing(remote.client),closing(fcm.client):
                 if args.command=="run":
-                    return run(config,db,remote,fcm,enc,key,info)
+                    return run(config,db,remote,fcm,enc,key,info,account)
                 if args.command=="tickets":
                     issue_tickets(config,db,remote,account,info,args.directory,args.count)
+                elif args.command=="pairing-operator":
+                    from pairing_lab import set_operator
+                    set_operator(db,remote,args.device,millis())
                 else:
                     if not hex_id(args.device,64):
                         raise ValueError("device identifier")

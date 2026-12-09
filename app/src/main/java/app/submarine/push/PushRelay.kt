@@ -185,9 +185,22 @@ internal class PushRelay(private val app:SubmarineApp) {
         require(!useStandard || ticket.descriptor==standard)
         return ticket
     }
-    suspend fun enable(ticket:RelayTicket) = withContext(Dispatchers.IO) { lock.withLock {
+    suspend fun submitPairing(approval:String) = withPairingSession { relay,session,token ->
+        relay.submitPairing(session,token,approval)
+    }
+    suspend fun pairingReply():JSONObject? = withPairingSession(RelayApi::pairingReply)
+    suspend fun clearPairingReply() = withPairingSession(RelayApi::clearPairingReply)
+
+    private suspend fun <T> withPairingSession(action:(RelayApi,PushSession,String)->T):T =
+        withContext(Dispatchers.IO) { lock.withLock {
+            val active=checkNotNull(read().active)
+            check(active.registered && active.profile==BuildConfig.PUSH_PAIRING_OPERATOR && active.descriptor==standard)
+            action(checkNotNull(api),active,token(active).token)
+        } }
+    suspend fun enable(ticket:RelayTicket,requireUnused:Boolean=false) = withContext(Dispatchers.IO) { lock.withLock {
         if(!supported || !repo.ready.value || app.profileSession.signedOut.value) return@withLock
         val existing=read()
+        if(requireUnused && existing.active!=null) return@withLock
         status(existing.active,RelayStage.CONNECTING)
         try {
             val relay=checkNotNull(api)

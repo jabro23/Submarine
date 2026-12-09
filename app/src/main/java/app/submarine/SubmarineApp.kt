@@ -25,6 +25,7 @@ class SubmarineApp : Application() {
     val calls by lazy { app.submarine.net.CallController(this,repository,transport) }
     internal val profileSession by lazy { app.submarine.data.ProfileSession(this) }
     internal val pushRelay by lazy { app.submarine.push.PushRelay(this) }
+    internal val pushPairing by lazy { app.submarine.push.PushPairing(this) }
     private val incomingScope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     internal val pendingIncoming=app.submarine.core.PendingIncomingMessages(incomingScope)
     internal var connectionUptime by mutableStateOf(ConnectionUptime())
@@ -73,6 +74,7 @@ class SubmarineApp : Application() {
         BackgroundConnection.monitorReachability(this, incomingScope)
         appLock.start()
         pushRelay.start()
+        pushPairing.start()
         androidx.core.content.ContextCompat.registerReceiver(this,object:android.content.BroadcastReceiver() {
             override fun onReceive(context:android.content.Context,intent:android.content.Intent) {
                 if(repository.ready.value) MessageNotifications.update(this@SubmarineApp,repository)

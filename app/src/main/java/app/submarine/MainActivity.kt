@@ -1124,8 +1124,11 @@ private class UnreadChatJump {
     if(scene) {
         var consecutiveTaps by remember { mutableIntStateOf(0) }
         var lastTapAt by remember { mutableLongStateOf(-1L) }
+        var dialogPortholeBounds by remember { mutableStateOf<Rect?>(null) }
         val shape=RoundedCornerShape(28.dp)
         val useGlass=LocalBlurRadius.current>0f && (LocalCardBackdrop.current!=null || listContentBackdrop!=null)
+        val overflow=Modifier.bezelOverflow(dialogPortholeBounds.takeIf { state.contactSubmarineTimer },
+            uptime,submarineApp.connectionBezelResetAt,state.connectionBezelRange)
         FrostedAlertDialog(onDismissRequest = { scene = false },title = {
             Text(
                 stringResource(LocalizedStrings.ui_status_of_the_network),
@@ -1133,7 +1136,8 @@ private class UnreadChatJump {
                 textAlign=androidx.compose.ui.text.style.TextAlign.Center
             )
         },
-        shape=shape,modifier=if(useGlass) Modifier.cardBackdrop(shape,listContentBackdrop,minimumBlur=10.dp) else Modifier,
+        shape=shape,modifier=overflow.then(
+            if(useGlass) Modifier.cardBackdrop(shape,listContentBackdrop,minimumBlur=10.dp) else Modifier),
         minimumContainerOpacity=if(useGlass) .80f else .96f,useWindowFrost=false,
         text = { Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.spacedBy(24.dp)) {
             val resetOnTap=if(state.contactSubmarineTimer) Modifier.clickable(
@@ -1148,7 +1152,9 @@ private class UnreadChatJump {
                     consecutiveTaps=0
                 }
             } else Modifier
-            ConnectionSubmarine(serviceAccess,Modifier.size(220.dp).then(resetOnTap),rounded=state.roundedSubmarine,
+            ConnectionSubmarine(serviceAccess,Modifier.size(220.dp).onGloballyPositioned {
+                dialogPortholeBounds=Rect(it.positionInRoot(),Size(it.size.width.toFloat(),it.size.height.toFloat()))
+            }.then(resetOnTap),rounded=state.roundedSubmarine,
                 portholeStyle=state.videoPorthole.takeUnless { state.contactSubmarineTimer },shine=state.contactSubmarineShine,
                 bezelUptime=uptime.takeIf { state.contactSubmarineTimer },bezelRange=state.connectionBezelRange,
                 bezelResetAt=submarineApp.connectionBezelResetAt)

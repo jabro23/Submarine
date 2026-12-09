@@ -3,6 +3,15 @@
     <string name="push_title">Push notifications</string>
     <string name="push_description">Help Submarine check for incoming messages and calls sooner while in the background.</string>
     <string name="push_enable">Enable push</string>
+    <string name="push_pair_waiting">Waiting for the relay owner to approve</string>
+    <string name="push_pair_queue">Requests in queue: %1$d</string>
+    <string name="push_pair_expired">The request expired. You can send a new one.</string>
+    <string name="push_pair_declined">The relay owner declined the request.</string>
+    <string name="push_pair_from">%1$s wants to enable push</string>
+    <string name="push_pair_sending">Sending approval</string>
+    <string name="push_pair_approve">Approve</string>
+    <string name="push_pair_decline">Decline</string>
+    <string name="push_pair_error">Could not complete setup. Check Disk and relay availability.</string>
     <string name="push_notifications_allowed">Android notifications allowed</string>
     <string name="push_notifications_blocked">Android notifications are off</string>
     <string name="push_received">Push delivery confirmed</string>

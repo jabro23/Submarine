@@ -172,6 +172,17 @@ internal class RelayApi(private val settings:PushFirebaseConfig) {
     fun submit(session:PushSession,token:String,kind:String,data:PushRequest) {
         request(address(session.descriptor,"queue/${session.device}/$kind",token),"PUT",data.payload.toString())
     }
+    fun submitPairing(session:PushSession,token:String,approval:String) {
+        request(address(session.descriptor,"pairingBox/${session.device}/request",token),"PUT",
+            JSONObject().put("data",approval).toString())
+    }
+    fun pairingReply(session:PushSession,token:String):JSONObject? {
+        val result=request("${address(session.descriptor,"pairingBox/${session.device}/reply")}?auth=${encode(token)}")
+        return if(result=="null") null else JSONObject(result)
+    }
+    fun clearPairingReply(session:PushSession,token:String) {
+        request(address(session.descriptor,"pairingBox/${session.device}/reply",token),"DELETE")
+    }
     fun status(session:PushSession,token:String):JSONObject? {
         val url="${session.descriptor.databaseUrl}/spr_v2/${session.descriptor.relayId}/status/${session.device}.json?auth=${encode(token)}"
         val result=request(url)

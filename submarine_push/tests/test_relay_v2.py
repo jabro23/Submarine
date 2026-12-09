@@ -5,16 +5,19 @@ import secrets
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import MagicMock, Mock
 
+from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, x25519, ed25519
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from relay_protocol import identity_uid, lines, millis
+from pairing_lab import approve_request, make_request, open_response, serve_operator, set_operator
 from relay_state import connect
-from relay_transport import b64, json_bytes, session, unb64
-from relay_v2 import DAILY_SLOTS, SCHEMA, dispatch, ingest_slot, signed
+from relay_transport import RemoteError, b64, json_bytes, session, unb64
+from relay_v2 import DAILY_SLOTS, SCHEMA, dispatch, ingest_slot, reserve_tickets, signed
 
 
 class RelayV2Tests(unittest.TestCase):
@@ -109,6 +112,134 @@ class RelayV2Tests(unittest.TestCase):
         result=signed(key,{"result":"registered"})
         key.public_key().verify(unb64(result["signature"]),lines("submarine-push/record/v2",result["data"]))
 
+    def test_operator_approval_without_qr_reaches_real_registration(self):
+        phone, stranger = self.profile(), self.profile()
+        reply_key = x25519.X25519PrivateKey.generate()
+        relay_signer = ed25519.Ed25519PrivateKey.generate()
+        descriptor = {"relayId": self.relay}
+        request = make_request(self.relay, phone.spki,
+                               lambda data: phone.key.sign(data, ec.ECDSA(hashes.SHA256())),
+                               reply_key, self.now)
+        remote = Mock()
+        account = SimpleNamespace(email="test@example.invalid", jwt=Mock(return_value="synthetic-firebase-custom-token"))
+        with self.assertRaises(ValueError):
+            approve_request(self.config, self.db, remote, account, descriptor, relay_signer,
+                            request, stranger.spki, self.now)
+        remote.change.assert_not_called()
+        response = approve_request(self.config, self.db, remote, account, descriptor, relay_signer,
+                                   request, phone.spki, self.now)
+        mailbox_record = json_bytes(response)
+        self.assertNotIn(b"synthetic-firebase-custom-token", mailbox_record)
+        with self.assertRaises(InvalidTag):
+            open_response(descriptor, relay_signer.public_key(), request,
+                          x25519.X25519PrivateKey.generate(), json.loads(mailbox_record), self.now)
+        with self.assertRaises(InvalidSignature):
+            open_response(descriptor, ed25519.Ed25519PrivateKey.generate().public_key(), request,
+                          reply_key, json.loads(mailbox_record), self.now)
+        ticket = open_response(descriptor, relay_signer.public_key(), request, reply_key,
+                               json.loads(mailbox_record), self.now)
+        self.assertEqual(ticket["customToken"], "synthetic-firebase-custom-token")
+        allowed = {kind: [] for kind in ("call", "wake")}
+        mailbox_device = SimpleNamespace(device=ticket["device"], epoch=ticket["epoch"], profile=phone)
+        forged_profile = {"profile": stranger.uid, "spki": b64(stranger.spki),
+                          "token": "synthetic-stranger-token", "allow": allowed}
+        self.ingest(mailbox_device, "register", self.slot(mailbox_device, "register", "register",
+                                                          forged_profile, identity=stranger))
+        self.assertIsNone(self.db.execute("SELECT token FROM v2_devices").fetchone()["token"])
+        genuine_token = self.register(mailbox_device)
+        self.assertEqual(self.db.execute("SELECT token FROM v2_devices").fetchone()["token"], genuine_token)
+        with self.assertRaisesRegex(ValueError, "already approved"):
+            approve_request(self.config, self.db, remote, account, descriptor, relay_signer,
+                            request, phone.spki, self.now)
+        remote.change.assert_called_once()
+
+    def test_modified_or_expired_pairing_request_allocates_no_slot(self):
+        phone = self.profile()
+        signer = ed25519.Ed25519PrivateKey.generate()
+        reply = x25519.X25519PrivateKey.generate()
+        request = make_request(self.relay, phone.spki,
+                               lambda data: phone.key.sign(data, ec.ECDSA(hashes.SHA256())),
+                               reply, self.now)
+        remote = Mock()
+        altered = {**request, "replyKey": b64(x25519.X25519PrivateKey.generate().public_key().public_bytes_raw())}
+        with self.assertRaises(InvalidSignature):
+            approve_request(self.config, self.db, remote, Mock(), {}, signer, altered, phone.spki, self.now)
+        with self.assertRaises(ValueError):
+            approve_request(self.config, self.db, remote, Mock(), {}, signer, request, phone.spki, request["expires"])
+        remote.change.assert_not_called()
+        self.assertEqual(self.db.execute("SELECT count(*) FROM v2_devices").fetchone()[0], 0)
+
+    def test_existing_qr_ticket_is_compatible(self):
+        remote = Mock()
+        account = SimpleNamespace(email="test@example.invalid", jwt=Mock(return_value="synthetic-firebase-custom-token"))
+        (ticket,) = reserve_tickets(self.config, self.db, remote, account, {}, 1, now=self.now)
+        device = SimpleNamespace(device=ticket["device"], epoch=ticket["epoch"], profile=self.profile())
+        self.assertIsNone(self.db.execute("SELECT profile FROM v2_devices").fetchone()["profile"])
+        self.register(device)
+        self.assertEqual(self.db.execute("SELECT profile FROM v2_devices").fetchone()["profile"], device.profile.uid)
+
+    def test_operator_mailbox_forwards_only_a_bound_encrypted_ticket(self):
+        operator=self.ticket(self.profile())
+        self.register(operator)
+        remote=MagicMock()
+        account=SimpleNamespace(email="test@example.invalid", jwt=Mock(return_value="synthetic-firebase-custom-token"))
+        phone=self.profile()
+        reply_key=x25519.X25519PrivateKey.generate()
+        signer=ed25519.Ed25519PrivateKey.generate()
+        descriptor={"relayId":self.relay}
+        request=make_request(self.relay,phone.spki,lambda data: phone.key.sign(data,ec.ECDSA(hashes.SHA256())),
+                             reply_key,self.now)
+        self.assertFalse(serve_operator(self.config,self.db,remote,account,descriptor,signer,self.now))
+        remote.request.assert_not_called()
+        set_operator(self.db,remote,operator.device,self.now)
+        response=MagicMock()
+        response.status_code=200
+        response.json.return_value={"request":{"data":json.dumps({"request":request,"spki":b64(phone.spki)})}}
+        remote.request.return_value=(response,"",self.now)
+        self.assertTrue(serve_operator(self.config,self.db,remote,account,descriptor,signer,self.now))
+        method,path,patch=remote.change.call_args.args
+        self.assertEqual((method,path),("PATCH",f"pairingBox/{operator.device}"))
+        self.assertIsNone(patch["request"])
+        self.assertNotIn("synthetic-firebase-custom-token",patch["reply"]["data"])
+        ticket=open_response(descriptor,signer.public_key(),request,reply_key,json.loads(patch["reply"]["data"]),self.now)
+        self.assertEqual(self.db.execute("SELECT profile FROM v2_devices WHERE device=?",
+                                         (ticket["device"],)).fetchone()["profile"],phone.uid)
+        self.assertTrue(serve_operator(self.config,self.db,remote,account,descriptor,signer,self.now))
+        account.jwt.assert_called_once()
+        set_operator(self.db,remote,"off",self.now)
+        self.assertFalse(serve_operator(self.config,self.db,remote,account,descriptor,signer,self.now))
+
+    def test_operator_retries_same_reservation_after_losing_the_rtdb_write(self):
+        operator=self.ticket(self.profile())
+        self.register(operator)
+        remote=MagicMock()
+        set_operator(self.db,remote,operator.device,self.now)
+        phone=self.profile()
+        reply_key=x25519.X25519PrivateKey.generate()
+        request=make_request(self.relay,phone.spki,lambda data: phone.key.sign(data,ec.ECDSA(hashes.SHA256())),
+                             reply_key,self.now)
+        recorded=MagicMock(status_code=200)
+        recorded.json.return_value={"request":{"data":json.dumps({"request":request,"spki":b64(phone.spki)})}}
+        remote.request.return_value=(recorded,"",self.now)
+        signer=ed25519.Ed25519PrivateKey.generate()
+        account=SimpleNamespace(email="test@example.invalid",jwt=Mock(return_value="synthetic-firebase-custom-token"))
+        remote.change.side_effect=RemoteError("test timeout")
+        with self.assertRaises(RemoteError):
+            serve_operator(self.config,self.db,remote,account,{},signer,self.now)
+        _,first_path,first_access=remote.change.call_args.args
+        remote.change.side_effect=None
+        self.assertTrue(serve_operator(self.config,self.db,remote,account,{},signer,self.now+15_000))
+        self.assertEqual(remote.change.call_args_list[-2].args,("PUT",first_path,first_access))
+        account.jwt.assert_called_once()
+        reservation=self.db.execute("SELECT device FROM v2_devices WHERE profile=?",(phone.uid,)).fetchall()
+        self.assertEqual(len(reservation),1)
+        self.assertTrue(first_path.endswith(reservation[0]["device"]))
+        self.register(SimpleNamespace(device=reservation[0]["device"],epoch=first_access["epoch"],profile=phone))
+        remote.change.reset_mock()
+        self.assertTrue(serve_operator(self.config,self.db,remote,account,{},signer,self.now+16_000))
+        self.assertEqual(remote.change.call_count,1)
+        self.assertEqual(remote.change.call_args.args[0],"PATCH")
+
     def test_saturated_mailbox_stays_occupied_until_the_next_utc_day(self):
         account=self.ticket(self.profile())
         self.register(account)
@@ -167,6 +298,27 @@ class RelayV2RulesTests(unittest.TestCase):
         self.assertIn(db("DELETE",path,token=token()),(401,403))
         self.assertEqual(db("PUT",path,{"handledAt":now},"owner"),200)
         self.assertIn(db("PUT",path,request,token()),(401,403))
+        pairing=f"{root}/pairingBox/{device}"
+        approval={"data":"opaque test approval"}
+        self.assertIn(db("PUT",f"{pairing}/request",approval,token()),(401,403))
+        self.assertEqual(db("PUT",f"{root}/pairingOperator",device,"owner"),200)
+        self.assertEqual(db("PUT",f"{root}/access/{other}",{"epoch":epoch,"until":now+100_000},"owner"),200)
+        for credential in (None, token(other), token(provider="anonymous")):
+            self.assertIn(db("PUT",f"{pairing}/request",approval,credential),(401,403))
+        self.assertIn(db("PUT",f"{pairing}/request",{"data":"a"*4097},token()),(401,403))
+        self.assertIn(db("PUT",f"{pairing}/request",{"data":"ok","extra":True},token()),(401,403))
+        self.assertEqual(db("PUT",f"{pairing}/request",approval,token()),200)
+        self.assertIn(db("GET",f"{pairing}/request",token=token()),(401,403))
+        self.assertIn(db("PUT",f"{pairing}/request",approval,token()),(401,403))
+        self.assertIn(db("PUT",f"{pairing}/reply",{"data":"forged"},token()),(401,403))
+        reply={"data":"sealed reply","nonce":"1"*32,"until":now+10_000}
+        self.assertEqual(db("PATCH",pairing,{"request":None,"reply":reply},"owner"),200)
+        self.assertIn(db("GET",f"{pairing}/reply",token=token(other)),(401,403))
+        self.assertEqual(db("GET",f"{pairing}/reply",token=token()),200)
+        self.assertIn(db("PUT",f"{pairing}/request",approval,token()),(401,403))
+        self.assertEqual(db("DELETE",f"{pairing}/reply",token=token()),200)
+        self.assertEqual(db("DELETE",f"{root}/pairingOperator",token="owner"),200)
+        self.assertIn(db("PUT",f"{pairing}/request",approval,token()),(401,403))
 
 
 if __name__ == "__main__":

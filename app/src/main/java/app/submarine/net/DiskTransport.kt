@@ -7,6 +7,8 @@ import android.util.Base64
 import app.submarine.core.*
 import app.submarine.data.EncryptedFiles
 import app.submarine.data.Repository
+import app.submarine.push.PAIR_REQUEST_FILE
+import app.submarine.push.PAIR_REPLY_FILE
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,11 +41,12 @@ private const val DISK_BATCH_RETRY_MS=120_000L
 internal const val DISK_CAPABILITIES_PREFIX="capabilities-"
 private const val PUSH_CAPABILITY_DATA="submarine-push-v2/"
 
-internal fun isDiskControlFile(name:String):Boolean = name==MACRO_VALUES_FILE || name==INTERNET_SIGNAL_FILE ||
+private fun isPairingFile(name:String)=name==PAIR_REQUEST_FILE || name==PAIR_REPLY_FILE
+internal fun isDiskControlFile(name:String):Boolean = name==MACRO_VALUES_FILE || name==INTERNET_SIGNAL_FILE || isPairingFile(name) ||
     name==INTERNET_PROBE_FILE || name==INTERNET_PROOF_FILE
 
 internal fun historyPacketTime(name:String,modified:String,cutoff:Long):Long? {
-    if(cutoff<=0 || name==MACRO_VALUES_FILE || name==INTERNET_SIGNAL_FILE || name.startsWith("call-") || name.startsWith("ack-") ||
+    if(cutoff<=0 || isPairingFile(name) || name==MACRO_VALUES_FILE || name==INTERNET_SIGNAL_FILE || name.startsWith("call-") || name.startsWith("ack-") ||
         name.startsWith("00000000-") || name.startsWith(DISK_CAPABILITIES_PREFIX)) return null
     val time=runCatching { OffsetDateTime.parse(modified).toInstant().toEpochMilli() }.getOrNull()
     return time?.takeIf { it in 1..cutoff }
@@ -88,6 +91,8 @@ class DiskTransport internal constructor(
     private val api = DiskApi(account)
     private val mailbox = mailbox ?: api
     private val pushRelay get()=(context.applicationContext as? app.submarine.SubmarineApp)?.pushRelay
+    private val pushPairing get()=(context.applicationContext as? app.submarine.SubmarineApp)?.pushPairing
+    internal fun wakePairing() { wake.trySend(Unit) }
     private val files = EncryptedFiles(context)
     private val mutex = Mutex()
     private val receiveMutex = Mutex()
@@ -778,7 +783,7 @@ class DiskTransport internal constructor(
         val compressed = java.io.ByteArrayOutputStream().also { output -> java.util.zip.DeflaterOutputStream(output).use {
             it.write(codec.encodeToString(payload.copy(batchCap=true)).toByteArray())
         } }.toByteArray()
-        if(name==LIVE_PROFILE || name==MACRO_VALUES_FILE || name==INTERNET_SIGNAL_FILE ||
+        if(name==LIVE_PROFILE || isPairingFile(name) || name==MACRO_VALUES_FILE || name==INTERNET_SIGNAL_FILE ||
             name==INTERNET_PROBE_FILE || name==INTERNET_PROOF_FILE) {
             mailbox.upload("$root/$name",repo.cloudCrypto.encrypt(peer,compressed))
             return
@@ -918,6 +923,7 @@ class DiskTransport internal constructor(
             val marker = peer.id+":"+it
             if(!contact && (it==INTERNET_SIGNAL_FILE || it==MACRO_VALUES_FILE || it.startsWith("call-") || it.startsWith("00000000-"))) return@filter false
             if(isDiskControlFile(it)) {
+                if(isPairingFile(it) && (!contact || historyOnly || app.submarine.BuildConfig.PUSH_PAIRING_OPERATOR.isEmpty())) return@filter false
                 if((it==INTERNET_PROBE_FILE || it==INTERNET_PROOF_FILE) &&
                     (!contact || internet==null || !app.submarine.BackgroundConnection.visible)) return@filter false
                 if(it==INTERNET_SIGNAL_FILE && (internet==null || !state.internetMessages || !app.submarine.BackgroundConnection.visible ||
@@ -953,6 +959,12 @@ class DiskTransport internal constructor(
                 java.util.zip.InflaterInputStream(java.io.ByteArrayInputStream(compressed)).use { input -> val buffer = ByteArray(16384); while(true) { val n = input.read(buffer); if(n < 0) break; require(plain.size()+n <= MAX_FRAME); plain.write(buffer,0,n) } }
                 val payload = transportCodec.decodeFromString<CloudPayload>(plain.toString("UTF-8"))
                 if(onlyCalls && payload.packet?.call==null) continue
+                if(isPairingFile(name)) {
+                    val consumed=payload.packet?.data?.let { pushPairing?.receive(peer,name,it) }!=false
+                    if(consumed) macroRead[marker]=timestamps[name].orEmpty() to (android.os.SystemClock.elapsedRealtime()+10_000)
+                    else packetRetryAfter[marker]=android.os.SystemClock.elapsedRealtime()+10_000
+                    continue
+                }
                 if(name==INTERNET_PROBE_FILE || name==INTERNET_PROOF_FILE) {
                     if(!historyOnly && contact) payload.directReadiness?.let { readiness ->
                         if(name==INTERNET_PROBE_FILE && readiness.available==null && readiness.valid()) {
@@ -1191,6 +1203,16 @@ class DiskTransport internal constructor(
             if(packets.isNotEmpty()) uploadTextBatch(peer,packets)
         }
         if(contact) publishDirectReadiness(peer)
+        if(contact) {
+            val pairing=pushPairing
+            pairing?.outbound(peer.id)?.let { delivery ->
+                try {
+                    upload(peer,delivery.file,CloudPayload(packet=Packet(name=own.name,status="",data=delivery.data)))
+                    pairing.sent(peer.id,delivery)
+                } catch(e:CancellationException) { throw e }
+                catch(_:Exception) { /* Preserve the encrypted local record for the next sync. */ }
+            }
+        }
         if(contact) internetSignals[peer.id]?.let { signal ->
             if(!own.internetMessages || app.submarine.BackgroundConnection.directRestrictedNow() || !signal.valid())
                 internetSignals.remove(peer.id,signal)
