@@ -206,6 +206,14 @@ internal fun parseNickTint(data:String?):NickTint? {
     val chatMacros:List<InstalledChatMacro> = emptyList(),
     val showComposerMacros:Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val showComposerServiceCommands:Boolean = false,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val weatherMacroEnabled:Boolean = false,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val trainMacro:TrainMacroOptions = TrainMacroOptions(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val trainMacroValues:Map<String,MacroValue> = emptyMap(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val autoMacroEmoji:Boolean = false,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val autoMacroUnits:Boolean = false,
@@ -259,6 +267,8 @@ internal fun parseNickTint(data:String?):NickTint? {
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val largeReactions:Boolean=true,
     val showEachMessageTime:Boolean=true,
     val showMessageActionLabels:Boolean=true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val closeFloatingVideoOnEnd:Boolean=true,
     val secretAppearance:Boolean=false,
     val wordmarkMode:WordmarkMode=WordmarkMode.PLAIN,
     val wordmarkSeconds:Int=8,
@@ -338,7 +348,7 @@ internal fun messages(state:VaultState,chatId:String,self:String,events:List<Eve
             else -> Unit
         }
     }
-    return baseMessages.map { (key,base) ->
+    val ordered=baseMessages.map { (key,base) ->
         val edit=edits[key]
         val replacement=attachments[key]?.attachment
         Message(if(replacement==null) base else base.copy(attachment=replacement),edit?.text ?: base.text,edit!=null,key in deleted,
@@ -346,6 +356,7 @@ internal fun messages(state:VaultState,chatId:String,self:String,events:List<Eve
             marks[key]?.mapValues { it.value.reactionSelection() }?.filterValues { it.isNotEmpty() }.orEmpty(),state.localTimelineTimes[base.id],
             textEdited=key in textChanges,attachmentEdited=replacement!=null && replacement!=base.attachment)
     }.sortedWith(compareBy<Message> { it.timelineTime }.thenBy { it.base.id })
+    return orderDelayedIncoming(ordered,chatId,self,state.callHistory)
 }
 fun validateEvent(event: Event) {
     event.replyTo?.let { require(validId(it.messageId) && it.author.length <= 128 && it.excerpt.length <= 500 && it.attachmentName.length <= 180 && event.kind == Kind.MESSAGE) }

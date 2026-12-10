@@ -92,6 +92,34 @@ import kotlinx.coroutines.*
     val emojiHeight=minOf(occupiedInputHeight,if(emojiOpen && emojiFromKeyboard) lastKeyboardHeight else panelHeight)
     val keyboardSpace=occupiedInputHeight-emojiHeight
     val recordingSettings=repo?.state?.collectAsState()?.value
+    val trainReminders by TrainReminders.active.collectAsState()
+    val trainCountdownActive=trainReminders.any { it.profile==repo?.identity?.id }
+    var trainLaunch by remember(chat) { mutableStateOf<TrainCommand?>(null) }
+    var weatherOpen by remember(chat) { mutableStateOf(false) }
+    fun openTrains(command:TrainCommand) {
+        focusManager.clearFocus()
+        keyboard?.hide()
+        emojiOpen=false
+        keyboardHandoff=false
+        trainLaunch=command
+    }
+    fun sendOrOpenMacro() {
+        val settings=recordingSettings
+        val train=settings?.trainMacro?.takeIf { option ->
+            settings.chatMacros.none { it.enabled && it.definition.command==option.command }
+        }
+        val command=train?.match(draft).takeIf { !editing && files.isEmpty() }
+        if(command==null) send() else {
+            onDraft("")
+            openTrains(command)
+        }
+    }
+    trainLaunch?.let { command -> if(repo!=null && recordingSettings!=null) {
+        TrainMacroDialog(repo,recordingSettings.trainMacro,command,close={trainLaunch=null},sendToChat={ text ->
+            if(groupMacros) repo.sendGroup(chat,text,emptyList()) else repo.send(chat,text)
+        })
+    } }
+    if(weatherOpen && repo!=null) WeatherMacroDialog(repo.identity.id,close={weatherOpen=false})
     val floating=recordingSettings?.conversationChrome==ConversationChrome.FLOATING
     val navigationInPanel=if(!floating && keyboardSpace==0.dp) navigationInset else 0.dp
     BackHandler(emojiOpen || keyboardHandoff) { emojiOpen = false; keyboardHandoff = false; keyboard?.hide() }
@@ -122,16 +150,19 @@ import kotlinx.coroutines.*
             }
             // Always test the original horizontal layout, so widening the field cannot immediately undo stacking.
             val macrosEnabled=recordingSettings?.showComposerMacros==true
+            val serviceMacros=recordingSettings?.takeIf { macrosEnabled && it.showComposerServiceCommands }
             val selfChat=chat==repo?.identity?.id
-            val commands=remember(recordingSettings?.chatMacros,macrosEnabled,groupMacros,selfChat) {
-                if(!macrosEnabled || selfChat) emptyList() else recordingSettings?.chatMacros.orEmpty().asSequence()
+            val commands=remember(serviceMacros?.chatMacros,groupMacros,selfChat) {
+                if(selfChat) emptyList() else serviceMacros?.chatMacros.orEmpty().asSequence()
                     .filter { it.enabled && it.showCommandInComposer }
                     .map { it.definition }
                     .filter { it.command.isNotEmpty() && if(groupMacros) it.groups else it.direct }
                     .sortedBy { it.command }
                     .toList()
             }
-            val showMacros=macrosEnabled && (commands.isNotEmpty() || !recordingSettings?.localMacroValues().isNullOrEmpty())
+            val enableTrains=recordingSettings?.trainMacro?.enabled==true || trainCountdownActive
+            val enableWeather=recordingSettings?.weatherMacroEnabled==true
+            val showMacros=macrosEnabled && (enableTrains || enableWeather || commands.isNotEmpty() || !serviceMacros?.localMacroValues().isNullOrEmpty())
             val toolsCount=1+(if(separateAttachment) 1 else 0)+(if(showMacros) 1 else 0)
             val baseline=with(density) {(maxWidth-48.dp*toolsCount-86.dp).roundToPx().coerceAtLeast(1)}
             val text=editorValue.text
@@ -167,9 +198,17 @@ import kotlinx.coroutines.*
                     keyboardHandoff = false; emojiOpen = true; keyboard?.hide()
                 }
             }) { Icon(if(emojiOpen) Icons.Outlined.Keyboard else Icons.Outlined.SentimentSatisfied,if(emojiOpen) stringResource(LocalizedStrings.ui_open_the_keyboard) else stringResource(LocalizedStrings.ui_choose_an_emoji)) }
-                if(showMacros) MacroVariablePicker(recordingSettings,enabled=!busy && !recording,compact=true,
+                if(showMacros) MacroVariablePicker(serviceMacros,enabled=!busy && !recording,compact=true,
                     modifier=Modifier.align(Alignment.CenterStart).then(toolOffset(toolsCount-1)).size(48.dp),
-                    commands=commands,scrolledBackdrop=scrolledBackdrop) { token ->
+                    commands=commands,scrolledBackdrop=scrolledBackdrop,activeIndicator=trainCountdownActive,
+                    openTrains=if(enableTrains) ({openTrains(TrainCommand.OPEN)}) else null,
+                    openWeather=if(enableWeather) ({
+                        focusManager.clearFocus()
+                        keyboard?.hide()
+                        emojiOpen=false
+                        keyboardHandoff=false
+                        weatherOpen=true
+                    }) else null) { token ->
                     val start=editorValue.selection.min
                     val end=editorValue.selection.max
                     val updated=editorValue.text.replaceRange(start,end,token)
@@ -206,7 +245,7 @@ import kotlinx.coroutines.*
                 val canSend=draft.isNotBlank() || files.isNotEmpty()
                 val canRecord=!editing && voice==null && files.none { it.isVideoCircle } && files.size<10
                 if(repo!=null && (allowVoice || allowCircle) && onGif!=null)
-                    key(chat) { VoiceRecordButton(repo,allowVoice,allowCircle,canSend,send,onGif,extraWidth,inputHeight,
+                    key(chat) { VoiceRecordButton(repo,allowVoice,allowCircle,canSend,::sendOrOpenMacro,onGif,extraWidth,inputHeight,
                         sendCircle=sendCircle,onVideoRecording=onVideoRecordingChanged,
                         enabled=!busy && (canSend || canRecord),canRecord=canRecord,floating=floating,
                         onModeChanged={ modeChange=RecordingModeChange(it) }) {
@@ -216,7 +255,7 @@ import kotlinx.coroutines.*
                     val ink=if(floating) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
                     val fill=if(floating) Modifier.size(44.dp).background(
                         MaterialTheme.colorScheme.primary,androidx.compose.foundation.shape.CircleShape) else Modifier
-                    IconButton(onClick=send,enabled=!busy && canSend,
+                    IconButton(onClick=::sendOrOpenMacro,enabled=!busy && canSend,
                         modifier=fill.composerActionFlash(!busy && canSend,ink)) {
                         if(busy) CircularProgressIndicator(Modifier.size(22.dp),color=ink)
                         else Icon(Icons.AutoMirrored.Outlined.Send,stringResource(LocalizedStrings.ui_send),

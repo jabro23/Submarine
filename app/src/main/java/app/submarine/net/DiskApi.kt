@@ -8,7 +8,10 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -44,6 +47,7 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
     private val partRequests = Semaphore(4)
     private val requests = Semaphore(6)
     private val rateLimitedUntil = AtomicLong()
+    private val weatherRequests=Mutex()
     private val base = "https://cloud-api.yandex.net/v1/disk"
     private fun query(params: Map<String,String>) = params.entries.joinToString("&") { URLEncoder.encode(it.key,"UTF-8")+"="+URLEncoder.encode(it.value,"UTF-8") }
     suspend fun api(method: String,endpoint: String,params: Map<String,String>,authorized: Boolean = true,allowConflict: Boolean = false,body: JSONObject? = null): JSONObject {
@@ -117,6 +121,29 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
         val result=app.submarine.core.parseMacroFields(bytes,fields)
         android.util.Log.d("SubmarineAqwa","Download $file: HTTP 2xx, ${result.values.size} fields, ${result.errors.size} invalid or missing")
         return result
+    }
+
+    internal suspend fun weatherBackup(file:String,force:Boolean,maxAgeSeconds:Int):ByteArray = weatherRequests.withLock {
+        require(file=="cities.json" || file.matches(Regex("[1-9][0-9]{0,17}\\.json")))
+        val folder="app:/submarine-weather"
+        suspend fun read():ByteArray? = try { downloadHistory("$folder/$file",256*1024) }
+            catch(e:DiskHttpException) { if(e.status==404) null else throw e }
+        fun stamp(bytes:ByteArray?)=if(bytes==null) 0L else runCatching { JSONObject(bytes.decodeToString()).optLong("updatedAt") }.getOrDefault(0L)
+        val previous=read()
+        val oldStamp=stamp(previous)
+        val age=System.currentTimeMillis()/1000-oldStamp
+        val freshFor=if(file=="cities.json") 21_600 else if(force) 30 else maxAgeSeconds
+        if(previous!=null && age in 0 until freshFor) return@withLock previous
+        try {
+            mkdir("$folder/requests/${file.removeSuffix(".json")}-${System.currentTimeMillis()}.req")
+            repeat(10) {
+                delay(4_000)
+                val latest=read()
+                if(latest!=null && stamp(latest)>oldStamp) return@withLock latest
+            }
+        } catch(e:kotlinx.coroutines.CancellationException) { throw e }
+        catch(e:Exception) { if(previous==null) throw e }
+        previous ?: throw java.io.IOException("Weather backup is pending")
     }
 
     private fun checkRateLimit() {

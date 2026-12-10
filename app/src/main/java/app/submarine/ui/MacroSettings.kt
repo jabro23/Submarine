@@ -83,6 +83,15 @@ import kotlinx.coroutines.launch
         Toggle(stringResource(Strings.macro_show_composer),state.showComposerMacros) { visible ->
             scope.launch { repo.showComposerMacros(visible) }
         }
+        Toggle(stringResource(Strings.train_macro_service_commands),state.showComposerServiceCommands) { visible ->
+            scope.launch { repo.showComposerServiceCommands(visible) }
+        }
+        SettingsHint(stringResource(Strings.train_macro_service_commands_hint))
+        TrainMacroSettingsEntry(repo,state.trainMacro)
+        Toggle(stringResource(Strings.weather_macro_title),state.weatherMacroEnabled) { enabled ->
+            scope.launch { repo.enableWeatherMacro(enabled) }
+        }
+        app.submarine.widget.MacroWidgetEntry(state)
         Toggle(stringResource(Strings.macro_auto_emoji),state.autoMacroEmoji) { enabled ->
             scope.launch { repo.autoMacroEmoji(enabled) }
         }

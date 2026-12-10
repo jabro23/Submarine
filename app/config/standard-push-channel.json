@@ -1,0 +1,13 @@
+{
+  "relay": {
+    "androidPackage": "app.submarine",
+    "authProjectId": "submarine-a3129",
+    "databaseUrl": "https://submarine-a3129-default-rtdb.europe-west1.firebasedatabase.app",
+    "fcmProjectId": "submarine-a3129",
+    "relayId": "3db6025e5e65e32461dc1b2e09e38b01",
+    "relayPublicKey": "DSfGnGXwZ2C-4EunbJT-uxUD9sZMRomYvwWSTb3LVSg",
+    "relaySigningKey": "YWHjrHyfLh1UFxiOK4Gg9kwyofvOwKgreiu1bE2o-KE",
+    "version": 2
+  },
+  "operatorProfile": "c5f14523fc2eaf537e8428e92e7c4fe09168af72f6da85a7766b4c086fad1e5a"
+}

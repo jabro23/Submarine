@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="train_macro_title">Suburban trains</string>
+    <string name="weather_macro_title">Weather</string>
+    <string name="train_macro_settings">Suburban train settings</string>
+    <string name="train_macro_service_commands">Service commands in chats</string>
+    <string name="train_macro_service_commands_hint">Show commands and variables such as {{name}} in the composer menu.</string>
+    <string name="train_countdown_channel">Train departure countdown</string>
+    <string name="train_track_departure">Track departure</string>
+    <string name="train_stop_countdown">Stop countdown</string>
+    <string name="train_countdown_active">A train departure countdown is active</string>
+    <string name="train_departure_in_minutes">Departure in about %1$d min</string>
+    <string name="train_departure_alerts">Departure alerts</string>
+    <string name="train_warning_minutes">%1$d min</string>
+    <string name="train_warning_sound">Trains · sound</string>
+    <string name="train_warning_vibration">Trains · vibration</string>
+    <string name="train_warning_sound_and_vibration">Trains · sound and vibration</string>
+    <string name="train_warning_silent">Trains · silent</string>
+    <string name="train_allow_exact_alarms">Allow exact alerts</string>
+    <string name="train_exact_alarms_hint">Without this permission, Android can delay background alerts.</string>
+    <string name="train_countdown_notifications_needed">Allow Submarine notifications to see the countdown.</string>
+    <string name="train_countdown_notification_settings">Android notification settings</string>
+    <string name="train_countdown_unavailable">Could not start the countdown. Check notification settings and the departure time.</string>
+</resources>

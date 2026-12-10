@@ -34,8 +34,8 @@ import org.junit.Test
 import java.io.File
 
 class VideoAttachmentPlayerTest {
-    // Generate a silent, eight-second clip without camera or microphone access.
-    private fun clip(target:File) {
+    // Generate a silent clip without camera or microphone access.
+    private fun clip(target:File,frameCount:Int=80) {
         val software=MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull {
             it.isEncoder && it.isSoftwareOnly && it.supportedTypes.contains("video/avc")
         }
@@ -57,10 +57,10 @@ class VideoAttachmentPlayerTest {
             val until=SystemClock.elapsedRealtime()+20_000
             while(true) {
                 check(SystemClock.elapsedRealtime()<until)
-                if(frame<=80) {
+                if(frame<=frameCount) {
                     val slot=codec.dequeueInputBuffer(5_000)
                     if(slot>=0) {
-                        val end=frame==80
+                        val end=frame==frameCount
                         if(!end) codec.getInputBuffer(slot)!!.apply { clear(); put(pixels) }
                         codec.queueInputBuffer(slot,0,if(end) 0 else pixels.size,frame*100_000L,if(end) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
                         frame++
@@ -76,6 +76,51 @@ class VideoAttachmentPlayerTest {
             }
             mux.stop()
         } finally { codec.release(); mux.release() }
+    }
+
+    @Test fun floatingPlayerClosesOnCompletionUnlessDisabled() = runBlocking<Unit> {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val directory=kotlin.io.path.createTempDirectory(ins.targetContext.cacheDir.toPath(),"video-autoclose-").toFile()
+        try {
+            val context=object:ContextWrapper(ins.targetContext) { override fun getFilesDir()=directory }
+            val repo=Repository(context).also { it.load() }
+            assertTrue(repo.state.value.closeFloatingVideoOnEnd)
+            val source=File(directory,"short.mp4").also { clip(it,18) }
+            val bytes=source.readBytes()
+            val attachment=Attachment(newId(),source.name,"video/mp4",bytes.size,digest(bytes))
+            EncryptedFiles(context).write("file-${repo.identity.id}-${attachment.id}",bytes)
+            repo.send(repo.identity.id,"",attachment=attachment)
+            val message=messages(repo.state.value,repo.identity.id,repo.identity.id).single()
+            val open=mutableStateOf(true)
+            val closed=java.util.concurrent.CountDownLatch(1)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                    Box(Modifier.fillMaxSize()) {
+                        if(open.value) VideoAttachmentPlayer(repo,message,close={open.value=false; closed.countDown()},save={},external={})
+                    }
+                } } }
+                assertTrue("Floating playback did not close",closed.await(8,java.util.concurrent.TimeUnit.SECONDS))
+                repo.closeFloatingVideoOnEnd(false)
+                assertFalse(Repository(context).also { it.load() }.state.value.closeFloatingVideoOnEnd)
+                scenario.onActivity { open.value=true }
+                fun hasPlay(node:AccessibilityNodeInfo?):Boolean {
+                    if(node==null) return false
+                    if(node.contentDescription?.toString()==ins.targetContext.getString(R.string.ui_reproduce)) return true
+                    return (0 until node.childCount).any { hasPlay(node.getChild(it)) }
+                }
+                var ended=false
+                for(attempt in 0 until 65) {
+                    SystemClock.sleep(120)
+                    ended=hasPlay(ins.uiAutomation.rootInActiveWindow)
+                    if(ended) break
+                }
+                assertTrue("Playback should stop and offer replay",ended)
+                scenario.onActivity { assertTrue("The floating player closed with auto-close disabled",open.value) }
+            }
+        } finally {
+            check(directory.canonicalFile.parentFile==ins.targetContext.cacheDir.canonicalFile)
+            directory.deleteRecursively()
+        }
     }
 
     @Test fun thumbAndTrackShareCenterAtBothPlayerWidths() {
@@ -116,7 +161,7 @@ class VideoAttachmentPlayerTest {
         try {
             val context=object:ContextWrapper(ins.targetContext) { override fun getFilesDir()=root }
             val repo=Repository(context).also { it.load() }
-            val clipFile=File(root,"clip.mp4").also(::clip)
+            val clipFile=File(root,"clip.mp4").also { clip(it) }
             val bytes=clipFile.readBytes()
             val attachment=Attachment(newId(),clipFile.name,"video/mp4",bytes.size,digest(bytes))
             EncryptedFiles(context).write("file-${repo.identity.id}-${attachment.id}",bytes)

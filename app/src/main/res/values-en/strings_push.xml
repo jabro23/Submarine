@@ -26,7 +26,10 @@
     <string name="push_awaiting_first">Waiting for the first push</string>
     <string name="push_show_advanced">Advanced settings</string>
     <string name="push_hide_advanced">Hide advanced settings</string>
-    <string name="push_setup_qr_hint">Initial setup requires a one-time relay QR code.</string>
+    <string name="push_setup_qr_hint">If the relay operator gave you a one-time ticket, scan its QR code or enter it manually.</string>
+    <string name="push_pair_connect_disk">Connect Yandex Disk in settings. Submarine uses it to send your push enrollment request.</string>
+    <string name="push_pair_standard_ready">Submarine can send your request over Yandex Disk. Go back and turn on push notifications.</string>
+    <string name="push_pair_contact_missing">The standard relay requires a verified Submarine contact with the operator. After exchanging keys, turn on push notifications again. Submarine sends the request via Yandex Disk.</string>
     <string name="push_off">Push is off</string>
     <string name="push_checking">Connecting to the relay…</string>
     <string name="push_registered">Device registered</string>

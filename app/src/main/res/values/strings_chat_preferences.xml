@@ -9,8 +9,8 @@
     <string name="background_economy_minutes">Каждые %1$d мин</string>
     <string name="group_appearance">Оформление группы</string>
     <string name="group_appearance_hint">Аватар, общий фон и статус</string>
-    <string name="widget_this_widget">Этот виджет</string>
-    <string name="widget_all_widgets">Все виджеты</string>
+    <string name="widget_this_widget">Оформление</string>
+    <string name="widget_all_widgets">Общие настройки связи</string>
     <string name="widget_choose_widget">Настроить отдельный виджет</string>
     <string name="popup_glass_source">Фон всплывающих окон</string>
     <string name="popup_glass_screen">Содержимое экрана</string>

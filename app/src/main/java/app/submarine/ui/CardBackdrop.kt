@@ -430,6 +430,8 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
 }
 
 
+internal val LocalDialogBackdropDim=staticCompositionLocalOf { true }
+
 @Composable internal fun FrostedAlertDialog(
     onDismissRequest:()->Unit,
     confirmButton:@Composable ()->Unit,
@@ -445,13 +447,19 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
     useWindowFrost:Boolean=true
 ) {
     val tinted=frostedTint(containerColor,.87f)
+    val dimBackdrop=LocalDialogBackdropDim.current
     val wallpaperOnly=LocalPopupGlassSource.current==app.submarine.core.PopupGlassSource.WALLPAPER
     val surfaceModifier=if(wallpaperOnly && useWindowFrost) modifier.clip(shape).popupBackdrop(shape) else modifier
     AlertDialog(
         onDismissRequest=onDismissRequest,
         confirmButton={
-            if(!useWindowFrost || wallpaperOnly || LocalBlurRadius.current<=0f) {
-                val window=(LocalView.current.parent as? DialogWindowProvider)?.window
+            val window=(LocalView.current.parent as? DialogWindowProvider)?.window
+            if(!dimBackdrop) {
+                SideEffect {
+                    window?.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                    window?.setWindowAnimations(0)
+                }
+            } else if(!useWindowFrost || wallpaperOnly || LocalBlurRadius.current<=0f) {
                 SideEffect { window?.setWindowAnimations(app.submarine.R.style.SubmarineDialogFade) }
             }
             confirmButton()
@@ -462,7 +470,7 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
         title=title,
         text=if(text!=null) {
             {
-                if(useWindowFrost) DialogWindowFrost((LocalView.current.parent as? DialogWindowProvider)?.window)
+                if(useWindowFrost && dimBackdrop) DialogWindowFrost((LocalView.current.parent as? DialogWindowProvider)?.window)
                 text()
             }
         } else null,

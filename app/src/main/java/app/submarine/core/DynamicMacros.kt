@@ -65,6 +65,7 @@ internal fun String.renderMacros(values:Map<String,MacroValue>,now:Long=System.c
 }
 
 internal fun VaultState.localMacroValues():Map<String,MacroValue> =
+    (if(trainMacro.enabled) trainMacroValues.filterValues { it.staleAt>System.currentTimeMillis() } else emptyMap()) +
     chatMacros.asSequence().filter { it.enabled }.mapNotNull { entry ->
         val name=entry.definition.variable ?: return@mapNotNull null
         val source=entry.definition.source ?: return@mapNotNull null
@@ -87,10 +88,11 @@ internal fun VaultState.peerMacroStatus(peer:Peer,now:Long=System.currentTimeMil
 
 internal fun VaultState.snapshotMessage(template:String):String {
     val values=localMacroValues()
-    if(values.isEmpty()) return template
+    if(values.isEmpty() && !trainMacro.enabled) return template
     return tokenPattern.replace(template) { match ->
         val name=match.groupValues[1]
-        if(name in values) values[name]?.render(template,match.range.last+1) ?: "—" else match.value
+        if(name in values || trainMacro.enabled && name in TRAIN_VARIABLES)
+            values[name]?.render(template,match.range.last+1) ?: "—" else match.value
     }
 }
 

@@ -1,14 +1,24 @@
 package app.submarine.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DataObject
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Train
+import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import app.submarine.R.string as Strings
 import app.submarine.core.*
@@ -21,21 +31,35 @@ import kotlinx.coroutines.delay
     modifier:Modifier=Modifier,
     commands:List<ChatMacro> = emptyList(),
     scrolledBackdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current,
+    openTrains:(()->Unit)?=null,
+    openWeather:(()->Unit)?=null,
+    activeIndicator:Boolean=false,
     insert:(String)->Unit
 ) {
     val values=state?.localMacroValues().orEmpty()
-    if(values.isEmpty() && commands.isEmpty()) return
+    if(values.isEmpty() && commands.isEmpty() && openTrains==null && openWeather==null) return
     var expanded by remember { mutableStateOf(false) }
-    val label=stringResource(if(commands.isEmpty()) Strings.macro_insert_variable else Strings.macro_insert_command_or_variable)
+    val label=stringResource(when { openTrains!=null || openWeather!=null -> Strings.macro_title; commands.isEmpty() -> Strings.macro_insert_variable
+        else -> Strings.macro_insert_command_or_variable })
+    val indicatorDescription=stringResource(Strings.train_countdown_active)
     Box(modifier,contentAlignment=Alignment.Center) {
-        if(compact) IconButton(enabled=enabled,onClick={expanded=true},modifier=Modifier.size(42.dp)) {
+        if(compact) IconButton(enabled=enabled,onClick={expanded=true},modifier=Modifier.size(42.dp)
+            .then(if(activeIndicator) Modifier.semantics { stateDescription=indicatorDescription } else Modifier)) {
             Icon(Icons.Outlined.DataObject,label,Modifier.size(19.dp))
         } else FilledTonalButton(enabled=enabled,onClick={expanded=true}) {
             Icon(Icons.Outlined.DataObject,null,Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
             Text(label)
         }
+        if(compact) AnimatedVisibility(activeIndicator,modifier=Modifier.align(Alignment.TopEnd).padding(top=4.dp,end=5.dp),
+            enter=fadeIn(),exit=fadeOut()) {
+            Box(Modifier.size(8.dp).background(Color(0xFFE43F50),CircleShape))
+        }
         FrostedDropdownMenu(expanded,{expanded=false},fadeScrollEdges=true,scrolledBackdrop=scrolledBackdrop) {
+            if(openTrains!=null) DropdownMenuItem(text={ Text(stringResource(Strings.train_macro_title)) },
+                leadingIcon={ Icon(Icons.Outlined.Train,null) },onClick={ expanded=false; openTrains() })
+            if(openWeather!=null) DropdownMenuItem(text={ Text(stringResource(Strings.weather_macro_title)) },
+                leadingIcon={ Icon(Icons.Outlined.WbSunny,null) },onClick={ expanded=false; openWeather() })
             for(command in commands) DropdownMenuItem(
                 text={ Text("${command.command} · ${command.name}") },
                 onClick={ expanded=false; insert(command.command) }

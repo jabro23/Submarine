@@ -7,6 +7,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
 import app.submarine.BuildConfig
+import app.submarine.TrainReminders
 import app.submarine.core.*
 import app.submarine.net.Identity
 import app.submarine.net.digest
@@ -244,6 +245,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     suspend fun bubbleStyle(style:BubbleStyle)=change { it.copy(bubbleStyle=style) }
     suspend fun showEachMessageTime(enabled:Boolean)=change { it.copy(showEachMessageTime=enabled) }
     suspend fun showMessageActionLabels(enabled:Boolean)=change { it.copy(showMessageActionLabels=enabled) }
+    internal suspend fun closeFloatingVideoOnEnd(enabled:Boolean)=change { it.copy(closeFloatingVideoOnEnd=enabled) }
     suspend fun mergeMinuteMessages(enabled:Boolean)=change { it.copy(mergeMinuteMessages=enabled) }
     suspend fun largeReactions(enabled:Boolean)=change { it.copy(largeReactions=enabled) }
     suspend fun unlockAppearance()=change { if(it.secretAppearance) it else it.copy(secretAppearance=true,wordmarkMode=WordmarkMode.GRADIENT) }
@@ -329,6 +331,24 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     suspend fun showChatsCategoryLabel(value:Boolean)=change { it.copy(showChatsCategoryLabel=value) }
     suspend fun showCustomCategoryLabels(value:Boolean)=change { it.copy(showCustomCategoryLabels=value) }
     suspend fun showComposerMacros(value:Boolean)=change { it.copy(showComposerMacros=value) }
+    internal suspend fun showComposerServiceCommands(value:Boolean)=change { it.copy(showComposerServiceCommands=value) }
+    internal suspend fun enableWeatherMacro(value:Boolean)=change { it.copy(weatherMacroEnabled=value) }
+    internal suspend fun updateTrainMacro(options:TrainMacroOptions) {
+        var remindersChanged=false
+        change {
+            require(options.valid())
+            require(options.command==it.trainMacro.command || it.chatMacros.none { macro -> macro.definition.command==options.command })
+            remindersChanged=options.reminders!=it.trainMacro.reminders
+            val sameRoute=options.from==it.trainMacro.from && options.to==it.trainMacro.to && options.stationMode==it.trainMacro.stationMode
+            it.copy(trainMacro=options,trainMacroValues=it.trainMacroValues.takeIf { sameRoute }.orEmpty())
+        }
+        if(remindersChanged && !BuildConfig.GROUP_BOT) withContext(Dispatchers.IO) {
+            TrainReminders.updateSettings(context.applicationContext,identity.id,state.value.trainMacro.reminders)
+        }
+    }
+    internal suspend fun updateTrainValues(options:TrainMacroOptions,values:Map<String,MacroValue>)=change {
+        if(it.trainMacro==options) it.copy(trainMacroValues=values.filterKeys { key -> key in TRAIN_VARIABLES }) else it
+    }
     suspend fun showMacroCommandInComposer(key:String,value:Boolean)=change { state ->
         state.copy(chatMacros=state.chatMacros.map { if(it.key==key) it.copy(showCommandInComposer=value) else it })
     }

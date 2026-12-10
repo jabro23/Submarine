@@ -3,6 +3,8 @@ package app.submarine
 import android.app.job.JobScheduler
 import android.appwidget.*
 import android.content.ComponentName
+import android.graphics.Color
+import android.graphics.drawable.BitmapDrawable
 import android.view.View
 import android.widget.*
 import androidx.test.platform.app.InstrumentationRegistry
@@ -37,7 +39,10 @@ class ConnectionWidgetTest {
                 val view=host.createView(c,id,provider)
                 assertEquals(View.GONE,view.findViewById<ProgressBar>(R.id.widget_refreshing).visibility)
                 assertEquals("Только Диск",view.findViewById<TextView>(R.id.network_label).text.toString())
-                assertEquals(153,view.findViewById<ImageView>(R.id.widget_back).imageAlpha)
+                val backdrop=(view.findViewById<ImageView>(R.id.widget_back).drawable as BitmapDrawable).bitmap
+                assertEquals(0,Color.alpha(backdrop.getPixel(5,5)))
+                assertEquals(0,Color.alpha(backdrop.getPixel(3,backdrop.height/4)))
+                assertTrue(Color.alpha(backdrop.getPixel(backdrop.width/2,backdrop.height/2))>=153)
             }
             prefs.edit().putInt("minutes",0).putInt("motion",2).commit()
             WidgetState.schedule(c)
@@ -60,7 +65,13 @@ class ConnectionWidgetTest {
                     val card=host.createView(c,id,provider)
                     val label=card.findViewById<TextView>(R.id.network_label)
                     assertEquals(android.graphics.Color.parseColor(if(light) "#102930" else "#FFFFFF"),label.currentTextColor)
-                    assertEquals(153,card.findViewById<ImageView>(R.id.widget_back).imageAlpha)
+                    val glass=(card.findViewById<ImageView>(R.id.widget_back).drawable as BitmapDrawable).bitmap
+                    prefs.edit().putBoolean("glass-$id",false).commit()
+                    WidgetState.draw(c,ServiceAccess.GOOGLE)
+                    val plain=(host.createView(c,id,provider).findViewById<ImageView>(R.id.widget_back).drawable as BitmapDrawable).bitmap
+                    assertEquals(153,Color.alpha(plain.getPixel(plain.width/2,plain.height/2)))
+                    assertFalse(plain.sameAs(glass))
+                    prefs.edit().remove("glass-$id").commit()
                 }
                 for(style in 0..3) {
                     prefs.edit().putInt("layout-$id",style).putBoolean("detailed-$id",style%2==0).commit()
@@ -94,11 +105,11 @@ class ConnectionWidgetTest {
                     assertTrue(item.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
                 }
                 node("Вид на рабочем столе")
-                click("Все виджеты")
+                click(c.getString(R.string.widget_all_widgets))
                 node("Проверять доступность")
                 scenario.recreate()
                 node("Проверять доступность")
-                click("Этот виджет")
+                click(c.getString(R.string.widget_this_widget))
                 click("Сохранить")
                 ins.waitForIdleSync()
                 assertEquals("settings",prefs.getString("tap-$id",null))

@@ -1,0 +1,5 @@
+[
+  {"id": 472045, "name": "Воронеж", "region": "Воронежская область", "country": "Россия", "latitude": 51.66833, "longitude": 39.19204, "timezone": "Europe/Moscow"},
+  {"id": 524901, "name": "Москва", "region": "Москва", "country": "Россия", "latitude": 55.75204, "longitude": 37.61781, "timezone": "Europe/Moscow"},
+  {"id": 498817, "name": "Санкт-Петербург", "region": "Санкт-Петербург", "country": "Россия", "latitude": 59.93863, "longitude": 30.31413, "timezone": "Europe/Moscow"}
+]

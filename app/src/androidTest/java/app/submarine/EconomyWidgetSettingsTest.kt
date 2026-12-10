@@ -86,7 +86,7 @@ class EconomyWidgetSettingsTest {
         }
     }
 
-    @Test fun desktopWidgetsButtonOpensSettingsWithNoWidgetInstalled() {
+    @Test fun desktopWidgetsButtonListsAllTypesAndOpensNetworkSettings() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val app = instrumentation.targetContext
         fun find(node: AccessibilityNodeInfo?, text: String): AccessibilityNodeInfo? {
@@ -101,11 +101,20 @@ class EconomyWidgetSettingsTest {
         }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { it.setContent { WidgetSettingsEntry() } }
-            var button = checkNotNull(awaitText(app.getString(R.string.ui_desktop_widgets)))
-            while (!button.isClickable) button = checkNotNull(button.parent)
-            assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            fun click(label:Int) {
+                var button = checkNotNull(awaitText(app.getString(label)))
+                while (!button.isClickable) button = checkNotNull(button.parent)
+                assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            }
+            click(R.string.ui_desktop_widgets)
+            assertNotNull(awaitText(app.getString(R.string.widget_catalog_connection)))
+            assertNotNull(awaitText(app.getString(R.string.widget_catalog_trains)))
+            assertNotNull(awaitText(app.getString(R.string.widget_catalog_weather)))
+            click(R.string.widget_catalog_configure)
             assertNotNull(awaitText(app.getString(R.string.ui_communication_widget)))
-            assertNotNull(awaitText("Проверять доступность"))
+            assertTrue(awaitText("Проверять доступность")!=null || awaitText("Вид на рабочем столе")!=null)
+            instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+            assertNotNull(awaitText(app.getString(R.string.widget_catalog_weather)))
             instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
         }
     }

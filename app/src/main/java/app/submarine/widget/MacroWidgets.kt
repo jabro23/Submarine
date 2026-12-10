@@ -1,0 +1,383 @@
+package app.submarine.widget
+
+import android.app.PendingIntent
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.PersistableBundle
+import android.os.SystemClock
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
+import android.util.TypedValue
+import android.view.View
+import android.widget.RemoteViews
+import app.submarine.R
+import app.submarine.SubmarineApp
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
+import java.util.Date
+import java.util.concurrent.ConcurrentHashMap
+
+private const val REFRESH="app.submarine.widget.REFRESH_MACRO"
+internal const val EXTRA_MACRO_WIDGET_KIND="app.submarine.widget.MACRO_KIND"
+internal const val EXTRA_MACRO_WIDGET_OPEN="app.submarine.widget.MACRO_OPEN"
+
+internal object MacroWidgetState {
+    private const val PERIODIC=71631
+    private const val EXPIRY=71632
+    private val manualRequests=ConcurrentHashMap<Int,Long>()
+    private val main=Handler(Looper.getMainLooper())
+    private val rowViews=arrayOf(R.id.macro_widget_row_1,R.id.macro_widget_row_2,R.id.macro_widget_row_3,R.id.macro_widget_row_4)
+    private val leftViews=arrayOf(R.id.macro_widget_left_1,R.id.macro_widget_left_2,R.id.macro_widget_left_3,R.id.macro_widget_left_4)
+    private val rightViews=arrayOf(R.id.macro_widget_right_1,R.id.macro_widget_right_2,R.id.macro_widget_right_3,R.id.macro_widget_right_4)
+
+
+    fun component(context:Context,kind:MacroWidgetKind)=ComponentName(context,when(kind) {
+        MacroWidgetKind.TRAINS -> TrainDeparturesWidget::class.java
+        MacroWidgetKind.WEATHER -> WeatherHomeWidget::class.java
+    })
+    private fun prefs(context:Context)=context.getSharedPreferences("macro-widgets",Context.MODE_PRIVATE)
+    private fun manager(context:Context)=AppWidgetManager.getInstance(context)
+    fun ids(context:Context,kind:MacroWidgetKind)=manager(context).getAppWidgetIds(component(context,kind))
+    fun kind(context:Context,id:Int)=manager(context).getAppWidgetInfo(id)?.provider?.let { provider ->
+        MacroWidgetKind.entries.firstOrNull { provider==component(context,it) }
+    }
+    private fun all(context:Context)=MacroWidgetKind.entries.flatMap { kind -> ids(context,kind).map { kind to it } }
+    fun options(context:Context,id:Int)=prefs(context).getString("options-$id",null)?.let {
+        runCatching { Json.decodeFromString<MacroWidgetOptions>(it) }.getOrNull()
+    } ?: MacroWidgetOptions()
+
+    fun save(context:Context,id:Int,value:MacroWidgetOptions) {
+        val kind=kind(context,id) ?: return
+        val old=options(context,id)
+        prefs(context).edit().putString("options-$id",Json.encodeToString(MacroWidgetOptions.serializer(),value)).apply()
+        draw(context,id,kind)
+        schedule(context)
+        val repo=(context.applicationContext as SubmarineApp).repository
+        val profile=repo.identity.id
+        val state=repo.state.value
+        if(macroWidgetIdentity(context,kind,profile,state,old)!=macroWidgetIdentity(context,kind,profile,state,value))
+            refresh(context,id,manual=false)
+    }
+
+    fun deleted(context:Context,ids:IntArray) {
+        val scheduler=context.getSystemService(JobScheduler::class.java)
+        val edit=prefs(context).edit()
+        for(id in ids) {
+            for(prefix in listOf("options","card","key","checked")) edit.remove("$prefix-$id")
+            scheduler.cancel(manualId(id))
+            scheduler.cancel(backgroundId(id))
+            manualRequests.remove(id)
+        }
+        edit.apply()
+        schedule(context)
+        scheduleExpiry(context)
+    }
+
+    suspend fun observe(app:SubmarineApp) {
+        val repo=app.repository
+        combine(repo.ready,repo.state,app.profileSession.signedOut) { ready,state,signedOut ->
+            listOf(ready,signedOut,state.trainMacro.enabled,state.trainMacro.from,state.trainMacro.to,state.trainMacro.stationMode,
+                state.trainMacro.transfers,state.weatherMacroEnabled)
+        }.distinctUntilChanged().collect {
+            schedule(app)
+            for((kind,id) in all(app)) {
+                draw(app,id,kind)
+                if(repo.ready.value && available(app,kind) && card(app,id,kind)==null) refresh(app,id,manual=false)
+            }
+        }
+    }
+
+    fun weatherCityChanged(context:Context) {
+        for(id in ids(context,MacroWidgetKind.WEATHER)) if(options(context,id).city==null) {
+            draw(context,id,MacroWidgetKind.WEATHER)
+            refresh(context,id,manual=false)
+        }
+    }
+
+    private fun available(app:SubmarineApp,kind:MacroWidgetKind)=!app.profileSession.signedOut.value && kind.enabled(app.repository.state.value)
+    private fun backgroundId(id:Int)=Int.MAX_VALUE-id
+    private fun manualId(id:Int)=Int.MAX_VALUE/2-id
+    private fun job(context:Context,id:Int)=JobInfo.Builder(id,ComponentName(context,MacroWidgetJob::class.java))
+
+    fun schedule(context:Context) {
+        val app=context.applicationContext as SubmarineApp
+        val minutes=all(context).asSequence().filter { available(app,it.first) }.map { options(context,it.second).minutes }
+            .filter { it>0 && it in macroWidgetIntervals }.minOrNull()
+        val scheduler=context.getSystemService(JobScheduler::class.java)
+        if(minutes==null) scheduler.cancel(PERIODIC)
+        else if(scheduler.getPendingJob(PERIODIC)?.intervalMillis!=minutes*60_000L) {
+            scheduler.schedule(job(context,PERIODIC).setPeriodic(minutes*60_000L).setPersisted(true).build())
+        }
+    }
+
+    fun refresh(context:Context,id:Int,manual:Boolean) {
+        val kind=kind(context,id) ?: return
+        val scheduler=context.getSystemService(JobScheduler::class.java)
+        val extras=PersistableBundle().apply { putInt("widget",id); putBoolean("manual",manual) }
+        if(!manual) {
+            if(!manualRequests.containsKey(id))
+                scheduler.schedule(job(context,backgroundId(id)).setOverrideDeadline(0).setExtras(extras).build())
+            return
+        }
+        val now=SystemClock.elapsedRealtime()
+        if(manualRequests.putIfAbsent(id,now)!=null) return
+        scheduler.cancel(backgroundId(id))
+        draw(context,id,kind)
+        val started=Build.VERSION.SDK_INT>=31 &&
+            scheduler.schedule(job(context,manualId(id)).setExpedited(true).setExtras(extras).build())==JobScheduler.RESULT_SUCCESS
+        if(!started && scheduler.schedule(job(context,manualId(id)).setOverrideDeadline(0).setExtras(extras).build())!=JobScheduler.RESULT_SUCCESS) {
+            finishManual(context,id)
+            return
+        }
+        val app=context.applicationContext
+        main.postDelayed({
+            if(manualRequests.remove(id,now)) draw(app,id,kind)
+        },45_000)
+    }
+
+    fun finishManual(context:Context,id:Int) {
+        manualRequests.remove(id)
+        kind(context,id)?.let { draw(context,id,it) }
+    }
+
+    private fun scheduleExpiry(context:Context) {
+        val now=System.currentTimeMillis()
+        val departure=ids(context,MacroWidgetKind.TRAINS).asSequence().flatMap {
+            card(context,it,MacroWidgetKind.TRAINS)?.rows.orEmpty().asSequence()
+        }.map { it.departure }.filter { it>now }.minOrNull()
+        val scheduler=context.getSystemService(JobScheduler::class.java)
+        if(departure==null) scheduler.cancel(EXPIRY)
+        else scheduler.schedule(job(context,EXPIRY).setMinimumLatency(departure-now).build())
+    }
+
+    suspend fun perform(app:SubmarineApp,params:JobParameters) {
+        val repo=app.repository
+        val manual=params.extras.getBoolean("manual")
+        if(withTimeoutOrNull(if(manual) 20_000L else 5_000L) { repo.ready.first { it } }!=true) return
+        val chosen=params.extras.getInt("widget")
+        val now=System.currentTimeMillis()
+        val requests=all(app).filter { (kind,id) ->
+            if(!available(app,kind)) { draw(app,id,kind); false }
+            else if(params.jobId==EXPIRY) kind==MacroWidgetKind.TRAINS
+            else if(params.jobId!=PERIODIC) id==chosen
+            else options(app,id).minutes.let { it>0 && now-prefs(app).getLong("checked-$id",0)>=it*60_000L-1_000 }
+        }
+        val fetched=mutableMapOf<Pair<String,Boolean>,MacroWidgetCard>()
+        for((kind,id) in requests) {
+            val options=options(app,id)
+            val profile=repo.identity.id
+            val state=repo.state.value
+            val signature=macroWidgetIdentity(app,kind,profile,state,options)
+            val network=params.jobId!=EXPIRY && (manual || params.jobId==PERIODIC || options.minutes!=0)
+            val animate=manual && network
+            val finishAfter=SystemClock.elapsedRealtime()+500
+            if(animate) draw(app,id,kind,refreshing=true)
+            try {
+                val value=fetched[signature to network] ?: (when(kind) {
+                    MacroWidgetKind.TRAINS -> trainWidgetCard(app,state,profile,network,manual)
+                    MacroWidgetKind.WEATHER -> weatherWidgetCard(app,profile,options,network,manual)
+                }).also { fetched[signature to network]=it }
+                if(id in ids(app,kind) && available(app,kind) &&
+                    signature==macroWidgetIdentity(app,kind,repo.identity.id,repo.state.value,options(app,id))) {
+                    prefs(app).edit().putString("key-$id",signature).putString("card-$id",Json.encodeToString(MacroWidgetCard.serializer(),value)).apply {
+                        if(network) putLong("checked-$id",System.currentTimeMillis())
+                    }.apply()
+                }
+            } catch(e:CancellationException) { throw e }
+            catch(_:Exception) {
+                val old=card(app,id,kind) ?: MacroWidgetCard("Данные недоступны",emptyList(),0)
+                prefs(app).edit().putString("key-$id",signature).putString("card-$id",Json.encodeToString(MacroWidgetCard.serializer(),old.copy(failed=true)))
+                    .putLong("checked-$id",System.currentTimeMillis()).apply()
+            } finally {
+                try {
+                    if(animate) delay((finishAfter-SystemClock.elapsedRealtime()).coerceAtLeast(0))
+                } finally { draw(app,id,kind) }
+            }
+        }
+        scheduleExpiry(app)
+    }
+
+    private fun card(context:Context,id:Int,kind:MacroWidgetKind):MacroWidgetCard? {
+        val app=context.applicationContext as SubmarineApp
+        val repo=app.repository
+        if(!available(app,kind)) return null
+        val prefs=prefs(context)
+        if(prefs.getString("key-$id",null)!=macroWidgetIdentity(context,kind,repo.identity.id,repo.state.value,options(context,id))) return null
+        return prefs.getString("card-$id",null)?.let { runCatching { Json.decodeFromString<MacroWidgetCard>(it) }.getOrNull() }
+    }
+
+    fun draw(context:Context,id:Int,kind:MacroWidgetKind,refreshing:Boolean=false) {
+        if(id in ids(context,kind)) manager(context).updateAppWidget(id,views(context,id,kind,options(context,id),
+            refreshing || manualRequests.containsKey(id)))
+    }
+
+    fun views(context:Context,id:Int,kind:MacroWidgetKind,options:MacroWidgetOptions,refreshing:Boolean=false,
+        preview:MacroWidgetCard?=null):RemoteViews {
+        val app=context.applicationContext as SubmarineApp
+        val enabled=preview!=null || available(app,kind)
+        val data=preview ?: card(context,id,kind)
+        val light=when(options.theme) {
+            MacroWidgetTheme.LIGHT -> true
+            MacroWidgetTheme.DARK -> false
+            MacroWidgetTheme.SYSTEM -> context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK!=Configuration.UI_MODE_NIGHT_YES
+        }
+        val ink=if(light) 0xff102931.toInt() else 0xfff0f8fc.toInt()
+        val secondary=if(light) 0xff28545d.toInt() else 0xffb7d4da.toInt()
+        val accent=if(light) 0xff126470.toInt() else 0xff8fe6e2.toInt()
+        val views=RemoteViews(context.packageName,R.layout.macro_widget)
+        views.setImageViewBitmap(R.id.widget_back,WidgetGlass.background(light,options.glass,
+            if(options.glass) options.transparency else 0,options.softness))
+        views.setTextViewText(R.id.macro_widget_title,kind.title)
+        views.setTextViewText(R.id.macro_widget_place,if(!enabled) "Включите макрос в Submarine" else data?.place ?: "Готово к обновлению")
+        views.setTextColor(R.id.macro_widget_title,ink)
+        views.setTextColor(R.id.macro_widget_place,secondary)
+        val now=System.currentTimeMillis()
+        val extra=options.textSize.extraSp
+        fun textSize(view:Int,sp:Int)=views.setTextViewTextSize(view,TypedValue.COMPLEX_UNIT_SP,(sp+extra).toFloat())
+        textSize(R.id.macro_widget_title,14)
+        textSize(R.id.macro_widget_place,12)
+        textSize(R.id.macro_widget_status,10)
+        val height=if(preview!=null) 184 else manager(context).getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,160)
+        val weekly=kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.DAYS
+        val rowHeight=(if(kind==MacroWidgetKind.WEATHER) 22 else 18)+extra
+        val capacity=((height-65-extra*2)/rowHeight).coerceIn(1,4)
+        val rows=data?.rows.orEmpty().filter { it.departure==0L || it.departure>=now }
+            .take(if(weekly) capacity else options.rowCount.coerceIn(1,capacity))
+        fun emphasizeTemperature(text:String,temperature:String?):CharSequence {
+            val start=temperature?.let { text.indexOf(it) } ?: -1
+            if(start<0 || temperature.isNullOrEmpty()) return text
+            return SpannableString(text).apply {
+                val end=start+temperature.length
+                setSpan(RelativeSizeSpan(if(weekly) 1.18f else 1.36f),start,end,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                setSpan(StyleSpan(android.graphics.Typeface.BOLD),start,end,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
+        for(index in rowViews.indices) {
+            val row=rows.getOrNull(index)
+            views.setViewVisibility(rowViews[index],if(row==null) View.GONE else View.VISIBLE)
+            if(row!=null) {
+                textSize(leftViews[index],13)
+                textSize(rightViews[index],12)
+                views.setTextViewText(leftViews[index],emphasizeTemperature(row.left,row.leftTemperature))
+                views.setTextViewText(rightViews[index],emphasizeTemperature(row.right,row.rightTemperature))
+                views.setTextColor(leftViews[index],if(index==0) accent else ink)
+                views.setTextColor(rightViews[index],ink)
+            }
+        }
+        val time=data?.updated?.takeIf { it>0 }?.let {
+            val updated=Date(it)
+            val clock=android.text.format.DateFormat.getTimeFormat(context).format(updated)
+            val calendar=java.util.Calendar.getInstance()
+            val today=calendar.get(java.util.Calendar.YEAR) to calendar.get(java.util.Calendar.DAY_OF_YEAR)
+            calendar.time=updated
+            if(today==(calendar.get(java.util.Calendar.YEAR) to calendar.get(java.util.Calendar.DAY_OF_YEAR))) clock
+            else "${android.text.format.DateFormat.getDateFormat(context).format(updated)} $clock"
+        }
+        val status=when {
+            refreshing -> time?.let { "Обновляем… · было $it" } ?: "Обновляем…"
+            !enabled -> "Настройки макроса"
+            data?.failed==true && time!=null -> "Сохранено в $time"
+            data?.failed==true -> "Нет связи"
+            time!=null && rows.isEmpty() && kind==MacroWidgetKind.TRAINS -> "Рейсов пока нет · $time"
+            time!=null && weekly && rows.size<data?.rows.orEmpty().size -> "$time · Увеличьте виджет"
+            time!=null -> if(data?.fromDisk==true) "Резерв Диска · $time" else "Обновлено · $time"
+            else -> "Нажмите «Обновить»"
+        }
+        views.setTextViewText(R.id.macro_widget_status,status)
+        views.setTextColor(R.id.macro_widget_status,secondary)
+        views.setImageViewIcon(R.id.widget_refresh,android.graphics.drawable.Icon.createWithResource(context,R.drawable.widget_refresh_icon).setTint(accent))
+        views.setImageViewIcon(R.id.widget_settings,android.graphics.drawable.Icon.createWithResource(context,R.drawable.widget_settings_icon).setTint(secondary))
+        val controls=if(options.glassButtons) R.drawable.widget_glass_control else R.drawable.widget_controls_bg
+        views.setImageViewResource(R.id.macro_widget_refresh_background,controls)
+        views.setImageViewResource(R.id.macro_widget_settings_background,controls)
+        views.setViewVisibility(R.id.macro_widget_refresh_control,if(enabled) View.VISIBLE else View.GONE)
+        views.setViewVisibility(R.id.widget_refresh,if(refreshing) View.INVISIBLE else View.VISIBLE)
+        views.setViewVisibility(R.id.macro_widget_refreshing,if(refreshing && enabled) View.VISIBLE else View.GONE)
+        views.setViewVisibility(R.id.macro_widget_settings_control,if(options.showSettings) View.VISIBLE else View.GONE)
+        if(preview==null) {
+            val flags=PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            val refresh=Intent(REFRESH).setComponent(component(context,kind)).addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,id)
+            val settings=Intent(context,MacroWidgetSettings::class.java).setAction("app.submarine.widget.SETTINGS")
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,id)
+            val refreshAction=PendingIntent.getBroadcast(context,id,refresh,flags)
+            views.setOnClickPendingIntent(R.id.macro_widget_refresh_control,refreshAction)
+            views.setOnClickPendingIntent(R.id.widget_refresh,refreshAction)
+            views.setOnClickPendingIntent(R.id.widget_settings,PendingIntent.getActivity(context,id,settings,flags))
+            val open=Intent(context,MacroWidgetSettings::class.java).setAction("app.submarine.widget.OPEN")
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,id)
+            if(enabled) open.putExtra(EXTRA_MACRO_WIDGET_OPEN,kind.name)
+            views.setOnClickPendingIntent(R.id.widget_root,PendingIntent.getActivity(context,id,open,flags))
+        }
+        return views
+    }
+
+}
+
+abstract class MacroHomeWidget:AppWidgetProvider() {
+    internal abstract val kind:MacroWidgetKind
+    override fun onUpdate(context:Context,manager:AppWidgetManager,ids:IntArray) {
+        ids.forEach { MacroWidgetState.draw(context,it,kind); MacroWidgetState.refresh(context,it,manual=false) }
+        MacroWidgetState.schedule(context)
+    }
+    override fun onReceive(context:Context,intent:Intent) {
+        if(intent.action==REFRESH) {
+            val id=intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,-1)
+            if(id in MacroWidgetState.ids(context,kind)) MacroWidgetState.refresh(context,id,manual=true)
+        } else super.onReceive(context,intent)
+    }
+    override fun onDeleted(context:Context,ids:IntArray)=MacroWidgetState.deleted(context,ids)
+    override fun onDisabled(context:Context)=MacroWidgetState.schedule(context)
+    override fun onAppWidgetOptionsChanged(context:Context,manager:AppWidgetManager,id:Int,options:Bundle) {
+        MacroWidgetState.draw(context,id,kind)
+    }
+}
+class TrainDeparturesWidget:MacroHomeWidget() { internal override val kind get()=MacroWidgetKind.TRAINS }
+class WeatherHomeWidget:MacroHomeWidget() { internal override val kind get()=MacroWidgetKind.WEATHER }
+
+class MacroWidgetJob:JobService() {
+    private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+    private val jobs=mutableMapOf<Int,Job>()
+    private val lock=Mutex()
+
+    override fun onStartJob(params:JobParameters):Boolean {
+        val task=scope.launch(start=CoroutineStart.LAZY) {
+            try { lock.withLock { MacroWidgetState.perform(application as SubmarineApp,params) } }
+            finally {
+                if(currentCoroutineContext().isActive) {
+                    if(params.extras.getBoolean("manual")) MacroWidgetState.finishManual(this@MacroWidgetJob,params.extras.getInt("widget"))
+                    jobs.remove(params.jobId)
+                    jobFinished(params,false)
+                }
+            }
+        }
+        jobs.put(params.jobId,task)?.cancel()
+        task.start()
+        return true
+    }
+    override fun onStopJob(params:JobParameters):Boolean {
+        jobs.remove(params.jobId)?.cancel()
+        if(params.extras.getBoolean("manual")) MacroWidgetState.finishManual(this,params.extras.getInt("widget"))
+        return false
+    }
+    override fun onDestroy() { scope.cancel(); super.onDestroy() }
+}

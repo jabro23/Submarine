@@ -34,7 +34,11 @@ require(releaseAppearanceWord.matches(Regex("[A-Za-z0-9]{1,64}"))) {
 }
 val sideBySideDebug = providers.gradleProperty("sideBySideDebug").orElse("false").get().toBoolean()
 val groupBot = providers.gradleProperty("submarineGroupBot").orElse("false").get().toBoolean()
-val pairingOperator = providers.environmentVariable("SUBMARINE_PAIRING_OPERATOR").orElse("").get()
+val bundledPushChannel = JsonSlurper().parseText(providers.fileContents(layout.projectDirectory.file(
+    "config/standard-push-channel.json")).asText.get()) as Map<*, *>
+val customPushRelay = providers.environmentVariable("SUBMARINE_STANDARD_RELAY").orNull?.takeIf { it.isNotBlank() }
+val pairingOperator = if (groupBot) "" else providers.environmentVariable("SUBMARINE_PAIRING_OPERATOR").orNull
+    ?: if (customPushRelay == null) bundledPushChannel["operatorProfile"] as String else ""
 require(pairingOperator.isEmpty() || pairingOperator.matches(Regex("[a-f0-9]{64}")))
 val firebaseClient = rootProject.file(".firebase/google-services.json")
 val firebaseSettings = if (!groupBot && firebaseClient.isFile) {
@@ -52,8 +56,11 @@ val firebaseSettings = if (!groupBot && firebaseClient.isFile) {
     }.toMap()
     JsonOutput.toJson(mapOf("project" to project["project_id"], "sender" to project["project_number"], "apps" to apps))
 } else "{}"
-val standardRelay = providers.environmentVariable("SUBMARINE_STANDARD_RELAY")
-    .map { rootProject.file(it).readText() }.orElse("").get()
+val standardRelay = when {
+    groupBot -> ""
+    customPushRelay != null -> rootProject.file(customPushRelay).readText()
+    else -> JsonOutput.toJson(bundledPushChannel["relay"] as Map<*, *>)
+}
 if (hasReleaseSigning) {
     check(releaseSigning.values.all { !it.isNullOrBlank() }) { "Configure all four SUBMARINE_RELEASE_* signing variables." }
     check(rootProject.file(releaseSigning.getValue("SUBMARINE_RELEASE_KEYSTORE")!!).isFile) { "Release keystore file was not found." }

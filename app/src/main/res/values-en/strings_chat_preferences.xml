@@ -9,8 +9,8 @@
     <string name="background_economy_minutes">Every %1$d min</string>
     <string name="group_appearance">Group appearance</string>
     <string name="group_appearance_hint">Avatar, shared wallpaper, and status</string>
-    <string name="widget_this_widget">This widget</string>
-    <string name="widget_all_widgets">All widgets</string>
+    <string name="widget_this_widget">Appearance</string>
+    <string name="widget_all_widgets">Connection defaults</string>
     <string name="widget_choose_widget">Configure a widget</string>
     <string name="popup_glass_source">Popup backdrop</string>
     <string name="popup_glass_screen">Screen content</string>

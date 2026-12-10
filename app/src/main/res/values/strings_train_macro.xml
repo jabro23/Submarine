@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="train_macro_title">Электрички</string>
+    <string name="weather_macro_title">Погода</string>
+    <string name="train_macro_settings">Настройки электричек</string>
+    <string name="train_macro_service_commands">Сервисные команды в чате</string>
+    <string name="train_macro_service_commands_hint">Показывать в меню ввода команды и переменные вида {{имя}}.</string>
+    <string name="train_countdown_channel">Отсчёт до электрички</string>
+    <string name="train_track_departure">Отслеживать отправление</string>
+    <string name="train_stop_countdown">Остановить отсчёт</string>
+    <string name="train_countdown_active">Активен отсчёт до электрички</string>
+    <string name="train_departure_in_minutes">До отправления примерно %1$d мин</string>
+    <string name="train_departure_alerts">Предупреждения об отправлении</string>
+    <string name="train_warning_minutes">%1$d мин</string>
+    <string name="train_warning_sound">Электрички · звук</string>
+    <string name="train_warning_vibration">Электрички · вибрация</string>
+    <string name="train_warning_sound_and_vibration">Электрички · звук и вибрация</string>
+    <string name="train_warning_silent">Электрички · без звука и вибрации</string>
+    <string name="train_allow_exact_alarms">Разрешить точные предупреждения</string>
+    <string name="train_exact_alarms_hint">Без этого разрешения Android может задерживать предупреждения в фоне.</string>
+    <string name="train_countdown_notifications_needed">Разрешите уведомления Submarine, чтобы видеть отсчёт.</string>
+    <string name="train_countdown_notification_settings">Настройки уведомлений Android</string>
+    <string name="train_countdown_unavailable">Не удалось запустить отсчёт. Проверьте уведомления и время отправления.</string>
+</resources>

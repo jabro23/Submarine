@@ -77,7 +77,10 @@ internal object WidgetState {
 
     fun layoutViews(c:Context,id:Int,style:Int,rounded:Boolean,motionMode:Int,access:ServiceAccess,
                     level:Int=depth(access),light:Float=if(access==ServiceAccess.DISK_ONLY) 1f else 0f,
-                    lightCard:Boolean=prefs(c).getBoolean("lightCard-$id",false),refreshing:Boolean=false):RemoteViews {
+                    lightCard:Boolean=prefs(c).getBoolean("lightCard-$id",false),refreshing:Boolean=false,
+                    glass:Boolean=prefs(c).getBoolean("glass-$id",true),
+                    transparency:Int=prefs(c).getInt("transparency-$id",prefs(c).getInt("transparency",10)),
+                    previewWidth:Int?=null):RemoteViews {
         val p=prefs(c)
         val (label,color)=when(if(refreshing) ServiceAccess.CHECKING else access) {
             ServiceAccess.GOOGLE -> c.getString(R.string.widget_internet) to 0xff56c98b.toInt()
@@ -97,13 +100,25 @@ internal object WidgetState {
         val tap=p.getString("tap-$id",null)
         val action=when(tap) { "refresh" -> refresh; "settings" -> settings; "open" -> launch; else -> null }
         if(!circle) {
-            views.setImageViewResource(R.id.widget_back,if(lightCard) R.drawable.widget_surface_light else R.drawable.widget_surface)
+            val size=AppWidgetManager.getInstance(c).getAppWidgetOptions(id)
+            val landscape=c.resources.configuration.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            val width=previewWidth ?: size.getInt(if(landscape) AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH
+                else AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,220)
+            val height=if(previewWidth!=null) 74 else size.getInt(if(landscape) AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT
+                else AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,60).coerceAtLeast(1)
+            val aspect=width.toFloat()/height.coerceAtMost(60)
+            val inset=((height-60).coerceAtLeast(0)*c.resources.displayMetrics.density/2).toInt()
+            views.setViewPadding(R.id.network_widget_shell,0,inset,0,inset)
+            views.setImageViewBitmap(R.id.widget_back,WidgetGlass.background(lightCard,glass,transparency,65,aspect.coerceIn(.5f,12f)))
+            val iconTint=if(lightCard) 0xff126470.toInt() else 0xffb6e9e0.toInt()
+            fun icon(view:Int,drawable:Int)=views.setImageViewIcon(view,android.graphics.drawable.Icon.createWithResource(c,drawable).setTint(iconTint))
+            icon(R.id.widget_refresh,R.drawable.widget_refresh_icon)
+            icon(R.id.widget_refresh_large,R.drawable.widget_refresh_icon)
+            icon(R.id.widget_settings,R.drawable.widget_settings_icon)
             views.setTextColor(R.id.network_label,Color.parseColor(if(lightCard) "#102930" else "#FFFFFF"))
             views.setTextColor(R.id.network_time,Color.parseColor(if(lightCard) "#365660" else "#B9C9CF"))
             views.setTextViewText(R.id.network_label,label)
             views.setTextViewText(R.id.network_time,if(time==0L) "Submarine" else c.getString(R.string.widget_checked_at,android.text.format.DateFormat.getTimeFormat(c).format(java.util.Date(time))))
-            val transparency=p.getInt("transparency-$id",p.getInt("transparency",10)).coerceIn(0,100)
-            views.setInt(R.id.widget_back,"setImageAlpha",255*(100-transparency)/100)
             views.setOnClickPendingIntent(R.id.widget_root,action ?: launch)
             views.setViewVisibility(R.id.widget_controls,if(style==0) View.VISIBLE else View.GONE)
             views.setViewVisibility(R.id.widget_refresh_large,if(style==2) View.VISIBLE else View.GONE)
@@ -171,7 +186,7 @@ class ConnectionWidget:AppWidgetProvider() {
         scheduler.cancel(WidgetState.PERIODIC); scheduler.cancel(WidgetState.MANUAL)
     }
     private companion object {
-        val instanceSettings=listOf("layout","rounded","tap","lightCard","transparency")
+        val instanceSettings=listOf("layout","rounded","tap","lightCard","transparency","glass")
     }
 }
 

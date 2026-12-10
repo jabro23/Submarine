@@ -26,7 +26,10 @@
     <string name="push_awaiting_first">Ожидаем первое push-уведомление</string>
     <string name="push_show_advanced">Расширенные настройки</string>
     <string name="push_hide_advanced">Скрыть расширенные настройки</string>
-    <string name="push_setup_qr_hint">Для первого подключения нужен одноразовый QR-код Relay.</string>
+    <string name="push_setup_qr_hint">Если владелец Relay выдал одноразовый билет, отсканируйте его QR-код или введите билет вручную.</string>
+    <string name="push_pair_connect_disk">Подключите Яндекс Диск в настройках. Через него Submarine отправляет заявку на подключение Push.</string>
+    <string name="push_pair_standard_ready">Submarine может отправить заявку через Яндекс Диск. Вернитесь и включите Push.</string>
+    <string name="push_pair_contact_missing">Для стандартного Relay нужен подтверждённый контакт оператора Submarine. После обмена ключами включите Push ещё раз. Заявка уйдёт через Яндекс Диск.</string>
     <string name="push_off">Push выключены</string>
     <string name="push_checking">Подключение к Relay…</string>
     <string name="push_registered">Устройство зарегистрировано</string>

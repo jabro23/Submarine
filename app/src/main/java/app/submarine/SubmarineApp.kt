@@ -46,6 +46,7 @@ class SubmarineApp : Application() {
         DiskSyncJob.pause(this)
         MessageNotifications.resetPostedState()
         getSystemService(android.app.NotificationManager::class.java).cancelAll()
+        incomingScope.launch(Dispatchers.IO) { TrainReminders.refresh(this@SubmarineApp) }
     }
 
     internal fun resumeProfile() {
@@ -56,6 +57,7 @@ class SubmarineApp : Application() {
         BackgroundConnection.start(this)
         DiskSyncJob.schedule(this)
         if(repository.ready.value) MessageNotifications.update(this,repository,refresh=true)
+        incomingScope.launch(Dispatchers.IO) { TrainReminders.refresh(this@SubmarineApp,startService=true) }
     }
     override fun onCreate() {
         super.onCreate()
@@ -70,6 +72,11 @@ class SubmarineApp : Application() {
             return
         }
         androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(app.submarine.ui.AudioNotice.visibilityObserver)
+        androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(object:androidx.lifecycle.DefaultLifecycleObserver {
+            override fun onStart(owner:androidx.lifecycle.LifecycleOwner) {
+                incomingScope.launch(Dispatchers.IO) { TrainReminders.refresh(this@SubmarineApp,startService=true) }
+            }
+        })
         Diagnostics.load(this)
         BackgroundConnection.monitorReachability(this, incomingScope)
         appLock.start()
@@ -85,6 +92,7 @@ class SubmarineApp : Application() {
         },androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         transport.disk = disk
         incomingScope.launch { repository.state.collect(pendingIncoming::received) }
+        incomingScope.launch { app.submarine.widget.MacroWidgetState.observe(this@SubmarineApp) }
         calls
         CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate).launch {
             repository.state.map { it.callsEnabled }.distinctUntilChanged().collect { enabled ->

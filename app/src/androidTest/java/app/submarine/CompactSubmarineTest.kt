@@ -106,6 +106,21 @@ class CompactSubmarineTest {
         assertTrue(compact.particles.first().age(600L)>launched.first().age(600L))
     }
 
+    @Test fun compactPortholeAddsSeveralShoalsAndCancelsUnbornBubblesWhenHidden() {
+        val anchor=Rect(264f,140f,336f,212f)
+        val stream=BezelBubbleStream(extraShoals=true)
+        for(time in 0L..300L step 30L) stream.advance(time,anchor,1.5f)
+        val particles=stream.particles
+        val shoals=particles.filter { it.shoalLane!=null }
+        assertTrue(shoals.size>=10)
+        assertTrue(shoals.maxOf { it.shoalLane!! }-shoals.minOf { it.shoalLane!! }>.35f)
+        assertTrue(shoals.any { it.born>301 })
+        stream.advance(301,null,1.5f)
+        assertEquals(particles.filter { it.born<=301 },stream.particles)
+        stream.advance(4_000,null,1.5f)
+        assertTrue(stream.particles.isEmpty())
+    }
+
     @Test fun networkDialogShowsBubblesAboveItsPortholeUntilReset() {
         val instrumentation=InstrumentationRegistry.getInstrumentation()
         val anchorOnScreen=AtomicReference<Rect>()
@@ -176,7 +191,7 @@ class CompactSubmarineTest {
                             anchorInWindow.set(Rect(coordinates.positionInWindow(),extent))
                         })
                         BezelOverflowOverlay(anchor,uptime.value,reset.value,ConnectionBezelRange.MINUTES_15,
-                            Modifier.matchParentSize())
+                            Modifier.matchParentSize(),riseSpeed=1.5f,extraShoals=true)
                     }
                 }
             } }

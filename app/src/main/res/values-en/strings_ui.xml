@@ -477,6 +477,8 @@
     <string name="ui_scroll_media_pause">Pause during scrolling</string>
     <string name="ui_scroll_media_play">Continue during scrolling</string>
     <string name="ui_scroll_media_hint">Pausing defers attachment preparation and stops GIF and video circle previews until scrolling ends. Auto pauses on devices with limited memory.</string>
+    <string name="ui_video_playback">Media playback</string>
+    <string name="ui_close_floating_video_on_end">Close floating video when playback ends</string>
     <string name="ui_send_a_video_circle">"Send video message"</string>
     <string name="ui_send_over_the_disk">"Send via Yandex Disk"</string>
     <string name="ui_send_your_invitation">"Send your invitation"</string>

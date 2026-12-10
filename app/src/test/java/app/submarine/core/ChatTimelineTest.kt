@@ -82,6 +82,25 @@ class ChatTimelineTest {
         assertEquals(6_000L,reordered.copy(delivered=true).timelineTime)
     }
 
+    @Test fun delayedBurstUsesSenderOrderAndKeepsLocalReplyAndCallBoundaries() {
+        fun message(sender:String,time:Long)=Event(chatId="peer",origin=sender,timestamp=time)
+        val own=message("self",10_000)
+        val first=message("peer",1_000)
+        val second=message("peer",2_000)
+        val third=message("peer",3_000)
+        val delayedAfterCall=message("peer",500)
+        val call=CallLog(newId(),"peer",true,20_010,durationSeconds=0,result="test")
+        var state=VaultState(events=listOf(own),callHistory=listOf(call))
+        for((index,event) in listOf(third,first,second,delayedAfterCall).withIndex()) {
+            val arrival=if(event==delayedAfterCall) 20_011L else 20_000L+index
+            state=state.placeIncomingMessage(event,arrival).copy(events=state.events+event)
+        }
+        val timeline=chatTimeline(messages(state,"peer","self"),state.callHistory,"peer")
+        assertEquals(listOf(own.id,first.id,second.id,third.id,"call-${call.id}",delayedAfterCall.id),timeline.map { it.key })
+        assertEquals(listOf(20_000L,20_001L,20_002L),timeline.subList(1,4).map { it.orderTime })
+        assertEquals(listOf(1_000L,2_000L,3_000L),timeline.subList(1,4).map { it.timestamp })
+    }
+
     @Test fun forwardedRunsAreSeparate() {
         val flags=listOf(false,false,true,true,true,false,false)
         assertArrayEquals(booleanArrayOf(false,true,false,true,true,false,true),

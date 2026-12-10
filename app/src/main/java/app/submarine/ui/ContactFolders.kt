@@ -2,6 +2,7 @@ package app.submarine.ui
 
 import androidx.compose.ui.res.stringResource
 import app.submarine.R.string as LocalizedStrings
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandHorizontally
@@ -11,6 +12,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -41,6 +43,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -52,15 +55,23 @@ import app.submarine.UnreadBadge
 @OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun ContactFolderBar(
     folders:List<ContactFolder>,selected:String?,unread:Map<String?,Int>,redUnread:Boolean,
-    showChatsLabel:Boolean,showCustomLabels:Boolean,
+    showChatsLabel:Boolean,showCustomLabels:Boolean,swipeHighlight:Long,
     select:(String?)->Unit,create:()->Unit,edit:(ContactFolder)->Unit
 ) {
     val scroll=androidx.compose.foundation.lazy.rememberLazyListState()
     val active=folders.firstOrNull { it.id==selected }
     val selectedIndex=folders.indexOfFirst { it.id==selected }+1
-    LaunchedEffect(selectedIndex) {
-        if(scroll.layoutInfo.visibleItemsInfo.none { it.index==selectedIndex }) {
+    val pulse=remember { Animatable(0f) }
+    LaunchedEffect(selectedIndex,swipeHighlight) {
+        pulse.snapTo(0f)
+        val layout=scroll.layoutInfo
+        if(layout.visibleItemsInfo.none { it.index==selectedIndex && it.offset>=layout.viewportStartOffset &&
+                it.offset+it.size<=layout.viewportEndOffset-layout.afterContentPadding }) {
             scroll.animateScrollToItem(selectedIndex)
+        }
+        if(swipeHighlight!=0L) {
+            pulse.animateTo(1f,tween(110))
+            pulse.animateTo(0f,tween(460))
         }
     }
     var expanded by remember { mutableStateOf(false) }
@@ -87,12 +98,12 @@ import app.submarine.UnreadBadge
             item("all") {
                 FolderTile(stringResource(LocalizedStrings.contact_category_uncategorized),
                     null,selected==null,unread[null] ?: 0,redUnread,Modifier.clickable { select(null) },
-                    showLabel=showChatsLabel)
+                    showLabel=showChatsLabel,highlight=if(selected==null) pulse.value else 0f)
             }
             items(folders,key={it.id}) { folder ->
                 FolderTile(folder.name,folder.emoji,selected==folder.id,unread[folder.id] ?: 0,redUnread,Modifier.animateItem(placementSpec=tween(220))
                     .combinedClickable(onClick={select(folder.id)},onLongClickLabel=stringResource(LocalizedStrings.ui_set_up_a_folder),onLongClick={edit(folder)}),
-                    showLabel=showCustomLabels)
+                    showLabel=showCustomLabels,highlight=if(selected==folder.id) pulse.value else 0f)
             }
         }
         val shape=CircleShape
@@ -135,8 +146,11 @@ import app.submarine.UnreadBadge
 }
 
 @Composable private fun FolderTile(
-    label:String,emoji:String?,selected:Boolean,unread:Int,redUnread:Boolean,modifier:Modifier,showLabel:Boolean=true
+    label:String,emoji:String?,selected:Boolean,unread:Int,redUnread:Boolean,modifier:Modifier,showLabel:Boolean=true,highlight:Float=0f
 ) {
+    val colors=MaterialTheme.colorScheme
+    val selection by animateFloatAsState(if(selected) 1f else 0f,tween(220),label="Category selection")
+    val fill=lerp(lerp(colors.surfaceContainer,colors.primaryContainer,selection),colors.primary,highlight*.26f)
     val badgeVisible=unread>0 && !selected
     val endPadding by animateDpAsState(
         if(!showLabel) 5.dp else if(badgeVisible) (if(unread>99) 32.dp else 26.dp) else 12.dp,
@@ -144,12 +158,12 @@ import app.submarine.UnreadBadge
     )
     var lastUnread by remember { mutableIntStateOf(0) }
     SideEffect { if(unread>0) lastUnread=unread }
-    Box(modifier) {
+    Box(modifier.semantics { this.selected=selected }) {
         Surface(modifier=Modifier.clip(CircleShape).cardBackdrop(CircleShape),shape=CircleShape,
-            color=frostedTint(if(selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer)) {
+            color=frostedTint(fill),border=BorderStroke(1.dp,colors.primary.copy(alpha=.30f*selection+.36f*highlight))) {
             Row(Modifier.padding(start=5.dp,end=endPadding,top=5.dp,bottom=5.dp),verticalAlignment=Alignment.CenterVertically) {
                 val description=if(showLabel) Modifier else Modifier.clearAndSetSemantics { contentDescription=label }
-                Box(Modifier.size(38.dp).background(MaterialTheme.colorScheme.secondaryContainer,CircleShape).then(description),
+                Box(Modifier.size(38.dp).background(lerp(colors.secondaryContainer,colors.primary,selection*.18f+highlight*.16f),CircleShape).then(description),
                     contentAlignment=Alignment.Center) {
                     if(emoji==null) Icon(Icons.Outlined.Folder,null,Modifier.size(20.dp))
                     else Text(emoji,fontSize=24.sp,maxLines=1)

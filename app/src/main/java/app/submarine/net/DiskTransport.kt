@@ -593,6 +593,8 @@ class DiskTransport internal constructor(
         }
     }
 
+    internal suspend fun weatherBackup(file:String,force:Boolean=false,maxAgeSeconds:Int=900)=api.weatherBackup(file,force,maxAgeSeconds)
+
     internal suspend fun refreshMacro(key:String):Unit = macroMutex.withLock {
         val state=repo.state.value
         val macro=state.chatMacros.firstOrNull { it.key==key } ?: throw MacroFailure(MacroProblem.NO_SOURCE)

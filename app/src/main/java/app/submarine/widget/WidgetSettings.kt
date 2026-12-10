@@ -4,14 +4,13 @@ import androidx.compose.ui.res.stringResource
 import app.submarine.R.string as LocalizedStrings
 import app.submarine.ui.FrostedDropdownMenu
 import android.appwidget.AppWidgetManager
-import android.content.Context
+import android.content.ComponentName
 import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Bundle
 import android.view.View
 import android.view.Window
 import android.widget.FrameLayout
-import android.widget.ImageView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -32,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import app.submarine.R
 import app.submarine.SubmarineApp
 import app.submarine.core.VaultState
@@ -58,12 +58,84 @@ internal const val EXTRA_WIDGET_ONLY="app.submarine.widget.WIDGET_ONLY"
 
 @Composable internal fun WidgetSettingsEntry() {
     val context=LocalContext.current
-    FilledTonalButton(onClick={
-        val ids=WidgetState.ids(context)
-        val intent=Intent(context,WidgetSettings::class.java)
-        ids.singleOrNull()?.let { intent.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,it) }
+    FilledTonalButton(onClick={ context.startActivity(Intent(context,DesktopWidgets::class.java)) }) {
+        Text(stringResource(LocalizedStrings.ui_desktop_widgets))
+    }
+}
+
+class DesktopWidgets:ComponentActivity() {
+    override fun onCreate(savedInstanceState:Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val app=application as SubmarineApp
+        val manager=AppWidgetManager.getInstance(this)
+        val network=ComponentName(this,ConnectionWidget::class.java)
+        setContent {
+            val state by app.repository.state.collectAsStateWithLifecycle()
+            val ready by app.repository.ready.collectAsStateWithLifecycle()
+            WidgetSettingsTheme(state,window) {
+                Surface(Modifier.fillMaxSize()) {
+                    Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp),
+                        verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                        Text(stringResource(LocalizedStrings.ui_desktop_widgets),style=MaterialTheme.typography.headlineSmall)
+                        DesktopWidgetCard(manager,network,stringResource(R.string.widget_catalog_connection),true,WidgetSettings::class.java)
+                        for(kind in MacroWidgetKind.entries) {
+                            val label=if(kind==MacroWidgetKind.WEATHER) R.string.widget_catalog_weather else R.string.widget_catalog_trains
+                            DesktopWidgetCard(manager,MacroWidgetState.component(this@DesktopWidgets,kind),stringResource(label),
+                                ready && kind.enabled(state),MacroWidgetSettings::class.java,showDisabledHint=ready)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun DesktopWidgetCard(manager:AppWidgetManager,provider:ComponentName,title:String,canAdd:Boolean,
+    settings:Class<out ComponentActivity>,showDisabledHint:Boolean=true) {
+    val context=LocalContext.current
+    val sharedSettings=settings==WidgetSettings::class.java
+    var ids by remember(provider) { mutableStateOf(manager.getAppWidgetIds(provider)) }
+    var choose by rememberSaveable { mutableStateOf(false) }
+    LifecycleResumeEffect(provider) {
+        ids=manager.getAppWidgetIds(provider)
+        onPauseOrDispose { choose=false }
+    }
+    fun open(id:Int?=null) {
+        val intent=Intent(context,settings)
+        if(id!=null) intent.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,id)
         context.startActivity(intent)
-    }) { Text(stringResource(LocalizedStrings.ui_desktop_widgets)) }
+    }
+    Card(shape=RoundedCornerShape(22.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainer)) {
+        Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+            Text(title,style=MaterialTheme.typography.titleMedium)
+            if(!canAdd && showDisabledHint) Text(stringResource(R.string.widget_catalog_enable_macro),style=MaterialTheme.typography.bodyMedium)
+            if(canAdd && !manager.isRequestPinAppWidgetSupported && ids.isEmpty())
+                Text(stringResource(R.string.widget_catalog_add_from_home),style=MaterialTheme.typography.bodyMedium)
+            FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                if(canAdd && manager.isRequestPinAppWidgetSupported)
+                    FilledTonalButton(onClick={ manager.requestPinAppWidget(provider,null,null) }) {
+                        Text(stringResource(R.string.share_add_widget))
+                    }
+                if(ids.isNotEmpty() || sharedSettings) Box {
+                    FilledTonalButton(onClick={
+                        ids=manager.getAppWidgetIds(provider)
+                        if(ids.size>1) choose=true
+                        else if(ids.isNotEmpty() || sharedSettings) open(ids.singleOrNull())
+                    }) { Text(stringResource(R.string.widget_catalog_configure)) }
+                    FrostedDropdownMenu(choose,{choose=false}) {
+                        for((index,id) in ids.withIndex()) {
+                            DropdownMenuItem(text={ Text(stringResource(R.string.widget_catalog_instance,title,index+1)) },
+                                onClick={choose=false; open(id)})
+                        }
+                        if(sharedSettings) DropdownMenuItem(text={ Text(stringResource(R.string.widget_all_widgets)) },
+                            onClick={choose=false; open()})
+                    }
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -74,10 +146,11 @@ internal const val EXTRA_WIDGET_ONLY="app.submarine.widget.WIDGET_ONLY"
     }
 }
 
-@Composable private fun Preview(id:Int,style:Int,rounded:Boolean,motion:Int,lightCard:Boolean,transparency:Int,checked:Long) {
+@Composable private fun Preview(id:Int,style:Int,rounded:Boolean,motion:Int,lightCard:Boolean,glass:Boolean,transparency:Int,checked:Long) {
     val context=LocalContext.current
-    val views=remember(id,style,rounded,motion,checked,lightCard) {
-        WidgetState.layoutViews(context,id,style,rounded,motion,WidgetState.access(context),lightCard=lightCard)
+    val views=remember(id,style,rounded,motion,checked,lightCard,glass,transparency) {
+        WidgetState.layoutViews(context,id,style,rounded,motion,WidgetState.access(context),
+            lightCard=lightCard,glass=glass,transparency=transparency,previewWidth=300)
     }
     Box(Modifier.fillMaxWidth().height(100.dp).clip(RoundedCornerShape(22.dp))
         .background(Brush.linearGradient(listOf(Color(0xff517580),Color(0xff163846)))),contentAlignment=Alignment.Center) {
@@ -93,7 +166,7 @@ internal const val EXTRA_WIDGET_ONLY="app.submarine.widget.WIDGET_ONLY"
                     importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                     addView(child)
                 }
-            },update={ host -> host.findViewById<ImageView>(R.id.widget_back)?.imageAlpha=255*(100-transparency)/100 },
+            },
                 modifier=Modifier.padding(horizontal=16.dp).widthIn(max=330.dp).fillMaxWidth().height(74.dp))
         }
     }
@@ -118,6 +191,7 @@ class WidgetSettings:ComponentActivity() {
             var minutes by rememberSaveable { mutableIntStateOf(p.getInt("minutes",60)) }
             var style by rememberSaveable { mutableIntStateOf(WidgetState.layout(this,previewId)) }
             var lightCard by rememberSaveable { mutableStateOf(p.getBoolean("lightCard-$previewId",false)) }
+            var glass by rememberSaveable { mutableStateOf(p.getBoolean("glass-$previewId",true)) }
             var rounded by rememberSaveable { mutableStateOf(p.getBoolean("rounded-$previewId",true)) }
             var motion by rememberSaveable { mutableIntStateOf(p.getInt("motion",1)) }
             var transparency by rememberSaveable { mutableFloatStateOf(p.getInt("transparency",10).toFloat()) }
@@ -142,7 +216,7 @@ class WidgetSettings:ComponentActivity() {
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
                         verticalArrangement=Arrangement.spacedBy(12.dp)) {
                         if(previewId!=AppWidgetManager.INVALID_APPWIDGET_ID)
-                            Preview(previewId,style,rounded,motion,lightCard,
+                            Preview(previewId,style,rounded,motion,lightCard,glass,
                                 (if(page==0) widgetTransparency else transparency).roundToInt(),checked)
                         Surface(shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.surfaceContainer) {
                             Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
@@ -152,6 +226,7 @@ class WidgetSettings:ComponentActivity() {
                                     if(style!=3) Options("Фон карточки",listOf("Тёмный","Светлый"),if(lightCard) 1 else 0) { lightCard=it==1 }
                                     Options("Подлодка",listOf(stringResource(R.string.ui_submarine_rounded),stringResource(R.string.ui_submarine_pixel)),if(rounded) 0 else 1) { rounded=it==0 }
                                     if(style!=3) {
+                                        Options("Материал фона",listOf("Стеклянный","Обычный"),if(glass) 0 else 1) { glass=it==0 }
                                         Text(stringResource(LocalizedStrings.ui_background_transparency_1_s,widgetTransparency.roundToInt()))
                                         Slider(widgetTransparency,{widgetTransparency=it},valueRange=0f..100f)
                                     }
@@ -204,7 +279,7 @@ class WidgetSettings:ComponentActivity() {
                         p.edit().apply {
                             if(!widgetOnly) putInt("minutes",minutes).putInt("motion",motion).putInt("transparency",transparency.roundToInt())
                             if(id!=null) putInt("layout-$id",style).putBoolean("rounded-$id",rounded)
-                                .putBoolean("lightCard-$id",lightCard).putString("tap-$id",tap)
+                                .putBoolean("lightCard-$id",lightCard).putBoolean("glass-$id",glass).putString("tap-$id",tap)
                                 .putInt("transparency-$id",widgetTransparency.roundToInt())
                         }.apply()
                         WidgetState.schedule(this@WidgetSettings); WidgetState.draw(this@WidgetSettings); finish()

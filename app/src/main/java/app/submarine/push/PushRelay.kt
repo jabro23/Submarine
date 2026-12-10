@@ -231,7 +231,7 @@ internal class PushRelay(private val app:SubmarineApp) {
             val old=listOfNotNull(existing.active?.takeIf { it.device!=session.device })
             save(PushSettingsRecord(session,(existing.revocations+old).distinctBy { it.device }.takeLast(8)))
             messaging().isAutoInitEnabled=true
-            status(session,RelayStage.UNCONFIRMED)
+            status(session,RelayStage.CONNECTING)
             nextMaintenance=0
             scheduleMaintenance(force=true)
         } catch(e:CancellationException) { throw e }
@@ -253,7 +253,7 @@ internal class PushRelay(private val app:SubmarineApp) {
             return@withLock false
         }
         save(record.copy(paused=false))
-        status(session,RelayStage.UNCONFIRMED)
+        status(session,RelayStage.CONNECTING)
         scheduleMaintenance(force=true)
         true
     } }
@@ -350,6 +350,7 @@ internal class PushRelay(private val app:SubmarineApp) {
                 status(active,RelayStage.AUTH_FAILED)
                 return@withLock
             }
+            if(!active.registered) status(active,RelayStage.CONNECTING)
             val fcmToken=firebaseToken()
             val settings=repo.state.value
             val grants=pushGrants(settings,active.profile)
@@ -387,7 +388,7 @@ internal class PushRelay(private val app:SubmarineApp) {
             if(statistics!=null) body.put("statistics",statistics)
             val request=pushRequest(active,repo.identity,"register","register",body)
             relay.submit(active,auth.token,"register",request)
-            status(active,RelayStage.UNCONFIRMED)
+            status(active,RelayStage.CONNECTING)
             for(wait in listOf(900L,2200L,4200L)) {
                 delay(wait)
                 val ack=relay.status(active,auth.token) ?: continue
@@ -404,6 +405,7 @@ internal class PushRelay(private val app:SubmarineApp) {
                 }
                 return@withLock
             }
+            status(active,RelayStage.UNCONFIRMED)
         } catch(_:TimeoutCancellationException) { status(read().active,RelayStage.OFFLINE) }
         catch(e:CancellationException) { throw e }
         catch(e:Exception) { status(runCatching { read().active }.getOrNull(),classify(e)) }

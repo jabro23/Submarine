@@ -861,7 +861,7 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         ExpandableSetting(state.voiceMessages && state.voiceStartVibration,header={
             Toggle(stringResource(LocalizedStrings.ui_short_vibration_before_recording),state.voiceStartVibration,enabled=state.voiceMessages) { action {repo.voiceStartVibration(it)} }
         }) { VoiceHapticSettings() }
-        SettingsHeading(stringResource(LocalizedStrings.ui_warehouse))
+        SettingsHeading(stringResource(LocalizedStrings.ui_video_playback))
         Text(stringResource(LocalizedStrings.ui_scroll_media),Modifier.padding(horizontal=settingsTextInset),
             style=MaterialTheme.typography.titleMedium)
         val scrollMediaOptions=listOf(
@@ -873,6 +873,10 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             RadioSetting(stringResource(label),state.scrollMediaMode==mode) { action { repo.scrollMediaMode(mode) } }
         }
         SettingsHint(stringResource(LocalizedStrings.ui_scroll_media_hint))
+        Toggle(stringResource(LocalizedStrings.ui_close_floating_video_on_end),state.closeFloatingVideoOnEnd) { enabled ->
+            action { repo.closeFloatingVideoOnEnd(enabled) }
+        }
+        SettingsHeading(stringResource(LocalizedStrings.ui_warehouse))
         Text(stringResource(LocalizedStrings.ui_preserving_gifs),Modifier.padding(horizontal=settingsTextInset),style=MaterialTheme.typography.titleMedium)
         RadioSetting(stringResource(LocalizedStrings.extra_in_files),!state.saveGifInCache) { action { repo.saveGifInCache(false) } }
         RadioSetting(stringResource(LocalizedStrings.gif_library_title),state.saveGifInCache) { action { repo.saveGifInCache(true) } }

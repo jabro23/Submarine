@@ -202,6 +202,7 @@ private val videoToolBackground=Color(0xFF19282D)
     var failed by remember { mutableStateOf(false) }
     var mini by remember { mutableStateOf(!circle) }
     var closingPlayer by remember { mutableStateOf(false) }
+    val closeOnCompletion by rememberUpdatedState(!circle && mini && active && settings.closeFloatingVideoOnEnd)
     val circleTransition=remember { Animatable(0f) }
     var opening by remember { mutableStateOf(true) }
     val requestClose by rememberUpdatedState(close)
@@ -233,7 +234,11 @@ private val videoToolBackground=Color(0xFF19282D)
             }
         }
         player.setOnVideoSizeChangedListener { _,w,h -> if(w>0 && h>0) aspect=w.toFloat()/h }
-        player.setOnCompletionListener { endPlayback(); position=duration; controls=true }
+        player.setOnCompletionListener {
+            endPlayback()
+            position=duration
+            if(closeOnCompletion) closingPlayer=true else controls=true
+        }
         player.setOnErrorListener { _,_,_ -> failed=true; ready=false; endPlayback(); true }
         val observer=LifecycleEventObserver { _,event ->
             if(event==Lifecycle.Event.ON_PAUSE && ready && playing) { player.pause(); endPlayback() }
@@ -297,7 +302,8 @@ private val videoToolBackground=Color(0xFF19282D)
         position=value.coerceIn(0,duration)
         if(circle) player.seekTo(position.toLong(),MediaPlayer.SEEK_CLOSEST) else player.seekTo(position)
     }
-    LaunchedEffect(playing,mini) {
+    LaunchedEffect(playing,mini,closingPlayer) {
+        if(closingPlayer) return@LaunchedEffect
         controls=true
         if(playing) {
             delay(1_100)
@@ -389,7 +395,9 @@ private val videoToolBackground=Color(0xFF19282D)
             val angle by animateFloatAsState(if(turn) 90f else 0f,label="videoRotation")
             val controlBlur=settings.activeInterfaceBlur()
             val contentGlass=settings.popupGlassSource==PopupGlassSource.SCREEN && controlBlur>0f
-            val videoBackdrop=rememberScrolledBackdrop(!circle && controls && contentGlass)
+            val controlsTransition=updateTransition(controls,label="Video control visibility")
+            val needsVideoBackdrop=controlsTransition.currentState || controlsTransition.targetState
+            val videoBackdrop=rememberScrolledBackdrop(!circle && contentGlass && needsVideoBackdrop)
             if(videoBackdrop!=null) VideoFrameBackdrop(videoBackdrop,textureView,playing,position.takeUnless { playing },frameShown,
                 videoWidth,videoWidth/aspect,{angle},Modifier.matchParentSize())
             Box(Modifier.requiredSize(width,height).graphicsLayer { rotationZ=angle; alpha=opacity }
@@ -455,7 +463,7 @@ private val videoToolBackground=Color(0xFF19282D)
                 LocalCardBackdrop provides LocalCardBackdrop.current.takeIf { !contentGlass && controlBlur>0f }) {
                 val controlInsets=if(mini) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
                 Box(Modifier.matchParentSize().then(controlInsets).graphicsLayer { alpha=opacity }) {
-                    AnimatedVisibility(controls,modifier=Modifier.align(Alignment.TopEnd),enter=fadeIn(),exit=fadeOut()) {
+                    controlsTransition.AnimatedVisibility(visible={it},modifier=Modifier.align(Alignment.TopEnd),enter=fadeIn(),exit=fadeOut()) {
                         if(mini) VideoControlPanel(videoBackdrop,Modifier.padding(6.dp)) {
                             Row {
                                 IconButton(onClick=resizePlayer) {
@@ -467,7 +475,8 @@ private val videoToolBackground=Color(0xFF19282D)
                             }
                         } else VideoTools(forward,save,external,{ rotated=!rotated },resizePlayer,closePlayer,videoBackdrop)
                     }
-                    AnimatedVisibility(controls && ready,modifier=Modifier.align(Alignment.BottomCenter),enter=fadeIn(),exit=fadeOut()) {
+                    controlsTransition.AnimatedVisibility(visible={it && ready},modifier=Modifier.align(Alignment.BottomCenter),
+                        enter=fadeIn(),exit=fadeOut()) {
                         VideoControlPanel(videoBackdrop,Modifier.padding(horizontal=10.dp,vertical=6.dp).fillMaxWidth()) {
                             Row(Modifier.padding(start=2.dp,end=14.dp),verticalAlignment=Alignment.CenterVertically) {
                                 IconButton(onClick=::togglePlayback) {

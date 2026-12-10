@@ -993,7 +993,7 @@ class MainActivity : ComponentActivity() {
             activeAnchor=portholeBounds,visible=state.contactSubmarineTimer && entryTransition.targetState=="app" &&
                 tab=="chats" && chat==null && groupPage==null && callState==null,
             uptime=submarineApp.connectionUptime,resetAt=submarineApp.connectionBezelResetAt,
-            range=state.connectionBezelRange,modifier=Modifier.matchParentSize().zIndex(20f),riseSpeed=1.5f
+            range=state.connectionBezelRange,modifier=Modifier.matchParentSize().zIndex(20f),riseSpeed=1.5f,extraShoals=true
         )
         }
         }
@@ -1132,6 +1132,7 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
     val categoryOpacity=remember { Animatable(1f) }
     val cardReveal=remember { Animatable(1f) }
     var swipeProgress by remember { mutableFloatStateOf(0f) }
+    var categorySwipeHighlight by remember { mutableLongStateOf(0L) }
     var categoryTransition by remember { mutableStateOf<Job?>(null) }
     fun applyFolder(folder:String?,keepHeaderOffset:Boolean=false) {
         val index=chatsScroll.firstVisibleItemIndex
@@ -1141,6 +1142,7 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
     }
     fun selectFolder(folder:String?) {
         if(folder==selectedFolder && categoryTransition==null) return
+        categorySwipeHighlight=0L
         categoryTransition?.cancel()
         swipeProgress=0f
         categoryTransition=orderScope.launch {
@@ -1179,6 +1181,7 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
                 if(commit) {
                     pendingUnread=null
                     applyFolder(foldersForSwipe[index],keepHeaderOffset=true)
+                    categorySwipeHighlight=android.os.SystemClock.elapsedRealtimeNanos()
                 }
                 swipeProgress=0f
                 categoryTransition=null
@@ -1593,7 +1596,8 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
         item("contact-folders") {
             androidx.compose.animation.AnimatedVisibility(showFolders) {
                 ContactFolderBar(state.contactFolders,currentFolder?.id,folderUnread,state.redUnreadBadges,
-                    showChatsLabel=state.showChatsCategoryLabel,showCustomLabels=state.showCustomCategoryLabels,select={ folder ->
+                    showChatsLabel=state.showChatsCategoryLabel,showCustomLabels=state.showCustomCategoryLabels,
+                    swipeHighlight=categorySwipeHighlight,select={ folder ->
                     if(folder!=currentFolder?.id) {
                         pendingUnread=null
                         ordering=false

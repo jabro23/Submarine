@@ -90,6 +90,44 @@ internal fun VaultState.placeIncomingMessage(event:Event,receivedAt:Long):VaultS
     return copy(localTimelineTimes=localTimelineTimes+(event.id to orderTime))
 }
 
+/** Preserve local timeline slots while restoring the sender's order within a delivery burst. */
+internal fun orderDelayedIncoming(messages:List<Message>,chat:String,self:String,calls:List<CallLog>):List<Message> {
+    if(chat==self || messages.size<2) return messages
+    val callTimes=calls.asSequence().filter { it.peer==chat }.map { it.timestamp }.sorted().toList()
+    fun delayed(message:Message)=message.base.origin==chat && message.timelineTime>message.base.timestamp
+    var changed:MutableList<Message>?=null
+    var callIndex=0
+    var start=0
+    while(start<messages.lastIndex) {
+        val first=messages[start]
+        if(!delayed(first)) {
+            start++
+            continue
+        }
+        while(callIndex<callTimes.size && callTimes[callIndex]<=first.timelineTime) callIndex++
+        val nextCall=callTimes.getOrElse(callIndex) { Long.MAX_VALUE }
+        var end=start+1
+        var needsReorder=false
+        while(end<messages.size) {
+            val previous=messages[end-1]
+            val next=messages[end]
+            if(!delayed(next) || next.timelineTime>=nextCall || next.timelineTime-previous.timelineTime>120_000L) break
+            if(next.base.timestamp<previous.base.timestamp) needsReorder=true
+            end++
+        }
+        if(needsReorder) {
+            val result=changed ?: messages.toMutableList().also { changed=it }
+            val sorted=messages.subList(start,end).sortedBy { it.base.timestamp }
+            sorted.forEachIndexed { index,message ->
+                val slot=start+index
+                result[slot]=message.copy(localTimelineTime=messages[slot].timelineTime)
+            }
+        }
+        start=end
+    }
+    return changed ?: messages
+}
+
 fun callDuration(seconds: Long): String {
     val value = seconds.coerceAtLeast(0)
     return if(value >= 3600) "%d:%02d:%02d".format(java.util.Locale.ROOT,value/3600,value/60%60,value%60)

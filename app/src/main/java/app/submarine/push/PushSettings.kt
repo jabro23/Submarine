@@ -2,12 +2,14 @@ package app.submarine.push
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -30,6 +32,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.submarine.BuildConfig
 import app.submarine.R
 import app.submarine.SubmarineApp
 import app.submarine.SubmarineQrActivity
@@ -41,7 +44,7 @@ import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-@Composable internal fun PushRelaySettings(compact:Boolean=false) {
+@Composable internal fun PushRelaySettings(compact:Boolean=false,showSwitch:Boolean=!compact) {
     val context=LocalContext.current
     val app=context.applicationContext as SubmarineApp
     val relay=app.pushRelay
@@ -66,9 +69,12 @@ import kotlinx.coroutines.launch
     var candidate by remember { mutableStateOf<RelayTicket?>(null) }
     var invalid by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    var enabling by remember { mutableStateOf(false) }
     var actionFailed by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf(false) }
     var manual by remember { mutableStateOf(false) }
+    val standardPairing=relay.standard!=null && BuildConfig.PUSH_PAIRING_OPERATOR.isNotEmpty() &&
+        app.repository.identity.id!=BuildConfig.PUSH_PAIRING_OPERATOR
     val stateText=when(status.stage) {
         RelayStage.OFF -> R.string.push_off
         RelayStage.CONNECTING -> R.string.push_checking
@@ -98,18 +104,22 @@ import kotlinx.coroutines.launch
             finally { busy=false }
         }
     }
+    fun runRegistration(block:suspend ()->Unit) = runAction {
+        enabling=true
+        try { block() } finally { enabling=false }
+    }
     val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         notificationsAllowed=notifications.areNotificationsEnabled()
-        if(allowed) runAction { if(!relay.resume()) app.pushPairing.request() }
+        if(allowed) runRegistration { if(!relay.resume()) app.pushPairing.request() }
     }
     fun startSetup() {
         if(pairing.canRequest && (!status.enabled || status.stage==RelayStage.AUTH_FAILED) && !pairing.waiting) {
             if(android.os.Build.VERSION.SDK_INT>=33 && !notificationsAllowed &&
                 androidx.core.content.ContextCompat.checkSelfPermission(context,android.Manifest.permission.POST_NOTIFICATIONS)!=
                 android.content.pm.PackageManager.PERMISSION_GRANTED) permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-            else runAction { if(!relay.resume()) app.pushPairing.request() }
+            else runRegistration { if(!relay.resume()) app.pushPairing.request() }
         }
-        else runAction { if(!relay.resume()) setup=true }
+        else runRegistration { if(!relay.resume()) setup=true }
     }
     val scanPrompt=stringResource(R.string.push_scan_qr)
     val scanner=rememberLauncherForActivityResult(ScanContract()) { result ->
@@ -120,7 +130,7 @@ import kotlinx.coroutines.launch
         invalid=ticket==null
         if(ticket!=null && ticket.descriptor==relay.standard) {
             resetSetup()
-            runAction { relay.enable(ticket) }
+            runRegistration { relay.enable(ticket) }
         } else if(ticket!=null) {
             standard=false
         }
@@ -131,7 +141,7 @@ import kotlinx.coroutines.launch
         Text(stringResource(firebaseText),style=MaterialTheme.typography.bodyMedium)
         return
     }
-    if(!compact) Row(verticalAlignment=Alignment.CenterVertically) {
+    if(showSwitch) Row(verticalAlignment=Alignment.CenterVertically) {
         Text(stringResource(R.string.push_enable),Modifier.weight(1f))
         Switch(checked=status.enabled,onCheckedChange={ enabled ->
             if(enabled) startSetup() else runAction { relay.pause() }
@@ -147,16 +157,25 @@ import kotlinx.coroutines.launch
                 color=MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-    if(!compact || status.enabled) {
+    val registering=enabling || (status.enabled && status.stage==RelayStage.CONNECTING) || pairing.waiting
+    if(showSwitch || status.enabled) {
         PushCheck(notificationsAllowed,if(notificationsAllowed) R.string.push_notifications_allowed else R.string.push_notifications_blocked)
-        PushCheck(status.enabled && status.stage==RelayStage.REGISTERED,if(pairing.waiting) {
-            if(pairing.canCancel) R.string.push_pair_waiting else R.string.push_checking
-        } else if(!status.enabled && status.stage==RelayStage.REGISTERED) R.string.push_off else stateText)
-        if(status.enabled) PushCheck(status.receivedPush,
-            if(status.receivedPush) R.string.push_received else R.string.push_awaiting_first)
     }
-    if(compact && pairing.waiting) Text(stringResource(if(pairing.canCancel) R.string.push_pair_waiting else R.string.push_checking),
-        style=MaterialTheme.typography.bodyMedium)
+    AnimatedVisibility(registering || showSwitch || status.enabled,enter=expandVertically()+fadeIn(),exit=shrinkVertically()+fadeOut()) {
+        AnimatedContent(registering,transitionSpec={fadeIn(tween(190)) togetherWith fadeOut(tween(160))},label="Push registration") { inProgress ->
+            if(inProgress) Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically,
+                horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
+                Text(stringResource(if(pairing.waiting && pairing.canCancel) R.string.push_pair_waiting else R.string.push_checking),
+                    style=MaterialTheme.typography.bodyMedium)
+            } else Column {
+                PushCheck(status.enabled && status.stage==RelayStage.REGISTERED,
+                    if(!status.enabled && status.stage==RelayStage.REGISTERED) R.string.push_off else stateText)
+                if(status.enabled) PushCheck(status.receivedPush,
+                    if(status.receivedPush) R.string.push_received else R.string.push_awaiting_first)
+            }
+        }
+    }
     if(pairing.canCancel) TextButton(onClick={runAction { app.pushPairing.cancel() }},enabled=!busy) {
         Text(stringResource(R.string.ui_cancellation))
     }
@@ -170,7 +189,7 @@ import kotlinx.coroutines.launch
         PairingNotice.FAILED -> R.string.push_pair_error
     }
     pairingMessage?.let { Text(stringResource(it),color=MaterialTheme.colorScheme.error) }
-    if(((compact && !status.enabled) || status.stage==RelayStage.AUTH_FAILED) && !pairing.waiting) {
+    if(((!showSwitch && !status.enabled) || status.stage==RelayStage.AUTH_FAILED) && !pairing.waiting) {
         FilledTonalButton(onClick=::startSetup,enabled=!busy) {
             Text(stringResource(if(status.enabled) R.string.push_configure else R.string.push_enable))
         }
@@ -203,7 +222,13 @@ import kotlinx.coroutines.launch
             color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
             Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 Text(stringResource(R.string.push_configure),style=MaterialTheme.typography.titleLarge)
-                Text(stringResource(R.string.push_setup_qr_hint),style=MaterialTheme.typography.bodyMedium)
+                val setupHint=when {
+                    manual || !standardPairing -> R.string.push_setup_qr_hint
+                    settings.diskPath.isBlank() -> R.string.push_pair_connect_disk
+                    pairing.canRequest -> R.string.push_pair_standard_ready
+                    else -> R.string.push_pair_contact_missing
+                }
+                Text(stringResource(setupHint),style=MaterialTheme.typography.bodyMedium)
                 if(manual) Row(verticalAlignment=Alignment.CenterVertically) {
                     RadioButton(standard,{standard=true;candidate=null;invalid=false},enabled=relay.standard!=null && interactive)
                     Text(stringResource(R.string.push_standard))
@@ -235,7 +260,7 @@ import kotlinx.coroutines.launch
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp,Alignment.End)) {
                     FilledTonalButton(onClick={dismiss(null)}) { Text(stringResource(R.string.ui_cancellation)) }
                     if(manual || candidate!=null) Button(enabled=(candidate!=null || ticketText.isNotBlank()) && interactive,onClick={
-                        if(ticket!=null) dismiss { runAction { relay.enable(ticket) } }
+                        if(ticket!=null) dismiss { runRegistration { relay.enable(ticket) } }
                         else {
                             candidate=runCatching { relay.preview(ticketText,standard) }.getOrNull()
                             invalid=candidate==null

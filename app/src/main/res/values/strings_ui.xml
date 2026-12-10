@@ -477,6 +477,8 @@
     <string name="ui_scroll_media_pause">Ставить на паузу</string>
     <string name="ui_scroll_media_play">Продолжать во время прокрутки</string>
     <string name="ui_scroll_media_hint">Пауза откладывает подготовку вложений и останавливает GIF и миниатюры видеокружков до окончания прокрутки. В режиме «Авто» пауза включается на устройствах с ограниченной памятью.</string>
+    <string name="ui_video_playback">Воспроизведение медиа</string>
+    <string name="ui_close_floating_video_on_end">Закрывать плавающее видео после воспроизведения</string>
     <string name="ui_send_a_video_circle">"Отправить видеокружок"</string>
     <string name="ui_send_over_the_disk">"Отправить через Диск"</string>
     <string name="ui_send_your_invitation">"Отправить своё приглашение"</string>

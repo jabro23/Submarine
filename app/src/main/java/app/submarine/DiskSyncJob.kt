@@ -75,13 +75,13 @@ class DiskSyncJob : JobService() {
         private const val SHORT_FIRST=3130
         private const val SHORT_SECOND=3131
         private const val EXTRA_INTERVAL="economy_interval"
-        private const val DEFAULT_ECONOMY_MINUTES=20
+        private const val DEFAULT_ECONOMY_MINUTES=15
         internal val economyMinutes=listOf(5,10,15,20,25,30)
         internal val economy=MutableStateFlow<Int?>(null)
 
         private fun preferences(context:Context)=context.getSharedPreferences("background-connection",Context.MODE_PRIVATE)
         private fun economyInterval(context:Context):Int? = preferences(context).let {
-            if(it.getBoolean("economy",false)) savedInterval(context) else null
+            if(it.getBoolean("economy",!BuildConfig.GROUP_BOT && !BackgroundConnection.enabled(context))) savedInterval(context) else null
         }
         private fun scheduledMinutes(context:Context)=economyInterval(context) ?: 15
         internal fun savedInterval(context:Context)=preferences(context).getInt("economy_minutes",DEFAULT_ECONOMY_MINUTES)

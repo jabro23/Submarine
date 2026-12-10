@@ -1,0 +1,136 @@
+package app.submarine
+
+import android.appwidget.AppWidgetHost
+import android.appwidget.AppWidgetManager
+import android.accessibilityservice.AccessibilityService
+import android.text.Spanned
+import android.text.style.RelativeSizeSpan
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.TextView
+import androidx.test.platform.app.InstrumentationRegistry
+import app.submarine.widget.*
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.*
+import org.junit.Test
+
+class MacroWidgetTest {
+    @Test fun refreshButtonStartsAndFinishesWithHomeInForeground() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val app=ins.targetContext.applicationContext as SubmarineApp
+        val repo=app.repository
+        runBlocking { withTimeout(10_000) { repo.ready.first { it } } }
+        val old=repo.state.value
+        val weatherPrefs=app.getSharedPreferences("weather-macro",0)
+        val profile=repo.identity.id
+        val oldCity=weatherPrefs.getString(profile,null)
+        val host=AppWidgetHost(app,71637)
+        val manager=AppWidgetManager.getInstance(app)
+        val snapshots=app.getSharedPreferences("macro-widgets",0)
+        ins.uiAutomation.adoptShellPermissionIdentity("android.permission.BIND_APPWIDGET")
+        try {
+            runBlocking {
+                repo.enableWeatherMacro(true)
+                repo.updateTrainMacro(old.trainMacro.copy(enabled=true,from=null,to=null))
+            }
+            weatherPrefs.edit().remove(profile).commit()
+            ins.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+            for(kind in MacroWidgetKind.entries) {
+                val id=host.allocateAppWidgetId()
+                assertTrue(manager.bindAppWidgetIdIfAllowed(id,MacroWidgetState.component(app,kind)))
+                val provider=manager.getAppWidgetInfo(id)
+                val requestedAt=System.currentTimeMillis()
+                ins.runOnMainSync {
+                    MacroWidgetState.save(app,id,MacroWidgetOptions(minutes=0))
+                    MacroWidgetState.draw(app,id,kind)
+                    val view=host.createView(app,id,provider)
+                    assertTrue(view.findViewById<View>(R.id.widget_refresh).performClick())
+                }
+                var sawAnimation=false
+                val deadline=android.os.SystemClock.elapsedRealtime()+12_000
+                var done=false
+                while(!done && android.os.SystemClock.elapsedRealtime()<deadline) {
+                    ins.runOnMainSync {
+                        val view=host.createView(app,id,provider)
+                        val spinning=view.findViewById<View>(R.id.macro_widget_refreshing).visibility==View.VISIBLE
+                        sawAnimation=sawAnimation || spinning
+                        done=sawAnimation && !spinning && snapshots.getLong("checked-$id",0)>=requestedAt
+                    }
+                    if(!done) Thread.sleep(50)
+                }
+                assertTrue("No refresh animation for $kind",sawAnimation)
+                assertTrue("No completed manual refresh for $kind",done)
+                host.deleteAppWidgetId(id)
+            }
+        } finally {
+            host.deleteHost()
+            weatherPrefs.edit().putString(profile,oldCity).commit()
+            runBlocking {
+                repo.enableWeatherMacro(old.weatherMacroEnabled)
+                repo.updateTrainMacro(old.trainMacro)
+            }
+            ins.uiAutomation.dropShellPermissionIdentity()
+        }
+    }
+
+    @Test fun rendersBothWidgetsWithIndependentThemesAndHidesDepartedTrains() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val context=ins.targetContext
+        val manager=AppWidgetManager.getInstance(context)
+        val host=AppWidgetHost(context,71636)
+        ins.uiAutomation.adoptShellPermissionIdentity("android.permission.BIND_APPWIDGET")
+        try {
+            for(kind in MacroWidgetKind.entries) {
+                val id=host.allocateAppWidgetId()
+                assertTrue(manager.bindAppWidgetIdIfAllowed(id,MacroWidgetState.component(context,kind)))
+                assertEquals(kind,MacroWidgetState.kind(context,id))
+                val now=System.currentTimeMillis()
+                val rows=if(kind==MacroWidgetKind.TRAINS) listOf(MacroWidgetRow("Прошла","1",now-10_000),
+                    MacroWidgetRow("10:24","2",now+600_000)) else listOf(MacroWidgetRow("+3°C","Ясно"))
+                val sample=MacroWidgetCard("Проверка",rows,now)
+                ins.runOnMainSync {
+                    fun render(theme:MacroWidgetTheme)=MacroWidgetState.views(context,id,kind,MacroWidgetOptions(theme=theme),preview=sample)
+                        .apply(context,FrameLayout(context))
+                    val dark=render(MacroWidgetTheme.DARK)
+                    val light=render(MacroWidgetTheme.LIGHT)
+                    assertEquals(kind.title,dark.findViewById<TextView>(R.id.macro_widget_title).text.toString())
+                    assertNotEquals(dark.findViewById<TextView>(R.id.macro_widget_title).currentTextColor,
+                        light.findViewById<TextView>(R.id.macro_widget_title).currentTextColor)
+                    assertNotNull(light.findViewById<ImageView>(R.id.widget_back).drawable)
+                    assertEquals(View.VISIBLE,light.findViewById<View>(R.id.widget_refresh).visibility)
+                    assertEquals(if(kind==MacroWidgetKind.TRAINS) "10:24" else "+3°C",
+                        light.findViewById<TextView>(R.id.macro_widget_left_1).text.toString())
+                    val slim=MacroWidgetState.views(context,id,kind,
+                        MacroWidgetOptions(showSettings=false,glassButtons=false,textSize=MacroWidgetTextSize.COMPACT),
+                        refreshing=true,preview=sample).apply(context,FrameLayout(context))
+                    assertEquals(View.GONE,slim.findViewById<View>(R.id.macro_widget_settings_control).visibility)
+                    assertEquals(View.VISIBLE,slim.findViewById<View>(R.id.macro_widget_refreshing).visibility)
+                    assertEquals(View.INVISIBLE,slim.findViewById<View>(R.id.widget_refresh).visibility)
+                    assertTrue(slim.findViewById<TextView>(R.id.macro_widget_status).text.contains("Обновляем"))
+                    assertTrue(light.findViewById<TextView>(R.id.macro_widget_left_1).textSize>
+                        slim.findViewById<TextView>(R.id.macro_widget_left_1).textSize)
+                    assertTrue(light.findViewById<TextView>(R.id.macro_widget_status).text.contains(
+                        android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(now))))
+                    if(kind==MacroWidgetKind.WEATHER) {
+                        val today=java.time.LocalDate.now()
+                        val days=(-1L..8L).map { app.submarine.net.WeatherDay(today.plusDays(it),it.toDouble(),0.0,0,null,null) }
+                        val week=weatherWidgetWeek(days,today) { "${it?.toInt()}°" }
+                        assertEquals(listOf("0°/0°","1°/0°","2°/0°","3°/0°","4°/0°","5°/0°","6°/0°"),
+                            week.flatMap { listOfNotNull(it.leftTemperature,it.rightTemperature) })
+                        val view=MacroWidgetState.views(context,id,kind,MacroWidgetOptions(weatherMode=WeatherWidgetMode.DAYS),
+                            preview=sample.copy(rows=week)).apply(context,FrameLayout(context))
+                        val finalDay=view.findViewById<TextView>(R.id.macro_widget_left_4).text as Spanned
+                        assertEquals(1,finalDay.getSpans(0,finalDay.length,RelativeSizeSpan::class.java).size)
+                    }
+                }
+                host.deleteAppWidgetId(id)
+            }
+        } finally {
+            host.deleteHost()
+            ins.uiAutomation.dropShellPermissionIdentity()
+        }
+    }
+}

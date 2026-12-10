@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_trains_title">Submarine · Электрички</string>
+    <string name="widget_weather_title">Submarine · Погода</string>
+    <string name="widget_catalog_connection">Статус сети</string>
+    <string name="widget_catalog_weather">Погода</string>
+    <string name="widget_catalog_trains">Электрички</string>
+    <string name="widget_catalog_configure">Настроить</string>
+    <string name="widget_catalog_enable_macro">Включите этот макрос в настройках Submarine, чтобы добавить виджет.</string>
+    <string name="widget_catalog_add_from_home">Добавьте виджет через меню рабочего стола.</string>
+    <string name="widget_catalog_instance">%1$s · %2$d</string>
+</resources>
