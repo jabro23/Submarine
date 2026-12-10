@@ -34,6 +34,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -1133,17 +1134,7 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
             selectedFolder=folder
         }
     }
-    var previousFolder by remember { mutableStateOf(folderPage) }
-    val categoryReveal=remember(folderPage) { Animatable(if(previousFolder==folderPage) 1f else 0f) }
-    LaunchedEffect(categoryReveal) {
-        previousFolder=folderPage
-        if(categoryReveal.value<1f) categoryReveal.animateTo(1f,tween(220))
-    }
-    val categoryContent=Modifier.graphicsLayer {
-        val progress=categoryReveal.value
-        alpha=progress
-        translationY=(1f-progress)*8.dp.toPx()
-    }
+    val categoryFade=tween<Float>(220)
     var measuredPorthole by remember { mutableStateOf<Rect?>(null) }
     var listBounds by remember { mutableStateOf<Rect?>(null) }
     val fadeDepth=with(LocalDensity.current) { 48.dp.toPx() }
@@ -1406,13 +1397,14 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
                 },create={folderEditor="new"},edit={folderEditor=it.id})
             }
         }
-        if(currentFolder!=null && showFolders && !ordering && keys.isEmpty()) item {
+        if(currentFolder!=null && showFolders && !ordering && keys.isEmpty()) item("add-to-empty-category") {
             val shape=androidx.compose.foundation.shape.CircleShape
             val blurred=LocalBlurRadius.current>0f
             val base=MaterialTheme.colorScheme.secondaryContainer
             Surface(onClick={folderEditor=currentFolder.id},shape=shape,
                 // This item is part of the captured list and can sample only the wallpaper.
-                modifier=categoryContent.padding(horizontal=24.dp).clip(shape).cardBackdrop(shape,scroll=null),
+                modifier=Modifier.animateItem(fadeInSpec=categoryFade,placementSpec=null,fadeOutSpec=categoryFade)
+                    .padding(horizontal=24.dp).clip(shape).cardBackdrop(shape,scroll=null),
                 color=if(blurred) frostedTint(base) else base,
                 contentColor=MaterialTheme.colorScheme.onSecondaryContainer) {
                 Box(Modifier.heightIn(min=48.dp).padding(horizontal=24.dp,vertical=10.dp),contentAlignment=Alignment.Center) {
@@ -1422,9 +1414,12 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
         }
         if(forwarding == null) item("contact-list-title") {
             CompositionLocalProvider(LocalContentColor provides listInk) {
-            Row(categoryContent.fillMaxWidth().padding(start=24.dp,end=16.dp,top=18.dp),verticalAlignment=Alignment.CenterVertically,
+            Row(Modifier.fillMaxWidth().padding(start=24.dp,end=16.dp,top=18.dp),verticalAlignment=Alignment.CenterVertically,
                 horizontalArrangement=Arrangement.SpaceBetween) {
-                Text(currentFolder?.name ?: stringResource(LocalizedStrings.chat_list_default_title),Modifier.weight(1f),style=MaterialTheme.typography.titleMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
+                Crossfade(currentFolder?.name ?: stringResource(LocalizedStrings.chat_list_default_title),
+                    modifier=Modifier.weight(1f),animationSpec=categoryFade,label="Contact category title") { title ->
+                    Text(title,style=MaterialTheme.typography.titleMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
+                }
                 Row {
                     if(ordering || keys.size>1) IconButton(onClick=::order) {
                         androidx.compose.animation.Crossfade(ordering,label="order") { edit ->
@@ -1439,7 +1434,8 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
             }
             }
         }
-        if(saveVisible) item("contact-list-saved") { Box(categoryContent) {
+        if(saveVisible) item("contact-list-saved") { Box(Modifier.animateItem(fadeInSpec=categoryFade,
+            placementSpec=null,fadeOutSpec=categoryFade)) {
             val last=contactHistories.value?.get(repo.identity.id)?.last
             val preview=last?.let { if(it.deleted) "Сообщение удалено" else chatPreview(it.text,it.base.attachment) }
                 ?: stringResource(LocalizedStrings.chat_list_saved_preview)
@@ -1450,13 +1446,14 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
         } }
         if(forwarding==null && currentFolder==null) item(key="empty-contact-list") {
             EmptyHistoryNotice(keys.isEmpty(),stringResource(LocalizedStrings.chat_list_empty_contacts),
-                categoryContent.padding(vertical=12.dp))
+                Modifier.animateItem(fadeInSpec=categoryFade,placementSpec=null,fadeOutSpec=categoryFade).padding(vertical=12.dp))
         }
         items(keys,key={it}) { key ->
             val group=groups[key]
             val peer=contacts[key]
             val dragging=draggedChat==key
-            Row(Modifier.fillMaxWidth().animateItem(placementSpec=if(dragging) null else androidx.compose.animation.core.spring()).then(categoryContent)
+            Row(Modifier.fillMaxWidth().animateItem(fadeInSpec=categoryFade,
+                placementSpec=if(dragging) null else androidx.compose.animation.core.spring(),fadeOutSpec=categoryFade)
                 .zIndex(if(dragging) 1f else 0f).graphicsLayer {
                     if(dragging) chatsScroll.layoutInfo.visibleItemsInfo.firstOrNull { it.key==key }?.let {
                         translationY=draggedTop-it.offset
@@ -1510,7 +1507,8 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
                 }
             }.padding(10.dp),tint=listInk) } }
         }
-        if(showWelcome && forwarding == null && currentFolder==null) item { Surface(color = frostedTint(MaterialTheme.colorScheme.surfaceContainer),shape = RoundedCornerShape(22.dp),modifier = Modifier.padding(24.dp).fillMaxWidth().cardBackdrop()) {
+        if(showWelcome && forwarding == null && currentFolder==null) item("contact-list-welcome") { Surface(color = frostedTint(MaterialTheme.colorScheme.surfaceContainer),shape = RoundedCornerShape(22.dp),modifier = Modifier.animateItem(fadeInSpec=categoryFade,
+            placementSpec=null,fadeOutSpec=categoryFade).padding(24.dp).fillMaxWidth().cardBackdrop()) {
             Column(Modifier.padding(22.dp),verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) { Caption(stringResource(LocalizedStrings.ui_your_circle_of_communication)); Text(stringResource(LocalizedStrings.ui_closer_together),style = MaterialTheme.typography.titleLarge) }

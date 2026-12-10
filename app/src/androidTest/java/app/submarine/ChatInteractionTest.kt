@@ -8,10 +8,16 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.*
@@ -30,6 +36,50 @@ import org.junit.Test
 import java.io.File
 
 class ChatInteractionTest {
+    @Test fun shareReviewButtonsFillTheRowAndStackWhenSpaceIsTight() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val context=ins.targetContext
+        val cancel=context.getString(android.R.string.cancel)
+        val send=context.getString(R.string.share_send)
+        val width=mutableStateOf(280.dp)
+        fun button(node:AccessibilityNodeInfo?,label:String):Rect? {
+            if(node==null) return null
+            if(node.text?.toString()==label) {
+                val clickable=generateSequence(node) { it.parent }.firstOrNull { it.isClickable } ?: return null
+                return Rect().also(clickable::getBoundsInScreen)
+            }
+            for(index in 0 until node.childCount) button(node.getChild(index),label)?.let { return it }
+            return null
+        }
+        fun awaitButtons(stacked:Boolean):Pair<Rect,Rect> {
+            repeat(60) {
+                val root=ins.uiAutomation.rootInActiveWindow
+                val left=button(root,cancel)
+                val right=button(root,send)
+                if(left!=null && right!=null && (left.top!=right.top)==stacked) return left to right
+                SystemClock.sleep(100)
+            }
+            throw AssertionError("Share buttons did not ${if(stacked) "stack" else "fit in one row"}")
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                MaterialTheme {
+                    Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+                        Box(Modifier.width(width.value)) { ShareReviewActions(true,{},{}) }
+                    }
+                }
+            } }
+            val (left,right)=awaitButtons(stacked=false)
+            assertTrue(left.right<right.left || right.right<left.left)
+            assertTrue(kotlin.math.abs(left.width()-right.width())<=1)
+            scenario.onActivity { width.value=185.dp }
+            val (top,bottom)=awaitButtons(stacked=true)
+            assertTrue(top.bottom<=bottom.top)
+            assertEquals(top.left,bottom.left)
+            assertEquals(top.right,bottom.right)
+        }
+    }
+
     @Test fun unreadChatJumpRepeatedlySwitchesCategoriesAndSkipsVisibleCards():Unit = runBlocking {
         val ins=InstrumentationRegistry.getInstrumentation()
         val context=ins.targetContext

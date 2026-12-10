@@ -42,7 +42,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -140,7 +142,6 @@ class ShareIntoSubmarine:ComponentActivity() {
         super.onSaveInstanceState(outState)
     }
 
-    @OptIn(ExperimentalLayoutApi::class)
     @Composable private fun ShareScreen(content:SharedContent,destinations:List<ShareDestination>,
         send:suspend (String,String,List<Uri>,(Int)->Unit)->Unit) {
         var target by rememberSaveable { mutableStateOf<String?>(null) }
@@ -200,28 +201,18 @@ class ShareIntoSubmarine:ComponentActivity() {
                                 }
                             }
                             if(error!=0) Text(stringResource(error),color=MaterialTheme.colorScheme.error)
-                            FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp,Alignment.End),
-                                verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                                FilledTonalButton(onClick=::back) { Text(stringResource(android.R.string.cancel),softWrap=false,maxLines=1) }
-                                Button(contentPadding=PaddingValues(horizontal=18.dp,vertical=8.dp),
-                                    enabled=selection!=null && job==null && (text.isNotBlank() || files.isNotEmpty()) &&
-                                        (!selection.group || text.length<=3000),
-                                    onClick={
-                                        val destination=selection ?: return@Button
-                                        loaded=0; error=0
-                                        job=scope.launch {
-                                            try { send(destination.id,text,files) { loaded=it }; finish() }
-                                            catch(e:CancellationException) { throw e }
-                                            catch(_:AttachmentTooLarge) { error=R.string.share_large }
-                                            catch(_:Exception) { error=R.string.share_failed }
-                                            finally { job=null }
-                                        }
-                                    }) {
-                                    Icon(Icons.AutoMirrored.Outlined.Send,null,Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(stringResource(R.string.share_send),softWrap=false,maxLines=1)
+                            ShareReviewActions(canSend=selection!=null && job==null && (text.isNotBlank() || files.isNotEmpty()) &&
+                                (!selection.group || text.length<=3000),onCancel=::back,onSend={
+                                val destination=selection ?: return@ShareReviewActions
+                                loaded=0; error=0
+                                job=scope.launch {
+                                    try { send(destination.id,text,files) { loaded=it }; finish() }
+                                    catch(e:CancellationException) { throw e }
+                                    catch(_:AttachmentTooLarge) { error=R.string.share_large }
+                                    catch(_:Exception) { error=R.string.share_failed }
+                                    finally { job=null }
                                 }
-                            }
+                            })
                         }
                     }
                 }
@@ -365,4 +356,33 @@ class ShareIntoSubmarine:ComponentActivity() {
         }.orEmpty()
         name.ifBlank { getString(R.string.share_attachment) } to contentResolver.getType(uri).orEmpty()
     }.getOrNull()
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable internal fun ShareReviewActions(canSend:Boolean,onCancel:()->Unit,onSend:()->Unit) {
+    val cancel=stringResource(android.R.string.cancel)
+    val send=stringResource(R.string.share_send)
+    val labelStyle=MaterialTheme.typography.labelLarge
+    val measurer=rememberTextMeasurer()
+    val labelWidths=with(LocalDensity.current) {
+        val cancelWidth=measurer.measure(cancel,labelStyle,maxLines=1,softWrap=false).size.width.toDp()
+        val sendWidth=measurer.measure(send,labelStyle,maxLines=1,softWrap=false).size.width.toDp()
+        maxOf(cancelWidth,sendWidth+24.dp)
+    }
+    val spacing=10.dp
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val buttonWidth=maxOf(ButtonDefaults.MinWidth,labelWidths+24.dp)
+        FlowRow(Modifier.fillMaxWidth(),maxItemsInEachRow=if(maxWidth>=buttonWidth*2+spacing) 2 else 1,
+            horizontalArrangement=Arrangement.spacedBy(spacing),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+            val padding=PaddingValues(horizontal=12.dp,vertical=8.dp)
+            FilledTonalButton(onClick=onCancel,modifier=Modifier.weight(1f),contentPadding=padding) {
+                Text(cancel,softWrap=false,maxLines=1,overflow=TextOverflow.Ellipsis)
+            }
+            Button(onClick=onSend,enabled=canSend,modifier=Modifier.weight(1f),contentPadding=padding) {
+                Icon(Icons.AutoMirrored.Outlined.Send,null,Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(send,softWrap=false,maxLines=1,overflow=TextOverflow.Ellipsis)
+            }
+        }
+    }
 }
