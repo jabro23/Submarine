@@ -57,6 +57,12 @@ import app.submarine.UnreadBadge
 ) {
     val scroll=androidx.compose.foundation.lazy.rememberLazyListState()
     val active=folders.firstOrNull { it.id==selected }
+    val selectedIndex=folders.indexOfFirst { it.id==selected }+1
+    LaunchedEffect(selectedIndex) {
+        if(scroll.layoutInfo.visibleItemsInfo.none { it.index==selectedIndex }) {
+            scroll.animateScrollToItem(selectedIndex)
+        }
+    }
     var expanded by remember { mutableStateOf(false) }
     var optionsWidth by remember { mutableIntStateOf(0) }
     val optionsInset=with(LocalDensity.current) { (optionsWidth.toDp()-48.dp).coerceAtLeast(0.dp) }

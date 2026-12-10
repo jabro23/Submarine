@@ -1,8 +1,11 @@
 package app.submarine
 
 import android.content.ContextWrapper
+import android.graphics.Rect
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
@@ -27,7 +30,7 @@ import org.junit.Test
 import java.io.File
 
 class ChatInteractionTest {
-    @Test fun unreadChatJumpUsesWhichContactCardsAreActuallyOnScreen():Unit = runBlocking {
+    @Test fun unreadChatJumpRepeatedlySwitchesCategoriesAndSkipsVisibleCards():Unit = runBlocking {
         val ins=InstrumentationRegistry.getInstrumentation()
         val context=ins.targetContext
         val root=kotlin.io.path.createTempDirectory(context.cacheDir.toPath(),"unread-cards-").toFile()
@@ -47,45 +50,84 @@ class ChatInteractionTest {
             for(index in 0 until node.childCount) find(node.getChild(index),label)?.let { return it }
             return null
         }
+        fun labels(node:AccessibilityNodeInfo?):List<String> = if(node==null) emptyList() else
+            listOfNotNull(node.text?.toString(),node.contentDescription?.toString())+
+                (0 until node.childCount).flatMap { labels(node.getChild(it)) }
         fun await(label:String,shown:Boolean=true):AccessibilityNodeInfo? {
             repeat(60) {
                 val node=find(ins.uiAutomation.rootInActiveWindow,label)
                 if((node!=null)==shown) return node
                 Thread.sleep(100)
             }
-            throw AssertionError("Unexpected visibility of $label")
+            throw AssertionError("Unexpected visibility of $label. Screen: ${labels(ins.uiAutomation.rootInActiveWindow)}")
         }
         fun click(node:AccessibilityNodeInfo) {
             var clickable:AccessibilityNodeInfo?=node
             while(clickable!=null && !clickable.isClickable) clickable=clickable.parent
-            assertTrue(checkNotNull(clickable).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            val bounds=Rect()
+            checkNotNull(clickable).getBoundsInScreen(bounds)
+            val downTime=SystemClock.uptimeMillis()
+            for(action in listOf(MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP)) {
+                val event=MotionEvent.obtain(downTime,SystemClock.uptimeMillis(),action,
+                    bounds.exactCenterX(),bounds.exactCenterY(),0)
+                try {
+                    event.source=InputDevice.SOURCE_TOUCHSCREEN
+                    assertTrue(ins.uiAutomation.injectInputEvent(event,true))
+                } finally { event.recycle() }
+            }
         }
         try {
             val local=profile("Local fixture")
             val first=profile("Visible fixture")
-            val second=profile("Hidden fixture")
+            val second=profile("Second fixture")
+            val third=profile("Third fixture")
             val transport=DirectTransport(local,0).also { fixtureTransport=it }
-            local.addPeer(local.parseInvitation(first.invitation()),"127.0.0.1")
-            local.addPeer(local.parseInvitation(second.invitation()),"127.0.0.1")
+            for(remote in listOf(first,second,third)) {
+                local.addPeer(local.parseInvitation(remote.invitation()),"127.0.0.1")
+                local.receive(remote.identity.id,Packet(name=remote.state.value.name,status="",
+                    event=Event(chatId=local.identity.id,origin=remote.identity.id,kind=Kind.MESSAGE,text="Unread fixture")))
+            }
             local.showContactFolders(true)
             local.compactChatList(true)
             local.saveContactFolder(ContactFolder(newId(),"Second category","📁",setOf(second.identity.id)))
-            local.receive(second.identity.id,Packet(name="Hidden fixture",status="",
-                event=Event(chatId=local.identity.id,origin=second.identity.id,kind=Kind.MESSAGE,text="Unread fixture")))
+            local.saveContactFolder(ContactFolder(newId(),"Third category","📁",setOf(third.identity.id)))
             val jump=context.getString(R.string.next_unread_chat)
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { activity -> activity.setContent {
                     Submarine(local,transport,null,null,invitationHandled={},handledChat={})
                 } }
                 await("Visible fixture")
-                click(checkNotNull(await(jump)))
-                await("Hidden fixture")
-                await(jump,false)
-                click(checkNotNull(await(context.getString(R.string.contact_category_uncategorized))))
-                await("Visible fixture")
-                await(jump)
-                local.showContactFolders(false)
-                await("Hidden fixture")
+                fun portholeBounds():Rect {
+                    repeat(60) {
+                        val root=ins.uiAutomation.rootInActiveWindow
+                        val description=labels(root).firstOrNull { it.startsWith("Субмарина ") }
+                        val port=description?.let { find(root,it) }
+                        if(port!=null && root!=null) {
+                            val bounds=Rect().also(port::getBoundsInScreen)
+                            val window=Rect().also(root::getBoundsInScreen)
+                            if(bounds.centerY()<window.centerY() && bounds.right<window.right &&
+                                bounds.width()<window.width()/3) return bounds
+                        }
+                        SystemClock.sleep(100)
+                    }
+                    throw AssertionError("The compact porthole has not reached the chat list header")
+                }
+                val initialPorthole=portholeBounds()
+                fun visit(expected:List<String>) {
+                    expected.forEachIndexed { index,name ->
+                        await(jump)
+                        SystemClock.sleep(250)
+                        click(checkNotNull(await(jump)))
+                        try { await(name) } catch(error:AssertionError) {
+                            throw AssertionError("Tap ${index+1} of ${expected.size}: ${error.message}",error)
+                        }
+                        assertEquals(initialPorthole,portholeBounds())
+                    }
+                }
+                visit(listOf("Second fixture","Third fixture","Visible fixture","Second fixture"))
+                local.read(third.identity.id)
+                visit(listOf("Visible fixture","Second fixture"))
+                local.read(first.identity.id)
                 await(jump,false)
             }
         } finally {

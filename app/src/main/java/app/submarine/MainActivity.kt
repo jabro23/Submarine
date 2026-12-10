@@ -94,6 +94,7 @@ import app.submarine.ui.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.io.File
 import java.text.SimpleDateFormat
@@ -1066,6 +1067,8 @@ private class UnreadChatJump {
     var next:(()->Unit)?=null
 }
 
+private class UnreadChatDestination(val chat:String,val folder:String?)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable private fun ChatsScreen(repo: Repository,state: VaultState,links: Map<String,LinkState>,serviceAccess: ServiceAccess,networkStatus: app.submarine.net.NetworkStatus,onChat: (String)->Unit,forwarding: List<Message>?,forwardingBusy: Boolean,cancelForward: ()->Unit,add: (String?)->Unit,openGroup:(String)->Unit,dive: ()->Unit,network: ()->Unit,listContentBackdrop:ScrolledBackdrop?,contactHistories:androidx.compose.runtime.State<Map<String,ContactHistorySummary>?>,navigationInset:androidx.compose.ui.unit.Dp,unreadJump:UnreadChatJump,
     audioHeaderActive:Boolean,onPortholeBounds:(Rect?)->Unit) {
@@ -1115,15 +1118,34 @@ private class UnreadChatJump {
             folder.id to folder.members.sumOf { unreadCounts[it] ?: 0 }
         }+(null to unreadCounts.entries.sumOf { (key,count) -> if(key in assigned) 0 else count })
     }
-    var pendingUnread by remember { mutableStateOf<String?>(null) }
+    var pendingUnread by remember { mutableStateOf<UnreadChatDestination?>(null) }
     var lastUnreadJump by rememberSaveable { mutableStateOf<String?>(null) }
     val unreadOrder=remember(available,state.chatOrder,state.contactFolders,showFolders) {
         unreadChatNavigationOrder(available,state.chatOrder,if(showFolders) state.contactFolders else emptyList())
     }
     val folderPage=currentFolder?.id.takeIf { showFolders }
-    val chatsScroll=key(showFolders,folderPage) { rememberLazyListState() }
-    var measuredPorthole by remember(chatsScroll) { mutableStateOf<Rect?>(null) }
-    var listBounds by remember(chatsScroll) { mutableStateOf<Rect?>(null) }
+    val chatsScroll=rememberLazyListState()
+    fun selectFolder(folder:String?) {
+        if(folder!=selectedFolder) {
+            if(chatsScroll.firstVisibleItemIndex!=0 || chatsScroll.firstVisibleItemScrollOffset!=0) {
+                chatsScroll.requestScrollToItem(0)
+            }
+            selectedFolder=folder
+        }
+    }
+    var previousFolder by remember { mutableStateOf(folderPage) }
+    val categoryReveal=remember(folderPage) { Animatable(if(previousFolder==folderPage) 1f else 0f) }
+    LaunchedEffect(categoryReveal) {
+        previousFolder=folderPage
+        if(categoryReveal.value<1f) categoryReveal.animateTo(1f,tween(220))
+    }
+    val categoryContent=Modifier.graphicsLayer {
+        val progress=categoryReveal.value
+        alpha=progress
+        translationY=(1f-progress)*8.dp.toPx()
+    }
+    var measuredPorthole by remember { mutableStateOf<Rect?>(null) }
+    var listBounds by remember { mutableStateOf<Rect?>(null) }
     val fadeDepth=with(LocalDensity.current) { 48.dp.toPx() }
     val bubbleOrigin=measuredPorthole?.takeIf { anchor ->
         listBounds?.let { viewport ->
@@ -1148,34 +1170,50 @@ private class UnreadChatJump {
         } }
     } else emptySet()
     val water=rememberUnreadWaterMotion(waterEnabled && visibleKeys.any { it in waitingForWater || (unreadCounts[it] ?: 0)>0 })
-    val offscreenUnread=if(listBounds==null) emptySet() else
-        unreadOrder.filterTo(hashSetOf()) { key -> (unreadCounts[key] ?: 0)>0 && key !in visibleKeys }
+    val unreadKeys=remember(unreadOrder,unreadCounts) {
+        unreadOrder.filter { key -> (unreadCounts[key] ?: 0)>0 }
+    }
+    val offscreenUnread by remember(chatsScroll,unreadKeys) { derivedStateOf {
+        val visible=visibleKeys
+        unreadKeys.filterTo(hashSetOf()) { it !in visible }
+    } }
     val jumpToUnread by rememberUpdatedState<()->Unit>({
-        if(pendingUnread==null) nextUnreadChat(unreadOrder,offscreenUnread,lastUnreadJump)?.let { next ->
-            pendingUnread=next
-            if(showFolders && next !in keys) selectedFolder=state.contactFolders.firstOrNull { next in it.members }?.id
+        nextUnreadChat(unreadOrder,offscreenUnread,lastUnreadJump)?.let { next ->
+            val folder=if(showFolders) state.contactFolders.firstOrNull { next in it.members }?.id else null
+            val active=pendingUnread
+            if(active==null || active.chat!=next || active.folder!=folder) {
+                lastUnreadJump=next
+                pendingUnread=UnreadChatDestination(next,folder)
+                if(showFolders) selectFolder(folder)
+            }
         }
     })
     SideEffect {
         unreadJump.count=if(!ordering && forwarding==null) offscreenUnread.sumOf { unreadCounts[it] ?: 0 } else 0
     }
     DisposableEffect(unreadJump) {
-        unreadJump.next={jumpToUnread()}
-        onDispose { unreadJump.count=0; unreadJump.next=null }
+        val next={jumpToUnread()}
+        unreadJump.next=next
+        onDispose {
+            if(unreadJump.next===next) { unreadJump.count=0; unreadJump.next=null }
+        }
     }
     val saveVisible=state.showSavedChat && (!showFolders || currentFolder==null)
     val showContactBackground=state.showContactRowBackground
     val compactContactRow=state.compactChatList || !state.showContactRowBackground
-    LaunchedEffect(pendingUnread,keys,saveVisible,currentFolder?.id) {
-        val target=pendingUnread ?: return@LaunchedEffect
-        val index=keys.indexOf(target)
-        if(index>=0) {
+    LaunchedEffect(pendingUnread,chatsScroll,keys,saveVisible,folderPage) {
+        val target=pendingUnread?.takeIf { it.folder==folderPage } ?: return@LaunchedEffect
+        try {
+            val index=keys.indexOf(target.chat)
+            if(index<0 || target.chat in visibleKeys) return@LaunchedEffect
             val prefix=3+(if(saveVisible) 1 else 0)+(if(currentFolder==null) 1 else 0)
-            try {
-                chatsScroll.animateScrollToItem(prefix+index)
-                lastUnreadJump=target
+            val position=prefix+index
+            val laidOut=withTimeoutOrNull(1_000) {
+                snapshotFlow { chatsScroll.layoutInfo.totalItemsCount }.first { it>position }
             }
-            finally { if(pendingUnread==target) pendingUnread=null }
+            if(laidOut!=null && target.chat !in visibleKeys) chatsScroll.animateNearbyHistoryJump(position)
+        } finally {
+            if(pendingUnread===target) pendingUnread=null
         }
     }
     fun order() {
@@ -1320,7 +1358,6 @@ private class UnreadChatJump {
         }
         }
     Box(Modifier.weight(1f).fillMaxWidth()) {
-    key(showFolders,folderPage) {
     LazyColumn(Modifier.fillMaxSize().underlapScrollPanels(forwardingGlass,bottom=false)
         .onGloballyPositioned { listBounds=Rect(it.positionInRoot(),Size(it.size.width.toFloat(),it.size.height.toFloat())) }
         .captureScrolledBackdrop(listContentBackdrop)
@@ -1328,7 +1365,7 @@ private class UnreadChatJump {
             topFade=48.dp,topFadePlateau=.06f,topFadeRamp=48.dp)
         .placeBackdropOverscroll(overscroll),
         state=chatsScroll,overscrollEffect=overscroll,contentPadding=PaddingValues(top=forwardingGlass.overlap,bottom=104.dp+navigationInset)) {
-        if(forwarding == null) item { Box {
+        if(forwarding == null) item("contact-list-header") { Box {
         HeaderAudioSpectrum(audioHeaderActive && state.showHeaderEqualizer,state.headerEqualizerColor,
             state.headerEqualizerIntensity,state.headerEqualizerBlur,state.headerEqualizerEffect,Modifier.matchParentSize())
         HolidaySnow(state.holiday,Modifier.matchParentSize())
@@ -1361,9 +1398,10 @@ private class UnreadChatJump {
                 ContactFolderBar(state.contactFolders,currentFolder?.id,folderUnread,state.redUnreadBadges,
                     showChatsLabel=state.showChatsCategoryLabel,showCustomLabels=state.showCustomCategoryLabels,select={ folder ->
                     if(folder!=currentFolder?.id) {
+                        pendingUnread=null
                         ordering=false
                         draggedChat=null
-                        selectedFolder=folder
+                        selectFolder(folder)
                     }
                 },create={folderEditor="new"},edit={folderEditor=it.id})
             }
@@ -1374,7 +1412,7 @@ private class UnreadChatJump {
             val base=MaterialTheme.colorScheme.secondaryContainer
             Surface(onClick={folderEditor=currentFolder.id},shape=shape,
                 // This item is part of the captured list and can sample only the wallpaper.
-                modifier=Modifier.padding(horizontal=24.dp).clip(shape).cardBackdrop(shape,scroll=null),
+                modifier=categoryContent.padding(horizontal=24.dp).clip(shape).cardBackdrop(shape,scroll=null),
                 color=if(blurred) frostedTint(base) else base,
                 contentColor=MaterialTheme.colorScheme.onSecondaryContainer) {
                 Box(Modifier.heightIn(min=48.dp).padding(horizontal=24.dp,vertical=10.dp),contentAlignment=Alignment.Center) {
@@ -1382,9 +1420,9 @@ private class UnreadChatJump {
                 }
             }
         }
-        if(forwarding == null) item {
+        if(forwarding == null) item("contact-list-title") {
             CompositionLocalProvider(LocalContentColor provides listInk) {
-            Row(Modifier.fillMaxWidth().padding(start=24.dp,end=16.dp,top=18.dp),verticalAlignment=Alignment.CenterVertically,
+            Row(categoryContent.fillMaxWidth().padding(start=24.dp,end=16.dp,top=18.dp),verticalAlignment=Alignment.CenterVertically,
                 horizontalArrangement=Arrangement.SpaceBetween) {
                 Text(currentFolder?.name ?: stringResource(LocalizedStrings.chat_list_default_title),Modifier.weight(1f),style=MaterialTheme.typography.titleMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
                 Row {
@@ -1401,7 +1439,7 @@ private class UnreadChatJump {
             }
             }
         }
-        if(saveVisible) item {
+        if(saveVisible) item("contact-list-saved") { Box(categoryContent) {
             val last=contactHistories.value?.get(repo.identity.id)?.last
             val preview=last?.let { if(it.deleted) "Сообщение удалено" else chatPreview(it.text,it.base.attachment) }
                 ?: stringResource(LocalizedStrings.chat_list_saved_preview)
@@ -1409,16 +1447,16 @@ private class UnreadChatJump {
                 opacity=state.chatCardOpacity,compact=compactContactRow,showBackground=showContactBackground) {
                 if(!ordering) onChat(repo.identity.id)
             }
-        }
+        } }
         if(forwarding==null && currentFolder==null) item(key="empty-contact-list") {
             EmptyHistoryNotice(keys.isEmpty(),stringResource(LocalizedStrings.chat_list_empty_contacts),
-                Modifier.padding(vertical=12.dp))
+                categoryContent.padding(vertical=12.dp))
         }
         items(keys,key={it}) { key ->
             val group=groups[key]
             val peer=contacts[key]
             val dragging=draggedChat==key
-            Row(Modifier.fillMaxWidth().animateItem(placementSpec=if(dragging) null else androidx.compose.animation.core.spring())
+            Row(Modifier.fillMaxWidth().animateItem(placementSpec=if(dragging) null else androidx.compose.animation.core.spring()).then(categoryContent)
                 .zIndex(if(dragging) 1f else 0f).graphicsLayer {
                     if(dragging) chatsScroll.layoutInfo.visibleItemsInfo.firstOrNull { it.key==key }?.let {
                         translationY=draggedTop-it.offset
@@ -1482,7 +1520,6 @@ private class UnreadChatJump {
                 TextButton(onClick = { add(if(showFolders) currentFolder?.id else null) },contentPadding = PaddingValues(0.dp)) { Text(stringResource(LocalizedStrings.ui_add_a_friend)); Icon(Icons.Outlined.NorthEast,null,Modifier.padding(start = 8.dp).size(16.dp)) }
             }
         } }
-    }
     }
     if(forwarding==null) ContactsGarland(state.holiday,chatsScroll,Modifier.align(Alignment.TopCenter))
     }
