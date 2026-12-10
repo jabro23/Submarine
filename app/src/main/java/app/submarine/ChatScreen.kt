@@ -42,10 +42,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.submarine.core.*
 import app.submarine.data.Repository
 import app.submarine.net.LinkState
+import app.submarine.net.ATTACHMENT_BYTES_SENT
 import app.submarine.ui.*
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -67,6 +69,16 @@ import java.util.Locale
     val uploaded by disk.uploaded.collectAsStateWithLifecycle()
     val directInTransit by disk.directInTransit.collectAsStateWithLifecycle()
     val diskInTransit by disk.diskInTransit.collectAsStateWithLifecycle()
+    val attachmentProgress by disk.attachmentProgress.collectAsStateWithLifecycle()
+    val attachmentScope=rememberCoroutineScope()
+    fun sending(message:Message):AttachmentSending? {
+        val id=message.base.id
+        if(message.base.origin!=repo.identity.id || id !in deliveryState.outbox || id in uploaded) return null
+        val fraction=attachmentProgress[id]
+        val cancel:(()->Unit)?=if(id in directInTransit || fraction==ATTACHMENT_BYTES_SENT) null
+            else ({ attachmentScope.launch { disk.cancelEvent(id) }; Unit })
+        return AttachmentSending(fraction ?: if(id in directInTransit || id in diskInTransit) null else 0f,cancel)
+    }
     val fullTimeline = preparedHistory?.timeline ?: remember(messages,deliveryState.callHistory,chat) { chatTimeline(messages,deliveryState.callHistory,chat) }
     val scrollKey="${repo.identity.id}/chat/$chat"
     val window=rememberHistoryWindow(scrollKey,preparedHistory?.keys ?: remember(fullTimeline) { fullTimeline.map { it.key } })
@@ -95,7 +107,7 @@ import java.util.Locale
     val appended=rememberAppendedTail(chat,timeline) { it.key }
     val circleBubbleVisits=remember(chat) { mutableSetOf<String>() }
     fun seamAt(index:Int):Boolean=ranges?.get(index)?.let { index>it.rows.first }==true
-
+                
     val queuedCount=remember(chat,deliveryState.events,deliveryState.outbox,uploaded) {
         if(deliveryState.outbox.isEmpty()) 0 else deliveryState.events.count {
             it.chatId==chat && it.kind==Kind.MESSAGE && it.id in deliveryState.outbox && it.id !in uploaded
@@ -135,7 +147,8 @@ import java.util.Locale
     val floating=deliveryState.conversationChrome==ConversationChrome.FLOATING
     val topOverlap=conversationHeaderOverlap(overlap,floating,headerEdge)
     val bubbleShadeEdge=headerEdge.takeIf { overlap>0.dp }
-    val obscuredEdge=with(LocalDensity.current) { topOverlap.roundToPx() }
+    val obscuredTop=with(LocalDensity.current) { topOverlap.roundToPx() }
+    val obscuredBottom=with(LocalDensity.current) { bottomOverlap.roundToPx() }
     val pins=remember(chat) { PinBrowser() }
     val marks=deliveryState.chatPins[chat].orEmpty()
     val favoriteIds=deliveryState.chatFavorites[chat].orEmpty()
@@ -176,20 +189,20 @@ import java.util.Locale
         readingVisible && !pins.listing,topOverlap,bottomOverlap) { key ->
         currentTimeline[key]?.messages.orEmpty().map { it.base.messageId }
     }
-    LaunchedEffect(chat,readingVisible,windowFocused,readLifecycle,list,pins.listing,obscuredEdge) {
+    LaunchedEffect(chat,peer?.id,readingVisible,windowFocused,readLifecycle,list,pins.listing,obscuredTop,obscuredBottom) {
         if(peer==null || !readingVisible || !windowFocused || pins.listing) return@LaunchedEffect
         readLifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             snapshotFlow {
                 val layout=list.layoutInfo
                 if(list.isScrollInProgress) emptySet() else layout.visibleItemsInfo.asSequence()
-                    .filter { item -> item.size>0 && item.offset<layout.viewportEndOffset-obscuredEdge && item.offset+item.size>layout.viewportStartOffset+obscuredEdge }
+                    .filter { item -> item.size>0 && item.offset<layout.viewportEndOffset-obscuredBottom &&
+                        item.offset+item.size>layout.viewportStartOffset+obscuredTop }
                     .flatMap { item -> currentTimeline[item.key]?.messages.orEmpty().asSequence() }
                     .filter { !it.deleted && it.base.origin==chat && it.base.id !in currentSeen }
                     .map { it.base.id }.toSet()
-            }.distinctUntilChanged().collectLatest { ids ->
+            }.distinctUntilChanged().collect { ids ->
                 if(ids.isNotEmpty()) {
-                    delay(450)
-                    try { repo.read(chat,ids) }
+                    try { withContext(NonCancellable) { repo.read(chat,ids) } }
                     catch(e:CancellationException) { throw e }
                     catch(e:Exception) { android.util.Log.w("Submarine","Cannot mark visible messages as read",e) }
                 }
@@ -211,6 +224,34 @@ import java.util.Locale
     var previousIds by remember(chat) { mutableStateOf(messages.map { it.base.id }.toSet()) }
     var scrollRequest by remember(chat) { mutableIntStateOf(0) }
     val messageIds = remember(messages) { messages.map { it.base.id }.toSet() }
+    var checkedOpeningUnread by remember(chat) { mutableStateOf(false) }
+    LaunchedEffect(chat,list,readingVisible,windowFocused,attachmentJump) {
+        if(checkedOpeningUnread || !readingVisible || !windowFocused || peer==null) return@LaunchedEffect
+        if(attachmentJump!=null || fullTimeline.isEmpty()) {
+            checkedOpeningUnread=true
+            return@LaunchedEffect
+        }
+        val index=fullTimeline.indexOfFirst { entry -> entry.messages.any {
+            !it.deleted && it.base.origin==chat && it.base.id !in currentSeen
+        } }
+        if(index<0) {
+            checkedOpeningUnread=true
+            return@LaunchedEffect
+        }
+        val layout=snapshotFlow { list.layoutInfo.takeIf { it.visibleItemsInfo.isNotEmpty() && !list.isScrollInProgress } }
+            .filterNotNull().first()
+        checkedOpeningUnread=true
+        val key=fullTimeline[index].key
+        if(layout.visibleItemsInfo.any { item -> item.key==key && item.size>0 &&
+                item.offset<layout.viewportEndOffset-obscuredBottom && item.offset+item.size>layout.viewportStartOffset+obscuredTop }) return@LaunchedEffect
+        autoScrolling=true
+        followingLatest=false
+        try { window.jump(list,index,fullTimeline.size,shortAnimation=true) }
+        finally {
+            autoScrolling=false
+            followingLatest=!list.canScrollForward
+        }
+    }
     LaunchedEffect(list) {
         var wasScrolling=false
         snapshotFlow { list.isScrollInProgress to list.canScrollForward }.collect { (scrolling,canForward) ->
@@ -347,11 +388,11 @@ import java.util.Locale
             }
             }
         }
-
+        
         HolidayGarland(deliveryState.holiday,Modifier.align(Alignment.TopCenter).padding(top=statusInset))
         }
         PinNavigation(pins,navigationRows,scrolledBackdrop=scrolledBackdrop)
-        IncomingPushProgress()
+        IncomingPushProgress(readingVisible && !pins.listing)
         Box(Modifier.weight(1f).fillMaxWidth()) {
         val historyOverscroll=rememberBackdropOverscroll(scrolledBackdrop)
         val joinedBackdrop=rememberJoinedMessageBackdrop(ranges!=null)
@@ -401,9 +442,10 @@ import java.util.Locale
                 val measure=Modifier.then(if(index==timeline.lastIndex && (SharedAudio.fileId!=null || LocalPlayerObstacles.current?.videoOpen==true)) Modifier.onGloballyPositioned { lastBounds=it.boundsInWindow() } else Modifier).onSizeChanged {
                     measurements.displayed[entry.key]=it.width
                     if(run==null && group.size>1) measurements.natural[entry.key]=it.width
-                }
+                }.trackVideoAnchor(group.filter { it.base.attachment?.let { file -> file.mime.startsWith("video/") && !file.isVideoCircle }==true }
+                    .map { it.base.id },mine)
                 val record:((Int)->Unit)?=if(run!=null || group.size==1) { width -> measurements.natural[entry.key]=width } else null
-                if(group.size > 1) AlbumBubble(repo,group,rowVisible,menu,open,toggle,save,selected,uploaded,deliveryState.deliveryMode,bubbleShape,measure,runWidth,record,showTimes=!tightBottom,lastTimeOnly=tightTop,highlight=pins.highlight,commonDelivery=commonDelivery ?: if(mine) slowestDelivery(group.asSequence(),repo.identity.id,uploaded) else null,joinAbove=joinAbove,joinBelow=joinBelow,joinedBubble=joinedBubble,headerEdge=bubbleShadeEdge)
+                if(group.size > 1) AlbumBubble(repo,group,rowVisible,menu,open,toggle,save,selected,uploaded,deliveryState.deliveryMode,bubbleShape,measure,runWidth,record,showTimes=!tightBottom,lastTimeOnly=tightTop,highlight=pins.highlight,commonDelivery=commonDelivery ?: if(mine) slowestDelivery(group.asSequence(),repo.identity.id,uploaded) else null,joinAbove=joinAbove,joinBelow=joinBelow,joinedBubble=joinedBubble,headerEdge=bubbleShadeEdge,sendingFor=::sending)
                 else {
                 val message = group.single()
                 val bareCircle=!message.deleted && message.base.attachment?.isVideoCircle==true
@@ -453,7 +495,11 @@ import java.util.Locale
                                         }
                                     }
                                 } else if(message.base.quote.isNotEmpty()) Surface(color = MaterialTheme.colorScheme.surfaceVariant,shape = RoundedCornerShape(14.dp)) { Text(message.base.quote,Modifier.padding(10.dp),maxLines = 3,overflow = TextOverflow.Ellipsis,style = MaterialTheme.typography.bodySmall) }
-                                message.base.attachment?.takeUnless { it.mime==app.submarine.net.LINK_PREVIEW_MIME }?.let { AttachmentPreview(repo,message.base.origin,it,messageId=message.base.id,visible = rowVisible,onLongPress = { toggle(message) },selecting = selected.isNotEmpty(),save = { save(message) },circleBubbleVisits=circleBubbleVisits,circleAutoplay=autoplayCircle==entry.key) { if(selected.isNotEmpty()) toggle(message) else open(message) } }
+                                message.base.attachment?.takeUnless { it.mime==app.submarine.net.LINK_PREVIEW_MIME }?.let { file ->
+                                    AttachmentWithSending(sending(message)) {
+                                        AttachmentPreview(repo,message.base.origin,file,messageId=message.base.id,visible = rowVisible,onLongPress = { toggle(message) },selecting = selected.isNotEmpty(),save = { save(message) },circleBubbleVisits=circleBubbleVisits,circleAutoplay=autoplayCircle==entry.key) { if(selected.isNotEmpty()) toggle(message) else open(message) }
+                                    }
+                                }
                                 val invitePreview=groupInvitationPreview(message.text)
                                 val invitation=invitePreview?.let { preview -> deliveryState.groups.find { it.id==preview.id && it.admin==message.base.origin } }
                                 if(invitePreview!=null) GroupInvitationCard(invitation?.title ?: invitePreview.title,
@@ -513,7 +559,7 @@ import java.util.Locale
         }
         FloatingControlVisibility(selected.isEmpty() && editing && (files.isNotEmpty() || preparing),Modifier.align(Alignment.TopCenter).padding(8.dp)) { editBadge(true) }
         val lastAuthor=timeline.lastOrNull()?.messages?.lastOrNull()?.base?.origin
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().zIndex(1f)) {
                 ChatAudioMiniPlayer(lastAuthor!=null && lastAuthor!=repo.identity.id && !list.canScrollForward,
                     lastBounds.takeUnless { list.canScrollForward },visible=showAudioPlayer,emptyHistory=fullTimeline.isEmpty())
             val chosen=remember(messages,selected) { messages.filter {it.base.id in selected} }
@@ -539,7 +585,7 @@ import java.util.Locale
                 HistoryScrollDate(list,hidden=autoScrolling || hideHistoryBadge) { timeline.getOrNull(it)?.timestamp }
             }
             }
-
+            
         }
         videoOverlay { id -> list.layoutInfo.visibleItemsInfo.any { item -> timeline.getOrNull(item.index)?.messages?.any { it.base.id==id }==true } }
         val hasBadge=editing || files.isNotEmpty() || preparing || quote.isNotEmpty() || obstacles?.reply!=null
@@ -553,13 +599,11 @@ import java.util.Locale
             DraftAttachmentsOverlay(repo,files,clearAll=clearAttachments,busy=busy,inline=true,preparing=preparing,
                 modifier=Modifier.heightIn(min=48.dp)) { if(!busy) discardAttachment(it) }
         }
-        Column(Modifier.align(Alignment.BottomEnd),horizontalAlignment=Alignment.End) {
-        UnreadReactionsButton(newReactions.size,visible=readingVisible && !pins.listing && selected.isEmpty(),
-            enabled=pins.temporaryTarget==null,gapBelow=if(showScroll) 6.dp else 0.dp) {
-            val target=newReactions.firstOrNull()?.let { reactionTargets[it.message] } ?: return@UnreadReactionsButton
-            pins.reveal(target.first,target.second)
-        }
-        LatestMessagesButton(visible=showScroll,pending=pendingNew.size,compact=hasBadge) {
+        ConversationJumpButtons(showScroll,pendingNew.size,compact=hasBadge,reactionCount=newReactions.size,
+            showReactions=readingVisible && !pins.listing && selected.isEmpty(),reactionsEnabled=pins.temporaryTarget==null,
+            modifier=Modifier.align(Alignment.BottomEnd),jumpToReaction={
+                newReactions.firstOrNull()?.let { reactionTargets[it.message] }?.let { pins.reveal(it.first,it.second) }
+            }) {
                 if(!autoScrolling) chatScope.launch {
                     autoScrolling=true
                     followingLatest=true
@@ -572,7 +616,6 @@ import java.util.Locale
                         if(followingLatest) pendingNew=emptySet()
                     }
                 }
-        }
         }
         }
         }

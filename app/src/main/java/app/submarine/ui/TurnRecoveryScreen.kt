@@ -66,7 +66,9 @@ internal fun TurnRecoveryScreen(call: CallState, name: String, close: () -> Unit
         Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
             Column(Modifier.fillMaxWidth().animateContentSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(if(expired) app.submarine.net.VK_LINK_EXPIRED else call.detail)
-                if(checkStatus.isNotEmpty()) Text(checkStatus,style=MaterialTheme.typography.labelLarge)
+                AnimatedContent(checkStatus,transitionSpec={fadeIn() togetherWith fadeOut()},label="VK TURN check result") { status ->
+                    if(status.isNotEmpty()) Text(status,style=MaterialTheme.typography.labelLarge)
+                }
             }
         }
         Button(enabled=turnStatus.ready && !checking && verificationPage==null,onClick={
@@ -93,7 +95,9 @@ internal fun TurnRecoveryScreen(call: CallState, name: String, close: () -> Unit
                 } finally { checking=false }
             }
         }) {
-            Text(stringResource(if(checking) LocalizedStrings.vk_turn_checking else LocalizedStrings.vk_check_turn))
+            AnimatedContent(checking,transitionSpec={fadeIn() togetherWith fadeOut()},label="VK TURN check") { busy ->
+                Text(stringResource(if(busy) LocalizedStrings.vk_turn_checking else LocalizedStrings.vk_check_turn))
+            }
         }
         FilledTonalButton(onClick = { settingsOpen = !settingsOpen }) {
             Text(stringResource(if(settingsOpen) LocalizedStrings.ui_hide_the_vk_settings

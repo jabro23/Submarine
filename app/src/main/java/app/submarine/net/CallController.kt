@@ -19,7 +19,8 @@ enum class CallPhase { PERMISSION, OUTGOING, INCOMING, CONNECTING, ACTIVE, ENDED
 data class IceEndpoint(val type:String,val address:String?,val port:Int?,val protocol:String?)
 data class CallIceRoute(val local:IceEndpoint,val remote:IceEndpoint)
 
-data class CallState(val id: String,val peer: String,val phase: CallPhase,val incoming: Boolean = false,val connectedAt: Long = 0,val rttMs: Long? = null,val muted: Boolean = false,val speaker: Boolean = false,val detail: String = "",val startedAt: Long = System.currentTimeMillis(),val recording:Boolean=false,val canInvite:Boolean=false,val inviting:Boolean=false,val member:RoomMember?=null,val videoAvailable:Boolean=false,val localVideo:Boolean=false,val remoteVideo:Boolean=false,val frontCamera:Boolean=true,val conferenceInvite:Boolean=false,val videoRequest:Boolean=false,val turnFailure:Boolean=false,val verificationPage:String?=null,val awaitingVk:Boolean=false,val needsVkSetup:Boolean=false,val needsVkLogin:Boolean=false,val authorizationAttempt:String?=null,val automaticVkAttempted:Boolean=false,val iceRoute:CallIceRoute?=null)
+data class CallState(val id: String,val peer: String,val phase: CallPhase,val incoming: Boolean = false,val connectedAt: Long = 0,val rttMs: Long? = null,val muted: Boolean = false,val speaker: Boolean = false,val detail: String = "",val startedAt: Long = System.currentTimeMillis(),val recording:Boolean=false,val canInvite:Boolean=false,val inviting:Boolean=false,val member:RoomMember?=null,val videoAvailable:Boolean=false,val localVideo:Boolean=false,val remoteVideo:Boolean=false,val frontCamera:Boolean=true,val conferenceInvite:Boolean=false,val videoRequest:Boolean=false,val turnFailure:Boolean=false,val verificationPage:String?=null,val awaitingVk:Boolean=false,val needsVkSetup:Boolean=false,val needsVkLogin:Boolean=false,val authorizationAttempt:String?=null,val automaticVkAttempted:Boolean=false,val iceRoute:CallIceRoute?=null,
+    val automaticVkLoginAttempted:Boolean=false,val vkLoginSilently:Boolean=false)
 
 /** Audio never starts before an explicit user action and RECORD_AUDIO grant. */
 class CallController(private val context: Context,private val repo: Repository,private val transport: DirectTransport,
@@ -81,7 +82,7 @@ class CallController(private val context: Context,private val repo: Repository,p
     internal fun openAuthorization(id:String,page:String) {
         val call=mutable.value ?: return
         if(call.id!=id || !call.awaitingVk || call.authorizationAttempt!=null || !trustedVkPage(page)) return
-        mutable.value=call.copy(verificationPage=page,authorizationAttempt=newId(),detail="Ожидаем подтверждения VK")
+        mutable.value=call.copy(verificationPage=page,authorizationAttempt=newId(),vkLoginSilently=false,detail="Ожидаем подтверждения VK")
     }
     private fun authorizing(id:String,attempt:String)=mutable.value?.takeIf {
         it.id==id && it.awaitingVk && it.phase==CallPhase.PERMISSION && it.authorizationAttempt==attempt
@@ -110,13 +111,30 @@ class CallController(private val context: Context,private val repo: Repository,p
         }
         continuePendingCall(call,false,configuration)
     }
+    internal fun completeVkLogin(id:String,attempt:String,signedIn:Boolean):Boolean {
+        val call=authorizing(id,attempt)?.takeIf { it.needsVkLogin } ?: return false
+        if(!signedIn) {
+            mutable.value=call.copy(authorizationAttempt=null,vkLoginSilently=false,
+                detail=context.getString(app.submarine.R.string.vk_call_manual_login))
+            return false
+        }
+        val status=turnStore.state.value
+        val link=status.link.takeIf { status.enabled && status.message!=VK_LINK_EXPIRED && validVkCallLink(it) }
+            ?: receivedVkLink(call)
+        if(link==null) continuePendingCall(call,false)
+        else mutable.value=call.copy(verificationPage=link,authorizationAttempt=newId(),needsVkLogin=false,
+            vkLoginSilently=false,detail=context.getString(app.submarine.R.string.vk_call_resume_turn))
+        return true
+    }
+
     fun resumeAfterVk(id:String,direct:Boolean=false) {
         val call=mutable.value ?: return
         if(call.id!=id || !call.awaitingVk || call.phase!=CallPhase.PERMISSION || call.authorizationAttempt!=null) return
         continuePendingCall(call,direct)
     }
     private fun continuePendingCall(call:CallState,direct:Boolean,configuration:TurnConfiguration?=null) {
-        mutable.value=call.copy(awaitingVk=false,needsVkSetup=false,needsVkLogin=false,authorizationAttempt=null,verificationPage=null,detail="Подготавливаем соединение")
+        mutable.value=call.copy(awaitingVk=false,needsVkSetup=false,needsVkLogin=false,vkLoginSilently=false,
+            authorizationAttempt=null,verificationPage=null,detail="Подготавливаем соединение")
         prepareCall(direct,configuration)
     }
     fun microphoneGranted() = prepareCall(false)
@@ -147,11 +165,9 @@ class CallController(private val context: Context,private val repo: Repository,p
                     return@launch
                 } catch(e: VkLoginRequired) {
                     if(mutable.value?.id==s.id && mutable.value?.phase==CallPhase.PERMISSION) {
-                        val callLink=turnStore.state.value.link.takeIf(::validVkCallLink) ?: receivedVkLink(s)
-                        val page=callLink ?: e.page?.takeIf(::trustedVkPage)
+                        val page=e.page?.takeIf(::trustedVkPage) ?: VK_MOBILE_LOGIN
                         if(s.incoming) finish("VK просит подтвердить вход на принимающем телефоне.",true,turnFailure=true)
-                        else pauseForVk(s,"VK просит войти в аккаунт, чтобы продолжить звонок. Откройте страницу VK, войдите и повторите звонок.",
-                            page,needsSetup=callLink==null,needsLogin=true)
+                        else pauseForVk(s,context.getString(app.submarine.R.string.vk_call_manual_login),page,needsLogin=true)
                     }
                     return@launch
                 } catch(e: Exception) {
@@ -230,16 +246,23 @@ class CallController(private val context: Context,private val repo: Repository,p
         val status = turnStore.state.value
         val callPage = status.link.takeIf { status.enabled && status.message != VK_LINK_EXPIRED && validVkCallLink(it) }
             ?: receivedVkLink(call)
-        val candidate = if(needsLogin) callPage ?: page else page ?: callPage
+        val candidate = if(needsLogin) page ?: VK_MOBILE_LOGIN else page ?: callPage
         val automatic = !needsLogin && status.enabled && !call.automaticVkAttempted && candidate != null
+        val automaticLogin=needsLogin && !call.automaticVkLoginAttempted
         mutable.value=call.copy(
             awaitingVk=true,
             needsVkSetup=needsSetup || candidate==null,
             needsVkLogin=needsLogin,
             verificationPage=candidate,
-            authorizationAttempt=if(automatic) newId() else null,
+            authorizationAttempt=if(automatic || automaticLogin) newId() else null,
             automaticVkAttempted=call.automaticVkAttempted || automatic,
-            detail=if(automatic) "Подключаемся к VK…" else detail
+            automaticVkLoginAttempted=call.automaticVkLoginAttempted || automaticLogin,
+            vkLoginSilently=automaticLogin,
+            detail=when {
+                automaticLogin -> context.getString(app.submarine.R.string.vk_call_try_login)
+                automatic -> "Подключаемся к VK…"
+                else -> detail
+            }
         )
     }
     private fun prepareAudioRoute(call:CallState) {

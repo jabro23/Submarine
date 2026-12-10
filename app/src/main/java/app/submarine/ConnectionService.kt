@@ -4,8 +4,8 @@ import android.app.*
 import app.submarine.net.CallPhase
 import app.submarine.net.ServiceReachability
 import app.submarine.net.NetworkStatus
-import app.submarine.net.ServiceAccess
 import app.submarine.net.permitsDirectOn
+import app.submarine.net.directReadinessOn
 import android.content.*
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
@@ -28,17 +28,13 @@ object BackgroundConnection {
     val active = MutableStateFlow(false)
     val status = MutableStateFlow("Фоновая связь остановлена")
     val visibleState = MutableStateFlow(false)
-    internal val diskOnly = MutableStateFlow(false)
     internal val reachability=MutableStateFlow(NetworkStatus())
     private val reachabilityRefresh=MutableSharedFlow<Unit>(extraBufferCapacity=1)
     @Volatile private var connectivity:ConnectivityManager?=null
-    internal val directRestricted = combine(diskOnly,reachability) { disk, status ->
-        disk || !status.permitsDirectOn(connectivity?.activeNetwork)
-    }.distinctUntilChanged()
-    internal fun directRestrictedNow() = diskOnly.value ||
-        !reachability.value.permitsDirectOn(connectivity?.activeNetwork)
+    internal val directRestricted=reachability.map { !it.permitsDirectOn(connectivity?.activeNetwork) }.distinctUntilChanged()
+    internal fun directReadinessNow()=reachability.value.directReadinessOn(connectivity?.activeNetwork)
+    internal fun directRestrictedNow()=directReadinessNow()!=true
     internal fun recheckDirectAccess() {
-        reachability.update { it.copy(access=ServiceAccess.CHECKING,google=null) }
         reachabilityRefresh.tryEmit(Unit)
     }
     internal fun monitorReachability(context:Context,scope:CoroutineScope) {
@@ -175,7 +171,6 @@ class ConnectionService: Service() {
 
     private fun updateNetworkNotice() {
         if(!BackgroundConnection.active.value) return
-        BackgroundConnection.diskOnly.value=restrictedNetwork!=null && connectivity.activeNetwork==restrictedNetwork && diskAvailable
         val network = networkStatus()
         val icon=LauncherIcons.notificationIcon(this)
         if(network != lastNetworkStatus || icon!=lastNoticeIcon) {
@@ -211,7 +206,6 @@ class ConnectionService: Service() {
     override fun onDestroy() {
         scope.cancel(); runCatching { connectivity.unregisterNetworkCallback(networkCallback) }
         BackgroundConnection.active.value = false
-        BackgroundConnection.diskOnly.value=false
         BackgroundConnection.status.value = if(BackgroundConnection.enabled(this)) "Фоновая связь остановлена системой; откройте приложение для возобновления" else "Фоновая связь выключена"
         BackgroundConnection.releaseTransportIfUnused(application as SubmarineApp)
         super.onDestroy()

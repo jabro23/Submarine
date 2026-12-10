@@ -25,6 +25,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import app.submarine.R
 import app.submarine.net.VK_MOBILE_LOGIN
+import app.submarine.net.trustedVkPage
 import kotlinx.coroutines.flow.MutableStateFlow
 
 private val vkSessionCookieNames=setOf("remixsid","remixsid6")
@@ -82,7 +83,7 @@ internal object VkWebSession {
  * auth usable. Cookies stay in the app's WebView cookie store; no password or
  * code is ever copied into native code.
  */
-class VkAuthActivity : Activity() {
+open class VkAuthActivity : Activity() {
     companion object {
         const val EXTRA_URL = "url"
         private const val VK_MOBILE_UA =
@@ -94,6 +95,7 @@ class VkAuthActivity : Activity() {
     private var web: WebView? = null
     private var loading: View? = null
     private var currentUrl: String = VK_MOBILE_LOGIN
+    protected open val automatic=false
     private val promoScript: String by lazy {
         assets.open("vk-promo.js").bufferedReader().use { it.readText() }
     }
@@ -150,12 +152,14 @@ class VkAuthActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        window.statusBarColor = Color.BLACK
-        window.navigationBarColor = Color.BLACK
+        window.setSoftInputMode(if(automatic) WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+            else WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        window.statusBarColor = if(automatic) Color.TRANSPARENT else Color.BLACK
+        window.navigationBarColor = if(automatic) Color.TRANSPARENT else Color.BLACK
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.BLACK)
+            if(automatic) alpha=0f
         }
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -190,7 +194,7 @@ class VkAuthActivity : Activity() {
         }
         ViewCompat.requestApplyInsets(root)
 
-        currentUrl = intent.getStringExtra(EXTRA_URL)?.takeIf { it.startsWith("https://") } ?: VK_MOBILE_LOGIN
+        currentUrl = intent.getStringExtra(EXTRA_URL)?.takeIf(::trustedVkPage) ?: VK_MOBILE_LOGIN
         createWeb(currentUrl)
     }
 
@@ -213,7 +217,8 @@ class VkAuthActivity : Activity() {
             settings.builtInZoomControls = true
             settings.displayZoomControls = false
             settings.userAgentString = VK_MOBILE_UA
-            isFocusableInTouchMode = true
+            isFocusableInTouchMode = !automatic
+            if(automatic) isFocusable=false
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             webViewClient = object : WebViewClient() {
@@ -237,7 +242,7 @@ class VkAuthActivity : Activity() {
                     request: WebResourceRequest,
                     error: android.webkit.WebResourceError
                 ) {
-                    // Keep the page open. A transient network error must not throw away an SMS/QR step.
+                    if(automatic && request.isForMainFrame) finish()
                 }
 
                 override fun onReceivedHttpError(
@@ -245,7 +250,7 @@ class VkAuthActivity : Activity() {
                     request: WebResourceRequest,
                     response: WebResourceResponse
                 ) {
-                    // Keep the page open for the same reason.
+                    if(automatic && request.isForMainFrame) finish()
                 }
 
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -268,10 +273,11 @@ class VkAuthActivity : Activity() {
         view.postDelayed({
             if (web === view) view.loadUrl(url)
         }, 250)
+        if(automatic) view.postDelayed({ if(web===view && !isFinishing) finish() },6500)
     }
 
     private fun recreateWeb(url: String) {
-        val target = url.takeIf { it.startsWith("https://") } ?: VK_MOBILE_LOGIN
+        val target = url.takeIf(::trustedVkPage) ?: VK_MOBILE_LOGIN
         createWeb(target)
     }
 
@@ -287,11 +293,11 @@ class VkAuthActivity : Activity() {
         }
         view.evaluateJavascript(settleScript) { result ->
             if (result.trim() == "true") {
-                loading?.visibility = View.GONE
+                if(automatic) finish() else loading?.visibility = View.GONE
             } else if (attempt < 24) {
                 view.postDelayed({ settleLogin(view, attempt + 1) }, 250)
             } else {
-                loading?.visibility = View.GONE
+                if(automatic) finish() else loading?.visibility = View.GONE
             }
         }
     }
@@ -314,4 +320,8 @@ class VkAuthActivity : Activity() {
 
     private val Int.dp: Int
         get() = (this * resources.displayMetrics.density).toInt()
+}
+
+class VkSilentAuthActivity : VkAuthActivity() {
+    override val automatic=true
 }

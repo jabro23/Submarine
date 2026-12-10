@@ -2,6 +2,7 @@
     <string name="unread_reactions_button">Jump to new reactions · %1$d</string>
     <string name="contact_category_uncategorized">Chats</string>
     <string name="show_chats_category_label">Show the “Chats” label</string>
+    <string name="show_custom_category_labels">Show custom category names</string>
     <string name="conversation_notifications">Notifications</string>
     <string name="background_economy_title">Battery-saving message checks</string>
     <string name="background_economy_hint">Submarine checks Disk periodically instead of running continuously. Android may delay checks.</string>
@@ -22,6 +23,15 @@
     <string name="attachments_category_count">%1$s · %2$d</string>
     <string name="attachments_empty">No attachments in this category yet</string>
     <string name="attachments_jump">Jump to message</string>
+    <string name="image_today_time">Today %1$s</string>
+    <string name="image_yesterday_time">Yesterday %1$s</string>
+    <string name="image_sent">Sent</string>
+    <string name="image_received">Received</string>
+    <string name="image_add_bookmark">Add bookmark</string>
+    <string name="image_remove_bookmark">Remove bookmark</string>
+    <string name="image_bookmark_added">Added to favorites</string>
+    <string name="image_bookmark_removed">Removed from favorites</string>
+    <string name="image_bookmark_failed">Could not update favorites</string>
     <string name="attachments_open_hint">Photos, videos, audio, and documents</string>
     <string name="gif_library_remove">Remove from library</string>
     <string name="gif_library_unavailable">GIF unavailable</string>
@@ -89,6 +99,7 @@
     <string name="conversation_mute_minutes">min</string>
     <string name="compact_chat_list">Compact chat list</string>
     <string name="contact_row_background">Contact row backgrounds</string>
+    <string name="unread_card_water">Water in chats with unread messages</string>
     <string name="animate_compact_submarine">Animate submarine on the chat list</string>
     <string name="red_unread_badges">Red unread badges</string>
     <string name="next_unread_chat">Next chat with new activity</string>
@@ -99,4 +110,7 @@
     <string name="call_direct_stun">Direct connection · STUN</string>
     <string name="call_local_endpoint">Local address · %1$s</string>
     <string name="call_remote_endpoint">Remote address · %1$s</string>
+    <string name="cancel_attachment_send">Cancel attachment upload</string>
+    <string name="awaiting_attachment_confirmation">Waiting for upload confirmation</string>
+    <string name="notification_message_quiet_channel">Quiet message notifications</string>
 </resources>

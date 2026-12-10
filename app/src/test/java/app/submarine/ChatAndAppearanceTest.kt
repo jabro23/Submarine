@@ -126,7 +126,7 @@ class ChatAndAppearanceTest {
 
     @Test fun conversationPanelOpacityUsesTheLegacyHeaderUntilAUnifiedValueIsSaved() {
         val settings=VaultState(wallpaperPanelOpacity=mapOf("chat-top" to .7f,"group-top" to .2f,"chat-bottom" to .3f))
-        assertEquals(.64f,VaultState().conversationPanelOpacity)
+        assertEquals(.75f,VaultState().conversationPanelOpacity)
         assertEquals(.7f,settings.conversationPanelOpacity)
         assertEquals(0f,settings.copy(wallpaperPanelOpacity=settings.wallpaperPanelOpacity+(CONVERSATION_PANEL_OPACITY to 0f)).conversationPanelOpacity)
     }

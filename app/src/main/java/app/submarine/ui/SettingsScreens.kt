@@ -342,18 +342,24 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         RadioSetting(stringResource(LocalizedStrings.ui_submarine_rounded),!pixelIcon) { selectIcon(false) }
         RadioSetting(stringResource(LocalizedStrings.ui_submarine_pixel),pixelIcon) { selectIcon(true) }
         app.submarine.widget.WidgetSettingsEntry()
-        SettingsHeading(stringResource(LocalizedStrings.ui_holiday_decoration))
-        HolidayMode.entries.forEach { mode ->
-            RadioSetting(mode.settingLabel(),state.holiday.mode==mode) { action { repo.holidayAppearance { it.copy(mode=mode) } } }
-        }
-        SettingsHint(stringResource(LocalizedStrings.ui_the_car_includes_registration_from_december_1))
-        AnimatedVisibility(state.holiday.mode!=HolidayMode.OFF) {
+        val holiday=state.holiday
+        val festive=holiday.mode!=HolidayMode.OFF
+        var lastHoliday by remember { mutableStateOf(holiday) }
+        SideEffect { if(festive) lastHoliday=holiday }
+        val displayedHoliday=if(festive) holiday else lastHoliday
+        ExpandableSetting(festive,header={
+            SettingsHeading(stringResource(LocalizedStrings.ui_holiday_decoration))
+            HolidayMode.entries.forEach { mode ->
+                RadioSetting(mode.settingLabel(),holiday.mode==mode) { action { repo.holidayAppearance { it.copy(mode=mode) } } }
+            }
+            SettingsHint(stringResource(LocalizedStrings.ui_the_car_includes_registration_from_december_1))
+        }) {
             Toggle(stringResource(LocalizedStrings.ui_holiday_snow),state.holiday.snow) { snow ->
                 action { repo.holidayAppearance { it.copy(snow=snow) } }
             }
-        }
-        AnimatedVisibility(state.holiday.mode!=HolidayMode.OFF) {
-            val preview=if(state.holiday.mode==HolidayMode.AUTO) HolidayAppearance(mode=HolidayMode.CUSTOM,style=GarlandStyle.COLOR,snow=state.holiday.snow) else state.holiday
+            Column {
+            val preview=if(displayedHoliday.mode==HolidayMode.AUTO)
+                HolidayAppearance(mode=HolidayMode.CUSTOM,style=GarlandStyle.COLOR,snow=displayedHoliday.snow) else displayedHoliday
             Surface(shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier=Modifier.fillMaxWidth().cardBackdrop(20.dp)) {
                 Box {
@@ -367,9 +373,10 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                 }
                 }
             }
-        }
-        AnimatedVisibility(state.holiday.mode==HolidayMode.CUSTOM) {
-            Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
+            AnimatedVisibility(displayedHoliday.mode==HolidayMode.CUSTOM,
+                enter=expandVertically(tween(220),expandFrom=Alignment.Top)+fadeIn(tween(180)),
+                exit=shrinkVertically(tween(220),shrinkTowards=Alignment.Top)+fadeOut(tween(160))) {
+            Column(Modifier.padding(top=10.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                 SettingsHeading(stringResource(LocalizedStrings.ui_garland))
                 GarlandStyle.entries.forEach { style ->
                     RadioSetting(style.settingLabel(),state.holiday.style==style) { action { repo.holidayAppearance { it.copy(style=style) } } }
@@ -380,11 +387,14 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                 }
                 Toggle(stringResource(LocalizedStrings.ui_santa_s_cap_on_the_sub),state.holiday.hat) { hat -> action { repo.holidayAppearance { it.copy(hat=hat) } } }
             }
+            }
+            }
         }
-        SettingsHeading(stringResource(LocalizedStrings.ui_interface_blurring))
-        Toggle(stringResource(LocalizedStrings.ui_turn_on_the_blur),state.interfaceBlurEnabled) { enabled -> action { repo.interfaceBlurEnabled(enabled) } }
-        SettingsHint(stringResource(LocalizedStrings.ui_the_blur_works_on_screens_with_a))
-        AnimatedVisibility(state.interfaceBlurEnabled) {
+        ExpandableSetting(state.interfaceBlurEnabled,header={
+            SettingsHeading(stringResource(LocalizedStrings.ui_interface_blurring))
+            Toggle(stringResource(LocalizedStrings.ui_turn_on_the_blur),state.interfaceBlurEnabled) { enabled -> action { repo.interfaceBlurEnabled(enabled) } }
+            SettingsHint(stringResource(LocalizedStrings.ui_the_blur_works_on_screens_with_a))
+        }) {
             Column {
                 val style=state.glassStyle.forDevice()
                 if(supportsLiquidGlass) {
@@ -434,9 +444,10 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                 Toggle(stringResource(LocalizedStrings.ui_blurring_the_background_of_message_substrates),state.blurMessageBubbles) { enabled -> action { repo.blurMessageBubbles(enabled) } }
             }
         }
+        Column {
         AnimatedVisibility(state.videoCircles,enter=expandVertically(tween(225))+fadeIn(tween(180)),
             exit=shrinkVertically(tween(210))+fadeOut(tween(160))) {
-            Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.fillMaxWidth().padding(bottom=12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(LocalizedStrings.ui_video_circles),Modifier.padding(start=settingsTextInset),style=MaterialTheme.typography.titleSmall)
                 Row(Modifier.fillMaxWidth().selectableGroup(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                     VideoPortholeStyle.entries.forEach { style ->
@@ -465,9 +476,13 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             }
         }
         SettingsHeading(stringResource(LocalizedStrings.ui_cards_on_the_chat_list))
+        }
         Toggle(stringResource(LocalizedStrings.compact_chat_list),state.compactChatList) { enabled -> action { repo.compactChatList(enabled) } }
         Toggle(stringResource(LocalizedStrings.contact_row_background),state.showContactRowBackground) { enabled ->
             action { repo.showContactRowBackground(enabled) }
+        }
+        Toggle(stringResource(LocalizedStrings.unread_card_water),state.unreadCardWater,enabled=state.showContactRowBackground) { enabled ->
+            action { repo.unreadCardWater(enabled) }
         }
         Toggle(stringResource(LocalizedStrings.red_unread_badges),state.redUnreadBadges) { enabled -> action { repo.redUnreadBadges(enabled) } }
         var opacity by remember(state.chatCardOpacity) { mutableFloatStateOf(state.chatCardOpacity) }
@@ -735,8 +750,13 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         Toggle(stringResource(LocalizedStrings.ui_showing_contact_folders),state.showContactFolders) { action { repo.showContactFolders(it) } }
         SettingsHint(stringResource(LocalizedStrings.ui_showing_contact_folders_hint))
         AnimatedVisibility(state.showContactFolders) {
-            Toggle(stringResource(LocalizedStrings.show_chats_category_label),state.showChatsCategoryLabel) {
-                action { repo.showChatsCategoryLabel(it) }
+            Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                Toggle(stringResource(LocalizedStrings.show_chats_category_label),state.showChatsCategoryLabel) {
+                    action { repo.showChatsCategoryLabel(it) }
+                }
+                Toggle(stringResource(LocalizedStrings.show_custom_category_labels),state.showCustomCategoryLabels) {
+                    action { repo.showCustomCategoryLabels(it) }
+                }
             }
         }
         Toggle(stringResource(LocalizedStrings.ui_showing_save),state.showSavedChat) { show -> action { repo.setShowSavedChat(show) } }
@@ -787,14 +807,22 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         }
         Toggle(stringResource(LocalizedStrings.ui_automatically_include_the_following_audio_attachment),state.autoNextAudio) { action {repo.autoNextAudio(it)} }
         Toggle(stringResource(LocalizedStrings.ui_replaying),state.repeatAudio) { action {repo.repeatAudio(it)} }
-        Toggle(stringResource(LocalizedStrings.ui_voice_communications),state.voiceMessages) { action {repo.voiceMessages(it)} }
-        Toggle(stringResource(LocalizedStrings.audio_playhead_toggle),state.showAudioPlayhead) { action {repo.showAudioPlayhead(it)} }
-        Toggle(stringResource(LocalizedStrings.ui_video_messages),state.videoCircles) { action { repo.videoCircles(it) } }
-        AnimatedVisibility(state.voiceMessages || state.videoCircles) {
-            val canSwitch=state.voiceMessages && state.videoCircles &&
-                context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY)
+        val recordingEnabled=state.voiceMessages || state.videoCircles
+        val canSwitch=state.voiceMessages && state.videoCircles &&
+            context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY)
+        var previousSwitch by remember { mutableStateOf(canSwitch) }
+        SideEffect { if(recordingEnabled) previousSwitch=canSwitch }
+        ExpandableSetting(recordingEnabled,header={
+            Toggle(stringResource(LocalizedStrings.ui_voice_communications),state.voiceMessages) { action {repo.voiceMessages(it)} }
+            Toggle(stringResource(LocalizedStrings.audio_playhead_toggle),state.showAudioPlayhead) { action {repo.showAudioPlayhead(it)} }
+            Toggle(stringResource(LocalizedStrings.ui_video_messages),state.videoCircles) { action { repo.videoCircles(it) } }
+        }) {
+            val showSwitch=if(recordingEnabled) canSwitch else previousSwitch
             Column {
-                if(canSwitch) {
+                AnimatedVisibility(showSwitch,
+                    enter=expandVertically(tween(210),expandFrom=Alignment.Top)+fadeIn(tween(160)),
+                    exit=shrinkVertically(tween(210),shrinkTowards=Alignment.Top)+fadeOut(tween(160))) {
+                    Column(Modifier.padding(bottom=8.dp)) {
                     SettingsHeading(stringResource(LocalizedStrings.recording_switch_title))
                     RadioSetting(stringResource(LocalizedStrings.recording_switch_swipe),!state.tapSwitchRecordingMode) {
                         action { repo.tapSwitchRecordingMode(false) }
@@ -802,9 +830,10 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                     RadioSetting(stringResource(LocalizedStrings.recording_switch_tap),state.tapSwitchRecordingMode) {
                         action { repo.tapSwitchRecordingMode(true) }
                     }
+                    }
                 }
                 val recordingHint=when {
-                    !canSwitch -> LocalizedStrings.recording_gesture_hold
+                    !showSwitch -> LocalizedStrings.recording_gesture_hold
                     state.tapSwitchRecordingMode -> LocalizedStrings.recording_gesture_tap
                     else -> LocalizedStrings.recording_gesture_switch
                 }
@@ -815,13 +844,14 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                     }) { hint ->
                     SettingsHint(stringResource(hint))
                 }
-            }
-        }
-        AnimatedVisibility(state.videoCircles,enter=expandVertically(tween(225))+fadeIn(tween(180)),
-            exit=shrinkVertically(tween(210))+fadeOut(tween(160))) {
-            Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                Toggle(stringResource(LocalizedStrings.ui_record_a_video_circle_while_holding_the),state.holdVideoCircle,enabled=state.videoCircles) {
-                    action { repo.holdVideoCircle(it) }
+                AnimatedVisibility(state.videoCircles || !recordingEnabled && previousSwitch,
+                    enter=expandVertically(tween(225))+fadeIn(tween(180)),
+                    exit=shrinkVertically(tween(210))+fadeOut(tween(160))) {
+                    Column(Modifier.fillMaxWidth().padding(top=8.dp)) {
+                        Toggle(stringResource(LocalizedStrings.ui_record_a_video_circle_while_holding_the),state.holdVideoCircle,enabled=state.videoCircles) {
+                            action { repo.holdVideoCircle(it) }
+                        }
+                    }
                 }
             }
         }

@@ -233,6 +233,8 @@ class ChatSelectionLayoutTest {
   val travel=app.submarine.ui.AudioMiniPlayerTravel()
   val overlay=app.submarine.ui.AudioMiniPlayerOverlay()
   val horizontalFrames=mutableListOf<Float>()
+  var windowOffsetY=0
+  fun playerTop()=requireNotNull(travel.lastPosition).y-windowOffsetY
   try {
    val repo=Repository(context).also { it.load() }
    val pcm=java.nio.ByteBuffer.allocate(1644).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
@@ -267,9 +269,14 @@ class ChatSelectionLayoutTest {
        androidx.compose.runtime.LaunchedEffect(track.id) { app.submarine.ui.SharedAudio.play(activity,repo,repo.identity.id,track,null) }
        val view=androidx.compose.ui.platform.LocalView.current
        androidx.compose.runtime.DisposableEffect(view) {
+        val screen=IntArray(2).also(view::getLocationOnScreen)
+        val window=IntArray(2).also(view::getLocationInWindow)
+        windowOffsetY=screen[1]-window[1]
         val listen=android.view.ViewTreeObserver.OnPreDrawListener {
-         obstacles.audioBounds?.let { frames.add(it.top) }
-         travel.lastPosition?.let { horizontalFrames.add(it.x) }
+         travel.lastPosition?.let {
+          frames.add(it.y-windowOffsetY)
+          horizontalFrames.add(it.x)
+         }
          true
         }
         view.viewTreeObserver.addOnPreDrawListener(listen)
@@ -280,10 +287,10 @@ class ChatSelectionLayoutTest {
      Thread.sleep(800)
      scenario.onActivity { val area=obstacles.viewport; obstacles.edit=area.copy(top=area.bottom-180f) }
      Thread.sleep(500)
-     scenario.onActivity { frames.clear(); frames.add(requireNotNull(obstacles.audioBounds).top); obstacles.edit=null }
+     scenario.onActivity { frames.clear(); frames.add(playerTop()); obstacles.edit=null }
      Thread.sleep(500)
      scenario.onActivity {
-      val first=frames.first(); val last=requireNotNull(obstacles.audioBounds).top
+      val first=frames.first(); val last=playerTop()
       assertTrue(last>first+100)
       assertTrue("Expected intermediate player positions",frames.distinct().count { it>first+1 && it<last-1 }>=2)
      }
@@ -302,7 +309,7 @@ class ChatSelectionLayoutTest {
      Thread.sleep(400)
      var topOfChat=androidx.compose.ui.geometry.Offset.Unspecified
      scenario.onActivity {
-      assertTrue(requireNotNull(obstacles.audioBounds).top < obstacles.viewport.top+2f)
+      assertTrue(playerTop() < obstacles.viewport.top+2f)
       topOfChat=requireNotNull(travel.lastPosition)
       settled.value=false
       home.value=true
@@ -310,7 +317,7 @@ class ChatSelectionLayoutTest {
      Thread.sleep(200)
      scenario.onActivity {
       assertEquals(topOfChat,travel.lastPosition)
-      assertTrue(requireNotNull(obstacles.audioBounds).top < obstacles.viewport.top+2f)
+      assertTrue(playerTop() < obstacles.viewport.top+2f)
       horizontalFrames.clear()
       settled.value=true
      }

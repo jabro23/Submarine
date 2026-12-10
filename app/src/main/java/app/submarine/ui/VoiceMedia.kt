@@ -35,7 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Offset
@@ -43,9 +43,6 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.*
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupPositionProvider
-import androidx.compose.ui.window.PopupProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.*
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -148,23 +145,24 @@ private enum class RecordGesture { Tap, Switch, Cancel }
 
 @Composable internal fun Modifier.composerActionFlash(enabled:Boolean,ink:Color):Modifier {
     val scope=rememberCoroutineScope()
-    val flash=remember { Animatable(0f) }
+    val flash=remember { Animatable(1f) }
     return pointerInput(enabled) {
         if(!enabled) return@pointerInput
         awaitEachGesture {
             awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
             scope.launch {
-                flash.snapTo(1f)
-                flash.animateTo(0f,tween(230))
+                flash.snapTo(0f)
+                flash.animateTo(1f,tween(320,easing=androidx.compose.animation.core.LinearEasing))
             }
         }
     }.drawWithContent {
         drawContent()
-        val strength=flash.value
-        if(strength>0f) {
-            val radius=minOf(20.dp.toPx(),size.minDimension*.44f)
-            drawCircle(ink.copy(alpha=strength*.19f),radius)
-            drawCircle(ink.copy(alpha=strength*.63f),radius,style=Stroke(1.5.dp.toPx()))
+        val phase=flash.value
+        val strength=minOf(phase/.22f,(1f-phase)/.78f)
+        if(enabled && strength>0f) {
+            val radius=size.minDimension*(.20f+.26f*phase)
+            drawCircle(Brush.radialGradient(listOf(ink.copy(alpha=.28f*strength),ink.copy(alpha=.13f*strength),Color.Transparent),
+                center=center,radius=radius),radius)
         }
     }
 }
@@ -173,6 +171,7 @@ private enum class RecordGesture { Tap, Switch, Cancel }
     repo:Repository,allowVoice:Boolean,allowCircle:Boolean,canSend:Boolean,send:()->Unit,
     attach:(Attachment)->Unit,extraWidth:Dp,inputHeight:Dp,sendCircle:(suspend (Attachment)->Unit)?=null,
     onVideoRecording:(Boolean)->Unit={},enabled:Boolean=true,canRecord:Boolean=true,floating:Boolean=false,
+    onModeChanged:(Boolean)->Unit={},
     onRecording:(Boolean)->Unit
 ) {
     val context=LocalContext.current
@@ -198,9 +197,6 @@ private enum class RecordGesture { Tap, Switch, Cancel }
     val sendLabel=stringResource(LocalizedStrings.ui_send)
     val switchLabel=stringResource(LocalizedStrings.recording_switch_action)
     val recordLabel=stringResource(if(video) LocalizedStrings.ui_video_message else LocalizedStrings.ui_voice_message)
-    var modeChange by remember { mutableIntStateOf(0) }
-    var modePopup by remember { mutableStateOf(false) }
-    var modeHint by remember { mutableStateOf(false) }
     var capture by remember { mutableStateOf<Job?>(null) }
     var started by remember {mutableLongStateOf(0L)}
     var seconds by remember {mutableIntStateOf(0)}
@@ -215,7 +211,7 @@ private enum class RecordGesture { Tap, Switch, Cancel }
         preferVideo=!preferVideo
         val choice=preferVideo
         scope.launch { repo.lastVideoMode(choice) }
-        modeChange++
+        onModeChanged(choice)
         view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
     }
     val tap by rememberUpdatedState {
@@ -232,17 +228,6 @@ private enum class RecordGesture { Tap, Switch, Cancel }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer); capture?.cancel() }
     }
-    LaunchedEffect(modeChange) {
-        if(modeChange>0) {
-            modePopup=true
-            modeHint=true
-            delay(950)
-            modeHint=false
-            delay(250)
-            modePopup=false
-        }
-    }
-
     fun begin(released:CompletableDeferred<Boolean>) {
         if(capture?.isActive==true || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         val required=if(video) arrayOf(Manifest.permission.RECORD_AUDIO,Manifest.permission.CAMERA)
@@ -359,7 +344,7 @@ private enum class RecordGesture { Tap, Switch, Cancel }
     val accent=if(started>0L) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
     val ink=if(!floating) MaterialTheme.colorScheme.primary
         else if(started>0L) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary
-    Surface(Modifier.padding(start=6.dp).width(48.dp+extraWidth).height(inputHeight),
+    Surface(Modifier.padding(start=6.dp).width(48.dp+extraWidth).height(maxOf(48.dp,inputHeight)),
         shape=RoundedCornerShape(23.dp),color=container) {
         Box(Modifier.fillMaxSize()) {
             AnimatedVisibility(started>0,modifier=Modifier.align(Alignment.CenterStart).padding(end=48.dp),
@@ -369,7 +354,7 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                     Text("%d:%02d".format(remaining/60,remaining%60),softWrap=false,maxLines=1,style=MaterialTheme.typography.titleSmall)
                 }
             }
-            Box(contentAlignment=Alignment.Center,modifier=Modifier.align(Alignment.CenterEnd).width(48.dp).fillMaxHeight()
+            Box(contentAlignment=Alignment.Center,modifier=Modifier.align(Alignment.CenterEnd).size(48.dp)
                 .composerActionFlash(enabled,ink)
                 .onGloballyPositioned { recordControl=it.boundsInRoot().center }.semantics {
                 role=Role.Button
@@ -381,7 +366,7 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                     switchMode()
                     true
                 })
-            }.pointerInput(repo,lifecycle,allowVoice,allowCircle,video,holdVideo,enabled) {
+            }.pointerInput(repo,lifecycle,allowVoice,allowCircle,video,holdVideo,enabled,canSend) {
                 if(!enabled) return@pointerInput
                 val swipeDistance=28.dp.toPx()
                 val cancelDistance=100.dp.toPx()
@@ -453,31 +438,34 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                         else { showCamera=false; scope.launch { delay(240); capture?.cancel() } }
                     },finish={ if(reviewFile!=null) reviewDecision?.complete(true) else videoStop?.complete(true) },
                     holdControl=recordControl,bubbles=mediaSettings.circleBubbles,amplitude=videoAmplitude)
-            } else if(modePopup) {
-                val gap=with(androidx.compose.ui.platform.LocalDensity.current) {8.dp.roundToPx()}
-                val popupPosition=remember(gap) { object:PopupPositionProvider {
-                    override fun calculatePosition(anchorBounds:IntRect,windowSize:IntSize,layoutDirection:LayoutDirection,popupContentSize:IntSize):IntOffset {
-                        val x=(anchorBounds.right-popupContentSize.width).coerceAtLeast(0)
-                        return IntOffset(x,(anchorBounds.top-popupContentSize.height-gap).coerceAtLeast(0))
-                    }
-                } }
-                Popup(popupPosition,properties=PopupProperties(focusable=false)) {
-                    AnimatedVisibility(modeHint,enter=fadeIn()+scaleIn(initialScale=.9f),exit=fadeOut()+scaleOut(targetScale=.9f)) {
-                        CompositionLocalProvider(LocalScrolledBackdrop provides null) {
-                            val shape=RoundedCornerShape(16.dp)
-                            val glass=LocalCardBackdrop.current!=null
-                            val backdrop=if(glass) Modifier.clip(shape).cardBackdrop(shape) else Modifier
-                            Surface(modifier=backdrop,shape=shape,shadowElevation=if(glass) 0.dp else 4.dp,
-                                color=frostedTint(MaterialTheme.colorScheme.primaryContainer)) {
-                                Row(Modifier.padding(horizontal=14.dp,vertical=9.dp),verticalAlignment=Alignment.CenterVertically,
-                                    horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                                    Icon(if(video) Icons.Outlined.Videocam else Icons.Outlined.Mic,null,Modifier.size(18.dp))
-                                    Text(if(video) stringResource(LocalizedStrings.ui_video_message) else stringResource(LocalizedStrings.ui_voice_message),style=MaterialTheme.typography.labelLarge)
-                                }
-                            }
-                        }
-                    }
-                }
+            }
+        }
+    }
+}
+
+internal class RecordingModeChange(val video:Boolean)
+
+@Composable internal fun RecordingModeNotice(change:RecordingModeChange?,historyBackdrop:ScrolledBackdrop?,modifier:Modifier=Modifier) {
+    if(change==null) return
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(change) {
+        visible=true
+        delay(950)
+        visible=false
+    }
+    AnimatedVisibility(visible,modifier=modifier,enter=fadeIn()+scaleIn(initialScale=.9f),exit=fadeOut()+scaleOut(targetScale=.9f)) {
+        val shape=CircleShape
+        val glass=LocalCardBackdrop.current!=null || historyBackdrop!=null
+        val backdrop=Modifier.clip(shape).cardBackdrop(shape,scroll=historyBackdrop,
+            minimumBlur=if(historyBackdrop!=null) 8.dp else 0.dp)
+        Surface(modifier=backdrop,shape=shape,shadowElevation=if(glass) 0.dp else 4.dp,
+            color=frostedTint(MaterialTheme.colorScheme.primaryContainer),
+            contentColor=MaterialTheme.colorScheme.onPrimaryContainer) {
+            Row(Modifier.heightIn(min=40.dp).padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically,
+                horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                Icon(if(change.video) Icons.Outlined.Videocam else Icons.Outlined.Mic,null,Modifier.size(18.dp))
+                Text(stringResource(if(change.video) LocalizedStrings.ui_video_message else LocalizedStrings.ui_voice_message),
+                    style=MaterialTheme.typography.labelLarge,softWrap=false,maxLines=1)
             }
         }
     }

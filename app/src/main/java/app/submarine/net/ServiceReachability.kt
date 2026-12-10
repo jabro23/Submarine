@@ -14,6 +14,7 @@ import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 data class ProbeResult(val available: Boolean, val elapsedMs: Long? = null, val timeout: Boolean = false)
 data class NetworkStatus(val access: ServiceAccess = ServiceAccess.CHECKING, val google: ProbeResult? = null,
@@ -29,7 +30,13 @@ internal val NetworkStatus.directAccessConfirmed:Boolean
     get() = access==ServiceAccess.GOOGLE && google?.available==true
 
 internal fun NetworkStatus.permitsDirectOn(activeNetwork:Network?):Boolean =
-    activeNetwork!=null && network==activeNetwork && directAccessConfirmed
+    directReadinessOn(activeNetwork)==true
+
+internal fun NetworkStatus.directReadinessOn(activeNetwork:Network?):Boolean? = when {
+    activeNetwork==null -> false
+    network!=activeNetwork || google==null -> null
+    else -> directAccessConfirmed
+}
 
 /** Reachability only: a Disk 401 proves the API responded, not that file transfers work. */
 class ServiceReachability(context: Context) {
@@ -43,22 +50,28 @@ class ServiceReachability(context: Context) {
                 changes.trySend(Unit)
             }
             val knownCapabilities = ConcurrentHashMap<Network, Int>()
+            val defaultNetwork=AtomicReference<Network?>()
             val callback = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) { invalidate() }
-                override fun onLost(network: Network) { knownCapabilities.remove(network); invalidate() }
+                override fun onAvailable(network: Network) {
+                    if(defaultNetwork.getAndSet(network)!=network) invalidate()
+                }
+                override fun onLost(network: Network) {
+                    knownCapabilities.remove(network)
+                    if(defaultNetwork.getAndUpdate { if(it==network) null else it }==network) invalidate()
+                }
                 override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
                     val bits = listOf(
                         NetworkCapabilities.NET_CAPABILITY_INTERNET,
-                        NetworkCapabilities.NET_CAPABILITY_VALIDATED,
                         NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL
                     ).fold(0) { flags, capability ->
                         (flags shl 1) or if (capabilities.hasCapability(capability)) 1 else 0
                     }
-                    if (knownCapabilities.put(network, bits) != bits) invalidate()
+                    val previous=knownCapabilities.put(network,bits)
+                    if(previous!=null && previous!=bits && defaultNetwork.get()==network) invalidate()
                 }
             }
             connectivity.registerDefaultNetworkCallback(callback)
-            val manualRefresh=launch(start=CoroutineStart.UNDISPATCHED) { refresh.collect { invalidate() } }
+            val manualRefresh=launch(start=CoroutineStart.UNDISPATCHED) { refresh.collect { changes.trySend(Unit) } }
             var status = NetworkStatus()
             var observedGeneration=-1L
             var unsuccessful = 0

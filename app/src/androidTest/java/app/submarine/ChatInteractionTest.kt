@@ -6,6 +6,7 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.test.core.app.ActivityScenario
@@ -13,9 +14,12 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.*
 import app.submarine.data.Repository
 import app.submarine.net.DirectTransport
+import app.submarine.net.ATTACHMENT_BYTES_SENT
 import app.submarine.net.Identity
 import app.submarine.net.YandexAccount
 import app.submarine.ui.EmojiHistory
+import app.submarine.ui.AttachmentSending
+import app.submarine.ui.AttachmentWithSending
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Assume.assumeFalse
@@ -23,6 +27,80 @@ import org.junit.Test
 import java.io.File
 
 class ChatInteractionTest {
+    @Test fun attachmentShowsWaitingAndHidesCancelAfterTheLastByte() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val app=ins.targetContext
+        val progress=mutableStateOf<AttachmentSending?>(AttachmentSending(.5f) {})
+        val cancel=app.getString(R.string.cancel_attachment_send)
+        val awaiting=app.getString(R.string.awaiting_attachment_confirmation)
+        fun contains(node:AccessibilityNodeInfo?,label:String):Boolean = node!=null &&
+            (node.contentDescription?.contains(label)==true || (0 until node.childCount).any { contains(node.getChild(it),label) })
+        fun waitFor(label:String,shown:Boolean) {
+            repeat(80) {
+                if(contains(ins.uiAutomation.rootInActiveWindow,label)==shown) return
+                Thread.sleep(100)
+            }
+            throw AssertionError("Unexpected attachment control visibility: $label")
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                MaterialTheme { AttachmentWithSending(progress.value) { Text("Attachment preview") } }
+            } }
+            waitFor(cancel,true)
+            scenario.onActivity { progress.value=AttachmentSending(ATTACHMENT_BYTES_SENT,null) }
+            waitFor(awaiting,true)
+            waitFor(cancel,false)
+            scenario.onActivity { progress.value=null }
+            waitFor(awaiting,false)
+        }
+    }
+
+    @Test fun openingChatReachesAnOlderUnreadMessage() = runBlocking {
+        val app=InstrumentationRegistry.getInstrumentation().targetContext
+        val id=newId()
+        val root=kotlin.io.path.createTempDirectory(app.cacheDir.toPath(),"unread-opening-").toFile()
+        fun sandbox(name:String)=object:ContextWrapper(app) {
+            override fun getFilesDir()=File(root,name).apply { mkdirs() }
+        }
+        val localKey="unread-opening-local-$id"
+        val remoteKey="unread-opening-remote-$id"
+        val repo=Repository(sandbox("local"),Identity(localKey))
+        val remote=Repository(sandbox("remote"),Identity(remoteKey))
+        try {
+            repo.load()
+            remote.load()
+            val chat=remote.identity.id
+            repo.addPeer(repo.parseInvitation(remote.invitation()),"127.0.0.1")
+            val message=Event(chatId=repo.identity.id,origin=chat,kind=Kind.MESSAGE,text="Older unread $id")
+            repo.receive(chat,Packet(name="Peer",status="",event=message))
+            repeat(36) { repo.send(chat,"Later outgoing message $it") }
+            assertFalse(message.id in repo.state.value.seen)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent {
+                    MaterialTheme {
+                        val state=repo.state.collectAsState().value
+                        ChatScreen(repo=repo,chat=chat,peer=state.peers.first(),messages=messages(state,chat,repo.identity.id),
+                            link=null,draft="",onDraft={},quote="",editing=false,files=emptyList(),busy=false,back={},
+                            cancel={},attach={},send={},call={},exportHistory={},clearHistory={},replySelection={},
+                            forwardSelection={},selected=emptySet(),toggle={},clearSelection={},deleteSelection={},
+                            editSelection={},menu={},open={},save={},info={})
+                    }
+                } }
+                kotlinx.coroutines.withTimeout(10_000) {
+                    while(message.id !in repo.state.value.seen) kotlinx.coroutines.delay(100)
+                }
+            }
+        } finally {
+            check(root.canonicalFile.parentFile==app.cacheDir.canonicalFile)
+            root.deleteRecursively()
+            java.security.KeyStore.getInstance("AndroidKeyStore").apply {
+                load(null)
+                deleteEntry(localKey)
+                deleteEntry(remoteKey)
+            }
+        }
+    }
+
     @Test fun anOffscreenReactionOpensItsMessageAndClearsTheCounter() = runBlocking {
         val ins=InstrumentationRegistry.getInstrumentation()
         val app=ins.targetContext

@@ -117,8 +117,30 @@ import kotlinx.coroutines.launch
             if(!call.incoming && call.phase in setOf(CallPhase.PERMISSION,CallPhase.OUTGOING)) remindDiskSignIn()
         }
         val vkReadyMessage=stringResource(LocalizedStrings.vk_turn_ready)
+        val vkSignedIn=stringResource(LocalizedStrings.vk_sign_in_success)
         val attempt=call.authorizationAttempt
-        if(attempt!=null && call.verificationPage!=null) {
+        var launchedLogin by androidx.compose.runtime.saveable.rememberSaveable(call.id) { mutableStateOf<String?>(null) }
+        val vkLogin=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val loginAttempt=launchedLogin ?: return@rememberLauncherForActivityResult
+            launchedLogin=null
+            val signedIn=result.resultCode==android.app.Activity.RESULT_OK && VkWebSession.refresh()
+            if(controller.completeVkLogin(call.id,loginAttempt,signedIn)) feedback(vkSignedIn,true)
+        }
+        if(attempt!=null && call.needsVkLogin) {
+            LaunchedEffect(attempt) {
+                if(launchedLogin!=attempt) {
+                    launchedLogin=attempt
+                    try {
+                        val activity=if(call.vkLoginSilently) VkSilentAuthActivity::class.java else VkAuthActivity::class.java
+                        vkLogin.launch(Intent(context,activity)
+                            .putExtra(VkAuthActivity.EXTRA_URL,call.verificationPage ?: VK_MOBILE_LOGIN))
+                    } catch(_:android.content.ActivityNotFoundException) {
+                        launchedLogin=null
+                        controller.completeVkLogin(call.id,attempt,false)
+                    }
+                }
+            }
+        } else if(attempt!=null && call.verificationPage!=null) {
             key(attempt) { VkTurnSettings(authorizationPage=call.verificationPage,
                 onAuthorized={
                     controller.authorizationSucceeded(call.id,attempt,it)
@@ -200,14 +222,15 @@ import kotlinx.coroutines.launch
                 val detail=if(call.phase == CallPhase.PERMISSION && micGranted && !call.awaitingVk)
                     stringResource(LocalizedStrings.ui_preparing_the_connection)
                 else call.detail.replace(Regex("""(\d+)\s+(секунд[ау]?|seconds?)\b""",RegexOption.IGNORE_CASE),"$1\u00A0$2")
-                if(call.awaitingVk && attempt==null) {
-                    Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
-                        color=MaterialTheme.colorScheme.surfaceContainerHigh) {
-                        Text(detail,Modifier.padding(horizontal=16.dp,vertical=12.dp),
-                            textAlign=androidx.compose.ui.text.style.TextAlign.Center,
-                            style=MaterialTheme.typography.bodyMedium.copy(lineBreak=androidx.compose.ui.text.style.LineBreak.Paragraph))
-                    }
-                } else Text(detail,style=MaterialTheme.typography.bodyMedium)
+                AnimatedContent(detail to (call.awaitingVk && attempt==null),contentAlignment=Alignment.Center,
+                    transitionSpec={ fadeIn() togetherWith fadeOut() },label="Call progress") { (text,showNotice) ->
+                    if(showNotice) {
+                        Surface(shape=RoundedCornerShape(18.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh) {
+                            Text(text,Modifier.padding(horizontal=16.dp,vertical=12.dp),textAlign=TextAlign.Center,
+                                style=MaterialTheme.typography.bodyMedium.copy(lineBreak=androidx.compose.ui.text.style.LineBreak.Paragraph))
+                        }
+                    } else Text(text,style=MaterialTheme.typography.bodyMedium,textAlign=TextAlign.Center)
+                }
                 androidx.compose.animation.AnimatedVisibility(call.phase==CallPhase.ACTIVE,
                     enter=expandVertically(animationSpec=androidx.compose.animation.core.tween(340),expandFrom=Alignment.Top)+fadeIn(),
                     exit=shrinkVertically(animationSpec=androidx.compose.animation.core.tween(260),shrinkTowards=Alignment.Top)+fadeOut()) {
@@ -263,7 +286,6 @@ import kotlinx.coroutines.launch
                     } else call.verificationPage?.let { page ->
                         FilledTonalButton(onClick={controller.openAuthorization(call.id,page)}) { Text(stringResource(LocalizedStrings.ui_open_the_vk_check)) }
                     }
-                    FilledTonalButton(onClick={controller.resumeAfterVk(call.id)}) { Text(stringResource(LocalizedStrings.ui_repeat_through_vk_turn)) }
                     if(!directRestricted) OutlinedButton(onClick={controller.resumeAfterVk(call.id,direct=true)}) {
                         Text(stringResource(LocalizedStrings.ui_call_directly))
                     }

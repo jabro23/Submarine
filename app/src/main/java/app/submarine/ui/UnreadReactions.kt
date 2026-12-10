@@ -84,16 +84,16 @@ import kotlinx.coroutines.flow.collectLatest
     return reactions.filterNot { it in visible }
 }
 
-@Composable internal fun UnreadReactionsButton(count:Int,visible:Boolean,enabled:Boolean,gapBelow:Dp=0.dp,jump:()->Unit) {
+@Composable internal fun UnreadReactionsButton(count:Int,visible:Boolean,enabled:Boolean,modifier:Modifier=Modifier,jump:()->Unit) {
     var displayed by remember { mutableIntStateOf(count) }
     SideEffect { if(count>0) displayed=count }
     val currentCount=count.takeIf { it>0 } ?: displayed
     val label=stringResource(R.string.unread_reactions_button,currentCount)
-    AnimatedVisibility(visible && count>0,
+    AnimatedVisibility(visible && count>0,modifier=modifier,
         enter=expandVertically(tween(220),expandFrom=Alignment.Bottom)+fadeIn(tween(200))+scaleIn(tween(220),initialScale=.9f),
         exit=shrinkVertically(tween(200),shrinkTowards=Alignment.Bottom)+fadeOut(tween(160))) {
         Surface(onClick=jump,enabled=enabled,shape=CircleShape,
-            modifier=Modifier.padding(bottom=gapBelow).height(44.dp).draftChipBackdrop(CircleShape)
+            modifier=Modifier.height(44.dp).draftChipBackdrop(CircleShape)
                 .semantics { contentDescription=label },
             color=frostedTint(MaterialTheme.colorScheme.floatingSurface)) {
             Row(Modifier.padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically,

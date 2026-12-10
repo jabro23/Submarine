@@ -18,9 +18,14 @@ internal const val INTERNET_PROBE_FILE="capabilities-direct-probe.bin"
 internal const val INTERNET_PROOF_FILE="capabilities-direct-proof.bin"
 internal const val DIRECT_READINESS_TTL=35_000L
 private const val SIGNAL_LIFETIME=90_000L
-private const val RETRY_INTERVAL=180_000L
+private const val PROBE_RETRY_INTERVAL=60_000L
+private const val NEGATIVE_RETRY_INTERVAL=45_000L
+private const val RECOVERY_RETRY_INTERVAL=5_000L
+private const val MAX_RETRY_INTERVAL=5*60_000L
+private const val RECENT_DIRECT_PEER=15*60_000L
 private const val BACKGROUND_GRACE=15_000L
-private const val ICE_DISCONNECT_GRACE=5_000L
+private const val ICE_DISCONNECT_GRACE=12_000L
+private const val DIRECT_KEEPALIVE=45_000L
 private const val MAX_DIRECT_FRAME=30_000
 private const val IDLE_TIMEOUT=300_000L
 
@@ -63,12 +68,16 @@ internal class InternetMessages(
     private val online:(String,Boolean?)->Unit,
     private val connecting:(String)->Unit={},
     private val callOffer:(String,CallSignal)->String?={ _,_->null },
-    private val reportRoute:(String,InternetLinkDetails)->Unit={ _,_-> }
+    private val reportRoute:(String,InternetLinkDetails)->Unit={ _,_-> },
+    private val localReadiness:()->Boolean?=BackgroundConnection::directReadinessNow,
+    private val elapsedNow:()->Long=SystemClock::elapsedRealtime
 ) {
     private val context=context.applicationContext
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private val sessions=linkedMapOf<String,Session>()
     private val attempts=mutableMapOf<String,Long>()
+    private val retryRounds=mutableMapOf<String,Int>()
+    private val recoveryPeers=linkedMapOf<String,Long>()
     private val accepted=mutableMapOf<String,Pair<String,Long>>()
     private val pendingProbes=mutableMapOf<String,DirectReadiness>()
     private val answeredProbes=mutableMapOf<String,DirectReadiness>()
@@ -79,6 +88,7 @@ internal class InternetMessages(
     private var focus:String?=null
     private var typingUntil=0L
     private var backgroundSince:Long?=null
+    private var nextRecoveryAt=0L
 
     fun focus(peer:String?)=scope.launch {
         if(focus!=peer) {
@@ -89,7 +99,7 @@ internal class InternetMessages(
     }
 
     suspend fun visibilityChanged(visible:Boolean)=withContext(Dispatchers.Main.immediate) {
-        val now=SystemClock.elapsedRealtime()
+        val now=elapsedNow()
         if(!visible) {
             if(backgroundSince==null) backgroundSince=now
             focus?.let { sessions[it]?.sendTyping(false) }
@@ -104,7 +114,7 @@ internal class InternetMessages(
 
     fun typing(peer:String,active:Boolean)=scope.launch {
         if(peer!=focus) return@launch
-        typingUntil=if(active) SystemClock.elapsedRealtime()+DIRECT_TYPING_TTL_MS else 0
+        typingUntil=if(active) elapsedNow()+DIRECT_TYPING_TTL_MS else 0
         sessions[peer]?.sendTyping(active && repo.state.value.sendTypingStatus)
     }
 
@@ -114,12 +124,14 @@ internal class InternetMessages(
         pendingProbes.remove(peer)
         answeredProbes.remove(peer)
         sessions[peer]?.takeUnless { it.open }?.close()
-        attempts[peer]=SystemClock.elapsedRealtime()
+        recoveryPeers.remove(peer)
+        attempts[peer]=elapsedNow()+PROBE_RETRY_INTERVAL
     }
 
     suspend fun answerProbe(peer:String,probe:DirectReadiness):DirectReadiness? = withContext(Dispatchers.Main.immediate) {
         if(probe.available!=null || !probe.valid()) return@withContext null
-        val answer=DirectReadiness(probe.nonce,System.currentTimeMillis(),BackgroundConnection.visible && enabled(peer))
+        val available=if(BackgroundConnection.visible && configured(peer)) localReadiness() ?: return@withContext null else false
+        val answer=DirectReadiness(probe.nonce,System.currentTimeMillis(),available)
         if(answer.available==true) answeredProbes[peer]=probe
         answer
     }
@@ -128,6 +140,7 @@ internal class InternetMessages(
         val probe=pendingProbes[peer] ?: return@withContext
         if(!proof.valid() || proof.available==null || proof.nonce!=probe.nonce) return@withContext
         pendingProbes.remove(peer)
+        if(proof.available==false && retryRounds[peer]==1) attempts[peer]=elapsedNow()+NEGATIVE_RETRY_INTERVAL
         if(proof.confirms(probe) && canStart(peer)) {
             val session=create(peer,newId(),true,probe.nonce) ?: return@withContext
             sessions[peer]=session
@@ -139,7 +152,7 @@ internal class InternetMessages(
 
     /** A signal fetched during a pause should be fetched again on return. */
     suspend fun accept(peer:String,signal:InternetSignal):Boolean = withContext(Dispatchers.Main.immediate) {
-        if(!BackgroundConnection.visible || BackgroundConnection.directRestrictedNow()) return@withContext false
+        if(!BackgroundConnection.visible || localReadiness()!=true) return@withContext false
         if(!enabled(peer) || !signal.valid()) return@withContext true
         Diagnostics.info { "direct messages: received ${if(signal.offer) "offer" else "answer"}" }
         val current=sessions[peer]
@@ -152,7 +165,7 @@ internal class InternetMessages(
         if(probe.nonce!=signal.readinessNonce || !probe.valid()) return@withContext true
         if(accepted[peer]?.first==signal.session || current?.id==signal.session ||
             (current?.initiator==true && !current.open && repo.identity.id<peer)) return@withContext true
-        val now=SystemClock.elapsedRealtime()
+        val now=elapsedNow()
         if(current!=null && !current.open && accepted[peer]?.second?.let { now-it<5_000 }==true) return@withContext true
         if(current==null && sessions.size>=2) return@withContext true
         val session=create(peer,signal.session,false,signal.readinessNonce) ?: return@withContext true
@@ -166,7 +179,9 @@ internal class InternetMessages(
     }
 
     suspend fun dispatch(peer:String,event:Event):Boolean = withContext(Dispatchers.Main.immediate) {
-        if(!BackgroundConnection.visible || !enabled(peer) || !event.canUseInternetMessages()) return@withContext false
+        if(!BackgroundConnection.visible || !configured(peer) || !event.canUseInternetMessages()) return@withContext false
+        if(event.kind==Kind.MESSAGE && System.currentTimeMillis()-event.timestamp in 0..SIGNAL_LIFETIME) rememberRecoveryPeer(peer)
+        if(localReadiness()!=true) return@withContext false
         val session=sessions[peer]
         if(session==null) {
             if(event.kind==Kind.MESSAGE && System.currentTimeMillis()-event.timestamp in 0..SIGNAL_LIFETIME) offer(peer)
@@ -183,8 +198,11 @@ internal class InternetMessages(
 
     suspend fun tick(uploaded:Set<String>)=withContext(Dispatchers.Main.immediate) {
         val state=repo.state.value
-        val now=SystemClock.elapsedRealtime()
+        val now=elapsedNow()
         val backgroundExpired=backgroundSince?.let { now-it>=BACKGROUND_GRACE }==true
+        attempts.entries.removeAll { it.value<=now }
+        recoveryPeers.entries.removeAll { it.value<=now || !configured(it.key) }
+        retryRounds.keys.retainAll(recoveryPeers.keys)
         pendingProbes.entries.removeAll { !it.value.valid() }
         answeredProbes.entries.removeAll { !it.value.valid() }
         for(session in sessions.values.toList()) {
@@ -193,9 +211,19 @@ internal class InternetMessages(
                 !enabled(session.peer) || backgroundExpired -> session.close()
                 session.disconnectedAt?.let { now-it>=ICE_DISCONNECT_GRACE }==true -> session.close()
                 now-session.activityAt>(if(session.open) IDLE_TIMEOUT else 35_000) -> session.close()
+                session.open && session.peer==focus && BackgroundConnection.visible -> session.keepAlive(now)
             }
         }
         if(!state.internetMessages || !BackgroundConnection.visible) return@withContext
+        if(localReadiness()==true && now>=nextRecoveryAt) {
+            val candidates=recoveryPeers.keys
+            val peer=focus?.takeIf { it in candidates && canProbe(it,now) }
+                ?: candidates.lastOrNull { canProbe(it,now) }
+            if(peer!=null) {
+                nextRecoveryAt=now+RECOVERY_RETRY_INTERVAL
+                offer(peer)
+            }
+        }
         diskFallback.entries.removeAll { it.key !in state.outbox || it.value<=now }
         if(state.outbox.isEmpty() || sessions.values.none { it.open }) return@withContext
         val directSessions=sessions.values.filter { it.open }.associateBy { it.peer }
@@ -204,9 +232,12 @@ internal class InternetMessages(
         }
     }
 
-    fun stop()=scope.launch {
+    fun stop(preserveRecovery:Boolean=false)=scope.launch {
         sessions.values.toList().forEach { it.close() }
         attempts.clear()
+        retryRounds.clear()
+        if(!preserveRecovery) recoveryPeers.clear()
+        nextRecoveryAt=0L
         pendingProbes.clear()
         answeredProbes.clear()
         diskFallback.clear()
@@ -215,19 +246,32 @@ internal class InternetMessages(
         factory=null
     }
 
-    private fun enabled(peer:String):Boolean {
+    private fun configured(peer:String):Boolean {
         val state=repo.state.value
-        return !BackgroundConnection.directRestrictedNow() && state.internetMessages && state.diskUrl.isNotEmpty() &&
+        return state.internetMessages && state.diskUrl.isNotEmpty() &&
             state.peers.any { it.id==peer && it.diskUrl.isNotEmpty() && it.encryptionKey.isNotEmpty() }
     }
+    private fun enabled(peer:String)=localReadiness()==true && configured(peer)
 
     private fun canStart(peer:String)=enabled(peer) && BackgroundConnection.visible && peer !in sessions && sessions.size<2
+    private fun canProbe(peer:String,now:Long)=canStart(peer) && pendingProbes[peer]?.valid()!=true && (attempts[peer] ?: 0L)<=now
+
+    private fun rememberRecoveryPeer(peer:String) {
+        recoveryPeers.remove(peer)
+        recoveryPeers[peer]=elapsedNow()+RECENT_DIRECT_PEER
+        if(recoveryPeers.size>6) {
+            val oldest=recoveryPeers.keys.first()
+            recoveryPeers.remove(oldest)
+            retryRounds.remove(oldest)
+        }
+    }
 
     private fun offer(peer:String) {
-        if(!canStart(peer) || pendingProbes[peer]?.valid()==true) return
-        val now=SystemClock.elapsedRealtime()
-        if(attempts[peer]?.let { now-it<RETRY_INTERVAL }==true) return
-        attempts[peer]=now
+        val now=elapsedNow()
+        if(!canProbe(peer,now)) return
+        val round=((retryRounds[peer] ?: 0)+1).coerceAtMost(4)
+        retryRounds[peer]=round
+        attempts[peer]=now+minOf(MAX_RETRY_INTERVAL,PROBE_RETRY_INTERVAL shl (round-1))
         val probe=DirectReadiness(newId(),System.currentTimeMillis())
         pendingProbes[peer]=probe
         probePeer(peer,probe)
@@ -255,7 +299,7 @@ internal class InternetMessages(
             private set
         var remoteSet=false
             private set
-        var activityAt=SystemClock.elapsedRealtime()
+        var activityAt=elapsedNow()
             private set
         var disconnectedAt:Long?=null
             private set
@@ -264,12 +308,14 @@ internal class InternetMessages(
         private var announced=false
         private var typingSentAt=0L
         private var typingSent=false
+        private var connectedAt=0L
+        private var keepAliveAt=0L
         private var usesRelay:Boolean=false
         private val waiting=linkedMapOf<String,Long>()
         private val waitingCalls=linkedMapOf<String,CompletableDeferred<Boolean>>()
         private val connection=checkNotNull(factory.createPeerConnection(
             PeerConnection.RTCConfiguration(listOf(
-                PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer()
+                PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer()
             )).apply { sdpSemantics=PeerConnection.SdpSemantics.UNIFIED_PLAN },
             object:PeerConnection.Observer {
                 override fun onIceGatheringChange(state:PeerConnection.IceGatheringState) {
@@ -280,7 +326,7 @@ internal class InternetMessages(
                     post {
                         when(state) {
                             PeerConnection.IceConnectionState.DISCONNECTED -> {
-                                if(disconnectedAt==null) disconnectedAt=SystemClock.elapsedRealtime()
+                                if(disconnectedAt==null) disconnectedAt=elapsedNow()
                             }
                             PeerConnection.IceConnectionState.CONNECTED,PeerConnection.IceConnectionState.COMPLETED -> disconnectedAt=null
                             PeerConnection.IceConnectionState.FAILED,PeerConnection.IceConnectionState.CLOSED -> close()
@@ -298,14 +344,18 @@ internal class InternetMessages(
                 override fun onRenegotiationNeeded() {}
             }))
         private val control=CallControl(scope,connection,opened={
-            if(live) {
+            if(live && enabled(peer)) {
                 open=true
-                activityAt=SystemClock.elapsedRealtime()
+                activityAt=elapsedNow()
+                connectedAt=activityAt
+                keepAliveAt=activityAt
+                if(peer in recoveryPeers) rememberRecoveryPeer(peer)
+                retryRounds.remove(peer)
                 Diagnostics.info { "direct messages: data channel opened" }
                 online(peer,false)
                 reportSelectedRoute()
                 if(focus==peer && typingUntil>activityAt && repo.state.value.sendTypingStatus) sendTyping(true)
-            }
+            } else if(live) close()
         },received={ payload -> scope.launch { receive(payload) } })
 
         private fun post(action:()->Unit) { scope.launch { if(live) action() } }
@@ -377,7 +427,7 @@ internal class InternetMessages(
 
         fun sendEvent(event:Event):Boolean {
             if(!open || event.id in diskFallback) return false
-            val now=SystemClock.elapsedRealtime()
+            val now=elapsedNow()
             waiting[event.id]?.let { sentAt ->
                 if(now-sentAt<3_000) return true
                 waiting.remove(event.id)
@@ -405,13 +455,19 @@ internal class InternetMessages(
 
         fun sendTyping(active:Boolean) {
             if(!open) return
-            val now=SystemClock.elapsedRealtime()
+            val now=elapsedNow()
             if(active==typingSent && (!active || now-typingSentAt<1_500)) return
             if(send(InternetFrame(id,typing=active))) {
                 typingSent=active
                 typingSentAt=now
                 activityAt=now
             }
+        }
+
+        fun keepAlive(now:Long) {
+            if(disconnectedAt!=null || now-maxOf(activityAt,keepAliveAt)<DIRECT_KEEPALIVE) return
+            keepAliveAt=now
+            if(send(InternetFrame(id))) activityAt=now
         }
 
         suspend fun sendCallOffer(signal:CallSignal):Boolean {
@@ -421,7 +477,7 @@ internal class InternetMessages(
             return try {
                 if(!send(InternetFrame(id,call=signal,callData=signal.sharedInvite?.wireData()))) false
                 else {
-                    activityAt=SystemClock.elapsedRealtime()
+                    activityAt=elapsedNow()
                     withTimeoutOrNull(1_500L) { receipt.await() }==true
                 }
             } finally { waitingCalls.remove(signal.id) }
@@ -447,7 +503,7 @@ internal class InternetMessages(
                 val frame=codec.decodeFromString<InternetFrame>(repo.cloudCrypto.decrypt(
                     recipient,Base64.decode(content,Base64.NO_WRAP)).decodeToString())
                 if(frame.session!=id || !live) return
-                activityAt=SystemClock.elapsedRealtime()
+                activityAt=elapsedNow()
                 frame.typing?.let {
                     Diagnostics.info { "direct messages: typing ${if(it) "started" else "stopped"}" }
                     online(peer,it)
@@ -482,8 +538,11 @@ internal class InternetMessages(
             if(sessions[peer]===this) {
                 sessions.remove(peer)
                 online(peer,null)
+                val now=elapsedNow()
+                if(open && now-connectedAt>=RECOVERY_RETRY_INTERVAL && enabled(peer))
+                    attempts[peer]=now+RECOVERY_RETRY_INTERVAL
             }
-            waiting.keys.forEach { diskFallback[it]=SystemClock.elapsedRealtime()+15_000 }
+            waiting.keys.forEach { diskFallback[it]=elapsedNow()+15_000 }
             sending.value=sending.value-waiting.keys
             waiting.clear()
             control.close()

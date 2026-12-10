@@ -56,7 +56,8 @@ import androidx.compose.ui.text.style.TextAlign
 @Composable internal fun AlbumBubble(repo: Repository, group: List<Message>, visible: Boolean, menu: (Message)->Unit, open: (Message)->Unit,select: (Message)->Unit,save: (Message)->Unit,selected: Set<String> = emptySet(),uploaded: Set<String> = emptySet(),mode:String="Галочки",shape:RoundedCornerShape=RoundedCornerShape(18.dp),modifier:Modifier=Modifier,runWidth:Int=0,naturalWidth:((Int)->Unit)?=null,showTimes:Boolean=true,lastTimeOnly:Boolean=false,highlight:String?=null,commonDelivery:String?=null,
     mine:Boolean=group.first().base.origin==repo.identity.id,deliveryFor:((Message)->String?)?=null,reactionAction:((Message,String)->Unit)?=null,
     actorName:((String)->String)?=null,captionMessageId:String?=group.first().base.id,
-    joinAbove:Boolean=false,joinBelow:Boolean=false,joinedBubble:JoinedBubble?=null,headerEdge:ConversationHeaderEdge?=null,header:(@Composable ()->Unit)?=null) {
+    joinAbove:Boolean=false,joinBelow:Boolean=false,joinedBubble:JoinedBubble?=null,headerEdge:ConversationHeaderEdge?=null,
+    sendingFor:((Message)->AttachmentSending?)?=null,header:(@Composable ()->Unit)?=null) {
     val scope=rememberCoroutineScope()
     val sharedTime=mode=="Расширенный"
     val formatter=remember(androidx.compose.ui.platform.LocalConfiguration.current) { java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault()) }
@@ -90,7 +91,11 @@ import androidx.compose.ui.text.style.TextAlign
                         if(message.deleted) Text(stringResource(LocalizedStrings.ui_deleted),style = MaterialTheme.typography.bodySmall)
                         else {
                             if(!forwarded && message.base.forwarded) ForwardedLabel()
-                            message.base.attachment?.let { AttachmentPreview(repo,message.base.origin,it,messageId=message.base.id,visible = visible,onLongPress = { select(message) },selecting = selected.isNotEmpty(),save = { save(message) }) { if(selected.isNotEmpty()) select(message) else open(message) } }
+                            message.base.attachment?.let { file ->
+                                AttachmentWithSending(sendingFor?.invoke(message)) {
+                                    AttachmentPreview(repo,message.base.origin,file,messageId=message.base.id,visible = visible,onLongPress = { select(message) },selecting = selected.isNotEmpty(),save = { save(message) }) { if(selected.isNotEmpty()) select(message) else open(message) }
+                                }
+                            }
                             val captionOwner=message.base.id==captionMessageId
                             if(!captionOwner && message.text.isNotEmpty()) {
                                 EmojiText(message.text,style=MaterialTheme.typography.bodySmall)

@@ -24,3 +24,4 @@ internal val groupAdminScopedOps=setOf("roster","memberEvent","line","avatar","w
     "editLine","removeLine","meshRouteRelay","meshRoster","meshActive","inviteDecision","inviteGrant","contactAsk","contactAccept","contactDecline")
 internal val groupMemberScopedOps=setOf("say","leave","react","editLine","removeLine","pin","meshRoute","meshReady",
     "inviteSuggest","inviteWithdraw","inviteGrantAnswer","contactAsk","contactAccept","contactDecline")
+

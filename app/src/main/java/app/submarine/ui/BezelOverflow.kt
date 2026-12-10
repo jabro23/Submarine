@@ -2,11 +2,7 @@ package app.submarine.ui
 
 import android.animation.ValueAnimator
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.*
@@ -23,30 +19,65 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.dp
 import app.submarine.core.ConnectionBezelRange
 import app.submarine.net.ConnectionUptime
+import kotlinx.coroutines.delay
 import kotlin.math.sqrt
 
 @Composable internal fun BezelOverflowOverlay(activeAnchor:Rect?,uptime:ConnectionUptime,resetAt:Long?,
-    range:ConnectionBezelRange,modifier:Modifier=Modifier) {
-    Spacer(modifier.bezelOverflow(activeAnchor,uptime,resetAt,range))
+    range:ConnectionBezelRange,modifier:Modifier=Modifier,visible:Boolean=true,riseSpeed:Float=1f) {
+    Spacer(modifier.bezelOverflow(activeAnchor,uptime,resetAt,range,visible,riseSpeed))
+}
+
+internal class BezelBubbleStream {
+    data class Bubble(val index:Int,val anchor:Rect,val born:Long,val riseSpeed:Float) {
+        fun age(now:Long)=(now-born)*riseSpeed/(2_100f+index%7*170f)
+    }
+
+    var particles by mutableStateOf<List<Bubble>>(emptyList())
+        private set
+    var time by mutableLongStateOf(0L)
+        private set
+    private var nextSpawn=0L
+    private var index=0
+
+    fun advance(now:Long,anchor:Rect?,riseSpeed:Float=1f) {
+        time=now
+        val alive=if(particles.any { it.age(now)>=1f }) particles.filter { it.age(now)<1f } else particles
+        when {
+            anchor==null -> { nextSpawn=0L; particles=alive }
+            now>=nextSpawn -> {
+                particles=(alive+List(3) { Bubble(index++,anchor,now,riseSpeed) }).takeLast(62)
+                nextSpawn=now+(105f/riseSpeed).toLong()
+            }
+            alive.size!=particles.size -> particles=alive
+        }
+    }
+
+    fun clear() { particles=emptyList(); nextSpawn=0L }
 }
 
 @Composable internal fun Modifier.bezelOverflow(activeAnchor:Rect?,uptime:ConnectionUptime,resetAt:Long?,
-    range:ConnectionBezelRange):Modifier {
-    val seconds=if(activeAnchor!=null) elapsedConnectionSeconds(uptime,resetAt) else null
-    val full=activeAnchor!=null && seconds!=null && seconds>=range.minutes*60L
+    range:ConnectionBezelRange,visible:Boolean=true,riseSpeed:Float=1f):Modifier {
+    val seconds=if(visible) elapsedConnectionSeconds(uptime,resetAt) else null
+    val full=seconds!=null && seconds>=range.minutes*60L
     val opacity by animateFloatAsState(if(full) 1f else 0f,tween(480),label="Porthole overflow")
-    var lastAnchor by remember { mutableStateOf<Rect?>(null) }
-    SideEffect { if(activeAnchor!=null) lastAnchor=activeAnchor }
-    val anchor=activeAnchor ?: lastAnchor ?: return this
-    if(!full && opacity<=0f) return this
-    val phase=if(ValueAnimator.areAnimatorsEnabled()) {
-        rememberInfiniteTransition(label="Porthole bubble stream").animateFloat(0f,1f,
-            infiniteRepeatable(tween(4200,easing=LinearEasing)),label="Bubble rise")
-    } else null
+    val stream=remember { BezelBubbleStream() }
+    val animated=ValueAnimator.areAnimatorsEnabled()
+    val originNow by rememberUpdatedState(activeAnchor)
+    LaunchedEffect(full,activeAnchor!=null,animated,riseSpeed) {
+        if(!full) { delay(480); stream.clear(); return@LaunchedEffect }
+        if(!animated) return@LaunchedEffect
+        while(originNow!=null || stream.particles.isNotEmpty()) {
+            withFrameNanos { stream.advance(it/1_000_000L,originNow,riseSpeed) }
+        }
+    }
     var origin by remember { mutableStateOf(Offset.Zero) }
     return onGloballyPositioned { origin=it.positionInRoot() }.drawWithContent {
         drawContent()
-        drawBezelOverflow(anchor.translate(-origin),phase?.value ?: .35f,opacity)
+        if(!visible || opacity<=0f) return@drawWithContent
+        if(animated) clipRect {
+            val now=stream.time
+            for(bubble in stream.particles) drawBezelBubble(bubble.anchor.translate(-origin),bubble.index,bubble.age(now),opacity)
+        } else activeAnchor?.let { drawBezelOverflow(it.translate(-origin),.35f,opacity) }
     }
 }
 
@@ -56,18 +87,21 @@ internal fun DrawScope.drawBezelOverflow(anchor:Rect,phase:Float,opacity:Float) 
     clipRect {
         repeat(54) { index ->
             val rise=(phase*(if(index%5==0) 2f else 1f)+index*.381966f)%1f
-            // Every bubble keeps its own horizontal position on the upper rim.
-            val lane=(((index*.618034f)%1f)*2f-1f)*.96f
-            val x=anchor.center.x+anchor.width*.5f*lane
-            val base=anchor.center.y-anchor.height*.5f*sqrt(1f-lane*lane)
-            val at=Offset(x,base-base.coerceAtLeast(0f)*(.66f+(index%8)*.047f)*rise)
-            val fade=opacity*FastOutSlowInEasing.transform(minOf(1f,8f*rise,4.5f*(1f-rise)))
-            val radius=(1.35f+index%7*.43f).dp.toPx()*(.72f+.47f*rise)
-            val stroke=maxOf(.58.dp.toPx(),radius*.24f)
-            drawCircle(Color(0xff072531),radius+stroke*.3f,at,alpha=fade*.6f,style=Stroke(stroke*1.65f))
-            drawCircle(Color(0xff53cde9),radius,at,alpha=fade*.25f)
-            drawCircle(Color(0xffc7f7ff),radius,at,alpha=fade*.92f,style=Stroke(stroke))
-            drawCircle(Color.White,radius*.25f,at-Offset(radius*.37f,radius*.38f),alpha=fade*.92f)
+            drawBezelBubble(anchor,index,rise,opacity)
         }
     }
+}
+
+private fun DrawScope.drawBezelBubble(anchor:Rect,index:Int,rise:Float,opacity:Float) {
+    val lane=(((index*.618034f)%1f)*2f-1f)*.96f
+    val x=anchor.center.x+anchor.width*.5f*lane
+    val base=anchor.center.y-anchor.height*.5f*sqrt(1f-lane*lane)
+    val at=Offset(x,base-base.coerceAtLeast(0f)*(.66f+(index%8)*.047f)*rise)
+    val fade=opacity*FastOutSlowInEasing.transform(minOf(1f,8f*rise,4.5f*(1f-rise)).coerceAtLeast(0f))
+    val radius=(1.35f+index%7*.43f).dp.toPx()*(.72f+.47f*rise)
+    val stroke=maxOf(.58.dp.toPx(),radius*.24f)
+    drawCircle(Color(0xff072531),radius+stroke*.3f,at,alpha=fade*.6f,style=Stroke(stroke*1.65f))
+    drawCircle(Color(0xff53cde9),radius,at,alpha=fade*.25f)
+    drawCircle(Color(0xffc7f7ff),radius,at,alpha=fade*.92f,style=Stroke(stroke))
+    drawCircle(Color.White,radius*.25f,at-Offset(radius*.37f,radius*.38f),alpha=fade*.92f)
 }

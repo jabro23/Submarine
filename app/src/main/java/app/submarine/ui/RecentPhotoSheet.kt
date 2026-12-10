@@ -48,7 +48,8 @@ import kotlinx.coroutines.withContext
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable fun RecentPhotoSheet(busy: Boolean,onDismiss: ()->Unit,onSelect: (List<Uri>)->Unit,onDocuments: ()->Unit,onSystemPicker: ()->Unit,onLarge: (()->Unit)? = null) {
+@Composable internal fun RecentPhotoSheet(busy: Boolean,onDismiss: ()->Unit,onSelect: (List<Uri>)->Unit,onDocuments: ()->Unit,onSystemPicker: ()->Unit,
+    onLarge: (()->Unit)? = null,scrolledBackdrop:ScrolledBackdrop?=null) {
     val context = LocalContext.current
     val gridScroll = rememberLazyGridState()
     val permissions = remember { if(Build.VERSION.SDK_INT >= 34) arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) else if(Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES) else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE) }
@@ -71,8 +72,16 @@ import kotlinx.coroutines.withContext
         loading = false
     }
     LaunchedEffect(Unit) { if(!allowed) permission.launch(permissions) }
-    ModalBottomSheet(onDismissRequest = { if(!busy) onDismiss() },sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    val backdrop=scrolledBackdrop.takeIf { LocalPopupGlassSource.current==app.submarine.core.PopupGlassSource.SCREEN }
+    val shape=BottomSheetDefaults.ExpandedShape
+    val color=BottomSheetDefaults.ContainerColor
+    ModalBottomSheet(onDismissRequest = { if(!busy) onDismiss() },sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor=if(backdrop==null) color else Color.Transparent,dragHandle=null) {
+        CompositionLocalProvider(LocalCardBackdrop provides null) {
+        Surface(Modifier.fillMaxWidth().cardBackdrop(shape,scroll=backdrop,minimumBlur=13.dp),shape=shape,
+            color=if(backdrop==null) color else color.copy(alpha=.88f)) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(.85f).padding(horizontal = 16.dp).navigationBarsPadding(),verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) { BottomSheetDefaults.DragHandle() }
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3), state = gridScroll,
                 modifier = Modifier.fillMaxWidth().weight(1f).scrollDecoration(gridScroll),
@@ -103,6 +112,8 @@ import kotlinx.coroutines.withContext
                 Spacer(Modifier.weight(1f))
                 Button(onClick = { onSelect(selected) },enabled = !busy && selected.isNotEmpty()) { Text(stringResource(LocalizedStrings.ui_attach_1_s_10, selected.size)) }
             }
+        }
+        }
         }
     }
 }

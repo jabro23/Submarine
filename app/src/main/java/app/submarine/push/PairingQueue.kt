@@ -4,13 +4,14 @@ import kotlinx.serialization.Serializable
 
 internal const val MAX_PAIRING_WAITING=8
 internal const val MAX_PAIRING_ATTEMPTS=8
-internal const val PAIRING_TTL=300_000L
+internal const val PAIRING_TTL=7*24*60*60_000L
 internal const val PAIRING_CLOCK_MARGIN=5_000L
 
 @Serializable internal data class PendingPair(
     val profile:String,val peer:String,val request:String,val key:String="",
     val approved:Boolean=false,val submitted:Boolean=false,val sent:Boolean=false,val reply:String="",
-    val nonce:String="",val expires:Long=0,val attempts:Int=0,val nextAttempt:Long=0
+    val nonce:String="",val expires:Long=0,val attempts:Int=0,val nextAttempt:Long=0,
+    val relayQueued:Boolean=false,val decision:String="",val decisionSent:Boolean=false
 ) {
     fun fresh(profile:String,now:Long)=this.profile==profile && expires-now in 1L..(PAIRING_TTL+PAIRING_CLOCK_MARGIN)
     fun ready(now:Long)=now<expires && attempts<MAX_PAIRING_ATTEMPTS && now>=nextAttempt
@@ -24,17 +25,47 @@ internal const val PAIRING_CLOCK_MARGIN=5_000L
 ) {
     fun enqueue(item:PendingPair):PairRecord {
         if(item.nonce in reviewed || operator?.peer==item.peer || waiting.any { it.peer==item.peer || it.nonce==item.nonce } ||
-            waiting.size>=MAX_PAIRING_WAITING) return this
+            waiting.size+(if(operator==null) 0 else 1)>=MAX_PAIRING_WAITING) return this
         return copy(waiting=waiting+item)
     }
 
     fun decide(nonce:String,approve:Boolean,now:Long):PairRecord {
+        operator?.takeIf { it.relayQueued && it.nonce==nonce && it.expires>now && it.reply.isEmpty() && it.decision.isEmpty() }?.let {
+            return copy(operator=it.copy(decision=if(approve) "approve" else "reject").nextStage())
+        }
+        val forwarded=waiting.firstOrNull { it.relayQueued && it.nonce==nonce && it.expires>now && it.decision.isEmpty() }
+        if(forwarded!=null) {
+            return copy(waiting=waiting.map {
+                if(it==forwarded) it.copy(decision=if(approve) "approve" else "reject").nextStage() else it
+            })
+        }
         val head=waiting.firstOrNull() ?: return this
         if(operator!=null || head.nonce!=nonce || head.expires<=now) return this
         val recent=(reviewed+(head.nonce to head.expires)).entries.sortedByDescending { it.value }.take(64)
             .associate { it.key to it.value }
         return copy(operator=head.copy(approved=approve,reply=if(approve) "" else "declined"),
             waiting=waiting.drop(1),reviewed=recent)
+    }
+
+    fun moveToRelay(now:Long):PairRecord {
+        if(operator!=null) return this
+        val head=waiting.firstOrNull { it.ready(now) && !it.submitted }
+            ?: waiting.firstOrNull { it.ready(now) } ?: return this
+        val recent=(reviewed+(head.nonce to head.expires)).entries.sortedByDescending { it.value }.take(64)
+            .associate { it.key to it.value }
+        return copy(operator=head.copy(approved=true,relayQueued=true),waiting=waiting-head,reviewed=recent)
+    }
+
+    fun deferOperator(now:Long):PairRecord {
+        val active=operator?.takeIf { it.relayQueued && it.submitted && it.reply.isEmpty() } ?: return this
+        return copy(operator=null,waiting=waiting+active.copy(attempts=0,nextAttempt=now+30_000L))
+    }
+
+    fun takeReply(nonce:String,payload:String,now:Long):PairRecord {
+        val active=operator ?: return this
+        if(active.nonce==nonce) return copy(operator=active.copy(reply=payload).nextStage())
+        val queued=waiting.firstOrNull { it.nonce==nonce && it.relayQueued && it.submitted && it.expires>now } ?: return this
+        return copy(operator=queued.copy(reply=payload).nextStage(),waiting=waiting-queued+active.nextStage())
     }
 
     fun prune(profile:String,operatorProfile:String,signedIn:Boolean,enabled:Boolean,now:Long):PairRecord {

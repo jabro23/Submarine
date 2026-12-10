@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -92,8 +93,8 @@ import kotlinx.coroutines.launch
     val running=progress?.running==true
     var dialog by rememberSaveable { mutableStateOf(false) }
     FloatingControlVisibility(visible=enabled && (running || state.diskHistoryPending.isNotEmpty()),modifier=modifier) {
-        FloatingActionButton(onClick={ dialog=true },modifier=Modifier.size(56.dp).cardBackdrop(22.dp),
-            shape=RoundedCornerShape(22.dp),containerColor=frostedTint(MaterialTheme.colorScheme.secondaryContainer),
+        FloatingActionButton(onClick={ dialog=true },modifier=Modifier.size(56.dp).cardBackdrop(CircleShape),
+            shape=CircleShape,containerColor=frostedTint(MaterialTheme.colorScheme.secondaryContainer),
             contentColor=MaterialTheme.colorScheme.onSecondaryContainer) {
             val label=stringResource(if(running) R.string.restore_disk_view_progress else R.string.restore_disk_resume)
             if(running) {

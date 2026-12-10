@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -21,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
@@ -46,6 +48,7 @@ import kotlinx.coroutines.launch
     val pairing by app.pushPairing.state.collectAsStateWithLifecycle()
     val scope=rememberCoroutineScope()
     val status by relay.status.collectAsStateWithLifecycle()
+    val settings by app.repository.state.collectAsStateWithLifecycle()
     if(compact && !relay.supported) return
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     val notifications=remember(context) { NotificationManagerCompat.from(context) }
@@ -134,6 +137,16 @@ import kotlinx.coroutines.launch
             if(enabled) startSetup() else runAction { relay.disable() }
         },enabled=!busy && !pairing.waiting)
     }
+    Row(Modifier.fillMaxWidth().toggleable(settings.sharePushDeviceStatistics,enabled=!busy,role=Role.Checkbox,
+        onValueChange={ enabled -> runAction { app.repository.sharePushDeviceStatistics(enabled) } }),
+        verticalAlignment=Alignment.CenterVertically) {
+        Checkbox(checked=settings.sharePushDeviceStatistics,onCheckedChange=null,enabled=!busy)
+        Column(Modifier.padding(start=10.dp,top=6.dp,bottom=6.dp)) {
+            Text(stringResource(R.string.push_share_device_statistics),style=MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.push_share_device_statistics_hint),style=MaterialTheme.typography.bodySmall,
+                color=MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
     if(!compact || status.enabled) {
         PushCheck(notificationsAllowed,if(notificationsAllowed) R.string.push_notifications_allowed else R.string.push_notifications_blocked)
         PushCheck(status.stage==RelayStage.REGISTERED,if(pairing.waiting) {
@@ -147,18 +160,8 @@ import kotlinx.coroutines.launch
     if(pairing.canCancel) TextButton(onClick={runAction { app.pushPairing.cancel() }},enabled=!busy) {
         Text(stringResource(R.string.ui_cancellation))
     }
-    if(pairing.queued>0) Text(stringResource(R.string.push_pair_queue,pairing.queued),style=MaterialTheme.typography.bodyMedium)
-    if(pairing.operatorBusy) Text(stringResource(R.string.push_pair_sending),style=MaterialTheme.typography.bodyMedium)
-    else if(pairing.incomingName.isNotEmpty()) {
-        Text(stringResource(R.string.push_pair_from,pairing.incomingName),style=MaterialTheme.typography.bodyMedium)
-        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(onClick={runAction { app.pushPairing.decide(pairing.requestId,true) }},enabled=!busy && status.stage==RelayStage.REGISTERED) {
-                Text(stringResource(R.string.push_pair_approve))
-            }
-            TextButton(onClick={runAction { app.pushPairing.decide(pairing.requestId,false) }},enabled=!busy) {
-                Text(stringResource(R.string.push_pair_decline))
-            }
-        }
+    PushPairingReview(pairing,status.stage==RelayStage.REGISTERED,busy) { request,approved ->
+        runAction { app.pushPairing.decide(request,approved) }
     }
     val pairingMessage=if(actionFailed) R.string.push_pair_error else when(pairing.notice) {
         PairingNotice.NONE -> null
@@ -239,6 +242,54 @@ import kotlinx.coroutines.launch
                         }
                     }) { Text(stringResource(if(ticket==null) R.string.push_verify_ticket else R.string.push_confirm)) }
                 }
+            }
+        }
+    }
+}
+
+@Composable internal fun PushPairingScreen() {
+    val app=LocalContext.current.applicationContext as SubmarineApp
+    val pairing by app.pushPairing.state.collectAsStateWithLifecycle()
+    val status by app.pushRelay.status.collectAsStateWithLifecycle()
+    val scope=rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        Text(stringResource(R.string.push_pair_review),style=MaterialTheme.typography.headlineSmall)
+        if(pairing.queued==0 && pairing.relayQueued==0 && !pairing.operatorBusy) {
+            Text(stringResource(R.string.push_pair_empty))
+        }
+        PushPairingReview(pairing,status.stage==RelayStage.REGISTERED,busy) { request,approved ->
+            busy=true
+            failed=false
+            scope.launch {
+                try { app.pushPairing.decide(request,approved) }
+                catch(e:CancellationException) { throw e }
+                catch(_:Exception) { failed=true }
+                finally { busy=false }
+            }
+        }
+        if(failed) Text(stringResource(R.string.push_pair_error),color=MaterialTheme.colorScheme.error)
+    }
+}
+
+@Composable private fun PushPairingReview(pairing:PairingState,registered:Boolean,busy:Boolean,
+    decide:(String,Boolean)->Unit) {
+    if(pairing.relayQueued>0) {
+        Text(stringResource(R.string.push_pair_relay_queue,pairing.relayQueued),style=MaterialTheme.typography.bodyMedium)
+        Text(stringResource(R.string.push_pair_relay_admin),style=MaterialTheme.typography.bodySmall)
+    }
+    if(pairing.queued>0) Text(stringResource(R.string.push_pair_queue,pairing.queued),style=MaterialTheme.typography.bodyMedium)
+    if(pairing.operatorBusy) Text(stringResource(R.string.push_pair_sending),style=MaterialTheme.typography.bodyMedium)
+    else if(pairing.incomingName.isNotEmpty()) {
+        Text(stringResource(R.string.push_pair_from,pairing.incomingName),style=MaterialTheme.typography.bodyMedium)
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(onClick={decide(pairing.requestId,true)},enabled=!busy && registered) {
+                Text(stringResource(R.string.push_pair_approve))
+            }
+            TextButton(onClick={decide(pairing.requestId,false)},enabled=!busy) {
+                Text(stringResource(R.string.push_pair_decline))
             }
         }
     }

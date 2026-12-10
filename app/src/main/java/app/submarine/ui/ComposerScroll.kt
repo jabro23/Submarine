@@ -1,7 +1,13 @@
 package app.submarine.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.WindowInsets
@@ -41,7 +47,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.offset
-import app.submarine.FloatingControlVisibility
 
 /** Apply the viewport delta in the same measure pass as the composer resize. */
 internal fun Modifier.followComposer(list: LazyListState): Modifier = layout { measurable, constraints ->
@@ -70,10 +75,24 @@ internal suspend fun LazyListState.followGrowingTail(index:Int,following:()->Boo
     }
 }
 
+private val latestMessagesButtonSize=48.dp
+
+@Composable internal fun ConversationJumpButtons(
+    showLatest:Boolean,pending:Int,compact:Boolean,reactionCount:Int,showReactions:Boolean,reactionsEnabled:Boolean,
+    modifier:Modifier=Modifier,jumpToReaction:()->Unit,jumpToLatest:()->Unit
+) {
+    val reactionInset by animateDpAsState(
+        if(showLatest) latestMessagesButtonSize+6.dp else 0.dp,tween(220),label="Unread reactions position")
+    Box(modifier,contentAlignment=Alignment.BottomEnd) {
+        UnreadReactionsButton(reactionCount,showReactions,reactionsEnabled,Modifier.padding(bottom=reactionInset),jumpToReaction)
+        LatestMessagesButton(showLatest,pending,compact,jump=jumpToLatest)
+    }
+}
+
 @Composable internal fun LatestMessagesButton(visible:Boolean,pending:Int,compact:Boolean,modifier:Modifier=Modifier,jump:()->Unit) {
     val obstacles=LocalPlayerObstacles.current
     val expanded by androidx.compose.animation.core.animateFloatAsState(
-        if(compact) 0f else 1f,tween(220),label="Latest messages button width")
+        if(compact || pending==0) 0f else 1f,tween(220),label="Latest messages button width")
     val layoutDirection=LocalLayoutDirection.current
     val padding=ButtonDefaults.ContentPadding
     val left=padding.calculateStartPadding(layoutDirection)
@@ -85,13 +104,15 @@ internal suspend fun LazyListState.followGrowingTail(index:Int,following:()->Boo
         remember(measurer,style,text) { measurer.measure(text,style,softWrap=false,maxLines=1).size.width }.toDp()+1.dp
     }
     val regularWidth=left+right+24.dp+if(pending>0) textWidth+6.dp else 0.dp
-    val endInset=lerp(10.dp,right,expanded)
+    val endInset=lerp((latestMessagesButtonSize-24.dp)/2,right,expanded)
     val startInset=lerp(0.dp,left,expanded)
     val label=if(pending>0) "К новым сообщениям · $pending" else "К последним сообщениям"
-    FloatingControlVisibility(visible,modifier) {
+    AnimatedVisibility(visible,modifier.clipToBounds(),
+        enter=fadeIn(tween(190))+slideInVertically(tween(220)) { it },
+        exit=fadeOut(tween(190))+slideOutVertically(tween(220)) { it }) {
         DisposableEffect(obstacles) { onDispose { obstacles?.scrollBounds=null } }
         Surface(shape=CircleShape,
-            modifier=Modifier.height(48.dp).width(lerp(44.dp,regularWidth,expanded)).draftChipBackdrop(CircleShape)
+            modifier=Modifier.height(latestMessagesButtonSize).width(lerp(latestMessagesButtonSize,regularWidth,expanded)).draftChipBackdrop(CircleShape)
                 .clickable(role=Role.Button,onClick=jump)
                 .onGloballyPositioned { obstacles?.scrollBounds=it.boundsInWindow() },
             color=frostedTint(MaterialTheme.colorScheme.floatingSurface),contentColor=MaterialTheme.colorScheme.onSurface) {

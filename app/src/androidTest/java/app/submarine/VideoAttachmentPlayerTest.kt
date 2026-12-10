@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.*
@@ -23,6 +24,9 @@ import app.submarine.data.EncryptedFiles
 import app.submarine.data.Repository
 import app.submarine.net.digest
 import app.submarine.ui.VideoAttachmentPlayer
+import app.submarine.ui.LocalPlayerObstacles
+import app.submarine.ui.PlayerObstacles
+import app.submarine.ui.VideoMessageAnchor
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -103,6 +107,58 @@ class VideoAttachmentPlayerTest {
                 } finally { frame.recycle() }
             }
         }
+    }
+
+    @Test fun miniPlayerUsesTheMessageSideAndStaysAboveTheVisibleBubble() = runBlocking {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val root=File(ins.targetContext.cacheDir,"video-anchor-"+newId()).apply { mkdirs() }
+        try {
+            val context=object:ContextWrapper(ins.targetContext) { override fun getFilesDir()=root }
+            val repo=Repository(context).also { it.load() }
+            val clipFile=File(root,"clip.mp4").also(::clip)
+            val bytes=clipFile.readBytes()
+            val attachment=Attachment(newId(),clipFile.name,"video/mp4",bytes.size,digest(bytes))
+            EncryptedFiles(context).write("file-${repo.identity.id}-${attachment.id}",bytes)
+            repo.send(repo.identity.id,"",attachment=attachment)
+            val message=messages(repo.state.value,repo.identity.id,repo.identity.id).single()
+            val obstacles=PlayerObstacles()
+            val anchor=java.util.concurrent.atomic.AtomicReference<androidx.compose.ui.geometry.Rect>()
+            fun closeButton():android.graphics.Rect {
+                fun find(node:AccessibilityNodeInfo?):AccessibilityNodeInfo? {
+                    if(node==null || node.contentDescription?.toString()=="Закрыть видео") return node
+                    return (0 until node.childCount).firstNotNullOfOrNull { find(node.getChild(it)) }
+                }
+                repeat(30) {
+                    if(android.os.Build.VERSION.SDK_INT>=33) ins.uiAutomation.clearCache()
+                    find(ins.uiAutomation.rootInActiveWindow)?.let { return android.graphics.Rect().also(it::getBoundsInScreen) }
+                    Thread.sleep(100)
+                }
+                error("Mini-player controls are missing")
+            }
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent {
+                    MaterialTheme {
+                        Box(Modifier.fillMaxSize().onGloballyPositioned {
+                            val origin=it.localToScreen(Offset.Zero)
+                            val card=androidx.compose.ui.geometry.Rect(origin.x,origin.y+it.size.height*.69f,
+                                origin.x+it.size.width*.55f,origin.y+it.size.height*.78f)
+                            if(anchor.compareAndSet(null,card)) obstacles.videoAnchors[message.base.id]=VideoMessageAnchor(card,false)
+                        }) {
+                            CompositionLocalProvider(LocalPlayerObstacles provides obstacles) {
+                                VideoAttachmentPlayer(repo,message,{},{},{})
+                            }
+                        }
+                    }
+                } }
+                Thread.sleep(420)
+                val left=closeButton()
+                val card=checkNotNull(anchor.get())
+                assertTrue("The mini-player controls are above the message",left.bottom<card.top)
+                scenario.onActivity { obstacles.videoAnchors[message.base.id]=VideoMessageAnchor(card,true) }
+                Thread.sleep(320)
+                assertTrue("An outgoing message anchors the mini-player on the right",closeButton().centerX()>left.centerX()+60)
+            }
+        } finally { root.deleteRecursively() }
     }
 
     @Test fun playPauseRotateAndMinimize() = runBlocking<Unit> {

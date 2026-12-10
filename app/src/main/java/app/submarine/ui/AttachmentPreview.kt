@@ -116,6 +116,13 @@ import java.nio.ByteBuffer
     var stoppedForVideo by remember(animated,playbackKey) { mutableStateOf(false) }
     fun tapPreview() {
         when {
+            large -> {
+                open()
+                if(file.isGif && animationAllowed) {
+                    if(animated!=null && !animated.isRunning) animated.start()
+                    else if(animated==null && still) { replayRequested=true; still=false }
+                }
+            }
             selecting -> open()
             animated!=null -> if(animationAllowed && mediaWork?.idle?.value!=false) { animated.stop(); animated.start() }
             file.isGif -> if(animationAllowed && (still || error || drawable==null)) { replayRequested=true; still=false; if(error) retry++ }
@@ -188,20 +195,25 @@ import java.nio.ByteBuffer
     }
     Column(modifier,verticalArrangement = Arrangement.spacedBy(if(fitAnimation) 2.dp else 5.dp)) {
         val frameModifier=if(large) Modifier.fillMaxWidth().weight(1f) else frame
-        if(isImage && (drawable!=null || !error || previewDimensions!=null || fixedHistoryAspect!=null)) {
+        if(isImage && (large || drawable!=null || !error || previewDimensions!=null || fixedHistoryAspect!=null)) {
             val loadingTap=if(file.isGif && drawable==null) Modifier.semantics { contentDescription="Воспроизвести GIF" }
                 .combinedClickable(onClickLabel="Воспроизвести GIF",onLongClick=onLongPress,onClick=::tapPreview) else Modifier
-            Box(frameModifier.clip(RoundedCornerShape(12.dp)).clipToBounds().then(loadingTap),contentAlignment=Alignment.Center) {
-                if(drawable==null && error && (previewDimensions!=null || fixedHistoryAspect!=null)) TextButton(onClick=::tapPreview) {
+            Box(frameModifier.clip(RoundedCornerShape(12.dp)).clipToBounds().then(loadingTap)
+                .viewerPagingFallback(swipe.takeIf { large && drawable==null }),contentAlignment=Alignment.Center) {
+                if(drawable==null && error && (large || previewDimensions!=null || fixedHistoryAspect!=null)) TextButton(onClick={
+                    if(large) retry++ else tapPreview()
+                }) {
                     Text(if(file.isGif) "Повторить загрузку GIF" else "Не удалось открыть превью")
                 }
-                val bitmap=(drawable as? BitmapDrawable)?.bitmap?.takeUnless { large }
+                val bitmap=(drawable as? BitmapDrawable)?.bitmap?.takeUnless { large || file.isGif }
                 if(bitmap!=null) {
                     val image=remember(bitmap) { bitmap.asImageBitmap() }
                     val imageAlpha=remember(playbackKey,file.id,author) {
-                        androidx.compose.animation.core.Animatable(if(initial!=null || fallback!=null || file.isGif) 1f else 0f)
+                        androidx.compose.animation.core.Animatable(0f)
                     }
-                    LaunchedEffect(imageAlpha) { imageAlpha.animateTo(1f,androidx.compose.animation.core.tween(180)) }
+                    LaunchedEffect(imageAlpha,visible) {
+                        if(visible) imageAlpha.animateTo(1f,androidx.compose.animation.core.tween(210))
+                    }
                     Image(image,if(file.isGif) "GIF: нажмите для повторного запуска" else file.name,Modifier.fillMaxSize()
                         .graphicsLayer { alpha=imageAlpha.value }
                         .combinedClickable(onLongClick=onLongPress,onClick=::tapPreview),contentScale=ContentScale.Fit)
@@ -215,16 +227,14 @@ import java.nio.ByteBuffer
                     view.setOnLongClickListener(null)
                     view.contentDescription=null
                 }, update = { view ->
-                    view.contentDescription=if(file.isGif || animated!=null) "GIF: нажмите для повторного запуска" else file.name
+                    view.contentDescription=if(!large && (file.isGif || animated!=null)) "GIF: нажмите для повторного запуска" else file.name
                     if(view is ZoomImageView) { view.pageSwipe = swipe; view.pageDrag=drag }
                     else view.scaleType=ImageView.ScaleType.FIT_CENTER
                     if(view.drawable !== drawable) {
-                        if(!large && view.drawable==null && initial==null && fallback==null) {
-                            view.alpha=0f
-                            view.animate().alpha(1f).setDuration(180).start()
-                        }
+                        if(!large && view.drawable==null) view.alpha=0f
                         if(view is ZoomImageView) view.replaceImage(drawable!!) else view.setImageDrawable(drawable)
                     }
+                    if(!large && visible && view.alpha==0f) view.animate().alpha(1f).setDuration(210).start()
                     view.setOnLongClickListener { onLongPress?.invoke(); onLongPress != null }
                     view.setOnClickListener { tapPreview() }
                 },
@@ -271,7 +281,7 @@ import java.nio.ByteBuffer
                 }
             }
         }
-        if(isImage && error && previewDimensions==null) TextButton(onClick=::tapPreview) {
+        if(!large && isImage && error && previewDimensions==null) TextButton(onClick=::tapPreview) {
             Text(if(file.isGif) "Повторить загрузку GIF" else "Не удалось открыть превью")
         }
     }

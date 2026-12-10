@@ -198,7 +198,8 @@ class MediaPreviewLifecycleTest {
                             if(show.value) AttachmentPreview(repo,repo.identity.id,attachment) { viewer.value = true }
                             OutlinedTextField(text.value,{ text.value = it })
                         }
-                        if(viewer.value) MediaViewer(repo,message,{ viewer.value = false },{saves++}, {})
+                        if(viewer.value) MediaViewer(repo,message,{viewer.value=false},{saves++},{},
+                            author={it.base.origin},forward={},jump={},delete={})
                     }
                 } }
                 repeat(6) { attempt ->

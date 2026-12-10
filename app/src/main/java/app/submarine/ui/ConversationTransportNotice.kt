@@ -58,8 +58,9 @@ private enum class TransportNotice(val text:Int) {
         enter=expandVertically(tween(190),expandFrom=Alignment.Top)+fadeIn(tween(150)),
         exit=shrinkVertically(tween(190),shrinkTowards=Alignment.Top)+fadeOut(tween(150))) {
         val shape=RoundedCornerShape(24.dp)
+        val tint=frostedTint(MaterialTheme.colorScheme.floatingSurface)
         Surface(Modifier.padding(bottom=5.dp).popupBackdrop(shape),shape=shape,
-            color=frostedTint(MaterialTheme.colorScheme.floatingSurface)) {
+            color=tint.copy(alpha=tint.alpha.coerceAtLeast(.78f))) {
             Crossfade(label,label="Conversation route") { notice ->
                 if(notice!=null) Row(Modifier.padding(horizontal=12.dp,vertical=5.dp),
                     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {

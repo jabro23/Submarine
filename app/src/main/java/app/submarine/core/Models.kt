@@ -103,6 +103,7 @@ internal fun parseNickTint(data:String?):NickTint? {
     val showDirectDeliveryIndicator:Boolean=true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val showContactFolders:Boolean=true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val showChatsCategoryLabel:Boolean=true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val showCustomCategoryLabels:Boolean=true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val contactFolders:List<ContactFolder> = emptyList(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val wallpaperBrightness:Map<String,Float> = emptyMap(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val wallpaperPanelOpacity:Map<String,Float> = emptyMap(),
@@ -243,6 +244,8 @@ internal fun parseNickTint(data:String?):NickTint? {
     val conversationChrome:ConversationChrome=ConversationChrome.FLOATING,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val conversationChromeMigrated:Boolean=false,
     val showContactRowBackground:Boolean=true,
+    val unreadCardWater:Boolean=true,
+    val sharePushDeviceStatistics:Boolean=true,
     val showCallRoute:Boolean=false,
     val redUnreadBadges:Boolean=false,
     val conversationAlerts:Map<String,ConversationAlert> = emptyMap(),
@@ -260,8 +263,11 @@ internal fun parseNickTint(data:String?):NickTint? {
     val nickTints:Map<String,NickTint> = emptyMap(),
     val contactVkInvites:Map<String,SharedVkInvite> = emptyMap(),
     val acceptVkInvites:Boolean=false,
+    val vkInvitePreferenceSet:Boolean=false,
     val sharedFileDays:Int = 0,
-    val sharedFileFolder:String = ""
+    val sharedFileFolder:String = "",
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val shareReceipts:List<String> = emptyList()
 )
 internal const val OCEAN_WALLPAPER="builtin-ocean"
 internal val String.isOceanWallpaper get()=startsWith("$OCEAN_WALLPAPER/")
@@ -276,7 +282,7 @@ internal const val CONVERSATION_PANEL_OPACITY="conversation-panels"
 internal val VaultState.conversationPanelOpacity:Float
     get() = (wallpaperPanelOpacity[CONVERSATION_PANEL_OPACITY] ?: wallpaperPanelOpacity["chat-top"]
         ?: wallpaperPanelOpacity["group-top"] ?: wallpaperPanelOpacity["chat-bottom"]
-        ?: wallpaperPanelOpacity["group-bottom"] ?: .64f).coerceIn(0f,1f)
+        ?: wallpaperPanelOpacity["group-bottom"] ?: .75f).coerceIn(0f,1f)
 
 @Serializable data class Invitation(val version: Int = 1, val fingerprint: String, val name: String, val hosts: List<String>, val port: Int = DEFAULT_PORT, val diskUrl: String = "", val signingKey: String = "", val encryptionKey: String = "", val signature: String = "")
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)

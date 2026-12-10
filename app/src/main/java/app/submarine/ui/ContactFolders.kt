@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,7 +52,7 @@ import app.submarine.UnreadBadge
 @OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun ContactFolderBar(
     folders:List<ContactFolder>,selected:String?,unread:Map<String?,Int>,redUnread:Boolean,
-    showChatsLabel:Boolean,
+    showChatsLabel:Boolean,showCustomLabels:Boolean,
     select:(String?)->Unit,create:()->Unit,edit:(ContactFolder)->Unit
 ) {
     val scroll=androidx.compose.foundation.lazy.rememberLazyListState()
@@ -84,7 +85,8 @@ import app.submarine.UnreadBadge
             }
             items(folders,key={it.id}) { folder ->
                 FolderTile(folder.name,folder.emoji,selected==folder.id,unread[folder.id] ?: 0,redUnread,Modifier.animateItem(placementSpec=tween(220))
-                    .combinedClickable(onClick={select(folder.id)},onLongClickLabel=stringResource(LocalizedStrings.ui_set_up_a_folder),onLongClick={edit(folder)}))
+                    .combinedClickable(onClick={select(folder.id)},onLongClickLabel=stringResource(LocalizedStrings.ui_set_up_a_folder),onLongClick={edit(folder)}),
+                    showLabel=showCustomLabels)
             }
         }
         val shape=CircleShape
@@ -140,8 +142,10 @@ import app.submarine.UnreadBadge
         Surface(modifier=Modifier.clip(CircleShape).cardBackdrop(CircleShape),shape=CircleShape,
             color=frostedTint(if(selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer)) {
             Row(Modifier.padding(start=5.dp,end=endPadding,top=5.dp,bottom=5.dp),verticalAlignment=Alignment.CenterVertically) {
-                Box(Modifier.size(38.dp).background(MaterialTheme.colorScheme.secondaryContainer,CircleShape),contentAlignment=Alignment.Center) {
-                    if(emoji==null) Icon(Icons.Outlined.Folder,if(showLabel) null else label,Modifier.size(20.dp))
+                val description=if(showLabel) Modifier else Modifier.clearAndSetSemantics { contentDescription=label }
+                Box(Modifier.size(38.dp).background(MaterialTheme.colorScheme.secondaryContainer,CircleShape).then(description),
+                    contentAlignment=Alignment.Center) {
+                    if(emoji==null) Icon(Icons.Outlined.Folder,null,Modifier.size(20.dp))
                     else Text(emoji,fontSize=24.sp,maxLines=1)
                 }
                 AnimatedVisibility(showLabel,enter=expandHorizontally(expandFrom=Alignment.Start)+fadeIn(),

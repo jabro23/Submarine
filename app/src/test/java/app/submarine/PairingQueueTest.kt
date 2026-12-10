@@ -59,8 +59,34 @@ class PairingQueueTest {
     }
 
     @Test fun aBackwardClockJumpCannotLeaveAnOldRequestWaitingIndefinitely() {
-        val state=PairRecord(requester=request("relay",expires=500_000)).enqueue(request("phone",expires=500_000))
+        val now=200_000L
+        val expires=now+PAIRING_TTL
+        val state=PairRecord(requester=request("relay",expires=expires)).enqueue(request("phone",expires=expires))
         assertEquals(state,state.prune("operator","operator",signedIn=true,enabled=false,now=200_000))
         assertEquals(PairRecord(),state.prune("operator","operator",signedIn=true,enabled=false,now=1))
+    }
+
+    @Test fun submittedRequestsReleaseTheMailboxAndKeepTheirOwnReplies() {
+        val first=PairRecord().enqueue(request("a")).enqueue(request("b")).moveToRelay(1)
+        val pending=first.copy(operator=first.operator!!.copy(submitted=true)).deferOperator(2)
+        val second=pending.moveToRelay(3)
+        assertEquals("b",second.operator?.nonce)
+        val answered=second.takeReply("a","signed-ticket",4)
+        assertEquals("a",answered.operator?.nonce)
+        assertEquals("signed-ticket",answered.operator?.reply)
+        assertEquals(listOf("b"),answered.waiting.map { it.nonce })
+    }
+
+    @Test fun serverQueueCanKeepOneForwardedRequestPendingAcrossRestart() {
+        val original=PairRecord().enqueue(request("a")).enqueue(request("b"))
+        val forwarded=original.moveToRelay(1)
+        assertTrue(forwarded.operator!!.relayQueued)
+        assertEquals(listOf("b"),forwarded.waiting.map { it.peer })
+        val restored=codec.decodeFromString<PairRecord>(codec.encodeToString(forwarded))
+        assertEquals(restored,restored.moveToRelay(2))
+        val rejected=restored.decide("a",false,2)
+        assertEquals("reject",rejected.operator!!.decision)
+        assertTrue(rejected.operator.reply.isEmpty())
+        assertEquals(rejected,rejected.decide("a",true,3))
     }
 }

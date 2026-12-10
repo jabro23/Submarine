@@ -20,6 +20,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 
 object AlertSettings {
+    internal fun quietMessageChannel(context:Context):String {
+        val id="message_alerts_quiet"
+        val manager=context.getSystemService(NotificationManager::class.java)
+        if(manager.getNotificationChannel(id)==null) {
+            val channel=NotificationChannel(id,context.getString(R.string.notification_message_quiet_channel),
+                NotificationManager.IMPORTANCE_LOW)
+            channel.setSound(null,null)
+            channel.enableVibration(false)
+            manager.createNotificationChannel(channel)
+        }
+        return id
+    }
     const val MAX_CALL_BRIGHTNESS = "call_max_brightness"
     fun maxCallBrightness(context: Context) = context.getSharedPreferences("alerts",0).getBoolean(MAX_CALL_BRIGHTNESS,false)
     fun showMessageContent(context: Context) = context.getSharedPreferences("alerts",0).getBoolean("message_preview",true)

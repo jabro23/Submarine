@@ -5,4 +5,5 @@ dependencyResolutionManagement {
 }
 rootProject.name = "Submarine"
 include(":app")
+include(":firebase-admin")
 if (file("turnlab/build.gradle.kts").isFile) include(":turnlab")

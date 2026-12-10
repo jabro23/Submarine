@@ -1,9 +1,17 @@
 package app.submarine
 
+import android.app.Activity
 import android.content.ContextWrapper
+import android.content.Intent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.setContent
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.core.app.ActivityOptionsCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.*
@@ -17,6 +25,43 @@ import java.io.File
 import java.security.KeyStore
 
 class ContactIntroductionTest {
+    @Test fun scanConfirmsValidInvitationAndLeavesTheSheetReadyForAnother() = runBlocking {
+        withAccounts(3) { (receiver,first,second) ->
+            val invitations=listOf(first.invitation(),second.invitation()).iterator()
+            val owner=object:ActivityResultRegistryOwner {
+                override val activityResultRegistry=object:ActivityResultRegistry() {
+                    override fun <I,O> onLaunch(requestCode:Int,contract:ActivityResultContract<I,O>,input:I,options:ActivityOptionsCompat?) {
+                        dispatchResult(requestCode,Activity.RESULT_OK,Intent().putExtra("SCAN_RESULT",invitations.next()))
+                    }
+                }
+            }
+            val context=InstrumentationRegistry.getInstrumentation().targetContext
+            fun click(resource:Int) {
+                var button=awaitText(context.getString(resource))
+                while(!button.isClickable) button=checkNotNull(button.parent)
+                assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            }
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                    CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
+                        InviteDialog(receiver,null,false,onClose={error("The sheet closed while scanning")},copy={},share={},
+                            add={invite,host -> receiver.addPeer(invite,host)},requestViaGroup={_,_,_->})
+                    }
+                } } }
+                click(R.string.ui_open_the_camera)
+                awaitText(context.getString(R.string.invitation_scan_success))
+                assertTrue(receiver.state.value.peers.isEmpty())
+                click(R.string.ui_confirm_and_add)
+                awaitText(context.getString(R.string.invitation_contact_added))
+                click(R.string.ui_open_the_camera)
+                awaitText(context.getString(R.string.invitation_scan_success))
+                click(R.string.ui_confirm_and_add)
+                awaitText(context.getString(R.string.invitation_contact_added))
+                assertEquals(setOf(first.identity.id,second.identity.id),receiver.state.value.peers.map { it.id }.toSet())
+            }
+        }
+    }
+
     @Test fun directContactCardRequiresConsentAndReturnsTheTargetSignedKey() = runBlocking {
         withAccounts(3) { (broker,receiver,target) ->
             connect(broker,receiver)

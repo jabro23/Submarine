@@ -68,8 +68,7 @@ import app.submarine.core.VideoPortholeStyle
         ServiceAccess.CHECKING -> "Субмарина ожидает проверки связи"
     }
     val accent=MaterialTheme.colorScheme.primary
-    val rim=when {
-        thinRim -> Modifier.border(2.5.dp,Brush.sweepGradient(
+    val rimBrush=Brush.sweepGradient(
             0f to Color.White.copy(alpha=.27f),
             .20f to Color(0xFF36535E).copy(alpha=.55f),
             .43f to Color.White.copy(alpha=.40f),
@@ -78,7 +77,10 @@ import app.submarine.core.VideoPortholeStyle
             .86f to accent.copy(alpha=.24f),
             .93f to Color.White.copy(alpha=.33f),
             1f to Color.White.copy(alpha=.27f)
-        ),CircleShape)
+    )
+    val showGlassRim=thinRim && bezelUptime==null
+    val rim=when {
+        showGlassRim -> Modifier.border(ConnectionRimWidth,rimBrush,CircleShape)
         !compact -> Modifier.border(1.dp,Color(0xFF36535E),CircleShape)
         else -> Modifier
     }
@@ -87,7 +89,7 @@ import app.submarine.core.VideoPortholeStyle
     val near = ImageBitmap.imageResource(R.drawable.submarine_kelp_near)
     val glint by animateFloatAsState(if(shine) 1f else 0f,tween(220),label="Submarine glass highlight")
     val bezelSeconds=bezelUptime?.let { elapsedConnectionSeconds(it,bezelResetAt) }
-    val sceneLayer=if(thinRim && android.os.Build.VERSION.SDK_INT>=33) rememberGraphicsLayer() else null
+    val sceneLayer=if(showGlassRim && android.os.Build.VERSION.SDK_INT>=33) rememberGraphicsLayer() else null
     Box(sceneModifier) {
         val lens=if(sceneLayer==null) Modifier else Modifier.drawWithCache {
             val effect=if(android.os.Build.VERSION.SDK_INT>=33 && size.minDimension>0f) {
@@ -118,6 +120,6 @@ import app.submarine.core.VideoPortholeStyle
             }
         }
         if(bezelUptime==null && portholeStyle!=null) VideoPorthole(portholeStyle,Modifier.matchParentSize())
-        ConnectionTimerBezel(bezelSeconds,bezelRange,Modifier.matchParentSize())
+        ConnectionTimerBezel(bezelSeconds,bezelRange,Modifier.matchParentSize(),flushEdge=compact)
     }
 }

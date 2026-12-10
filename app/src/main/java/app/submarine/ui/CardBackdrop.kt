@@ -3,6 +3,8 @@ package app.submarine.ui
 import android.os.Build
 import android.view.Window
 import android.view.WindowManager
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -210,8 +212,8 @@ internal fun joinedWallpaperSampleOrigin(bounds:Rect,wallpaperOrigin:Offset):Off
     cardBackdrop(RoundedCornerShape(corners))
 
 @Composable internal fun Modifier.cardBackdrop(shape:Shape,scroll:ScrolledBackdrop?=LocalScrolledBackdrop.current,
-    minimumBlur:Dp=0.dp):Modifier {
-    return cardBackdrop(shape,null,true,scroll=scroll,minimumBlur=minimumBlur)
+    minimumBlur:Dp=0.dp,showShine:Boolean=true):Modifier {
+    return cardBackdrop(shape,null,showShine,scroll=scroll,minimumBlur=minimumBlur)
 }
 
 @Composable internal fun Modifier.draftChipBackdrop(shape:Shape):Modifier =
@@ -386,8 +388,9 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
 @Composable internal fun FrostedDropdownMenu(expanded:Boolean,onDismissRequest:()->Unit,
     shape:RoundedCornerShape=RoundedCornerShape(20.dp),fadeScrollEdges:Boolean=false,
     scrolledBackdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current,
+    preferContent:Boolean=false,border:BorderStroke?=null,
     content:@Composable ColumnScope.()->Unit) {
-    val contentBackdrop=scrolledBackdrop.takeIf { LocalPopupGlassSource.current==app.submarine.core.PopupGlassSource.SCREEN }
+    val contentBackdrop=scrolledBackdrop.takeIf { preferContent || LocalPopupGlassSource.current==app.submarine.core.PopupGlassSource.SCREEN }
     val blur=LocalCardBackdrop.current!=null || contentBackdrop!=null
     val color=MaterialTheme.colorScheme.surfaceContainerHigh
     val scrollHeight=if(fadeScrollEdges) {
@@ -403,12 +406,13 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
         val shadowColor=Color.Black.copy(alpha=.30f)
         Modifier.padding(vertical=5.dp).shadow(4.dp,shape,clip=false,ambientColor=shadowColor,spotColor=shadowColor)
     } else Modifier
-    DropdownMenu(expanded,onDismissRequest,modifier=menuShadow,
+    DropdownMenu(expanded,onDismissRequest,modifier=menuShadow.then(if(border!=null) Modifier.border(border,shape) else Modifier),
         shape=shape,containerColor=if(blur) Color.Transparent else color,
         shadowElevation=if(softShadow) 0.dp else MenuDefaults.ShadowElevation) {
         if(scrollHeight!=null) {
             val scroll=rememberScrollState()
-            Surface(Modifier.clip(shape).then(if(blur) Modifier.popupBackdrop(shape,scroll=contentBackdrop,minimumBlur=7.dp) else Modifier),
+            Surface(Modifier.clip(shape).then(if(blur) Modifier.cardBackdrop(shape,scroll=contentBackdrop,minimumBlur=7.dp,
+                showShine=border==null) else Modifier),
                 shape=shape,color=if(blur) color.copy(alpha=.78f) else color) {
                 Column(Modifier.heightIn(max=scrollHeight).verticalEdgeFade(scroll).verticalScroll(scroll),content=content)
             }
@@ -416,7 +420,8 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
         else if(blur) {
             val menuBlur=if(contentBackdrop!=null) 6.dp else 0.dp
             val menuColor=if(contentBackdrop!=null) color.copy(alpha=.74f) else frostedTint(color)
-            Surface(Modifier.clip(shape).popupBackdrop(shape,scroll=contentBackdrop,minimumBlur=menuBlur),shape=shape,color=menuColor) {
+            Surface(Modifier.clip(shape).cardBackdrop(shape,scroll=contentBackdrop,minimumBlur=menuBlur,showShine=border==null),
+                shape=shape,color=menuColor) {
                 Column(content=content)
             }
         }

@@ -131,10 +131,10 @@ class VkTurn(context: Context) {
             connection.setRequestProperty("Origin","https://vk.ru")
             connection.outputStream.use { it.write(record.request.toByteArray()) }
             val status=connection.responseCode
-            if(status==401 || status==403) {
+            if(status==401) {
                 throw VkLoginRequired(loginPage(connection.getHeaderField("Location")))
             }
-            if(status==418) {
+            if(status==418 || status==403) {
                 val body=connection.errorStream?.use { input ->
                     val buffer=ByteArray(16_384)
                     var size=0
@@ -151,7 +151,7 @@ class VkTurn(context: Context) {
                     .firstOrNull { trustedVkPage(it) && !validVkCallLink(it) }.orEmpty()
                 val login=loginPage(page) ?: loginPage(connection.getHeaderField("Location"))
                 if(login!=null || looksLikeLoginError(body) && !body.contains("captcha",ignoreCase=true)) throw VkLoginRequired(login)
-                throw VkVerificationRequired(page)
+                if(status==418 || page.isNotEmpty() || body.contains("captcha",ignoreCase=true)) throw VkVerificationRequired(page)
             }
             check(status==200) { "VK TURN: HTTP $status. Повторите подключение в настройках." }
             val text=connection.inputStream.use { input -> val out=java.io.ByteArrayOutputStream(); val buffer=ByteArray(4096); while(true) { val n=input.read(buffer); if(n<0) break; check(out.size()+n<=131072); out.write(buffer,0,n) }; out.toByteArray() }.decodeToString()

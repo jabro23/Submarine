@@ -89,13 +89,11 @@ internal val LocalAudioMiniPlayerOverlay=compositionLocalOf<AudioMiniPlayerOverl
 
 @Composable internal fun AudioMiniPlayerLayer(overlay:AudioMiniPlayerOverlay,groupWindow:Boolean=false,positionEnabled:Boolean=true) {
     val anchor=overlay.anchor ?: return
-    val obstacles=LocalPlayerObstacles.current
     val travel=LocalAudioMiniPlayerTravel.current
     val active=positionEnabled && (groupWindow || travel?.groupWindowOwnsPlayer!=true)
-    DisposableEffect(obstacles,travel,groupWindow) {
+    DisposableEffect(travel,groupWindow) {
         onDispose {
             if(groupWindow) travel?.groupWindowOwnsPlayer=false
-            obstacles?.audioBounds=null
         }
     }
     CompositionLocalProvider(LocalCardBackdrop provides anchor.wallpaper,LocalScrolledBackdrop provides anchor.scroll,LocalBlurRadius provides anchor.blur) {
@@ -103,7 +101,6 @@ internal val LocalAudioMiniPlayerOverlay=compositionLocalOf<AudioMiniPlayerOverl
             minimumScreenTop={ overlay.minimumScreenTop }) {
             if(it.size.width>0 && it.size.height>0) {
                 overlay.size=it.size
-                if(active) obstacles?.audioBounds=it.boundsInWindow()
                 if(groupWindow && SharedAudio.fileId!=null) travel?.groupWindowOwnsPlayer=true
             }
         }
@@ -115,15 +112,29 @@ internal class PlayerObstacles {
     var draft by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
     var reply by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
     var videoOpen by mutableStateOf(false)
+    val videoAnchors=mutableStateMapOf<String,VideoMessageAnchor>()
     var lastMessage by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
     var viewport by mutableStateOf(androidx.compose.ui.geometry.Rect.Zero)
-    var audioBounds by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
     var queueBounds by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
     var scrollBounds by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
     var selectionBounds by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
     var editAtTop by mutableStateOf(false)
 }
 internal val LocalPlayerObstacles=compositionLocalOf<PlayerObstacles?> { null }
+
+internal data class VideoMessageAnchor(val bounds:androidx.compose.ui.geometry.Rect,val mine:Boolean)
+
+@Composable internal fun Modifier.trackVideoAnchor(ids:List<String>,mine:Boolean):Modifier {
+    val obstacles=LocalPlayerObstacles.current
+    if(obstacles==null || ids.isEmpty()) return this
+    DisposableEffect(obstacles,ids) {
+        onDispose { ids.forEach { obstacles.videoAnchors.remove(it) } }
+    }
+    return onGloballyPositioned {
+        val anchor=VideoMessageAnchor(it.boundsInWindow(),mine)
+        ids.forEach { id -> obstacles.videoAnchors[id]=anchor }
+    }
+}
 
 @Composable internal fun ChatAudioMiniPlayer(atIncomingEnd:Boolean,lastBubble:androidx.compose.ui.geometry.Rect?=null,visible:Boolean=true,emptyHistory:Boolean=false) {
     var area by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
@@ -157,7 +168,6 @@ internal val LocalPlayerObstacles=compositionLocalOf<PlayerObstacles?> { null }
             }
             else AudioMiniPlayer(verticalOffset=playerTop-area.top) {
                 localPlayerSize=it.size
-                obstacles?.audioBounds=if(it.size.width>0 && it.size.height>0) it.boundsInWindow() else null
             }
         }
     }

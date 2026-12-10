@@ -159,7 +159,10 @@ private fun vkLoginHint(context: android.content.Context, stage: String): String
     if (authorizationPage == null) Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Text("VK TURN",Modifier.padding(horizontal=settingsTextInset),style=MaterialTheme.typography.titleLarge)
-            Toggle(stringResource(LocalizedStrings.ui_use_vk_turn_for_calls),state.enabled,enabled=state.ready) { value -> act { store.configure(value,state.link) } }
+            Toggle(stringResource(LocalizedStrings.ui_use_vk_turn_for_calls),state.enabled,enabled=state.ready) { value -> act {
+                store.configure(value,state.link)
+                if(value) repository.defaultVkInviteAcceptance()
+            } }
             Toggle(stringResource(LocalizedStrings.ui_share_my_link_to_the_call),state.sharing,enabled=state.ready && (state.sharing || (validVkCallLink(state.link) && state.message!=app.submarine.net.VK_LINK_EXPIRED))) { value -> act { store.shareLink(value) } }
             SettingsHint(stringResource(LocalizedStrings.ui_the_link_is_transmitted_only_to_the))
             Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)) {

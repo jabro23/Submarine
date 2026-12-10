@@ -10,7 +10,7 @@ python3 -B -c 'import requests, sqlite3; from cryptography.hazmat.primitives.asy
 mkdir -p "$root/state"
 chmod 700 "$root" "$root/state"
 chmod 600 "$root/service-account.json"
-for file in relay_v2.py relay_transport.py relay_protocol.py relay_state.py push_relay.py pairing_lab.py diagnose-v2.py database-v2.rules.json config.example.json; do
+for file in relay_v2.py relay_transport.py relay_protocol.py relay_state.py push_relay.py pairing_lab.py relay-admin-ssh.py diagnose-v2.py database-v2.rules.json config.example.json; do
     if [ "$source_dir" != "$root" ]; then cp "$source_dir/$file" "$root/$file"; fi
 done
 if [ ! -e "$root/config.json" ]; then

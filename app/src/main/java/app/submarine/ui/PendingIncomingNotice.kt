@@ -3,8 +3,10 @@ package app.submarine.ui
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
@@ -22,18 +24,40 @@ import app.submarine.SubmarineApp
 import app.submarine.core.PendingIncoming
 import app.submarine.core.VaultState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 internal const val PENDING_INCOMING_ROW="incoming-placeholder"
 
-@Composable internal fun IncomingPushProgress() {
+@Composable internal fun IncomingPushProgress(active:Boolean) {
     val app=LocalContext.current.applicationContext as? SubmarineApp ?: return
     val checking by app.pushRelay.checkingMessages.collectAsState()
-    androidx.compose.animation.AnimatedVisibility(checking,enter=fadeIn(tween(180)),exit=fadeOut(tween(180))) {
-        Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=5.dp),
-            horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
-            CircularProgressIndicator(Modifier.size(14.dp),strokeWidth=2.dp)
-            Text(stringResource(R.string.push_checking_incoming),style=MaterialTheme.typography.bodySmall)
+    val running=checking>0
+    var shownAt by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(active,running) {
+        if(!active) shownAt=null
+        else if(running && shownAt==null) {
+            delay(450)
+            shownAt=android.os.SystemClock.elapsedRealtime()
+        } else if(!running) {
+            shownAt?.let { delay((350-(android.os.SystemClock.elapsedRealtime()-it)).coerceAtLeast(0)) }
+            shownAt=null
+        }
+    }
+    androidx.compose.animation.AnimatedVisibility(active && shownAt!=null,
+        enter=fadeIn(tween(180))+expandVertically(tween(180)),
+        exit=fadeOut(tween(180))+shrinkVertically(tween(180))) {
+        val shape=RoundedCornerShape(20.dp)
+        Box(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=4.dp),contentAlignment=Alignment.Center) {
+            Surface(shape=shape,modifier=Modifier.cardBackdrop(shape),
+                color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                Row(Modifier.padding(horizontal=12.dp,vertical=6.dp),
+                    horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
+                    if(running) CircularProgressIndicator(Modifier.size(14.dp),strokeWidth=2.dp)
+                    else Spacer(Modifier.size(14.dp))
+                    Text(stringResource(R.string.push_checking_incoming),style=MaterialTheme.typography.bodySmall)
+                }
+            }
         }
     }
 }

@@ -10,6 +10,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.layout
 import kotlin.math.roundToInt
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.foundation.*
@@ -353,6 +359,17 @@ internal fun MessageRoute.marker():MessageTransportMarker? = when(this) {
     }
 }
 
+@Composable private fun AnimatedTransportMarker(marker:MessageTransportMarker?) {
+    var last by remember { mutableStateOf(marker) }
+    SideEffect { if(marker!=null) last=marker }
+    AnimatedVisibility(marker!=null,
+        enter=fadeIn(tween(160))+expandHorizontally(tween(160),expandFrom=Alignment.End),
+        exit=fadeOut(tween(140))+shrinkHorizontally(tween(140),shrinkTowards=Alignment.End)) {
+        val visible=marker ?: last ?: return@AnimatedVisibility
+        Crossfade(visible,animationSpec=tween(160),label="Message transport") { MessageTransportIcon(it) }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class,ExperimentalAnimatableApi::class)
 @Composable internal fun MessageBubbleContent(
     modifier:Modifier,
@@ -385,7 +402,7 @@ internal fun MessageRoute.marker():MessageTransportMarker? = when(this) {
                     Text(stringResource(LocalizedStrings.ui_edited),style=MaterialTheme.typography.labelSmall)
                 }
                 if(timestamp!=null || delivery!=null) CircleMetadata {
-                    if(transport!=null) MessageTransportIcon(transport)
+                    AnimatedTransportMarker(transport)
                     if(delivery!=null && mode=="Расширенный") {
                         DeliveryMark(delivery,mode,showTransport=showTransport)
                         if(timestamp!=null) Text("·",style=MaterialTheme.typography.labelSmall)
@@ -422,7 +439,7 @@ internal fun MessageRoute.marker():MessageTransportMarker? = when(this) {
     androidx.compose.ui.layout.Layout(modifier=modifier.clipToBounds(),content={
         Column(verticalArrangement=Arrangement.spacedBy(spacing),content=body)
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
-            if(transport!=null) MessageTransportIcon(transport)
+            AnimatedTransportMarker(transport)
             if(extended && timestamp==null) Text(delivery!!,style=style)
             else if(extended) {
                 Box(Modifier.widthIn(min=statusWidth),contentAlignment=Alignment.CenterEnd) { DeliveryMark(delivery!!,mode,style,showTransport) }

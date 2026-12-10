@@ -2,6 +2,7 @@ package app.submarine.ui
 
 import androidx.compose.ui.res.stringResource
 import app.submarine.R.string as LocalizedStrings
+import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
 import android.view.Surface
@@ -25,7 +26,13 @@ import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.verticalScroll
@@ -35,6 +42,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInWindow
@@ -54,20 +62,34 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.submarine.core.Message
+import app.submarine.core.PopupGlassSource
 import app.submarine.core.isVideoCircle
 import app.submarine.data.AudioBytes
 import app.submarine.data.Repository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 
 private val videoToolBackground=Color(0xFF19282D)
 
-@Composable private fun VideoTools(forward:(()->Unit)?,save:()->Unit,external:()->Unit,rotate:()->Unit,resize:()->Unit,close:()->Unit) {
+@Composable private fun VideoControlPanel(
+    backdrop:ScrolledBackdrop?,modifier:Modifier=Modifier,content:@Composable ()->Unit
+) {
+    val shape=RoundedCornerShape(24.dp)
+    val glass=backdrop!=null || LocalCardBackdrop.current!=null
+    Surface(modifier.cardBackdrop(shape,backdrop,minimumBlur=if(backdrop!=null) 8.dp else 0.dp),
+        shape=shape,color=if(glass) videoToolBackground.copy(alpha=.52f) else videoToolBackground,
+        contentColor=Color.White,border=BorderStroke(1.dp,Color.White.copy(alpha=.34f)),content=content)
+}
+
+@Composable private fun VideoTools(forward:(()->Unit)?,save:()->Unit,external:()->Unit,rotate:()->Unit,resize:()->Unit,close:()->Unit,
+    backdrop:ScrolledBackdrop?) {
     var expanded by remember { mutableStateOf(false) }
     val mint=Color(0xFFA3EEE4)
-    val panel=RoundedCornerShape(22.dp)
     Column(Modifier.padding(start=8.dp,end=8.dp,top=8.dp,bottom=62.dp),horizontalAlignment=Alignment.End) {
-        Surface(shape=panel,color=videoToolBackground,border=BorderStroke(1.dp,Color.White.copy(alpha=.16f))) {
+        VideoControlPanel(backdrop) {
             Row(verticalAlignment=Alignment.CenterVertically) {
                 IconButton(onClick={expanded=!expanded}) {
                     Icon(if(expanded) Icons.Rounded.ExpandLess else Icons.Rounded.MoreHoriz,
@@ -78,22 +100,24 @@ private val videoToolBackground=Color(0xFF19282D)
             }
         }
         AnimatedVisibility(expanded,enter=expandVertically(expandFrom=Alignment.Top)+fadeIn(),exit=shrinkVertically(shrinkTowards=Alignment.Top)+fadeOut()) {
-            Surface(modifier=Modifier.padding(top=6.dp),shape=panel,color=videoToolBackground,border=BorderStroke(1.dp,Color.White.copy(alpha=.14f))) {
+            VideoControlPanel(backdrop,Modifier.padding(top=6.dp)) {
                 Column(Modifier.verticalScroll(rememberScrollState()).padding(4.dp)) {
-                    if(forward!=null) VideoToolAction("Переслать видео",Icons.Rounded.Send,forward)
-                    VideoToolAction("Сохранить видео",Icons.Rounded.FileDownload,save)
-                    VideoToolAction("Повернуть видео",Icons.Rounded.Rotate90DegreesCw,rotate)
-                    VideoToolAction("В другом плеере",Icons.Rounded.OpenInNew,external)
+                    if(forward!=null) VideoToolAction("Переслать видео",Icons.Rounded.Send,backdrop!=null,forward)
+                    VideoToolAction("Сохранить видео",Icons.Rounded.FileDownload,backdrop!=null,save)
+                    VideoToolAction("Повернуть видео",Icons.Rounded.Rotate90DegreesCw,backdrop!=null,rotate)
+                    VideoToolAction("В другом плеере",Icons.Rounded.OpenInNew,backdrop!=null,external)
                 }
             }
         }
     }
 }
 
-@Composable private fun VideoToolAction(title:String,icon:ImageVector,action:()->Unit) {
+@Composable private fun VideoToolAction(title:String,icon:ImageVector,glass:Boolean,action:()->Unit) {
     Row(Modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick=action).heightIn(min=48.dp).padding(horizontal=10.dp),
         horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically) {
-        Box(Modifier.size(32.dp).background(Brush.linearGradient(listOf(Color(0xFF34585C),Color(0xFF284047))),RoundedCornerShape(11.dp)),contentAlignment=Alignment.Center) {
+        val fill=if(glass) Modifier.background(Color.White.copy(alpha=.13f),RoundedCornerShape(11.dp))
+            else Modifier.background(Brush.linearGradient(listOf(Color(0xFF34585C),Color(0xFF284047))),RoundedCornerShape(11.dp))
+        Box(Modifier.size(32.dp).then(fill),contentAlignment=Alignment.Center) {
             Icon(icon,title,Modifier.size(18.dp),tint=Color(0xFFAEF2E7))
         }
         Text(title,style=MaterialTheme.typography.labelLarge,color=Color.White,modifier=Modifier.padding(end=8.dp))
@@ -121,12 +145,49 @@ private val videoToolBackground=Color(0xFF19282D)
         })
 }
 
+@Composable private fun VideoFrameBackdrop(
+    backdrop:ScrolledBackdrop,texture:TextureView?,playing:Boolean,pausedPosition:Int?,frameShown:Boolean,
+    width:Dp,height:Dp,angle:()->Float,modifier:Modifier
+) {
+    var bitmap by remember(texture) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    LaunchedEffect(texture,playing,pausedPosition,frameShown) {
+        if(texture==null || !frameShown) return@LaunchedEffect
+        if(!playing) delay(50)
+        val longest=maxOf(texture.width,texture.height).coerceAtLeast(1)
+        val factor=minOf(1f,224f/longest)
+        val w=(texture.width*factor).toInt().coerceAtLeast(1)
+        val h=(texture.height*factor).toInt().coerceAtLeast(1)
+        val frames=List(if(playing) 2 else 1) { Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888) }
+        var index=0
+        do {
+            if(texture.isAvailable) runCatching { texture.getBitmap(frames[index]) }.getOrNull()?.let {
+                bitmap=it.asImageBitmap()
+                index=(index+1)%frames.size
+            }
+            if(playing) delay(90)
+        } while(playing)
+    }
+    Box(modifier.onGloballyPositioned { backdrop.origin=it.localToScreen(Offset.Zero) }.drawWithContent {
+        val frame=bitmap
+        val w=width.roundToPx().coerceAtLeast(1)
+        val h=height.roundToPx().coerceAtLeast(1)
+        val rotation=angle()
+        backdrop.layer.record {
+            drawRect(Color.Black)
+            if(frame!=null) rotate(rotation) {
+                drawImage(frame,dstSize=IntSize(w,h),
+                    dstOffset=IntOffset(((size.width-w)/2).toInt(),((size.height-h)/2).toInt()))
+            }
+        }
+    })
+}
+
 @Composable internal fun VideoAttachmentPlayer(repo:Repository,message:Message,close:()->Unit,save:()->Unit,external:()->Unit,forward:(()->Unit)?=null,sourceVisible:Boolean=true,active:Boolean=true) {
     val file=message.base.attachment ?: return
     val circle=file.isVideoCircle
-    val settings=if(circle) repo.state.collectAsState().value else null
-    val porthole=settings?.videoPorthole
-    val bubbles=settings?.circleBubbles
+    val settings by repo.state.collectAsState()
+    val porthole=settings.videoPorthole.takeIf { circle }
+    val bubbles=settings.circleBubbles
     var audioEnvelope by remember(file.sha256) { mutableStateOf<app.submarine.data.VideoAudioEnvelope?>(null) }
     var bubbleStrength by remember(file.sha256) { mutableFloatStateOf(0f) }
     val activeNow by rememberUpdatedState(active)
@@ -135,6 +196,7 @@ private val videoToolBackground=Color(0xFF19282D)
     var ready by remember { mutableStateOf(false) }
     var circleBounds by remember(player) { mutableStateOf<Rect?>(null) }
     var frameShown by remember(player) { mutableStateOf(false) }
+    var textureView by remember(player) { mutableStateOf<TextureView?>(null) }
     val firstFrameCover by animateFloatAsState(if(frameShown) 0f else 1f,tween(125),label="First video frame")
     var playing by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
@@ -239,36 +301,52 @@ private val videoToolBackground=Color(0xFF19282D)
     val obstacles=LocalPlayerObstacles.current
     DisposableEffect(obstacles) { obstacles?.videoOpen=true; onDispose { obstacles?.videoOpen=false } }
     val density=androidx.compose.ui.platform.LocalDensity.current
-    val audio=obstacles?.audioBounds?.takeIf { SharedAudio.fileId!=null }
-    val audioAtTop=audio!=null && audio.center.y<(obstacles?.viewport?.center?.y ?: 0f)
     val composerBanners=listOfNotNull(obstacles?.draft,obstacles?.reply,obstacles?.edit?.takeUnless { obstacles.editAtTop })
-    val lowerBanner=listOfNotNull(composerBanners.minByOrNull { it.top } ?: obstacles?.scrollBounds,
-        audio?.takeUnless {audioAtTop}).minByOrNull { it.top }
+    val lowerBanner=composerBanners.minByOrNull { it.top } ?: obstacles?.scrollBounds
     var overlayBottom by remember { mutableFloatStateOf(0f) }
     val topLimit=maxOf(obstacles?.viewport?.top ?: 0f,listOfNotNull(obstacles?.edit?.takeIf { obstacles.editAtTop },obstacles?.queueBounds,
-        obstacles?.selectionBounds,audio?.takeIf {audioAtTop}).maxOfOrNull { it.bottom } ?: 0f)
+        obstacles?.selectionBounds).maxOfOrNull { it.bottom } ?: 0f)
     val bottomInset=with(density) { lowerBanner?.let { ((overlayBottom-it.top).coerceAtLeast(0f)).toDp()+8.dp } ?: 0.dp }
     var overlayRight by remember { mutableFloatStateOf(0f) }
+    var overlayLeft by remember { mutableFloatStateOf(0f) }
     val restingBottom=maxOf(8.dp,bottomInset)
+    val source=obstacles?.videoAnchors?.get(message.base.id)
+    val groupAuthor=remember(settings.groups,message.base.chatId,message.base.id) {
+        settings.groups.find { it.id==message.base.chatId }?.lines?.find { it.id==message.base.id }?.author
+    }
+    val onLeft=!(source?.mine ?: ((groupAuthor ?: message.base.origin)==repo.identity.id))
+    val compactHeight=if(overlayBottom>0f) with(density) { ((overlayBottom-topLimit).toDp()-restingBottom-6.dp).coerceIn(0.dp,164.dp) }
+        else 164.dp
     val targetBottom=with(density) {
-        val x=overlayRight-8.dp.toPx()
-        val y=overlayBottom-restingBottom.toPx()
-        val resting=androidx.compose.ui.geometry.Rect(x-244.dp.toPx(),y-164.dp.toPx(),x,y)
-        val bubble=obstacles?.lastMessage
-        if(bubble!=null && resting.overlaps(bubble)) {
-            // Keep the controls reachable even when one message fills the viewport.
-            val safeTop=maxOf(topLimit,obstacles?.viewport?.top ?: 0f)
-            maxOf(restingBottom,(overlayBottom-maxOf(bubble.top-6.dp.toPx(),safeTop+164.dp.toPx())).toDp())
-        } else restingBottom
+        val gap=8.dp.toPx()
+        val height=compactHeight.toPx()
+        val lowestBottom=overlayBottom-restingBottom.toPx()
+        val highestBottom=minOf(lowestBottom,topLimit+height+6.dp.toPx())
+        val anchor=source?.bounds?.takeIf { sourceVisible && it.height>0f }
+        val chosenBottom=if(anchor!=null) {
+            val above=anchor.top-gap
+            val below=anchor.bottom+gap+height
+            when {
+                above>=highestBottom -> minOf(above,lowestBottom)
+                below<=lowestBottom -> maxOf(below,highestBottom)
+                else -> above.coerceIn(highestBottom,lowestBottom)
+            }
+        } else {
+            val left=if(onLeft) overlayLeft+gap else overlayRight-gap-244.dp.toPx()
+            val resting=Rect(left,lowestBottom-height,left+244.dp.toPx(),lowestBottom)
+            val last=obstacles?.lastMessage
+            if(last!=null && resting.overlaps(last)) (last.top-gap).coerceIn(highestBottom,lowestBottom) else lowestBottom
+        }
+        (overlayBottom-chosenBottom).toDp()
     }
     val animatedBottom by animateDpAsState(targetBottom,tween(220),label="videoPosition")
     val compactBottom=animatedBottom
     val opacity by animateFloatAsState(if((mini || circle) && !sourceVisible) .48f else 1f,tween(260),label="videoOpacity")
-    val compactHeight=if(overlayBottom>0f) with(density) { ((overlayBottom-topLimit).toDp()-compactBottom-6.dp).coerceIn(0.dp,164.dp) } else 164.dp
     val body:@Composable (() -> Unit,() -> Unit)->Unit = { resizePlayer,closePlayer ->
         val reveal=remember { Animatable(.92f) }
         LaunchedEffect(Unit) { reveal.animateTo(1f,tween(200)) }
-        BoxWithConstraints((if(mini) Modifier.padding(end=8.dp,bottom=compactBottom).width(244.dp).height(compactHeight) else Modifier.fillMaxSize())
+        BoxWithConstraints((if(mini) Modifier.absolutePadding(left=if(onLeft) 8.dp else 0.dp,
+            right=if(onLeft) 0.dp else 8.dp,bottom=compactBottom).width(244.dp).height(compactHeight) else Modifier.fillMaxSize())
             .graphicsLayer { scaleX=reveal.value; scaleY=reveal.value }
             .then(if(mini) Modifier.shadow(8.dp,RoundedCornerShape(18.dp)).border(1.dp,MaterialTheme.colorScheme.primary.copy(alpha=.42f*opacity),RoundedCornerShape(18.dp)) else Modifier)
             .clip(RoundedCornerShape(if(mini) 18.dp else 0.dp))
@@ -281,6 +359,11 @@ private val videoToolBackground=Color(0xFF19282D)
             val videoWidth=if(circle) maxOf(circleSide,circleSide*aspect) else minOf(width,height*aspect)
 
             val angle by animateFloatAsState(if(turn) 90f else 0f,label="videoRotation")
+            val controlBlur=settings.activeInterfaceBlur()
+            val contentGlass=settings.popupGlassSource==PopupGlassSource.SCREEN && controlBlur>0f
+            val videoBackdrop=rememberScrolledBackdrop(!circle && controls && contentGlass)
+            if(videoBackdrop!=null) VideoFrameBackdrop(videoBackdrop,textureView,playing,position.takeUnless { playing },frameShown,
+                videoWidth,videoWidth/aspect,{angle},Modifier.matchParentSize())
             Box(Modifier.requiredSize(width,height).graphicsLayer { rotationZ=angle; alpha=opacity }
                 .background(if(circle) Color.Transparent else Color.Black),contentAlignment=Alignment.Center) {
             Box(if(circle) Modifier.size(circleSide).onGloballyPositioned {
@@ -302,10 +385,12 @@ private val videoToolBackground=Color(0xFF19282D)
                             frameShown=false
                             surface=Surface(texture)
                             player.setSurface(surface)
+                            if(!circle) textureView=this@apply
                         }
                         override fun onSurfaceTextureSizeChanged(texture:SurfaceTexture,w:Int,h:Int) {}
                         override fun onSurfaceTextureUpdated(texture:SurfaceTexture) { if(!frameShown) frameShown=true }
                         override fun onSurfaceTextureDestroyed(texture:SurfaceTexture):Boolean {
+                            if(textureView===this@apply) textureView=null
                             surface?.release()
                             surface=null
                             return true
@@ -323,22 +408,6 @@ private val videoToolBackground=Color(0xFF19282D)
             }
             if(!ready && !failed) CircularProgressIndicator()
             if(failed) TextButton(onClick=external) { Text(stringResource(LocalizedStrings.ui_open_in_another_player)) }
-            androidx.compose.animation.AnimatedVisibility(controls && !circle,modifier=Modifier.align(Alignment.TopEnd),enter=fadeIn(),exit=fadeOut()) {
-                if(mini) Row(Modifier.padding(6.dp).background(videoToolBackground,RoundedCornerShape(28.dp))) {
-                    IconButton(onClick=resizePlayer) { Icon(Icons.Rounded.Fullscreen,stringResource(LocalizedStrings.ui_change_player_size),tint=Color.White) }
-                    IconButton(onClick=closePlayer) { Icon(Icons.Rounded.Close,stringResource(LocalizedStrings.ui_close_the_video),tint=Color.White) }
-                } else VideoTools(forward,save,external,{ rotated=!rotated },resizePlayer,closePlayer)
-            }
-            androidx.compose.animation.AnimatedVisibility(controls && ready && !circle,
-                modifier=Modifier.align(Alignment.BottomCenter),enter=fadeIn(),exit=fadeOut()) {
-                Row(Modifier.padding(horizontal=10.dp,vertical=6.dp).fillMaxWidth().background(videoToolBackground,RoundedCornerShape(28.dp)).padding(start=2.dp,end=14.dp),verticalAlignment=Alignment.CenterVertically) {
-                    IconButton(onClick=::togglePlayback) {
-                        Icon(if(playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            if(playing) stringResource(LocalizedStrings.ui_pause) else stringResource(LocalizedStrings.ui_reproduce),tint=Color.White)
-                    }
-                    VideoSeekBar(position,duration,Modifier.weight(1f),::seek)
-                }
-            }
             }
             if(circle && porthole!=null) {
                 val buttonSize=if(minOf(width,height)<210.dp) 34.dp else 42.dp
@@ -353,6 +422,35 @@ private val videoToolBackground=Color(0xFF19282D)
                     }
                 }
             }
+            }
+            if(!circle) CompositionLocalProvider(LocalBlurRadius provides controlBlur,
+                LocalCardBackdrop provides LocalCardBackdrop.current.takeIf { !contentGlass && controlBlur>0f }) {
+                val controlInsets=if(mini) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+                Box(Modifier.matchParentSize().then(controlInsets).graphicsLayer { alpha=opacity }) {
+                    AnimatedVisibility(controls,modifier=Modifier.align(Alignment.TopEnd),enter=fadeIn(),exit=fadeOut()) {
+                        if(mini) VideoControlPanel(videoBackdrop,Modifier.padding(6.dp)) {
+                            Row {
+                                IconButton(onClick=resizePlayer) {
+                                    Icon(Icons.Rounded.Fullscreen,stringResource(LocalizedStrings.ui_change_player_size))
+                                }
+                                IconButton(onClick=closePlayer) {
+                                    Icon(Icons.Rounded.Close,stringResource(LocalizedStrings.ui_close_the_video))
+                                }
+                            }
+                        } else VideoTools(forward,save,external,{ rotated=!rotated },resizePlayer,closePlayer,videoBackdrop)
+                    }
+                    AnimatedVisibility(controls && ready,modifier=Modifier.align(Alignment.BottomCenter),enter=fadeIn(),exit=fadeOut()) {
+                        VideoControlPanel(videoBackdrop,Modifier.padding(horizontal=10.dp,vertical=6.dp).fillMaxWidth()) {
+                            Row(Modifier.padding(start=2.dp,end=14.dp),verticalAlignment=Alignment.CenterVertically) {
+                                IconButton(onClick=::togglePlayback) {
+                                    Icon(if(playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        if(playing) stringResource(LocalizedStrings.ui_pause) else stringResource(LocalizedStrings.ui_reproduce))
+                                }
+                                VideoSeekBar(position,duration,Modifier.weight(1f),::seek)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -386,14 +484,30 @@ private val videoToolBackground=Color(0xFF19282D)
         return
     }
     if(mini) Box(Modifier.fillMaxSize().clip(androidx.compose.ui.graphics.RectangleShape).onGloballyPositioned {
-        val bounds=it.boundsInWindow(); overlayBottom=bounds.bottom; overlayRight=bounds.right
-    },contentAlignment=Alignment.BottomEnd) { body(::resize,close) }
-    else MediaDialog({ if(closingPlayer) close() else resize() }) { dismiss ->
+        val bounds=it.boundsInWindow()
+        overlayBottom=bounds.bottom; overlayLeft=bounds.left; overlayRight=bounds.right
+    },contentAlignment=if(onLeft) AbsoluteAlignment.BottomLeft else AbsoluteAlignment.BottomRight) { body(::resize,close) }
+    else MediaDialogWithAction({ if(closingPlayer) close() else resize() },blurBehind=false) { _,dismiss ->
         val view=androidx.compose.ui.platform.LocalView.current
         val window=(view.parent as? DialogWindowProvider)?.window
-        SideEffect { window?.statusBarColor=android.graphics.Color.TRANSPARENT }
-        Box(Modifier.fillMaxSize().background(Color.Black).systemBarsPadding()) {
-            body(dismiss,{ closingPlayer=true; dismiss() })
+        DisposableEffect(window,view) {
+            val controller=window?.let { WindowCompat.getInsetsController(it,view) }
+            if(window!=null && controller!=null) {
+                WindowCompat.setDecorFitsSystemWindows(window,false)
+                window.statusBarColor=android.graphics.Color.TRANSPARENT
+                window.navigationBarColor=android.graphics.Color.TRANSPARENT
+                window.isStatusBarContrastEnforced=false
+                window.isNavigationBarContrastEnforced=false
+                window.attributes=window.attributes.apply {
+                    layoutInDisplayCutoutMode=android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+                controller.systemBarsBehavior=WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            }
+            onDispose { controller?.show(WindowInsetsCompat.Type.systemBars()) }
+        }
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            body({dismiss(null)},{ closingPlayer=true; dismiss(null) })
         }
     }
 }

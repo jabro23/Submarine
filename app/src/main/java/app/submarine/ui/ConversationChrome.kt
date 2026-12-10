@@ -17,8 +17,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 @Composable internal fun Modifier.floatingConversationPanel(shape:Shape,backdrop:ScrolledBackdrop?,opacity:Float):Modifier =
-    clip(shape).cardBackdrop(shape,scroll=backdrop)
-        .background(conversationPanelColor(opacity),shape)
+    clip(shape).cardBackdrop(shape,scroll=backdrop).background(conversationPanelColor(opacity),shape)
 
 @Composable internal fun conversationPanelColor(opacity:Float):androidx.compose.ui.graphics.Color {
     val colors=MaterialTheme.colorScheme

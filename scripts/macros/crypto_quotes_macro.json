@@ -1,0 +1,15 @@
+{
+  "name": "Курс криптовалют",
+  "description": "BTC, ETH, BNB, SOL, XRP, TRX, DOGE, ADA, LINK и TON. Котировки в USDT и изменение за 24 часа. Источник — app:/crypto_quotes.json на Яндекс Диске.",
+  "variable": "crypto_quotes",
+  "command": "/crypto",
+  "reply": "{{crypto_quotes}}",
+  "direct": true,
+  "groups": true,
+  "cooldownSeconds": 60,
+  "source": {
+    "file": "crypto_quotes.json",
+    "field": "summary",
+    "refreshSeconds": 300
+  }
+}

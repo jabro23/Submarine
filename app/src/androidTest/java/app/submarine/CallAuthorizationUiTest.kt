@@ -20,6 +20,62 @@ import java.io.File
 class CallAuthorizationUiTest {
     private val instrumentation=InstrumentationRegistry.getInstrumentation()
 
+    @Test fun vkLoginProbesOnceAndReopensTheTurnInvitationAfterVerifiedSignIn():Unit = runBlocking {
+        val target=instrumentation.targetContext
+        val directory=File(target.cacheDir,"login-probe-"+newId()).apply { mkdirs() }
+        lateinit var fixture:SubmarineApp
+        val context=object:ContextWrapper(target) {
+            override fun getApplicationContext()=fixture
+            override fun getFilesDir()=directory
+            override fun checkPermission(permission:String,pid:Int,uid:Int)=
+                if(permission==android.Manifest.permission.RECORD_AUDIO) android.content.pm.PackageManager.PERMISSION_GRANTED
+                else super.checkPermission(permission,pid,uid)
+        }
+        try {
+            fixture=android.app.Instrumentation.newApplication(SubmarineApp::class.java,context) as SubmarineApp
+            val repo=fixture.repository
+            repo.load()
+            val peer="a".repeat(64)
+            repo.addPeer(Invitation(fingerprint=peer,name="Test",hosts=listOf("127.0.0.1")),"127.0.0.1")
+            val link="https://vk.ru/call/join/test_fixture"
+            fixture.vkTurn.configure(true,link)
+            repo.defaultVkInviteAcceptance()
+            assertTrue(repo.state.value.acceptVkInvites)
+            repo.acceptVkInvites(false)
+            repo.defaultVkInviteAcceptance()
+            assertFalse(repo.state.value.acceptVkInvites)
+            val controller=CallController(context,repo,DirectTransport(repo)) { throw VkLoginRequired(VK_MOBILE_LOGIN) }
+            instrumentation.runOnMainSync {
+                controller.start(peer)
+                controller.microphoneGranted()
+            }
+            val deadline=SystemClock.elapsedRealtime()+5000
+            while(controller.state.value?.authorizationAttempt==null && SystemClock.elapsedRealtime()<deadline) SystemClock.sleep(25)
+            instrumentation.runOnMainSync {
+                try {
+                    val automatic=checkNotNull(controller.state.value)
+                    val attempt=checkNotNull(automatic.authorizationAttempt)
+                    assertTrue(automatic.vkLoginSilently)
+                    assertEquals(VK_MOBILE_LOGIN,automatic.verificationPage)
+                    assertFalse(controller.completeVkLogin(automatic.id,attempt,false))
+                    val fallback=checkNotNull(controller.state.value)
+                    assertTrue(fallback.needsVkLogin)
+                    assertNull(fallback.authorizationAttempt)
+                    controller.openAuthorization(fallback.id,VK_MOBILE_LOGIN)
+                    val manual=checkNotNull(controller.state.value)
+                    assertFalse(manual.vkLoginSilently)
+                    assertFalse(controller.completeVkLogin(manual.id,attempt,true))
+                    assertTrue(controller.completeVkLogin(manual.id,checkNotNull(manual.authorizationAttempt),true))
+                    val resumed=checkNotNull(controller.state.value)
+                    assertEquals(automatic.id,resumed.id)
+                    assertEquals(link,resumed.verificationPage)
+                    assertFalse(resumed.needsVkLogin)
+                    assertNotNull(resumed.authorizationAttempt)
+                } finally { controller.end();controller.dismiss() }
+            }
+        } finally { directory.deleteRecursively() }
+    }
+
     @Test fun expiredPrimarySelectsDistinctReceivedInvitation(): Unit = runBlocking {
         val target = instrumentation.targetContext
         val directory = File(target.cacheDir, "invite-test-${newId()}").apply { mkdirs() }

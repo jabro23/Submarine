@@ -5,6 +5,8 @@ import app.submarine.SubmarineApp
 import app.submarine.core.Peer
 import app.submarine.core.codec
 import app.submarine.data.EncryptedFiles
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,7 +31,7 @@ private const val RECORD="push-pairing-v1"
 internal enum class PairingNotice { NONE, EXPIRED, FAILED, DECLINED }
 internal data class PairingState(val canRequest:Boolean=false,val waiting:Boolean=false,val incomingName:String="",
     val requestId:String="",val operatorBusy:Boolean=false,val queued:Int=0,val canCancel:Boolean=false,
-    val notice:PairingNotice=PairingNotice.NONE)
+    val notice:PairingNotice=PairingNotice.NONE,val relayQueued:Int=0)
 internal data class PairingDelivery(val file:String,val data:String)
 
 private val canonicalKeys=listOf("expires","nonce","profile","relay","replyKey")
@@ -54,6 +56,8 @@ internal class PushPairing(private val app:SubmarineApp) {
     private var record=PairRecord()
     private var loaded=false
     private var notice=PairingNotice.NONE
+    private var relayQueued=0
+    private var nextQueueCheck=0L
     private val ui=MutableStateFlow(PairingState())
     val state=ui.asStateFlow()
 
@@ -62,11 +66,30 @@ internal class PushPairing(private val app:SubmarineApp) {
         scope.launch {
             repo.ready.first { it }
             while(isActive) {
-                try { advance() }
+                try { refreshQueueCount(); advance() }
                 catch(e:CancellationException) { throw e }
                 catch(_:Exception) { /* The persisted attempt budget and expiry drive the next step. */ }
                 delay(5_000)
             }
+        }
+    }
+
+    private suspend fun refreshQueueCount() {
+        val now=android.os.SystemClock.elapsedRealtime()
+        if(now<nextQueueCheck) return
+        nextQueueCheck=now+30_000
+        val visible=withContext(Dispatchers.Main.immediate) {
+            ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        }
+        val count=if(visible && repo.identity.id==operator && !app.profileSession.signedOut.value &&
+            relay.status.value.stage==RelayStage.REGISTERED) {
+            try { relay.enrollmentCount() }
+            catch(e:CancellationException) { throw e }
+            catch(_:Exception) { 0 }
+        } else 0
+        lock.withLock {
+            relayQueued=count
+            publish()
         }
     }
 
@@ -105,14 +128,20 @@ internal class PushPairing(private val app:SubmarineApp) {
         it.id==uid && it.diskUrl.isNotEmpty() && it.signingKey.isNotEmpty() && it.encryptionKey.isNotEmpty()
     }
     private fun publish() {
-        val incoming=record.waiting.firstOrNull()
+        val active=record.operator
+        val deciding=active?.takeIf { it.relayQueued && it.reply.isEmpty() && it.decision.isEmpty() }
+        val incoming=deciding ?: record.waiting.firstOrNull { it.decision.isEmpty() }
         ui.value=PairingState(canRequest=relay.supported && relay.standard!=null && operator.isHex(64) &&
             repo.identity.id!=operator && repo.state.value.diskPath.isNotEmpty() && contact(operator)!=null &&
             !app.profileSession.signedOut.value,
             waiting=record.requester!=null,incomingName=incoming?.let { contact(it.peer)?.displayName }.orEmpty(),
-            requestId=incoming?.nonce.orEmpty(),operatorBusy=record.operator!=null,queued=record.waiting.size,
-            canCancel=record.requester?.reply?.isEmpty()==true,notice=notice)
+            requestId=incoming?.nonce.orEmpty(),operatorBusy=active!=null && deciding==null,
+            queued=record.waiting.size+if(deciding!=null) 1 else 0,
+            canCancel=record.requester?.reply?.isEmpty()==true,notice=notice,
+            relayQueued=if(repo.identity.id==operator && signedInForQueue()) relayQueued else 0)
     }
+
+    private fun signedInForQueue() = !app.profileSession.signedOut.value && relay.status.value.stage==RelayStage.REGISTERED
 
     suspend fun request()=withContext(Dispatchers.IO) {
         lock.withLock {
@@ -176,6 +205,14 @@ internal class PushPairing(private val app:SubmarineApp) {
     private fun decline(nonce:String)=JSONObject().put("declined",nonce).toString()
 
     private suspend fun advance() {
+        val forward=lock.withLock {
+            refresh()
+            record.operator==null && record.waiting.any { it.ready(System.currentTimeMillis()) }
+        }
+        if(forward && relay.hasPairingQueue()) lock.withLock {
+            refresh()
+            save(record.moveToRelay(System.currentTimeMillis()))
+        }
         val work=lock.withLock {
             refresh()
             val now=System.currentTimeMillis()
@@ -187,8 +224,12 @@ internal class PushPairing(private val app:SubmarineApp) {
                 save(record.copy(requester=null))
             }
             if(active!=null && active.attempts>=MAX_PAIRING_ATTEMPTS && now>=active.nextAttempt) {
-                notice=PairingNotice.FAILED
-                save(record.copy(operator=null))
+                if(active.relayQueued && active.submitted && active.reply.isEmpty()) {
+                    save(record.copy(operator=active.copy(attempts=0,nextAttempt=now+120_000L)))
+                } else {
+                    notice=PairingNotice.FAILED
+                    save(record.copy(operator=null))
+                }
             }
             record.requester?.takeIf { it.reply.isNotEmpty() && it.ready(now) }?.let {
                 return@withLock it.attempted(now).also { work -> save(record.copy(requester=work)) }
@@ -205,17 +246,34 @@ internal class PushPairing(private val app:SubmarineApp) {
             if(work.sent) {
                 if(response?.optString("nonce")==work.nonce) relay.clearPairingReply()
                 updateOperator(work,null)
-            } else if(response?.optString("nonce")==work.nonce) {
+            } else if(response!=null) {
+                val nonce=response.getString("nonce")
                 val payload=response.getString("data")
                 val decoded=readRelayRecord(checkNotNull(relay.standard),JSONObject(payload))
-                require(decoded.getString("request")==work.nonce)
-                updateOperator(work,work.copy(reply=payload).nextStage())
-                app.disk.wakePairing()
-            } else if(response==null && !work.submitted) {
+                require(decoded.getString("request")==nonce)
+                val accepted=lock.withLock {
+                    if(record.operator!=work) return@withLock false
+                    val next=record.takeReply(nonce,payload,System.currentTimeMillis())
+                    val found=next!=record
+                    if(found) save(next)
+                    found
+                }
+                if(accepted) app.disk.wakePairing()
+                else if(lock.withLock { nonce in record.reviewed && nonce!=record.operator?.nonce &&
+                        record.waiting.none { it.nonce==nonce } }) relay.clearPairingReply()
+            } else if(!work.submitted) {
                 val spki=android.util.Base64.decode(checkNotNull(contact(work.peer)).signingKey,android.util.Base64.DEFAULT)
-                relay.submitPairing(JSONObject().put("spki",sprEncode(spki))
-                    .put("request",JSONObject(work.request)).toString())
+                val request=JSONObject().put("spki",sprEncode(spki)).put("request",JSONObject(work.request))
+                val envelope=if(work.relayQueued) JSONObject().put("intent","queue").put("envelope",request) else request
+                relay.submitPairing(envelope.toString())
                 updateOperator(work,work.copy(submitted=true).nextStage())
+            } else if(work.relayQueued && work.decision.isNotEmpty() && !work.decisionSent) {
+                relay.submitPairing(JSONObject().put("intent",work.decision).put("nonce",work.nonce).toString())
+                updateOperator(work,work.copy(decisionSent=true).nextStage())
+            } else if(work.relayQueued && work.submitted) {
+                lock.withLock {
+                    if(record.operator==work) save(record.deferOperator(System.currentTimeMillis()))
+                }
             }
         }
     }
@@ -234,7 +292,7 @@ internal class PushPairing(private val app:SubmarineApp) {
         if(response.optString("error").isNotEmpty()) {
             lock.withLock {
                 if(record.requester==pending) {
-                    notice=PairingNotice.FAILED
+                    notice=if(response.optString("error")=="declined") PairingNotice.DECLINED else PairingNotice.FAILED
                     save(record.copy(requester=null))
                 }
             }
@@ -284,7 +342,7 @@ internal class PushPairing(private val app:SubmarineApp) {
                         value.getLong("expires")-now in 1L..(PAIRING_TTL+PAIRING_CLOCK_MARGIN)) {
                         val item=checkNotNull(PendingPair(operator,peer.id,data).restore())
                         val next=record.enqueue(item)
-                        if(next==record && record.waiting.size>=MAX_PAIRING_WAITING &&
+                        if(next==record && record.waiting.size+(if(record.operator==null) 0 else 1)>=MAX_PAIRING_WAITING &&
                             identifier !in record.reviewed && record.waiting.none { it.peer==peer.id } &&
                             record.operator?.peer!=peer.id) return@withLock false
                         save(next)

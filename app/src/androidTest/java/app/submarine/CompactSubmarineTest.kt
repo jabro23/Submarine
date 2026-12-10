@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
@@ -31,6 +32,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.ConnectionBezelRange
 import app.submarine.net.ConnectionUptime
 import app.submarine.ui.BezelOverflowOverlay
+import app.submarine.ui.BezelBubbleStream
 import app.submarine.ui.FrostedAlertDialog
 import app.submarine.ui.bezelOverflow
 import app.submarine.ui.drawDetailedSubmarine
@@ -43,6 +45,27 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicReference
 
 class CompactSubmarineTest {
+    @Test fun invisiblePortholeLetsExistingBubblesFinishAndResumesAtItsNewPosition() {
+        val stream=BezelBubbleStream()
+        val first=Rect(264f,140f,336f,212f)
+        val returned=first.translate(Offset(0f,20f))
+        stream.advance(0L,first)
+        stream.advance(140L,first)
+        val launched=stream.particles
+        stream.advance(300L,null)
+        assertEquals(launched,stream.particles)
+        assertTrue(stream.particles.all { it.age(stream.time)>0f })
+        stream.advance(400L,returned)
+        assertTrue(stream.particles.size>launched.size)
+        assertEquals(launched,stream.particles.take(launched.size))
+        assertTrue(stream.particles.drop(launched.size).all { it.anchor==returned })
+        stream.advance(4_000L,null)
+        assertTrue(stream.particles.isEmpty())
+        val compact=BezelBubbleStream()
+        compact.advance(0L,first,1.5f)
+        assertTrue(compact.particles.first().age(600L)>launched.first().age(600L))
+    }
+
     @Test fun networkDialogShowsBubblesAboveItsPortholeUntilReset() {
         val instrumentation=InstrumentationRegistry.getInstrumentation()
         val anchorOnScreen=AtomicReference<Rect>()

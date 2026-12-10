@@ -1,10 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="push_title">Push-уведомления</string>
-    <string name="push_description">Помогают приложению быстрее проверить входящие сообщения и звонки в фоне.</string>
+    <string name="push_share_device_statistics">Передавать имя профиля и модель устройства</string>
+    <string name="push_share_device_statistics_hint">Эти данные видны администратору Push Relay в статистике устройств. Содержимое переписки и звонков через пуши не передаётся и администратору недоступно.</string>
+    <string name="push_test_title">Тестовый Push</string>
+    <string name="push_test_received">Телефон получил уведомление от Push Relay.</string>
+    <string name="push_description">Пуш будит приложение на устройстве, чтобы оно проверило Яндекс Диск на новые сообщения и входящие звонки.</string>
     <string name="push_enable">Включить push</string>
-    <string name="push_pair_waiting">Ожидаем подтверждения от владельца Relay</string>
+    <string name="push_pair_waiting">Ожидаем подтверждения от владельца Relay. Заявка действует до недели.</string>
     <string name="push_pair_queue">Запросов в очереди: %1$d</string>
+    <string name="push_pair_review">Заявки на подключение пушей</string>
+    <string name="push_pair_relay_queue">Заявок на сервере: %1$d</string>
+    <string name="push_pair_relay_admin">Все заявки на сервере можно посмотреть и одобрить в Firebase Admin.</string>
+    <string name="push_pair_empty">Нет заявок на подключение.</string>
     <string name="push_pair_expired">Срок запроса истёк. Можно отправить новый.</string>
     <string name="push_pair_declined">Владелец Relay отклонил запрос.</string>
     <string name="push_pair_from">%1$s хочет подключить push</string>

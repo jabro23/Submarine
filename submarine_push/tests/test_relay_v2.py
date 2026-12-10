@@ -14,10 +14,13 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from relay_protocol import identity_uid, lines, millis
-from pairing_lab import approve_request, make_request, open_response, serve_operator, set_operator
+from pairing_lab import (REQUEST_TTL, approve_request, approve_requests, decide_request, enqueue_request, make_request, open_response,
+                         publish_enrollment_summary,
+                         prepare_enrollment, publish_enrollment, serve_operator, set_operator)
 from relay_state import connect
 from relay_transport import RemoteError, b64, json_bytes, session, unb64
-from relay_v2 import DAILY_SLOTS, SCHEMA, dispatch, ingest_slot, reserve_tickets, signed
+from relay_v2 import (DAILY_SLOTS, SCHEMA, EnrollmentPolicyChanged, admin_devices, admin_device_signal, admin_enrollment_permission,
+                      admin_enrollment_profiles, admin_profile, dispatch, ingest_slot, reserve_tickets, signed)
 
 
 class RelayV2Tests(unittest.TestCase):
@@ -90,6 +93,10 @@ class RelayV2Tests(unittest.TestCase):
         self.assertEqual({token for token,_,_ in self.sent},{t1,t2})
         self.assertEqual(len(self.sent),2)
         self.assertTrue(all(data["spr_v"]=="2" and data["kind"]=="wake" for _,data,_ in self.sent))
+        devices={entry["id"]:entry for entry in admin_devices(self.db,self.now+2000)}
+        self.assertEqual((devices[a.device]["wake"],devices[b.device]["wake"],devices[c.device]["wake"]),(0,1,1))
+        self.assertEqual(set(devices[b.device]),{"id","profile","status","until","wake","call"})
+        self.assertEqual(devices[b.device]["profile"],recipient.uid)
 
     def test_bad_signature_expired_request_and_revocation(self):
         sender, target=self.profile(),self.profile()
@@ -106,6 +113,240 @@ class RelayV2Tests(unittest.TestCase):
         self.ingest(b,"register",self.slot(b,"register","revoke",{"profile":target.uid}))
         self.assertFalse(dispatch(self.db,self.config,self,self.now))
         self.assertEqual(self.sent,[])
+
+    def test_device_statistics_stay_local_and_are_removed_by_the_next_registration(self):
+        device=self.ticket(self.profile())
+        token=self.register(device)
+        body={"profile":device.profile.uid,"spki":b64(device.profile.spki),"token":token,
+              "allow":{"wake":[],"call":[]},"statistics":{"name":"Тестовый профиль","model":"Тестовый телефон"}}
+        packet=self.slot(device,"register","register",body)
+        self.assertNotIn(body["statistics"]["name"],json.dumps(packet,ensure_ascii=False))
+        self.ingest(device,"register",packet)
+        registered=admin_devices(self.db,self.now)[0]
+        self.assertEqual((registered["name"],registered["model"]),("Тестовый профиль","Тестовый телефон"))
+        raw=self.db.execute("SELECT ack FROM v2_slots WHERE device=?",(device.device,)).fetchone()["ack"]
+        ack=json.loads(raw)
+        self.assertTrue(ack["deviceStatistics"])
+        self.assertNotIn("name",ack)
+        self.assertNotIn("model",ack)
+        body["statistics"]["model"]="x"*65
+        self.ingest(device,"register",self.slot(device,"register","register",body))
+        self.assertEqual(admin_devices(self.db,self.now)[0]["model"],"Тестовый телефон")
+        self.register(device)
+        self.assertNotIn("name",admin_devices(self.db,self.now)[0])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM v2_device_statistics").fetchone()[0],0)
+
+    def test_admin_device_signal_has_its_own_rate_limit_and_statistics(self):
+        first,second,unregistered=(self.ticket(self.profile()) for _ in range(3))
+        token=self.register(first)
+        self.register(second)
+        self.assertEqual(admin_device_signal(self.db,self.config,self,unregistered.device,self.now),"inactive")
+        self.assertEqual(admin_device_signal(self.db,self.config,self,first.device,self.now),"accepted")
+        self.assertEqual(admin_device_signal(self.db,self.config,self,second.device,self.now),"limited")
+        self.assertEqual(admin_device_signal(self.db,self.config,self,first.device,self.now+30_000),"limited")
+        self.assertEqual(admin_device_signal(self.db,self.config,self,second.device,self.now+30_000),"accepted")
+        actual,data,ttl=self.sent[0]
+        self.assertEqual((actual,data["device"],data["kind"],ttl),(token,first.device,"test",60))
+        self.assertEqual(set(data),{"spr_v","relay","device","kind","event_id","expires"})
+        self.assertTrue(all(entry["wake"]==entry["call"]==0 for entry in admin_devices(self.db,self.now)))
+        self.assertEqual(admin_device_signal(self.db,self.config,self,first.device,self.now,kind="info"),"accepted")
+        self.assertEqual(self.sent[-1][1]["kind"],"info")
+        self.assertEqual(set(self.sent[-1][1]),set(data))
+        self.assertEqual(admin_device_signal(self.db,self.config,self,first.device,self.now,kind="info"),"limited")
+
+    def test_profile_block_revokes_devices_and_rejects_new_tickets(self):
+        profile=self.profile()
+        first,second=self.ticket(profile),self.ticket(profile)
+        self.register(first)
+        self.register(second)
+        remote=Mock()
+        admin_profile(self.db,remote,profile.uid,True)
+        remote.change.assert_called_once_with("PATCH","",{f"access/{first.device}":None,f"access/{second.device}":None})
+        self.assertTrue(all(entry["status"]=="expired" for entry in admin_devices(self.db,self.now)))
+        approval=(profile.uid,secrets.token_hex(16),self.now+30_000)
+        account=Mock()
+        with self.assertRaises(ValueError):
+            reserve_tickets(self.config,self.db,remote,account,{},1,approval=approval,now=self.now)
+        account.jwt.assert_not_called()
+        third=self.ticket(profile)
+        self.register(third)
+        self.assertIsNone(self.db.execute("SELECT token FROM v2_devices WHERE device=?",(third.device,)).fetchone()["token"])
+        admin_profile(self.db,remote,profile.uid,False)
+        self.assertEqual(len(reserve_tickets(self.config,self.db,remote,account,{},1,approval=approval,now=self.now)),1)
+
+    def test_persistent_manual_queue_and_retryable_result(self):
+        profile=self.profile()
+        reply=x25519.X25519PrivateKey.generate()
+        signer=ed25519.Ed25519PrivateKey.generate()
+        request=make_request(self.relay,profile.spki,lambda data:profile.key.sign(data,ec.ECDSA(hashes.SHA256())),
+                             reply,self.now)
+        envelope={"request":request,"spki":b64(profile.spki)}
+        nonce=enqueue_request(self.config,self.db,envelope,"operator",self.now)
+        self.assertEqual(nonce,enqueue_request(self.config,self.db,envelope,"operator",self.now))
+        account=Mock(email="fixture@example.invalid")
+        account.jwt.return_value="fixture-custom-token"
+        remote=Mock()
+        self.assertFalse(prepare_enrollment(self.config,self.db,remote,account,{},signer,self.now))
+        with self.assertRaises(ValueError):
+            decide_request(self.db,nonce,"approve",self.now,origin="other")
+        decide_request(self.db,nonce,"approve",self.now)
+        with self.assertRaises(ValueError):
+            decide_request(self.db,nonce,"reject",self.now)
+        path=self.db.execute("PRAGMA database_list").fetchone()["file"]
+        restored=connect(path)
+        self.addCleanup(restored.close)
+        self.assertTrue(prepare_enrollment(self.config,restored,remote,account,{},signer,self.now))
+        item=restored.execute("SELECT * FROM v2_enrollment WHERE nonce=?",(nonce,)).fetchone()
+        remote.change.side_effect=RemoteError("temporary")
+        with self.assertRaises(RemoteError):
+            publish_enrollment(restored,remote,signer,item,self.now)
+        remote.change.side_effect=None
+        response=publish_enrollment(restored,remote,signer,item,self.now)
+        ticket=open_response({},signer.public_key(),request,reply,json.loads(response["data"]),self.now)
+        self.assertEqual("fixture-custom-token",ticket["customToken"])
+        self.assertFalse(prepare_enrollment(self.config,restored,remote,account,{},signer,self.now))
+        account.jwt.assert_called_once()
+
+    def test_batch_approval_is_atomic_and_retryable(self):
+        nonces=[]
+        for _ in range(3):
+            profile=self.profile()
+            request=make_request(self.relay,profile.spki,lambda data:profile.key.sign(data,ec.ECDSA(hashes.SHA256())),
+                                 x25519.X25519PrivateKey.generate(),self.now)
+            nonces.append(enqueue_request(self.config,self.db,{"request":request,"spki":b64(profile.spki)},"",self.now))
+        first,second,declined=nonces
+        decide_request(self.db,declined,"reject",self.now)
+        for batch, now in (([first,declined],self.now),([first,first],self.now),([first,second],self.now+REQUEST_TTL)):
+            with self.assertRaises(ValueError):
+                approve_requests(self.db,batch,now)
+        decisions=dict(self.db.execute("SELECT nonce,decision FROM v2_enrollment"))
+        self.assertEqual(decisions,{first:"pending",second:"pending",declined:"reject"})
+        approve_requests(self.db,[first,second],self.now)
+        approve_requests(self.db,[first,second],self.now)
+        self.assertEqual(dict(self.db.execute("SELECT nonce,decision FROM v2_enrollment")),
+                         {first:"approve",second:"approve",declined:"reject"})
+
+    def test_queue_summary_is_signed_private_and_updated_when_count_changes(self):
+        operator=self.ticket(self.profile())
+        self.register(operator)
+        remote=Mock()
+        signer=ed25519.Ed25519PrivateKey.generate()
+        set_operator(self.db,remote,operator.device,self.now)
+        remote.reset_mock()
+        snapshot=publish_enrollment_summary(self.db,remote,signer,self.now,None)
+        self.assertEqual(publish_enrollment_summary(self.db,remote,signer,self.now+1,snapshot),snapshot)
+        remote.change.assert_called_once()
+        profile=self.profile()
+        request=make_request(self.relay,profile.spki,lambda data:profile.key.sign(data,ec.ECDSA(hashes.SHA256())),
+                             x25519.X25519PrivateKey.generate(),self.now)
+        enqueue_request(self.config,self.db,{"request":request,"spki":b64(profile.spki)},"",self.now)
+        publish_enrollment_summary(self.db,remote,signer,self.now+2,snapshot)
+        method,path,record=remote.change.call_args.args
+        self.assertEqual((method,path),("PUT",f"status/{operator.device}/enrollment"))
+        signer.public_key().verify(unb64(record["signature"]),lines("submarine-push/record/v2",record["data"]))
+        payload=json.loads(unb64(record["data"]))
+        self.assertEqual(payload,{"device":operator.device,"epoch":operator.epoch,"pending":1,
+                                  "issuedAt":self.now+2,"until":self.now+90_002})
+
+    def test_week_long_request_keeps_short_ticket_and_cannot_replay_after_ticket_expiry(self):
+        profile=self.profile()
+        reply=x25519.X25519PrivateKey.generate()
+        signer=ed25519.Ed25519PrivateKey.generate()
+        request=make_request(self.relay,profile.spki,lambda data:profile.key.sign(data,ec.ECDSA(hashes.SHA256())),
+                             reply,self.now)
+        nonce=enqueue_request(self.config,self.db,{"request":request,"spki":b64(profile.spki)},"",self.now)
+        approved=self.now+6*24*60*60_000
+        account=Mock(email="fixture@example.invalid")
+        account.jwt.return_value="fixture-custom-token"
+        remote=Mock()
+        decide_request(self.db,nonce,"approve",approved)
+        self.assertTrue(prepare_enrollment(self.config,self.db,remote,account,{},signer,approved))
+        item=self.db.execute("SELECT * FROM v2_enrollment WHERE nonce=?",(nonce,)).fetchone()
+        response=publish_enrollment(self.db,remote,signer,item,approved)
+        ticket=open_response({},signer.public_key(),request,reply,json.loads(response["data"]),approved)
+        self.assertEqual(approved+300_000,ticket["until"])
+        self.assertEqual(ticket["until"],response["until"])
+        with self.assertRaises(ValueError):
+            approve_request(self.config,self.db,remote,account,{},signer,request,profile.spki,ticket["until"]+1)
+        with self.assertRaises(ValueError):
+            enqueue_request(self.config,self.db,{"request":request,"spki":b64(profile.spki)},"",ticket["until"]+1)
+        new_request=make_request(self.relay,profile.spki,lambda data:profile.key.sign(data,ec.ECDSA(hashes.SHA256())),
+                                 reply,ticket["until"]+1)
+        self.assertEqual(enqueue_request(self.config,self.db,{"request":new_request,"spki":b64(profile.spki)},
+                                        "",ticket["until"]+1),new_request["nonce"])
+
+    def test_automatic_mode_never_approves_an_unlisted_profile(self):
+        profile=self.profile()
+        reply=x25519.X25519PrivateKey.generate()
+        signer=ed25519.Ed25519PrivateKey.generate()
+        request=make_request(self.relay,profile.spki,lambda data:profile.key.sign(data,ec.ECDSA(hashes.SHA256())),
+                             reply,self.now)
+        enqueue_request(self.config,self.db,{"request":request,"spki":b64(profile.spki)},"",self.now)
+        self.db.execute("INSERT INTO v2_meta VALUES ('enrollment-mode','automatic')")
+        account=Mock(email="fixture@example.invalid")
+        account.jwt.return_value="fixture-custom-token"
+        remote=Mock()
+        self.assertFalse(prepare_enrollment(self.config,self.db,remote,account,{},signer,self.now))
+        account.jwt.assert_not_called()
+        self.db.execute("INSERT INTO v2_enrollment_allow VALUES (?)",(profile.uid,))
+        self.assertTrue(prepare_enrollment(self.config,self.db,remote,account,{},signer,self.now))
+        account.jwt.assert_called_once()
+
+    def test_withdrawn_permission_can_be_reissued_without_an_old_ticket(self):
+        profile=self.profile()
+        key=x25519.X25519PrivateKey.generate()
+        request=make_request(self.relay,profile.spki,lambda data:profile.key.sign(data,ec.ECDSA(hashes.SHA256())),
+                             key,self.now)
+        nonce=enqueue_request(self.config,self.db,{"request":request,"spki":b64(profile.spki)},"",self.now)
+        self.db.execute("INSERT INTO v2_meta VALUES ('enrollment-mode','automatic')")
+        admin_enrollment_permission(self.db,profile.uid,True)
+        admin_enrollment_permission(self.db,profile.uid,False)
+        self.assertEqual(admin_enrollment_profiles(self.db),[
+            {"profile":profile.uid,"allowed":False,"withdrawn":True,"blocked":False}])
+        account=Mock(email="fixture@example.invalid")
+        account.jwt.return_value="fixture-custom-token"
+        remote=Mock()
+        signer=ed25519.Ed25519PrivateKey.generate()
+        with self.assertRaises(EnrollmentPolicyChanged):
+            reserve_tickets(self.config,self.db,remote,account,{},1,
+                            approval=(profile.uid,nonce,request["expires"]),now=self.now,automatic=True)
+        self.assertFalse(prepare_enrollment(self.config,self.db,remote,account,{},signer,self.now))
+        account.jwt.assert_not_called()
+        admin_enrollment_permission(self.db,profile.uid,True)
+        self.db.execute("UPDATE v2_meta SET value='manual' WHERE key='enrollment-mode'")
+        self.assertFalse(prepare_enrollment(self.config,self.db,remote,account,{},signer,self.now))
+        self.db.execute("UPDATE v2_meta SET value='automatic' WHERE key='enrollment-mode'")
+        self.assertTrue(prepare_enrollment(self.config,self.db,remote,account,{},signer,self.now))
+        account.jwt.assert_called_once()
+
+    def test_operator_mailbox_is_cleared_before_router_decision_and_returns_signed_rejection(self):
+        operator=self.ticket(self.profile())
+        self.register(operator)
+        remote=MagicMock()
+        set_operator(self.db,remote,operator.device,self.now)
+        phone=self.profile()
+        key=x25519.X25519PrivateKey.generate()
+        request=make_request(self.relay,phone.spki,lambda data:phone.key.sign(data,ec.ECDSA(hashes.SHA256())),
+                             key,self.now)
+        signer=ed25519.Ed25519PrivateKey.generate()
+        account=Mock()
+        response=MagicMock(status_code=200)
+        response.json.return_value={"request":{"data":json.dumps({"intent":"queue","envelope":{
+            "request":request,"spki":b64(phone.spki)}})}}
+        remote.request.return_value=(response,"",self.now)
+        self.assertTrue(serve_operator(self.config,self.db,remote,account,{},signer,self.now))
+        remote.change.assert_called_with("PUT",f"pairingBox/{operator.device}/request",None)
+        self.assertEqual(self.db.execute("SELECT decision FROM v2_enrollment").fetchone()[0],"pending")
+        decide_request(self.db,request["nonce"],"reject",self.now)
+        self.assertTrue(prepare_enrollment(self.config,self.db,remote,account,{},signer,self.now))
+        response.json.return_value=None
+        self.assertTrue(serve_operator(self.config,self.db,remote,account,{},signer,self.now))
+        method,path,reply=remote.change.call_args.args
+        self.assertEqual((method,path),("PUT",f"pairingBox/{operator.device}/reply"))
+        signed_reply=json.loads(reply["data"])
+        signer.public_key().verify(unb64(signed_reply["signature"]),lines("submarine-push/record/v2",signed_reply["data"]))
+        self.assertEqual(json.loads(unb64(signed_reply["data"]))["error"],"declined")
+        account.jwt.assert_not_called()
 
     def test_signature_on_status_uses_separate_public_key(self):
         key=ed25519.Ed25519PrivateKey.generate()
@@ -323,3 +564,4 @@ class RelayV2RulesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

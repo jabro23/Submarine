@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.HttpsURLConnection
 
 class DiskHttpException(val status: Int,message: String): IllegalStateException(message)
+internal const val ATTACHMENT_BYTES_SENT=1f
 
 internal fun diskRetryDelayMillis(header: String?, nowMillis: Long): Long {
     val value = header?.trim().orEmpty()
@@ -32,6 +33,7 @@ internal interface DiskMailbox {
     suspend fun mkdir(path: String)
     suspend fun uploadSmall(path: String, bytes: ByteArray)
     suspend fun upload(path: String, bytes: ByteArray)
+    suspend fun upload(path:String,bytes:ByteArray,onProgress:(Float)->Unit) = upload(path,bytes)
     suspend fun list(publicUrl: String, path: String, onFile: (String, String) -> Unit = { _, _ -> }): List<String>
     suspend fun listRecentCalls(publicUrl:String,path:String,cutoff:Long,onFile:(String,String)->Unit) =
         list(publicUrl,path) { name,modified -> if(name.startsWith("call-")) onFile(name,modified) }
@@ -192,10 +194,12 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
         }
         error("Диск: пакет ещё загружается")
     }
-    override suspend fun upload(path: String,bytes: ByteArray) {
+    override suspend fun upload(path: String,bytes: ByteArray) = upload(path,bytes) {}
+
+    override suspend fun upload(path:String,bytes:ByteArray,onProgress:(Float)->Unit) {
         require(path.startsWith("app:/submarine-") && bytes.size <= app.submarine.core.MAX_ENVELOPE)
         val href = api("GET","/resources/upload",mapOf("path" to path,"overwrite" to "true")).getString("href")
-        try { transfer(href,bytes) }
+        try { transfer(href,bytes,onProgress=onProgress) }
         catch(timeout:java.net.SocketTimeoutException) {
             // The final response can time out after Disk has already committed the upload.
             val remote=try { api("GET","/resources",mapOf("path" to path,"fields" to "sha256,size")) }
@@ -302,7 +306,7 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
         val href=api("GET","/resources/download",mapOf("path" to path)).getString("href")
         return transfer(href,null,maxBytes)
     }
-    private suspend fun transfer(href: String,bytes: ByteArray?,downloadLimit:Int=app.submarine.core.MAX_ENVELOPE): ByteArray = requests.withPermit { withContext(Dispatchers.IO) {
+    private suspend fun transfer(href: String,bytes: ByteArray?,downloadLimit:Int=app.submarine.core.MAX_ENVELOPE,onProgress:((Float)->Unit)?=null): ByteArray = requests.withPermit { withContext(Dispatchers.IO) {
         checkRateLimit()
         var address = href
         repeat(4) {
@@ -311,7 +315,28 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
             val connection = url.openConnection() as HttpsURLConnection
             try {
                 connection.connectTimeout = 10000; connection.readTimeout = if(bytes != null && bytes.size >= 1024*1024) 120000 else 30000; connection.instanceFollowRedirects = false; connection.useCaches = false; connection.setRequestProperty("Cache-Control","no-cache")
-                if(bytes != null) { connection.requestMethod = "PUT"; connection.doOutput = true; connection.setFixedLengthStreamingMode(bytes.size); connection.outputStream.use { it.write(bytes) } }
+                if(bytes != null) {
+                    connection.requestMethod="PUT"
+                    connection.doOutput=true
+                    connection.setFixedLengthStreamingMode(bytes.size)
+                    connection.outputStream.use { stream ->
+                        var sent=0
+                        var reportedAt=0L
+                        while(sent<bytes.size) {
+                            coroutineContext.ensureActive()
+                            val count=minOf(65_536,bytes.size-sent)
+                            stream.write(bytes,sent,count)
+                            sent+=count
+                            val now=SystemClock.elapsedRealtime()
+                            if(sent==bytes.size || now-reportedAt>=150L) {
+                                onProgress?.invoke(if(sent==bytes.size) ATTACHMENT_BYTES_SENT
+                                    else (sent.toFloat()/bytes.size).coerceAtMost(.99f))
+                                reportedAt=now
+                            }
+                        }
+                    }
+                    coroutineContext.ensureActive()
+                }
                 val code = connection.responseCode
                 if(bytes == null && code in listOf(301,302,303,307,308)) { address = URL(url,connection.getHeaderField("Location") ?: error("Нет адреса загрузки")).toString() }
                 else {

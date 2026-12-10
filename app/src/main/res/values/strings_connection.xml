@@ -108,6 +108,9 @@
     <string name="widget_checked_at">Проверено %1$s</string>
     <string name="widget_launch">Открыть приложение</string>
     <string name="vk_sign_in_success">Вход в VK выполнен</string>
+    <string name="vk_call_try_login">Проверяем вход в VK…</string>
+    <string name="vk_call_manual_login">VK просит войти в аккаунт, чтобы продолжить звонок.</string>
+    <string name="vk_call_resume_turn">Обновляем параметры звонка VK…</string>
     <string name="vk_group_roster">Участники · %1$d</string>
     <string name="group_avatar_title">Аватар группы</string>
     <string name="group_shared">Общий для всех участников</string>
@@ -138,4 +141,9 @@
     <string name="chat_other_person">Собеседник</string>
     <string name="notification_video">Видео</string>
     <string name="notification_photo">Фото</string>
+    <string name="invitation_scan_success">QR-код считан. Проверьте контакт и подтвердите добавление.</string>
+    <string name="invitation_contact_added">Контакт добавлен. Можно сканировать следующий QR-код.</string>
+    <string name="invitation_request_accepted">Заявка принята</string>
+    <string name="invitation_request_sent">Заявка отправлена через администратора группы</string>
+    <string name="invitation_add_failed">Не удалось добавить контакт</string>
 </resources>

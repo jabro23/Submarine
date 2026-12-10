@@ -131,6 +131,8 @@ class DiskTransport internal constructor(
     internal val directInTransit=internet?.inTransit ?: MutableStateFlow(emptySet())
     private val sendingToDisk=MutableStateFlow<Set<String>>(emptySet())
     internal val diskInTransit=sendingToDisk.asStateFlow()
+    private val transferProgress=MutableStateFlow<Map<String,Float>>(emptyMap())
+    internal val attachmentProgress=transferProgress.asStateFlow()
     internal fun focusInternetChat(peer:String?) { internet?.focus(peer) }
     internal fun inspectInternetChat(peer:String) { internet?.inspect(peer) }
     internal fun noteInternetTyping(peer:String,active:Boolean) { internet?.typing(peer,active) }
@@ -285,9 +287,24 @@ class DiskTransport internal constructor(
     }
     suspend fun cancelEvent(id:String) = mutex.withLock {
         val event=repo.state.value.events.find { it.id==id } ?: return@withLock
+        if(id in directInTransit.value || id in uploaded.value || transferProgress.value[id]==ATTACHMENT_BYTES_SENT) return@withLock
         attachmentJobs[event.chatId+":"+id]?.cancelAndJoin()
         if(id !in uploaded.value) repo.cancelOutgoing(id)
         attachmentRetry.remove(id); sendErrors.remove(id)
+    }
+    internal suspend fun cancelGroupAttachment(group:String,line:String) = mutex.withLock {
+        val state=repo.state.value
+        val ids=groupLinePackets(state.events,group,repo.identity.id)[line].orEmpty()
+        fun canCancel()=ids.isNotEmpty() && ids.all { id ->
+            id in repo.state.value.outbox && id !in uploaded.value && id !in directInTransit.value &&
+                transferProgress.value[id]!=ATTACHMENT_BYTES_SENT
+        }
+        if(!canCancel()) return@withLock
+        val jobs=state.events.filter { it.id in ids }.mapNotNull { attachmentJobs[it.chatId+":"+it.id] }
+        jobs.forEach { it.cancel() }
+        jobs.joinAll()
+        if(canCancel()) repo.cancelGroupAttachment(group,line,ids.toSet())
+        ids.forEach { attachmentRetry.remove(it); sendErrors.remove(it) }
     }
     val uploaded = MutableStateFlow<Set<String>>(emptySet())
     val status = MutableStateFlow("Подготовьте Диск для обмена")
@@ -449,7 +466,7 @@ class DiskTransport internal constructor(
                         if(!enabled) {
                             internetSignals.clear()
                             internetProbes.clear()
-                            internet?.stop()
+                            internet?.stop(preserveRecovery=true)
                         } else coroutineScope {
                             launch {
                                 app.submarine.BackgroundConnection.visibleState.collect { visible ->
@@ -778,7 +795,7 @@ class DiskTransport internal constructor(
         is IllegalStateException -> e.message?.takeIf { it.startsWith("Диск:") || it.startsWith("Сначала") || it.startsWith("Срок входа") } ?: "Обмен приостановлен; очередь сохранена"
         else -> "Не удалось подтвердить или получить данные; очередь сохранена"
     }
-    private suspend fun upload(peer: Peer,name: String,payload: CloudPayload) {
+    private suspend fun upload(peer: Peer,name: String,payload: CloudPayload,onProgress:((Float)->Unit)?=null) {
         val root = repo.state.value.diskPath+"/"+pair(repo.identity.id,peer.id)
         val compressed = java.io.ByteArrayOutputStream().also { output -> java.util.zip.DeflaterOutputStream(output).use {
             it.write(codec.encodeToString(payload.copy(batchCap=true)).toByteArray())
@@ -794,7 +811,12 @@ class DiskTransport internal constructor(
         }
         val started = android.os.SystemClock.elapsedRealtime()
         try {
-            if(envelope.size <= 16_384) mailbox.uploadSmall("$root/$name",envelope) else mailbox.upload("$root/$name",envelope)
+            if(envelope.size <= 16_384) {
+                onProgress?.invoke(ATTACHMENT_BYTES_SENT)
+                mailbox.uploadSmall("$root/$name",envelope)
+            }
+            else if(onProgress!=null) mailbox.upload("$root/$name",envelope,onProgress)
+            else mailbox.upload("$root/$name",envelope)
             files.delete(cacheKey)
             val packets=payload.packets.ifEmpty { listOfNotNull(payload.packet) }
             if(packets.any { it.call?.kind==CallSignalKind.OFFER }) pushRelay?.published(peer.id,call=true)
@@ -836,7 +858,9 @@ class DiskTransport internal constructor(
                     }
                 }
                 val bytes=repo.attachmentBytes(repo.identity.id,file)
-                api.upload("$root/${line.id}.bin",saved.key.encrypt(wire.group,line.id,repo.identity.id,file,bytes))
+                api.upload("$root/${line.id}.bin",saved.key.encrypt(wire.group,line.id,repo.identity.id,file,bytes)) {
+                    transferProgress.update { progress -> progress+(event.id to it) }
+                }
                 files.write(record,codec.encodeToString(saved.copy(uploaded=true)).encodeToByteArray())
             }
             check(root==repo.state.value.diskPath+"/group-media")
@@ -1113,8 +1137,10 @@ class DiskTransport internal constructor(
         try {
             internetProofRequests[peer.id]?.let { probe ->
                 val proof=internet?.answerProbe(peer.id,probe)
-                if(proof!=null) upload(peer,INTERNET_PROOF_FILE,CloudPayload(directReadiness=proof))
-                internetProofRequests.remove(peer.id,probe)
+                if(proof!=null) {
+                    upload(peer,INTERNET_PROOF_FILE,CloudPayload(directReadiness=proof))
+                    internetProofRequests.remove(peer.id,probe)
+                } else if(!probe.valid()) internetProofRequests.remove(peer.id,probe)
             }
             internetProbes[peer.id]?.let { probe ->
                 if(probe.valid() && repo.state.value.internetMessages &&
@@ -1142,10 +1168,11 @@ class DiskTransport internal constructor(
         val texts=eligible.filter { it.attachment==null && (attachmentRetry[it.id] ?: 0L)<=now }
         val urgent=urgentDiskText(texts,System.currentTimeMillis())
         if(urgent!=null && signalQueue.none { it.first==peer.id } && urgent.id in repo.state.value.outbox &&
-            !(contact && own.internetMessages && !app.submarine.BackgroundConnection.directRestrictedNow() &&
+            !(contact && own.internetMessages &&
                 internet?.dispatch(peer.id,urgent)==true)) {
             uploadTextBatch(peer,listOf(Packet(name=own.name,status=publishedStatus,event=urgent)))
         }
+        if(contact) publishDirectReadiness(peer)
         if((peer.id in pendingBatchHello || !batchSupported && texts.size>=3) &&
             (batchHelloSent[peer.id] ?: 0L)<=now && (batchHelloAttempt[peer.id] ?: 0L)<=now) {
             val interval=DISK_BATCH_LEASE_MS/3
@@ -1185,7 +1212,7 @@ class DiskTransport internal constructor(
         for(event in candidates.take(if(batchSupported) DISK_BATCH_EVENTS else 2)) {
             if(signalQueue.any { it.first == peer.id }) { wake.trySend(Unit); break }
             if(event.id !in repo.state.value.outbox || (contact && own.internetMessages &&
-                    !app.submarine.BackgroundConnection.directRestrictedNow() && internet?.dispatch(peer.id,event)==true)) continue
+                    internet?.dispatch(peer.id,event)==true)) continue
             val packet=Packet(name=own.name,status=publishedStatus,event=event)
             val size=if(batchSupported) codec.encodeToString(packet).encodeToByteArray().size else 0
             if(batchSupported && event.id !in progress!!.batchFallback && event.canBatchDiskText() && textBytes+size<=DISK_BATCH_TEXT_BYTES) {
@@ -1202,7 +1229,6 @@ class DiskTransport internal constructor(
             val packets=sendToDisk.filter { requireNotNull(it.event).id in repo.state.value.outbox }
             if(packets.isNotEmpty()) uploadTextBatch(peer,packets)
         }
-        if(contact) publishDirectReadiness(peer)
         if(contact) {
             val pairing=pushPairing
             pairing?.outbound(peer.id)?.let { delivery ->
@@ -1246,6 +1272,7 @@ class DiskTransport internal constructor(
                     }
                 } catch(e: CancellationException) { throw e }
                 catch(e: Exception) { sendErrors[event.id]=safeError(e); attachmentRetry[event.id] = android.os.SystemClock.elapsedRealtime()+60_000 }
+                finally { transferProgress.update { it-event.id } }
             }
             attachmentJobs[key]=worker
             worker.invokeOnCompletion { attachmentJobs.remove(key,worker); wake.trySend(Unit) }
@@ -1303,7 +1330,10 @@ class DiskTransport internal constructor(
     private suspend fun uploadEvent(peer:Peer,id:String,payload:CloudPayload) {
         sendingToDisk.update { it+id }
         try {
-            upload(peer,"$id.bin",payload)
+            val report:((Float)->Unit)?=if(payload.packet?.event?.attachment!=null) ({ fraction ->
+                transferProgress.update { progress -> progress+(id to maxOf(fraction,progress[id] ?: 0f)) }
+            }) else null
+            upload(peer,"$id.bin",payload,report)
             updateProgress { if(id in repo.state.value.outbox) it.copy(uploaded=it.uploaded+id) else it }
             receiveWake.trySend(Unit)
         } finally {

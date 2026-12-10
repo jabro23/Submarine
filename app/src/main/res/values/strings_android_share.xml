@@ -1,0 +1,19 @@
+<resources>
+    <string name="share_invalid">Недоступные или неподдерживаемые данные</string>
+    <string name="share_profile">Откройте Submarine и настройте профиль, чтобы отправить вложение</string>
+    <string name="share_open_app">Открыть Submarine</string>
+    <string name="share_choose">Выберите получателя</string>
+    <string name="share_review">Проверьте отправку</string>
+    <string name="share_search">Найти чат</string>
+    <string name="share_group">Группа</string>
+    <string name="share_contact">Личный чат</string>
+    <string name="share_caption">Сообщение или подпись</string>
+    <string name="share_attachment">Вложение</string>
+    <string name="share_remove">Убрать</string>
+    <string name="share_import_progress">Подготовлено %1$d из %2$d</string>
+    <string name="share_large">Вложение превышает допустимый размер</string>
+    <string name="share_failed">Не удалось подготовить или отправить данные</string>
+    <string name="share_send">Отправить</string>
+    <string name="share_preview_missing">Предпросмотр недоступен</string>
+    <string name="share_add_widget">Добавить виджет</string>
+</resources>

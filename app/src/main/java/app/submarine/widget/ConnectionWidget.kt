@@ -92,7 +92,7 @@ internal object WidgetState {
         val circle=style==3
         val views=RemoteViews(c.packageName,if(circle) R.layout.widget_circle else R.layout.connection_widget)
         val settings=PendingIntent.getActivity(c,id,Intent(c,WidgetSettings::class.java)
-            .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,id),flags)
+            .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,id).putExtra(EXTRA_WIDGET_ONLY,true),flags)
         val launch=PendingIntent.getActivity(c,0,Intent(c,MainActivity::class.java),flags)
         val tap=p.getString("tap-$id",null)
         val action=when(tap) { "refresh" -> refresh; "settings" -> settings; "open" -> launch; else -> null }
@@ -102,7 +102,8 @@ internal object WidgetState {
             views.setTextColor(R.id.network_time,Color.parseColor(if(lightCard) "#365660" else "#B9C9CF"))
             views.setTextViewText(R.id.network_label,label)
             views.setTextViewText(R.id.network_time,if(time==0L) "Submarine" else c.getString(R.string.widget_checked_at,android.text.format.DateFormat.getTimeFormat(c).format(java.util.Date(time))))
-            views.setInt(R.id.widget_back,"setImageAlpha",255*(100-p.getInt("transparency",10))/100)
+            val transparency=p.getInt("transparency-$id",p.getInt("transparency",10)).coerceIn(0,100)
+            views.setInt(R.id.widget_back,"setImageAlpha",255*(100-transparency)/100)
             views.setOnClickPendingIntent(R.id.widget_root,action ?: launch)
             views.setViewVisibility(R.id.widget_controls,if(style==0) View.VISIBLE else View.GONE)
             views.setViewVisibility(R.id.widget_refresh_large,if(style==2) View.VISIBLE else View.GONE)
@@ -139,11 +140,38 @@ class ConnectionWidget:AppWidgetProvider() {
     }
     override fun onDeleted(c:Context,ids:IntArray) {
         val editor=WidgetState.prefs(c).edit()
-        ids.forEach { editor.remove("layout-$it").remove("rounded-$it").remove("tap-$it").remove("lightCard-$it") }; editor.apply()
+        ids.forEach { id -> instanceSettings.forEach { editor.remove("$it-$id") } }; editor.apply()
+    }
+    override fun onRestored(c:Context,oldWidgetIds:IntArray,newWidgetIds:IntArray) {
+        val prefs=WidgetState.prefs(c)
+        val original=prefs.all
+        val editor=prefs.edit()
+        val pairs=oldWidgetIds.zip(newWidgetIds)
+        pairs.filter { it.first!=it.second }.forEach { (old,_) ->
+            instanceSettings.forEach { editor.remove("$it-$old") }
+        }
+        for((old,new) in pairs) {
+            for(setting in instanceSettings) {
+                val destination="$setting-$new"
+                when(val saved=original["$setting-$old"]) {
+                    is Int -> editor.putInt(destination,saved)
+                    is String -> editor.putString(destination,saved)
+                    is Boolean -> editor.putBoolean(destination,saved)
+                    else -> editor.remove(destination)
+                }
+            }
+        }
+        editor.apply()
+    }
+    override fun onAppWidgetOptionsChanged(c:Context,manager:AppWidgetManager,id:Int,options:android.os.Bundle) {
+        WidgetState.draw(c)
     }
     override fun onDisabled(c:Context) {
         val scheduler=c.getSystemService(JobScheduler::class.java)
         scheduler.cancel(WidgetState.PERIODIC); scheduler.cancel(WidgetState.MANUAL)
+    }
+    private companion object {
+        val instanceSettings=listOf("layout","rounded","tap","lightCard","transparency")
     }
 }
 

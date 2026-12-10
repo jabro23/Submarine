@@ -11,10 +11,12 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from relay_protocol import hex_id, identity_uid, lines, verify
+from relay_state import transaction
 from relay_transport import RemoteError, b64, json_bytes, unb64
-from relay_v2 import reserve_tickets, signed
+from relay_v2 import EnrollmentPolicyChanged, PAIRING_REQUEST_TTL, PAIRING_TICKET, reserve_tickets, signed
 
-REQUEST_TTL = 300_000
+REQUEST_TTL = PAIRING_REQUEST_TTL
+MAX_PENDING = 8
 REQUEST_FIELDS = {"relay", "profile", "nonce", "expires", "replyKey"}
 
 
@@ -33,8 +35,7 @@ def _reply_cipher(private_key, public_key, context):
     return AESGCM(key)
 
 
-def approve_request(config, db, remote, account, descriptor, relay_signer, request, trusted_spki, now, store=None):
-    """Call only after the operator has selected a previously verified contact."""
+def verify_request(config, request, trusted_spki, now):
     if not isinstance(request, dict) or set(request) != REQUEST_FIELDS | {"signature"}:
         raise ValueError("pairing request shape")
     if (request["relay"] != config.relay_id or request["profile"] != identity_uid(trusted_spki)
@@ -46,9 +47,17 @@ def approve_request(config, db, remote, account, descriptor, relay_signer, reque
     body = {key: request[key] for key in REQUEST_FIELDS}
     encoded = b64(json_bytes(body))
     verify(trusted_spki, lines("submarine-push/pair/request/v1", encoded), unb64(request["signature"]))
+    reply_key=x25519.X25519PublicKey.from_public_bytes(unb64(request["replyKey"]))
+    return encoded,reply_key
+
+
+def approve_request(config, db, remote, account, descriptor, relay_signer, request, trusted_spki, now, store=None,
+                    automatic=False):
+    """Call only for a trusted, explicitly authorized identity."""
+    encoded,reply_key=verify_request(config,request,trusted_spki,now)
     context = lines("submarine-push/pair/response/v1", encoded)
     ephemeral = x25519.X25519PrivateKey.generate()
-    cipher = _reply_cipher(ephemeral, x25519.X25519PublicKey.from_public_bytes(unb64(request["replyKey"])), context)
+    cipher = _reply_cipher(ephemeral,reply_key,context)
     def seal(ticket):
         nonce = secrets.token_bytes(12)
         box = ephemeral.public_key().public_bytes_raw() + nonce + cipher.encrypt(nonce, json_bytes(ticket), context)
@@ -59,7 +68,7 @@ def approve_request(config, db, remote, account, descriptor, relay_signer, reque
 
     (ticket,) = reserve_tickets(config, db, remote, account, descriptor, 1,
                                 approval=(request["profile"], request["nonce"], request["expires"]), now=now,
-                                defer=remember if store is not None else None)
+                                defer=remember if store is not None else None,automatic=automatic)
     if store is None:
         return seal(ticket)
 
@@ -80,6 +89,120 @@ def open_response(expected_descriptor, relay_public_key, request, reply_private,
     return ticket
 
 
+def enrollment_mode(db):
+    row=db.execute("SELECT value FROM v2_meta WHERE key='enrollment-mode'").fetchone()
+    return row["value"] if row else "manual"
+
+
+def prune_enrollment(db, now):
+    db.execute("DELETE FROM v2_enrollment WHERE expires<=?",(now,))
+    db.execute("DELETE FROM v2_pairing_approvals WHERE deadline<=?",(now,))
+    for item in db.execute("SELECT nonce,profile,expires,result FROM v2_enrollment WHERE result IS NOT NULL").fetchall():
+        if json.loads(item["result"])["until"]<=now:
+            db.execute("INSERT OR IGNORE INTO v2_pairing_approvals VALUES (?,?,?)",
+                       (item["profile"],item["nonce"],item["expires"]))
+            db.execute("DELETE FROM v2_enrollment WHERE nonce=?",(item["nonce"],))
+
+
+def enqueue_request(config, db, envelope, origin, now):
+    if not isinstance(envelope,dict) or set(envelope)!={"request","spki"}:
+        raise ValueError("pairing envelope")
+    request=envelope["request"]
+    spki=envelope["spki"]
+    if not isinstance(spki,str) or len(spki)>256:
+        raise ValueError("pairing public key")
+    verify_request(config,request,unb64(spki),now)
+    canonical=json_bytes({"request":request,"spki":spki}).decode()
+    nonce, profile, expiry=request["nonce"], request["profile"], request["expires"]
+    with transaction(db):
+        prune_enrollment(db,now)
+        previous=db.execute("SELECT request,origin FROM v2_enrollment WHERE nonce=?",(nonce,)).fetchone()
+        if previous:
+            if previous["request"]!=canonical or previous["origin"]!=origin:
+                raise ValueError("pairing request conflict")
+            return nonce
+        if (db.execute("SELECT 1 FROM v2_pairing_approvals WHERE profile=? AND nonce=?",(profile,nonce)).fetchone() or
+                db.execute("SELECT count(*) FROM v2_enrollment").fetchone()[0]>=MAX_PENDING or
+                db.execute("SELECT 1 FROM v2_enrollment WHERE profile=?",(profile,)).fetchone() or
+                db.execute("SELECT 1 FROM v2_blocked_profiles WHERE profile=?",(profile,)).fetchone()):
+            raise ValueError("pairing quota or access")
+        db.execute("INSERT INTO v2_enrollment(nonce,profile,origin,expires,request) VALUES (?,?,?,?,?)",
+                   (nonce,profile,origin,expiry,canonical))
+    return nonce
+
+
+def decide_request(db, nonce, decision, now, origin=None):
+    if not hex_id(nonce,32) or decision not in ("approve","reject"):
+        raise ValueError("pairing decision")
+    with transaction(db):
+        item=db.execute("SELECT origin,decision,expires FROM v2_enrollment WHERE nonce=?",(nonce,)).fetchone()
+        if (not item or item["expires"]<=now or origin is not None and item["origin"]!=origin or
+                item["decision"] not in ("pending",decision)):
+            raise ValueError("pairing decision conflict")
+        db.execute("UPDATE v2_enrollment SET decision=? WHERE nonce=?",(decision,nonce))
+
+
+def approve_requests(db, nonces, now):
+    if (not 2 <= len(nonces) <= MAX_PENDING or len(set(nonces)) != len(nonces)
+            or any(not hex_id(nonce,32) for nonce in nonces)):
+        raise ValueError("pairing batch")
+    with transaction(db):
+        for nonce in nonces:
+            row=db.execute("SELECT decision,expires FROM v2_enrollment WHERE nonce=?",(nonce,)).fetchone()
+            if not row or row["expires"]<=now or row["decision"] not in ("pending","approve"):
+                raise ValueError("pairing decision conflict")
+        db.executemany("UPDATE v2_enrollment SET decision='approve' WHERE nonce=?",((nonce,) for nonce in nonces))
+
+
+def prepare_enrollment(config, db, remote, account, info, signer, now):
+    with transaction(db):
+        prune_enrollment(db,now)
+    item=db.execute("""SELECT * FROM v2_enrollment WHERE result IS NULL AND expires>?
+        AND (decision<>'pending' OR (
+            (SELECT value FROM v2_meta WHERE key='enrollment-mode')='automatic'
+            AND profile IN (SELECT profile FROM v2_enrollment_allow)
+            AND profile NOT IN (SELECT profile FROM v2_enrollment_withdrawn)
+            AND profile NOT IN (SELECT profile FROM v2_blocked_profiles)))
+        ORDER BY expires LIMIT 1""",(now,)).fetchone()
+    if not item:
+        return False
+    nonce=item["nonce"]
+    def store(prepared):
+        db.execute("""UPDATE v2_enrollment SET result=?,decision=CASE WHEN decision='pending'
+                     THEN 'approve' ELSE decision END WHERE nonce=? AND result IS NULL""",
+                   (json_bytes(prepared).decode(),nonce))
+    automatic=item["decision"]=="pending"
+    if automatic or item["decision"]=="approve":
+        try:
+            envelope=json.loads(item["request"])
+            approve_request(config,db,remote,account,info,signer,envelope["request"],unb64(envelope["spki"]),now,
+                            store=store,automatic=automatic)
+            return True
+        except EnrollmentPolicyChanged:
+            return False
+        except (ValueError,TypeError,KeyError,InvalidSignature):
+            pass
+    reason="declined" if item["decision"]=="reject" else "not-approved"
+    store({"answer":signed(signer,{"request":nonce,"error":reason}),"until":min(item["expires"],now+PAIRING_TICKET)})
+    return True
+
+
+def publish_enrollment(db, remote, signer, item, now):
+    prepared=json.loads(item["result"])
+    deadline=min(item["expires"],now+PAIRING_TICKET)
+    if "device" in prepared:
+        device=prepared["device"]
+        lease=db.execute("SELECT epoch,deadline FROM v2_devices WHERE device=?",(device,)).fetchone()
+        if lease and lease["epoch"]==prepared["epoch"] and lease["deadline"]>=prepared["until"]>now:
+            remote.change("PUT",f"access/{device}",{"epoch":lease["epoch"],"until":lease["deadline"]})
+            deadline=min(deadline,prepared["until"])
+        else:
+            prepared["answer"]=signed(signer,{"request":item["nonce"],"error":"not-approved"})
+    else:
+        deadline=min(deadline,prepared["until"])
+    return {"nonce":item["nonce"],"until":deadline,"data":json_bytes(prepared["answer"]).decode()}
+
+
 def set_operator(db, remote, device, now):
     if device != "off":
         if not hex_id(device,64):
@@ -91,11 +214,27 @@ def set_operator(db, remote, device, now):
     changes = {"pairingOperator": None if device=="off" else device}
     if old and old["value"]!=device:
         changes[f"pairingBox/{old['value']}"]=None
+        changes[f"status/{old['value']}/enrollment"]=None
     remote.change("PATCH","",changes)
     if device == "off":
         db.execute("DELETE FROM v2_meta WHERE key='pairing-operator'")
     else:
         db.execute("INSERT OR REPLACE INTO v2_meta VALUES ('pairing-operator',?)",(device,))
+
+
+def publish_enrollment_summary(db, remote, signer, now, previous):
+    operator=db.execute("""SELECT device,epoch FROM v2_devices JOIN v2_meta ON value=device
+                           WHERE key='pairing-operator' AND deadline>? AND token IS NOT NULL""",(now,)).fetchone()
+    if not operator:
+        return None
+    count=db.execute("SELECT count(*) FROM v2_enrollment WHERE decision='pending' AND expires>?",(now,)).fetchone()[0]
+    device,epoch=operator["device"],operator["epoch"]
+    key=(device,epoch,count)
+    if previous and previous[0]==key and now-previous[1]<60_000:
+        return previous
+    remote.change("PUT",f"status/{device}/enrollment",signed(signer,
+        {"device":device,"epoch":epoch,"pending":count,"issuedAt":now,"until":now+90_000}))
+    return key,now
 
 
 def serve_operator(config, db, remote, account, info, signer, now):
@@ -114,23 +253,51 @@ def serve_operator(config, db, remote, account, info, signer, now):
             raise RemoteError("pairing read")
         box=result.json()
     if not isinstance(box,dict):
-        return True
+        box={}
     request=box.get("request")
     reply=box.get("reply")
     if reply is not None and (not isinstance(reply,dict) or type(reply.get("until")) is not int or reply["until"]<=now):
         remote.change("PUT",f"{path}/reply",None)
         reply=None
-    if not request:
-        return True
     if reply and reply["until"]>now:
+        db.execute("""UPDATE v2_enrollment SET published=1 WHERE nonce=? AND origin=?
+                      AND result IS NOT NULL""",(reply.get("nonce"),device))
         return True
+    if not request:
+        item=db.execute("""SELECT * FROM v2_enrollment WHERE origin=? AND result IS NOT NULL AND published=0
+                           AND expires>? ORDER BY expires LIMIT 1""",(device,now)).fetchone()
+        if item:
+            response=publish_enrollment(db,remote,signer,item,now)
+            remote.change("PUT",f"{path}/reply",response)
+            db.execute("UPDATE v2_enrollment SET published=1 WHERE nonce=?",(item["nonce"],))
+        return True
+    intent=None
     try:
         approval=json.loads(request["data"])
+        intent=approval.get("intent") if isinstance(approval,dict) else None
+        if intent=="queue":
+            enqueue_request(config,db,approval["envelope"],device,now)
+            remote.change("PUT",f"{path}/request",None)
+            return True
+        if intent in ("approve","reject"):
+            decide_request(db,approval["nonce"],intent,now,origin=device)
+            remote.change("PUT",f"{path}/request",None)
+            return True
         nonce=approval["request"]["nonce"]
         expiry=approval["request"]["expires"]
         if not hex_id(nonce,32) or type(expiry) is not int or not now<expiry<=now+REQUEST_TTL+5_000:
             raise ValueError("pairing correlation")
-    except (ValueError,TypeError,KeyError):
+    except (ValueError,TypeError,KeyError,InvalidSignature):
+        envelope=approval.get("envelope") if intent=="queue" else None
+        queued=envelope.get("request") if isinstance(envelope,dict) else None
+        if isinstance(queued,dict):
+            nonce=queued.get("nonce")
+            expiry=queued.get("expires")
+            if hex_id(nonce,32) and type(expiry) is int and now<expiry<=now+REQUEST_TTL+5_000:
+                answer=signed(signer,{"request":nonce,"error":"not-approved"})
+                remote.change("PATCH",path,{"request":None,
+                              "reply":{"nonce":nonce,"until":min(expiry,now+PAIRING_TICKET),"data":json_bytes(answer).decode()}})
+                return True
         remote.change("PUT",f"{path}/request",None)
         return True
     cell=f"pairing-reply:{device}:{nonce}"
@@ -148,7 +315,7 @@ def serve_operator(config, db, remote, account, info, signer, now):
                 raise ValueError("pairing public key")
             approve_request(config,db,remote,account,info,signer,approval["request"],unb64(approval["spki"]),now,store=store)
         except (ValueError,TypeError,KeyError,InvalidSignature):
-            store({"answer":signed(signer,{"request":nonce,"error":"not-approved"}),"until":expiry})
+            store({"answer":signed(signer,{"request":nonce,"error":"not-approved"}),"until":min(expiry,now+PAIRING_TICKET)})
         cached=db.execute("SELECT value FROM v2_meta WHERE key=?",(cell,)).fetchone()
     prepared=json.loads(cached["value"])
     if prepared.get("fingerprint")!=fingerprint:

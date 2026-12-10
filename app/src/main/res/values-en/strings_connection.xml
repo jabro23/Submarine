@@ -108,6 +108,9 @@
     <string name="widget_checked_at">Checked at %1$s</string>
     <string name="widget_launch">Open app</string>
     <string name="vk_sign_in_success">Signed in to VK</string>
+    <string name="vk_call_try_login">Checking your VK sign-in…</string>
+    <string name="vk_call_manual_login">VK requires you to sign in to continue the call.</string>
+    <string name="vk_call_resume_turn">Updating VK call settings…</string>
     <string name="vk_group_roster">Members · %1$d</string>
     <string name="group_avatar_title">Group photo</string>
     <string name="group_shared">Shared with all members</string>
@@ -138,4 +141,9 @@
     <string name="chat_other_person">Contact</string>
     <string name="notification_video">Video</string>
     <string name="notification_photo">Photo</string>
+    <string name="invitation_scan_success">QR code scanned. Check the contact and confirm.</string>
+    <string name="invitation_contact_added">Contact added. You can scan the next QR code.</string>
+    <string name="invitation_request_accepted">Request accepted</string>
+    <string name="invitation_request_sent">Request sent through the group administrator</string>
+    <string name="invitation_add_failed">Could not add the contact</string>
 </resources>

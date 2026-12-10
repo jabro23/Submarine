@@ -248,13 +248,16 @@ import kotlinx.coroutines.launch
         }
     }
     photo?.let { file ->
-        Dialog(onDismissRequest={photo=null},properties=DialogProperties(usePlatformDefaultWidth=false)) {
-            Surface(Modifier.fillMaxSize()) {
-                Box(Modifier.fillMaxSize().systemBarsPadding()) {
-                    AttachmentPreview(repo,repo.identity.id,file,large=true,modifier=Modifier.fillMaxSize()) {}
-                    FilledTonalIconButton(onClick={photo=null},modifier=Modifier.align(Alignment.TopEnd).padding(10.dp)) {Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_close_the_photo))}
-                }
-            }
+        val images=displayedFiles.filter { it.mime.startsWith("image/") }
+        ImageViewer(images,images.indexOf(file),{it.id},{photo=null},title={it.name},subtitle={""},
+            actions={ image,showInfo -> buildList {
+                add(ImageViewerAction(LocalizedStrings.ui_information,Icons.Outlined.Info,showInfo))
+                if(!busy) add(ImageViewerAction(LocalizedStrings.share_remove,Icons.Outlined.Close,{remove(image)},true))
+            } },info={image ->
+                Text(android.text.format.Formatter.formatFileSize(context,image.size.toLong()))
+            }) { image,visible,drag,swipe,tap ->
+            AttachmentPreview(repo,repo.identity.id,image,large=true,visible=visible,modifier=Modifier.fillMaxSize(),
+                drag=drag,swipe=swipe,open=tap)
         }
     }
 }

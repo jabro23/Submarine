@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -28,6 +29,8 @@ data class LinkState(val connected: Boolean = false, val detail: String = "Ож�
 data class InternetLinkDetails(val protocol:String?,val relayed:Boolean?,val rttMs:Int?)
 
 internal const val DIRECT_TYPING_TTL_MS = 5_500L
+internal fun Peer.usesConfiguredTls(ownDiskConfigured:Boolean):Boolean =
+    host.isNotBlank() && (!ownDiskConfigured || diskUrl.isEmpty() || encryptionKey.isEmpty())
 /** Foreground-only direct TLS transport. No central service and no implicit trust on first use. */
 class DirectTransport(private val repo: Repository,private val listenPort:Int=DEFAULT_PORT) {
     // Short-lived call signaling only. Never replay a ringing invitation from the message outbox.
@@ -128,9 +131,9 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
                 var listenerJob: Job? = null
                 val peers = mutableMapOf<String,Job>()
                 combine(repo.state,BackgroundConnection.directRestricted) { state, restricted ->
-                    restricted to state.peers
-                }.collect { (restricted, configuredPeers) ->
-                    val directPeers = if(restricted) emptyList() else configuredPeers.filter { it.diskUrl.isEmpty() || it.host.isNotBlank() }
+                    restricted to state.peers.filter { it.usesConfiguredTls(state.diskUrl.isNotEmpty()) }
+                }.distinctUntilChanged().collect { (restricted, configuredPeers) ->
+                    val directPeers = if(restricted) emptyList() else configuredPeers
                     val directIds=directPeers.mapTo(hashSetOf()) { it.id }
                     (peers.keys-directIds).forEach { peers.remove(it)?.cancel() }
                     if(restricted) {
@@ -145,13 +148,21 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
 
                     directPeers.forEach { peer -> if(peers[peer.id]?.isActive != true) peers[peer.id] = launch {
                         var idleInterval=4000L
+                        var failures=0
                         while(isActive) {
-                            val current = repo.state.value.peers.find { it.id == peer.id && (it.diskUrl.isEmpty() || it.host.isNotBlank()) } ?: break
                             val beforeExchange=repo.state.value
+                            val current=beforeExchange.peers.find { it.id==peer.id && it.usesConfiguredTls(beforeExchange.diskUrl.isNotEmpty()) } ?: break
+                            val signalVersion=signalWake.value
                             val wasTyping = typingFor(peer.id)
-                            try { permits.withPermit { if(!BackgroundConnection.directRestrictedNow()) exchange(current) } }
+                            try {
+                                permits.withPermit { if(!BackgroundConnection.directRestrictedNow()) exchange(current) }
+                                failures=0
+                            }
                             catch (e: CancellationException) { throw e }
-                            catch (e: Exception) { links.update { it + (peer.id to LinkState(detail = if(e is javax.net.ssl.SSLException) "Не удалось подтвердить ключ. Обменяйтесь приглашениями." else "Нет прямого маршрута. Очередь сохранена.")) } }
+                            catch (e: Exception) {
+                                failures=(failures+1).coerceAtMost(4)
+                                links.update { it + (peer.id to LinkState(detail = if(e is javax.net.ssl.SSLException) "Не удалось подтвердить ключ. Обменяйтесь приглашениями." else "Нет прямого маршрута. Очередь сохранена.")) }
+                            }
                             val pending = callQueue.any { it.first == peer.id } || repo.state.value.events.any {
                                 it.chatId==peer.id && it.id in repo.state.value.outbox && !(it.attachment!=null && it.isGroupWire("meshLine"))
                             }
@@ -162,18 +173,22 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
                                 val timeout = when {
                                     pending && links.value[peer.id]?.connected==true -> 150L
                                     current.diskUrl.isEmpty() && typingFor(peer.id) && links.value[peer.id]?.connected==true -> 1_200L
+                                    failures>0 -> minOf(30_000L,4_000L shl (failures-1))
                                     else -> 4_000L
                                 }
                                 withTimeoutOrNull(timeout) {
-                                    combine(repo.state,typing) { latest, draft ->
+                                    combine(repo.state,typing,signalWake) { latest,draft,signal ->
                                         val nowTyping = latest.sendTypingStatus && draft?.first == peer.id &&
                                             draft.second > SystemClock.elapsedRealtime()
                                         val typingChanged = current.diskUrl.isEmpty() && nowTyping != wasTyping
-                                        typingChanged || latest.avatar!=beforeExchange.avatar || latest.name!=beforeExchange.name || latest.publishedStatus()!=beforeExchange.publishedStatus()
+                                        val newMessage=latest.outbox!=beforeExchange.outbox && latest.events.any {
+                                            it.chatId==peer.id && it.id in latest.outbox && (failures==0 || it.id !in beforeExchange.outbox)
+                                        }
+                                        newMessage || signal!=signalVersion && callQueue.any { it.first==peer.id } ||
+                                            typingChanged || latest.avatar!=beforeExchange.avatar || latest.name!=beforeExchange.name || latest.publishedStatus()!=beforeExchange.publishedStatus()
                                     }.first { it }
                                 }
                             } else {
-                                val signalVersion=signalWake.value
                                 withTimeoutOrNull(minOf(limit,idleInterval)) {
                                     combine(app.submarine.BackgroundConnection.visibleState,repo.state,signalWake) { visible,latest,signal ->
                                         visible || signal!=signalVersion || callQueue.any { it.first==peer.id } ||
@@ -221,7 +236,9 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
                         client.use {
                             it.soTimeout = 10_000; it.enabledProtocols = arrayOf("TLSv1.3"); it.startHandshake()
                             val peer = authenticatedIdentity(it.session.peerCertificates.map { cert -> cert as X509Certificate })
-                            check(repo.state.value.peers.any { p -> p.id == peer })
+                            val known=repo.state.value
+                            check(!BackgroundConnection.directRestrictedNow() &&
+                                known.peers.any { p -> p.id==peer && p.usesConfiguredTls(known.diskUrl.isNotEmpty()) })
                             val packet = codec.decodeFromString<Packet>(readFrame(DataInputStream(it.inputStream)))
                             val macroRequest=packet.event==null && packet.call==null &&
                                 packet.data?.startsWith(MACRO_PUBLICATION_PACKET+":")==true

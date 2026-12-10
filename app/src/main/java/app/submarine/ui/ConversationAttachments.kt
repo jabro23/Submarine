@@ -44,6 +44,8 @@ private enum class AttachmentTab(val label: Int) {
     scrolledBackdrop: ScrolledBackdrop?,
     close: () -> Unit,
     open: (Message) -> Unit,
+    openPhoto: (Message,List<Message>) -> Unit,
+    viewerOpen: Boolean = false,
     jump: (Message) -> Unit
 ) {
     val categories = remember(messages) {
@@ -57,7 +59,7 @@ private enum class AttachmentTab(val label: Int) {
         }
     }
     var tab by remember { mutableStateOf(AttachmentTab.Photos) }
-    MediaDialogWithAction(close,blurBehind=false) { interactive, dismiss ->
+    MediaDialogWithAction(close,allowDismiss=!viewerOpen,blurBehind=false) { interactive, dismiss ->
         val shape = RoundedCornerShape(28.dp)
         Surface(Modifier.padding(20.dp).widthIn(max = 480.dp).fillMaxWidth()
             .popupBackdrop(shape, scrolledBackdrop, 10.dp), shape = shape,
@@ -89,7 +91,10 @@ private enum class AttachmentTab(val label: Int) {
                                     color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .8f)) {
                                     Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Row(Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
-                                            .clickable(enabled = interactive) { dismiss { open(message) } }.padding(6.dp),
+                                            .clickable(enabled=interactive && !viewerOpen) {
+                                                if(category==AttachmentTab.Photos) openPhoto(message,rows)
+                                                else dismiss { open(message) }
+                                            }.padding(6.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             AttachmentLibraryIcon(repo, message, category)

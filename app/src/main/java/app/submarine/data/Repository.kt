@@ -16,6 +16,8 @@ import app.submarine.net.makeLinkPreview
 import app.submarine.net.TextHistoryEntry
 import app.submarine.net.isTextHistoryEvent
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -106,6 +108,17 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                 mutable.value = next
             }
         }
+    }
+
+    private suspend fun changeShared(receipt:String?,block:(VaultState)->VaultState):Boolean {
+        var committed=false
+        change { state ->
+            if(receipt!=null && receipt in state.shareReceipts) return@change state
+            val next=block(state)
+            committed=true
+            if(receipt==null) next else next.copy(shareReceipts=(next.shareReceipts+receipt).takeLast(128))
+        }
+        return committed
     }
     suspend fun checkUpdatesOnLaunch(enabled: Boolean) = change { it.copy(checkUpdatesOnLaunch = enabled) }
     suspend fun cacheDecryptedAttachments(enabled: Boolean) {
@@ -208,6 +221,8 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     suspend fun popupGlassSource(source:PopupGlassSource)=change { it.copy(popupGlassSource=source) }
     suspend fun conversationChrome(style:ConversationChrome)=change { it.copy(conversationChrome=style) }
     suspend fun showContactRowBackground(enabled:Boolean)=change { it.copy(showContactRowBackground=enabled) }
+    suspend fun unreadCardWater(enabled:Boolean)=change { it.copy(unreadCardWater=enabled) }
+    suspend fun sharePushDeviceStatistics(enabled:Boolean)=change { it.copy(sharePushDeviceStatistics=enabled) }
     suspend fun showCallRoute(enabled:Boolean)=change { it.copy(showCallRoute=enabled) }
     suspend fun redUnreadBadges(enabled:Boolean)=change { it.copy(redUnreadBadges=enabled) }
     suspend fun conversationAlert(id:String,update:(ConversationAlert)->ConversationAlert)=change { state ->
@@ -311,6 +326,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     }
     suspend fun showContactFolders(value:Boolean)=change { it.copy(showContactFolders=value) }
     suspend fun showChatsCategoryLabel(value:Boolean)=change { it.copy(showChatsCategoryLabel=value) }
+    suspend fun showCustomCategoryLabels(value:Boolean)=change { it.copy(showCustomCategoryLabels=value) }
     suspend fun showComposerMacros(value:Boolean)=change { it.copy(showComposerMacros=value) }
     suspend fun showMacroCommandInComposer(key:String,value:Boolean)=change { state ->
         state.copy(chatMacros=state.chatMacros.map { if(it.key==key) it.copy(showCommandInComposer=value) else it })
@@ -359,7 +375,11 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         val ids=state.chatFavorites[chat].orEmpty()
         if((id in ids)==active) return@change state
         val updated=if(active) {
-            require(messages(state,chat,identity.id).any { it.base.id==id && !it.deleted })
+            val group=state.groups.firstOrNull { it.id==chat }
+            val available=if(group==null) messages(state,chat,identity.id).any { it.base.id==id && !it.deleted }
+                else !group.closed && !group.invited && identity.id in group.members && id !in group.hiddenLines &&
+                    group.lines.any { it.id==id && !it.system }
+            require(available)
             ids+id
         } else ids-id
         state.copy(chatFavorites=if(updated.isEmpty()) state.chatFavorites-chat else state.chatFavorites+(chat to updated))
@@ -995,12 +1015,12 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             }
         }
     }
-    suspend fun sendGroup(id:String,text:String,attachments:List<Attachment>,replyTo:String?=null) {
+    suspend fun sendGroup(id:String,text:String,attachments:List<Attachment>,replyTo:String?=null,shareReceipt:String?=null) {
         require(attachments.size<=10)
         val message=state.value.snapshotMessage(text)
         val outgoing=if(attachments.isEmpty()) listOfNotNull(linkAttachment(message)) else attachments
         val album=if(attachments.count { it.isAlbumPhoto() }>1) newId() else null
-        change { state ->
+        val committed=changeShared(shareReceipt) { state ->
         val group=state.groups.first { it.id==id }
         require(!group.closed && identity.id in group.members && message.length<=3000 && (message.isNotBlank() || attachments.isNotEmpty()))
         val parts:List<Attachment?> = outgoing.ifEmpty { listOf(null) }
@@ -1010,7 +1030,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             enqueueGroupMessage(current,current.groups.first { it.id==id },packet,file)
         }
         }
-        attachmentCache.recordGifSend(attachments)
+        if(committed) attachmentCache.recordGifSend(attachments)
     }
     private fun adminAction(s:VaultState,g:SubGroup,actor:String,w:GroupWire,file:Attachment?=null,lineId:String?=null):VaultState {
         if(g.closed) return s
@@ -1675,27 +1695,27 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             file
         }
     }
-    suspend fun send(chat: String, text: String, quote: String = "", forwarded: Boolean = false, attachment: Attachment? = null, replyTo: ReplyReference? = null) {
+    suspend fun send(chat: String, text: String, quote: String = "", forwarded: Boolean = false, attachment: Attachment? = null, replyTo: ReplyReference? = null,shareReceipt:String?=null) {
         require(text.isNotBlank() || attachment != null)
         val message=if(forwarded) text.trim() else state.value.snapshotMessage(text.trim())
         val outgoing=attachment ?: if(!forwarded) linkAttachment(message) else null
-        change { s -> require(chat == identity.id || s.peers.any { it.id == chat }); append(s, Event(chatId = chat, origin = identity.id, timestamp = s.nextMessageTime(chat), text = message, quote = quote.take(500), forwarded = forwarded, attachment = outgoing, replyTo = replyTo)) }
-        if(attachment?.isGif==true) attachmentCache.recordGifSend(listOf(attachment))
+        val committed=changeShared(shareReceipt) { s -> require(chat == identity.id || s.peers.any { it.id == chat }); append(s, Event(chatId = chat, origin = identity.id, timestamp = s.nextMessageTime(chat), text = message, quote = quote.take(500), forwarded = forwarded, attachment = outgoing, replyTo = replyTo)) }
+        if(committed && attachment?.isGif==true) attachmentCache.recordGifSend(listOf(attachment))
     }
     suspend fun edit(message:Message,text:String,file:Attachment?=null) {
         require(message.base.attachment?.isVideoCircle!=true)
         mutate(message,Kind.EDIT,state.value.snapshotMessage(text.trim()),file?.takeIf { it!=message.base.attachment })
     }
-    suspend fun sendAlbum(chat: String, text: String, quote: String, attachments: List<Attachment>, replyTo: ReplyReference? = null) {
+    suspend fun sendAlbum(chat: String, text: String, quote: String, attachments: List<Attachment>, replyTo: ReplyReference? = null,shareReceipt:String?=null) {
         require(attachments.size in 1..10)
         val album = if(attachments.size > 1) newId() else ""
-        change { initial ->
+        val committed=changeShared(shareReceipt) { initial ->
             require(chat == identity.id || initial.peers.any { it.id == chat })
             val timestamp = initial.nextMessageTime(chat)
             attachments.foldIndexed(initial) { index,s,file -> append(s,Event(chatId = chat,origin = identity.id,timestamp = timestamp+index,
                 text = if(index == 0) initial.snapshotMessage(text.trim()) else "",quote = if(index == 0) quote.take(500) else "",attachment = file,albumId = album,replyTo = if(index == 0) replyTo else null)) }
         }
-        attachmentCache.recordGifSend(attachments)
+        if(committed) attachmentCache.recordGifSend(attachments)
     }
     suspend fun delete(message: Message) = mutate(message, Kind.DELETE, "")
     suspend fun recordCall(log: CallLog) = change { s -> s.copy(callHistory = (s.callHistory.filterNot { it.id == log.id }+log)) }
@@ -1745,9 +1765,16 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     }
     suspend fun read(chat: String, ids: Set<String>? = null) {
         if(chat == identity.id) return
-        val unread = unreadMessages(state.value,chat,identity.id).map { it.base }.filter { ids == null || it.id in ids }
-        if(unread.isEmpty()) return
-        change { s -> unread.fold(s.copy(seen = s.seen + unread.map { it.id })) { next, event -> if(!s.sendReadReceipts || next.events.any { it.chatId == chat && it.origin == identity.id && it.kind == Kind.READ && it.messageId == event.messageId }) next else append(next, Event(chatId = chat, origin = identity.id, messageId = event.messageId, kind = Kind.READ, targetAuthor = chat)) } }
+        change { state ->
+            val unread=unreadMessages(state,chat,identity.id).map { it.base }.filter { ids==null || it.id in ids }
+            if(unread.isEmpty()) return@change state
+            unread.fold(state.copy(seen=state.seen+unread.map { it.id })) { next,event ->
+                if(!state.sendReadReceipts || next.events.any {
+                        it.chatId==chat && it.origin==identity.id && it.kind==Kind.READ && it.messageId==event.messageId
+                    }) next
+                else append(next,Event(chatId=chat,origin=identity.id,messageId=event.messageId,kind=Kind.READ,targetAuthor=chat))
+            }
+        }
     }
     suspend fun acknowledge(event: Event,route:MessageRoute?=null) = acknowledge(listOf(event),route)
 
@@ -1771,7 +1798,11 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         else state
     }
     suspend fun acceptVkInvites(enabled:Boolean)=change { state ->
-        state.copy(acceptVkInvites=enabled,contactVkInvites=if(enabled) state.contactVkInvites else emptyMap())
+        state.copy(acceptVkInvites=enabled,vkInvitePreferenceSet=true,
+            contactVkInvites=if(enabled) state.contactVkInvites else emptyMap())
+    }
+    suspend fun defaultVkInviteAcceptance()=change { state ->
+        if(state.vkInvitePreferenceSet) state else state.copy(acceptVkInvites=true)
     }
     internal suspend fun selectDiskHistoryContacts(contacts:Set<String>) {
         change { state ->
@@ -1976,19 +2007,50 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         val current = state.value.peers.find { it.id == peer } ?: return
         if(current.name != name || current.status != status || current.avatar != avatar) change { it.copy(peers = it.peers.map { p -> if(p.id == peer) p.copy(name = name, status = status, avatar = avatar) else p }) }
     }
-    suspend fun importFile(uri: Uri): Attachment = withContext(Dispatchers.IO) {
+    suspend fun importFile(uri: Uri): Attachment = importFile(uri) {}
+
+    private suspend fun importFile(uri:Uri,onStored:(Attachment)->Unit):Attachment = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         var name = "Вложение"
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
             if(cursor.moveToFirst()) { name = cursor.getString(0).orEmpty().take(180).ifBlank { "Вложение" }; if(!cursor.isNull(1)) if(cursor.getLong(1) > MAX_ATTACHMENT) throw AttachmentTooLarge(uri,name) }
         }
-        val bytes = resolver.openInputStream(uri)?.use { input -> val output = java.io.ByteArrayOutputStream(); val buffer = ByteArray(16_384); while(true) { val n = input.read(buffer); if(n < 0) break; if(output.size() + n > MAX_ATTACHMENT) throw AttachmentTooLarge(uri,name); output.write(buffer,0,n) }; output.toByteArray() } ?: error("Файл недоступен")
+        val bytes = resolver.openInputStream(uri)?.use { input -> val output = java.io.ByteArrayOutputStream(); val buffer = ByteArray(16_384); while(true) { coroutineContext.ensureActive(); val n = input.read(buffer); if(n < 0) break; if(output.size() + n > MAX_ATTACHMENT) throw AttachmentTooLarge(uri,name); output.write(buffer,0,n) }; output.toByteArray() } ?: error("Файл недоступен")
         require(bytes.isNotEmpty()) { "Пустой файл" }
         val header=if(bytes.size>=6) String(bytes,0,6,Charsets.US_ASCII) else ""
         val mime=if(header=="GIF89a" || header=="GIF87a") "image/gif" else resolver.getType(uri)?.take(100) ?: "application/octet-stream"
         val item = Attachment(newId(), name, mime, bytes.size, digest(bytes))
         attachmentCache.indexImageHeader(identity.id,item,bytes)
-        files.write("file-${identity.id}-${item.id}", bytes); item
+        files.write("file-${identity.id}-${item.id}", bytes)
+        onStored(item)
+        item
+    }
+    internal suspend fun sendShared(chat:String,text:String,uris:List<Uri>,receipt:String,onImported:(Int)->Unit) {
+        val current=state.value
+        if(receipt in current.shareReceipts) return
+        require(validId(receipt) && uris.size<=10 && (text.isNotBlank() || uris.isNotEmpty()))
+        require(uris.all { it.scheme=="content" && it.authority!=null })
+        val profile=identity.id
+        val imported=mutableListOf<Attachment>()
+        try {
+            for(uri in uris) {
+                importFile(uri) { imported+=it }
+                onImported(imported.size)
+            }
+            require(profile==identity.id && state.value.profileComplete)
+            if(current.groups.any { it.id==chat }) sendGroup(chat,text,imported,shareReceipt=receipt)
+            else if(imported.isEmpty()) send(chat,text,shareReceipt=receipt)
+            else sendAlbum(chat,text,"",imported,shareReceipt=receipt)
+        } finally {
+            withContext(NonCancellable+Dispatchers.IO) {
+                val latest=state.value
+                imported.forEach { file ->
+                    if(latest.events.none { it.attachment?.id==file.id } &&
+                        latest.groups.none { group -> group.lines.any { it.attachment?.id==file.id } })
+                        files.delete("file-$profile-${file.id}")
+                }
+            }
+        }
     }
     suspend fun attachmentBytes(author: String, attachment: Attachment): ByteArray = withContext(Dispatchers.IO) {
         val key = "file-${author}-${attachment.id}"
@@ -2011,6 +2073,14 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         val event=s.events.find { it.id==id && it.origin==identity.id && it.kind==Kind.MESSAGE && it.id in s.outbox } ?: return@change s
         val ids=s.events.filter { it.origin==identity.id && it.chatId==event.chatId && it.messageId==event.messageId && it.id in s.outbox }.map { it.id }.toSet()
         s.copy(events=s.events.filterNot { it.id in ids },outbox=s.outbox.filterNot { it in ids })
+    }
+    internal suspend fun cancelGroupAttachment(groupId:String,lineId:String,ids:Set<String>) = change { state ->
+        val group=state.groups.find { it.id==groupId } ?: return@change state
+        if(group.lines.none { it.id==lineId && it.author==identity.id && it.attachment!=null } ||
+            !state.outbox.containsAll(ids) ||
+            groupLinePackets(state.events,groupId,identity.id)[lineId]?.toSet()!=ids) return@change state
+        putGroup(state.copy(events=state.events.filterNot { it.id in ids },outbox=state.outbox.filterNot { it in ids }),
+            group.copy(lines=group.lines.filterNot { it.id==lineId }))
     }
     suspend fun forward(message:Message,chat:String)=forward(listOf(message),chat)
     suspend fun forward(selected:List<Message>,chat:String) = change { initial ->

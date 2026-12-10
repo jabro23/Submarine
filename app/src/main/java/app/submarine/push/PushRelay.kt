@@ -1,8 +1,12 @@
 package app.submarine.push
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.os.Build
 import android.content.Context
 import android.content.pm.PackageManager
 import app.submarine.BuildConfig
+import app.submarine.R
 import app.submarine.SubmarineApp
 import app.submarine.core.VaultState
 import app.submarine.core.codec
@@ -70,7 +74,7 @@ internal class PushRelay(private val app:SubmarineApp) {
         else -> FirebaseStage.OFF
     }))
     val status=state.asStateFlow()
-    private val checking=MutableStateFlow(false)
+    private val checking=MutableStateFlow(0)
     val checkingMessages=checking.asStateFlow()
     private val wakes=PushLane(capacity=128,ttl=65_000)
     private val calls=PushLane(capacity=16,ttl=14_000)
@@ -80,6 +84,8 @@ internal class PushRelay(private val app:SubmarineApp) {
     @Volatile private var nextMaintenance=0L
     @Volatile private var nextNetworkAttempt=0L
     private var lastRegistrationAt=0L
+    private var lastRegistrationDevice:String?=null
+    private var registrationRetry:Job?=null
 
     private fun read():PushSettingsRecord {
         stored?.let { return it }
@@ -151,13 +157,22 @@ internal class PushRelay(private val app:SubmarineApp) {
         scope.launch { sendLane(calls,"call",0) }
         scope.launch {
             repo.ready.first { it }
-            repo.state.map { current -> pushGrants(current,repo.identity.id).toString() }.distinctUntilChanged().collect {
+            repo.state.map { current ->
+                pushGrants(current,repo.identity.id).toString() to pushDeviceStatistics(current)?.toString()
+            }.distinctUntilChanged().collect {
                 if(state.value.enabled) scheduleMaintenance(force=true)
             }
         }
     }
     fun scheduleMaintenance(force:Boolean=false) {
         if(supported && (force || System.currentTimeMillis()>=nextMaintenance)) refresh.trySend(force)
+    }
+    private fun scheduleRegistrationAfterCooldown(wait:Long) {
+        if(registrationRetry?.isActive==true) return
+        registrationRetry=scope.launch {
+            delay(wait)
+            scheduleMaintenance(force=true)
+        }
     }
     fun published(recipient:String,call:Boolean) {
         if(!supported || !state.value.enabled || !recipient.isHex(64)) return
@@ -189,7 +204,11 @@ internal class PushRelay(private val app:SubmarineApp) {
         relay.submitPairing(session,token,approval)
     }
     suspend fun pairingReply():JSONObject? = withPairingSession(RelayApi::pairingReply)
+    suspend fun hasPairingQueue():Boolean = withPairingSession { relay,session,token ->
+        relay.heartbeat(session.descriptor,token)
+    }
     suspend fun clearPairingReply() = withPairingSession(RelayApi::clearPairingReply)
+    suspend fun enrollmentCount():Int = withPairingSession(RelayApi::enrollmentCount)
 
     private suspend fun <T> withPairingSession(action:(RelayApi,PushSession,String)->T):T =
         withContext(Dispatchers.IO) { lock.withLock {
@@ -304,26 +323,40 @@ internal class PushRelay(private val app:SubmarineApp) {
                 return@withLock
             }
             val fcmToken=firebaseToken()
-            val grants=pushGrants(repo.state.value,active.profile)
-            val key=digest((fcmToken+"\n"+grants.toString()).toByteArray())
+            val settings=repo.state.value
+            val grants=pushGrants(settings,active.profile)
+            val statistics=pushDeviceStatistics(settings).takeIf { active.deviceStatisticsSupported }
+            val key=digest("device-statistics-v1\n$fcmToken\n$grants\n${statistics ?: ""}".toByteArray())
             // FCM's initial onNewToken can schedule another pass while registration is in progress.
             if((!force || now-lastRegistrationAt<12_000) && active.registered &&
                 active.until-now>6*86400_000L && active.registrationKey==key) {
                 status(active,RelayStage.REGISTERED)
                 return@withLock
             }
+            val remainingCooldown=lastRegistrationAt+12_000-System.currentTimeMillis()
+            if(lastRegistrationDevice==active.device && remainingCooldown>0) {
+                scheduleRegistrationAfterCooldown(remainingCooldown)
+                return@withLock
+            }
             val auth=token(active)
             if(!active.registered) {
                 val latestAck=relay.status(active,auth.token)
                 if(latestAck?.optString("result")=="registered" && latestAck.getLong("until")>now) {
-                    val recovered=active.copy(until=latestAck.getLong("until"),refreshToken=auth.refresh,registered=true)
+                    val recovered=active.copy(until=latestAck.getLong("until"),refreshToken=auth.refresh,registered=true,
+                        deviceStatisticsSupported=latestAck.optBoolean("deviceStatistics"))
                     save(read().copy(active=recovered))
                     status(recovered,RelayStage.REGISTERED)
+                    if(recovered.deviceStatisticsSupported) {
+                        lastRegistrationAt=System.currentTimeMillis()
+                        lastRegistrationDevice=recovered.device
+                        scheduleRegistrationAfterCooldown(12_000)
+                    }
                     return@withLock
                 }
             }
             val body=JSONObject().put("profile",active.profile).put("spki",sprEncode(repo.identity.publicKeyBytes))
                 .put("allow",grants).put("token",fcmToken)
+            if(statistics!=null) body.put("statistics",statistics)
             val request=pushRequest(active,repo.identity,"register","register",body)
             relay.submit(active,auth.token,"register",request)
             status(active,RelayStage.UNCONFIRMED)
@@ -332,10 +365,15 @@ internal class PushRelay(private val app:SubmarineApp) {
                 val ack=relay.status(active,auth.token) ?: continue
                 if(ack.optString("request")!=request.id) continue
                 require(ack.optString("result")=="registered" && ack.getLong("until")>now)
-                val registered=active.copy(until=ack.getLong("until"),refreshToken=auth.refresh,registered=true,registrationKey=key)
+                val registered=active.copy(until=ack.getLong("until"),refreshToken=auth.refresh,registered=true,
+                    registrationKey=key,deviceStatisticsSupported=ack.optBoolean("deviceStatistics"))
                 save(read().copy(active=registered))
                 lastRegistrationAt=System.currentTimeMillis()
+                lastRegistrationDevice=registered.device
                 status(registered,RelayStage.REGISTERED)
+                if(!active.deviceStatisticsSupported && registered.deviceStatisticsSupported && settings.sharePushDeviceStatistics) {
+                    scheduleRegistrationAfterCooldown(12_000)
+                }
                 return@withLock
             }
         } catch(_:TimeoutCancellationException) { status(read().active,RelayStage.OFFLINE) }
@@ -381,9 +419,9 @@ internal class PushRelay(private val app:SubmarineApp) {
         prefs.getLong("deadline",0L)>System.currentTimeMillis() && prefs.getString("device",null)!=null
 
     suspend fun checkMessagesFromPush() {
-        checking.value=true
+        checking.update { it+1 }
         try { app.disk.syncOnce() }
-        finally { checking.value=false }
+        finally { checking.update { it-1 } }
     }
 
     fun receive(message:RemoteMessage) {
@@ -393,12 +431,17 @@ internal class PushRelay(private val app:SubmarineApp) {
         val now=System.currentTimeMillis()
         if(data["spr_v"]!="2" || data["device"]!=device || data["relay"]!=prefs.getString("relay",null)) return
         val event=data["event_id"]?.takeIf { it.isHex(32) } ?: return
-        val kind=data["kind"]?.takeIf { it=="call" || it=="wake" } ?: return
+        val kind=data["kind"]?.takeIf { it=="call" || it=="wake" || it=="test" || it=="info" } ?: return
         val expiry=data["expires"]?.toLongOrNull()?.takeIf { it in now+1..now+125_000 } ?: return
         synchronized(received) {
             if((received.get(event) ?: 0)>now || prefs.getString("device",null)!=device) return
-            if(PushWakeJob.enqueue(app,kind=="call",message.priority==RemoteMessage.PRIORITY_HIGH,expiry)) {
+            if(kind=="info") {
+                if(PushWakeJob.enqueueInfo(app,expiry)) received.put(event,expiry)
+                return
+            }
+            if(kind=="test" || PushWakeJob.enqueue(app,kind=="call",message.priority==RemoteMessage.PRIORITY_HIGH,expiry)) {
                 received.put(event,expiry)
+                if(kind=="test") showTestNotification()
                 if(prefs.getString("received-on-device",null)!=device) {
                     prefs.edit().putString("received-on-device",device).apply()
                     state.update { if(it.enabled) it.copy(receivedPush=true) else it }
@@ -406,6 +449,33 @@ internal class PushRelay(private val app:SubmarineApp) {
             }
         }
     }
+
+    suspend fun refreshDeviceStatisticsFromPush() {
+        if(acceptsWake() && repo.state.value.sharePushDeviceStatistics) withContext(Dispatchers.IO) { maintain(force=true) }
+    }
+
+    private fun showTestNotification() {
+        val manager=app.getSystemService(NotificationManager::class.java)
+        if(!manager.areNotificationsEnabled()) return
+        val channel="push-test"
+        manager.createNotificationChannel(NotificationChannel(channel,app.getString(R.string.push_test_title),
+            NotificationManager.IMPORTANCE_DEFAULT))
+        val notification=android.app.Notification.Builder(app,channel)
+            .setSmallIcon(R.drawable.ic_notification_submarine)
+            .setContentTitle(app.getString(R.string.push_test_title))
+            .setContentText(app.getString(R.string.push_test_received))
+            .setAutoCancel(true)
+            .setTimeoutAfter(5*60_000L)
+            .build()
+        runCatching { manager.notify(channel,1,notification) }
+    }
+}
+
+private fun pushDeviceStatistics(state:VaultState):JSONObject? {
+    if(!state.sharePushDeviceStatistics) return null
+    fun clean(value:String,length:Int)=value.filterNot { Character.isISOControl(it) }.trim().take(length)
+        .trimEnd { it.isHighSurrogate() }
+    return JSONObject().put("name",clean(state.name,80)).put("model",clean(Build.MODEL.orEmpty(),64))
 }
 
 internal fun pushGrants(state:VaultState,self:String):JSONObject {

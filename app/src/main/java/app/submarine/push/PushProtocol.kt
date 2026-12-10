@@ -46,7 +46,7 @@ internal fun relayTicketFromQr(payload:String):String {
 
 @Serializable internal data class PushSession(
     val descriptor:RelayDescriptor,val device:String,val epoch:String,val profile:String,val refreshToken:String,
-    val until:Long,val registered:Boolean=false,val registrationKey:String=""
+    val until:Long,val registered:Boolean=false,val registrationKey:String="",val deviceStatisticsSupported:Boolean=false
 )
 @Serializable internal data class PushSettingsRecord(val active:PushSession?=null,val revocations:List<PushSession> = emptyList())
 
@@ -163,11 +163,12 @@ internal class RelayApi(private val settings:PushFirebaseConfig) {
         return PushAuth(result.getString("id_token"),result.getString("refresh_token"),
             System.currentTimeMillis()+result.getLong("expires_in")*1000,session.device)
     }
-    fun heartbeat(relay:RelayDescriptor,token:String,now:Long=System.currentTimeMillis()) {
+    fun heartbeat(relay:RelayDescriptor,token:String,now:Long=System.currentTimeMillis()):Boolean {
         val url="${address(relay,"info")}?auth=${encode(token)}"
         val signed=readRelayRecord(relay,JSONObject(request(url)))
         require(signed.getLong("issuedAt") in now-180_000..now+10_000 && signed.getLong("until")>now)
         require(codec.decodeFromString<RelayDescriptor>(signed.getJSONObject("descriptor").toString())==relay)
+        return signed.optBoolean("pairingQueue")
     }
     fun submit(session:PushSession,token:String,kind:String,data:PushRequest) {
         request(address(session.descriptor,"queue/${session.device}/$kind",token),"PUT",data.payload.toString())
@@ -182,6 +183,17 @@ internal class RelayApi(private val settings:PushFirebaseConfig) {
     }
     fun clearPairingReply(session:PushSession,token:String) {
         request(address(session.descriptor,"pairingBox/${session.device}/reply",token),"DELETE")
+    }
+    fun enrollmentCount(session:PushSession,token:String):Int {
+        val result=request("${address(session.descriptor,"status/${session.device}/enrollment")}?auth=${encode(token)}")
+        if(result=="null") return 0
+        val status=readRelayRecord(session.descriptor,JSONObject(result))
+        val now=System.currentTimeMillis()
+        val issued=status.getLong("issuedAt")
+        val until=status.getLong("until")
+        require(status.getString("device")==session.device && status.getString("epoch")==session.epoch)
+        if(issued>now+5_000 || until<=now || until-issued !in 1L..90_000L) return 0
+        return status.getInt("pending").also { require(it in 0..MAX_PAIRING_WAITING) }
     }
     fun status(session:PushSession,token:String):JSONObject? {
         val url="${session.descriptor.databaseUrl}/spr_v2/${session.descriptor.relayId}/status/${session.device}.json?auth=${encode(token)}"

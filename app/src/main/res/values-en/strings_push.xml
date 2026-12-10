@@ -1,10 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="push_title">Push notifications</string>
-    <string name="push_description">Help Submarine check for incoming messages and calls sooner while in the background.</string>
+    <string name="push_share_device_statistics">Share profile name and device model</string>
+    <string name="push_share_device_statistics_hint">The Push Relay administrator can see these details in device statistics. Push notifications carry no conversation or call content, so the administrator cannot access it.</string>
+    <string name="push_test_title">Test push</string>
+    <string name="push_test_received">This phone received a notification from Push Relay.</string>
+    <string name="push_description">A push wakes Submarine on your device so it can check Yandex Disk for new messages and incoming calls.</string>
     <string name="push_enable">Enable push</string>
-    <string name="push_pair_waiting">Waiting for the relay owner to approve</string>
+    <string name="push_pair_waiting">Waiting for the relay owner to approve. The request is valid for up to one week.</string>
     <string name="push_pair_queue">Requests in queue: %1$d</string>
+    <string name="push_pair_review">Push enrollment requests</string>
+    <string name="push_pair_relay_queue">Requests on the relay: %1$d</string>
+    <string name="push_pair_relay_admin">Review and approve all requests on the relay in Firebase Admin.</string>
+    <string name="push_pair_empty">No enrollment requests.</string>
     <string name="push_pair_expired">The request expired. You can send a new one.</string>
     <string name="push_pair_declined">The relay owner declined the request.</string>
     <string name="push_pair_from">%1$s wants to enable push</string>

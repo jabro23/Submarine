@@ -10,6 +10,7 @@ import app.submarine.core.newId
 import app.submarine.data.Repository
 import app.submarine.net.Identity
 import app.submarine.net.InternetMessages
+import app.submarine.net.DirectReadiness
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -21,6 +22,7 @@ import org.junit.Test
 import java.io.File
 import java.security.KeyStore
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class InternetMessagesTest {
     @Test fun encryptedDirectDeliveryAndCloudReplayUseTheSameEvent()=runBlocking<Unit> {
@@ -46,7 +48,11 @@ class InternetMessagesTest {
         bob.addPeer(bob.parseInvitation(alice.invitation()),"")
         val aliceLink=MutableStateFlow<Boolean?>(null)
         val bobLink=MutableStateFlow<Boolean?>(null)
-        val readiness=MutableStateFlow<Boolean?>(null)
+        val requested=MutableStateFlow<Pair<String,DirectReadiness>?>(null)
+        val aliceNetwork=MutableStateFlow<Boolean?>(true)
+        val bobNetwork=MutableStateFlow<Boolean?>(null)
+        val timeOffset=AtomicLong()
+        val clock={android.os.SystemClock.elapsedRealtime()+timeOffset.get()}
         val aliceAttempts=AtomicInteger()
         val probeCount=AtomicInteger()
         val receivedOffer=MutableStateFlow<CallSignal?>(null)
@@ -54,12 +60,13 @@ class InternetMessagesTest {
         lateinit var two:InternetMessages
         one=InternetMessages(context,alice,{ _,signal -> launch { two.accept(alice.identity.id,signal) } },
             probePeer={ peer,probe -> probeCount.incrementAndGet(); launch {
+                requested.value=peer to probe
                 two.answerProbe(alice.identity.id,probe)?.let { proof ->
                     one.acceptProof(peer,proof)
-                    readiness.value=proof.available
                 }
             } },
-            online={ _,typing -> aliceLink.value=typing },connecting={ aliceAttempts.incrementAndGet() })
+            online={ _,typing -> aliceLink.value=typing },connecting={ aliceAttempts.incrementAndGet() },
+            localReadiness={aliceNetwork.value},elapsedNow=clock)
         two=InternetMessages(context,bob,{ _,signal -> launch { one.accept(bob.identity.id,signal) } },
             probePeer={ peer,probe -> launch {
                 one.answerProbe(bob.identity.id,probe)?.let { proof -> two.acceptProof(peer,proof) }
@@ -68,10 +75,9 @@ class InternetMessagesTest {
                 assertEquals(alice.identity.id,peer)
                 receivedOffer.value=signal
                 signal.id
-            })
+            },localReadiness={bobNetwork.value},elapsedNow=clock)
         try {
             BackgroundConnection.visible=true
-            bob.internetMessages(false)
             one.focus(bob.identity.id).join()
             one.visibilityChanged(true)
             one.typing(bob.identity.id,true).join()
@@ -79,18 +85,34 @@ class InternetMessagesTest {
             assertEquals("Opening the chat, returning to it and typing must not probe",0,probeCount.get())
             alice.send(bob.identity.id,"Direct message on both routes")
             val original=alice.state.value.events.single()
+            aliceNetwork.value=false
             assertFalse(one.dispatch(bob.identity.id,original))
-            withTimeout(5_000) { readiness.first { it==false } }
+            assertEquals(0,probeCount.get())
+            aliceNetwork.value=true
+            assertFalse(one.dispatch(bob.identity.id,original))
+            val (_,probe)=withTimeout(5_000) { requested.first { it!=null }!! }
+            assertNull("Checking is not a negative answer",two.answerProbe(alice.identity.id,probe))
+            bobNetwork.value=false
+            one.acceptProof(bob.identity.id,requireNotNull(two.answerProbe(alice.identity.id,probe)))
             assertEquals("A negative reply must leave WebRTC idle",0,aliceAttempts.get())
             assertNull(aliceLink.value)
-            bob.internetMessages(true)
-            one.stop().join()
-            one.visibilityChanged(true)
             assertFalse(one.dispatch(bob.identity.id,original))
+            assertEquals("A negative answer suppresses repeated probes",1,probeCount.get())
+            bobNetwork.value=true
+            timeOffset.addAndGet(46_000)
+            one.tick(emptySet())
             withTimeout(25_000) {
                 aliceLink.first { it!=null }
                 bobLink.first { it!=null }
             }
+            repeat(8) {
+                timeOffset.addAndGet(46_000)
+                one.tick(emptySet())
+                delay(110)
+                two.tick(emptySet())
+            }
+            assertNotNull("The focused channel survives the ordinary idle timeout",aliceLink.value)
+            assertNotNull("The other peer stays open while receiving keepalives",bobLink.value)
             val offer=CallSignal(callId=newId(),kind=CallSignalKind.OFFER,body="offer over the encrypted channel")
             assertTrue(one.dispatchCallOffer(bob.identity.id,offer))
             assertEquals(offer,receivedOffer.value)
@@ -112,6 +134,10 @@ class InternetMessagesTest {
             withTimeout(5_000) { alice.state.first { original.id in it.delivered } }
             assertEquals(original.id,bob.receive(alice.identity.id,Packet(name="Alice",status="",event=original)))
             assertEquals(listOf("Direct message on both routes"),messages(bob.state.value,alice.identity.id,bob.identity.id).map { it.text })
+            aliceNetwork.value=false
+            one.tick(emptySet())
+            assertNull("Loss of local access closes an existing direct channel",aliceLink.value)
+            aliceNetwork.value=true
             one.stop().join()
             assertFalse(one.dispatchCallOffer(bob.identity.id,offer))
             alice.send(bob.identity.id,"Eligible for Disk after disconnect")

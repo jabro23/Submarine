@@ -26,6 +26,7 @@ object MessageNotifications {
     private data class ContactNotice(val request:String,val preview:Boolean,val silent:Boolean,val suppressed:Boolean)
     private val posted = mutableMapOf<String,Posted>()
     private val postedContactRequests=mutableMapOf<String,ContactNotice>()
+    private var savedLedger:NotificationLedger?=null
     private const val CONTACT_REQUEST_ID=2
 
     private fun contactTag(group:String,actor:String)="contact-request/$group/$actor"
@@ -44,9 +45,19 @@ object MessageNotifications {
         if(Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context,Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val protected=protected(context)
         val preview = !protected && AlertSettings.showMessageContent(context)
+        val quiet=BackgroundConnection.visible && !protected
         val state = repo.state.value
         val available=state.peers.mapTo(hashSetOf()) { it.id }.apply { addAll(state.groups.map { it.id }) }
-        val stale=posted.keys.filter { it !in available }
+        val active=manager.activeNotifications
+        val activeTags=active.mapTo(hashSetOf()) { it.id to it.tag }
+        val ledgerStore=context.getSharedPreferences("posted-message-alerts",Context.MODE_PRIVATE)
+        val ledger=savedLedger ?: NotificationLedger(ledgerStore.getString("recency",null)).also { savedLedger=it }
+        val migrationCutoff=System.currentTimeMillis()-120_000L
+        fun alertKeys(tag:String,ids:List<String>)=ids.takeLast(1000).map {
+            digest("${repo.identity.id}/$tag/$it".toByteArray()).take(32)
+        }
+        val stale=(posted.keys+active.asSequence()
+            .filter { it.id==1 }.mapNotNull { it.tag }.toList()).filter { it !in available }.distinct()
         for(id in stale) { manager.cancel(id,1); posted.remove(id) }
         fun post(id:String,title:String,ids:List<String>,group:Boolean=false,invitation:InvitationAction?=null,
             canReply:Boolean=true,
@@ -59,6 +70,12 @@ object MessageNotifications {
             if(!refresh && previous==entry) return
             if(suppressed) {
                 manager.cancel(id,1)
+                posted[id]=entry
+                return
+            }
+            val keys=alertKeys(id,ids)
+            val presentation=ledger.presentation(keys,(1 to id) in activeTags,quiet || refresh || previous?.ids==ids)
+            if(presentation==NotificationPresentation.SKIP) {
                 posted[id]=entry
                 return
             }
@@ -79,7 +96,8 @@ object MessageNotifications {
             }
             val count=context.getString(R.string.notification_new_count,ids.size)
             val appName=context.applicationInfo.loadLabel(context.packageManager)
-            val channel=AlertSettings.channel(context,false,withoutSound=policy.silent)
+            val channel=if(presentation==NotificationPresentation.SILENT) AlertSettings.quietMessageChannel(context)
+                else AlertSettings.channel(context,false,withoutSound=policy.silent)
             val icon=LauncherIcons.notificationIcon(context)
             val public=NotificationCompat.Builder(context,channel).setSmallIcon(icon)
                 .setContentTitle(appName).setContentText(count).build()
@@ -124,11 +142,14 @@ object MessageNotifications {
                     }
                 }
             }
-            if(refresh || previous?.ids==ids) builder.setSilent(true)
+            if(presentation==NotificationPresentation.SILENT) builder.setSilent(true)
             manager.notify(id,1,builder.build()); posted[id]=entry
+            ledger.record(keys)
         }
         for(peer in state.peers) {
             val unread = unreadMessages(state,peer.id,repo.identity.id)
+            if(ledger.migrating) ledger.migratePreviouslyReceived(alertKeys(peer.id,
+                unread.filter { it.timelineTime<migrationCutoff }.map { it.base.id }))
             fun summary(message: Message): String = buildString {
                 val invite=groupInvitationPreview(message.text)
                 if(invite!=null) append(context.getString(R.string.notification_group_invite,invite.title))
@@ -154,6 +175,8 @@ object MessageNotifications {
         val activeNotices=hashSetOf<String>()
         for(group in state.groups) {
             val unread=if(group.closed || group.invited) emptyList() else state.unreadGroupLines(group)
+            if(ledger.migrating) ledger.migratePreviouslyReceived(alertKeys(group.id,
+                unread.filter { it.time<migrationCutoff }.map { it.id }))
             val proposals=if(group.closed || group.invited || group.admin!=repo.identity.id) emptyList() else
                 group.invitationProposals.filter { it.status==GroupProposalStatus.WAITING && it.proposer in group.members }
             val relayInvite=group.relayRequest?.takeIf { group.invited && !group.closed && !group.relayAccepted &&
@@ -184,6 +207,13 @@ object MessageNotifications {
                     postedContactRequests[tag]=entry
                     continue
                 }
+                val keys=alertKeys(tag,listOf(token))
+                val presentation=ledger.presentation(keys,(CONTACT_REQUEST_ID to tag) in activeTags,
+                    quiet || refresh || previous?.request==token)
+                if(presentation==NotificationPresentation.SKIP) {
+                    postedContactRequests[tag]=entry
+                    continue
+                }
                 fun action(kind:String):PendingIntent {
                     val intent=Intent(context,NotificationActionReceiver::class.java).setAction(kind)
                         .setData(Uri.parse("submarine://notification/$kind/${group.id}/$actor/$token"))
@@ -191,7 +221,8 @@ object MessageNotifications {
                         .putExtra("request_actor",actor).putExtra("request_token",token)
                     return PendingIntent.getBroadcast(context,0,intent,PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
                 }
-                val channel=AlertSettings.channel(context,false,withoutSound=policy.silent)
+                val channel=if(presentation==NotificationPresentation.SILENT) AlertSettings.quietMessageChannel(context)
+                    else AlertSettings.channel(context,false,withoutSound=policy.silent)
                 val icon=LauncherIcons.notificationIcon(context)
                 val generic=context.getString(R.string.notification_group_contact_request)
                 val appName=context.applicationInfo.loadLabel(context.packageManager)
@@ -207,14 +238,22 @@ object MessageNotifications {
                 if(preview) notice
                     .addAction(R.drawable.ic_submarine,context.getString(R.string.group_accept_request),action("accept_group_contact"))
                     .addAction(R.drawable.ic_submarine,context.getString(R.string.group_decline_contact_request),action("decline_group_contact"))
-                if(refresh || previous?.request==token) notice.setSilent(true)
+                if(presentation==NotificationPresentation.SILENT) notice.setSilent(true)
                 manager.notify(tag,CONTACT_REQUEST_ID,notice.build())
                 postedContactRequests[tag]=entry
+                ledger.record(keys)
             }
         }
-        for(tag in postedContactRequests.keys.toList()) if(tag !in activeNotices) {
+        val knownContactNotices=postedContactRequests.keys+active.asSequence()
+            .filter { it.id==CONTACT_REQUEST_ID }.mapNotNull { it.tag }
+            .filter { it.startsWith("contact-request/") }.toList()
+        for(tag in knownContactNotices) if(tag !in activeNotices) {
             manager.cancel(tag,CONTACT_REQUEST_ID)
             postedContactRequests.remove(tag)
+        }
+        if(ledger.changed) {
+            ledgerStore.edit().putString("recency",ledger.serialize()).apply()
+            ledger.persisted()
         }
     }
 

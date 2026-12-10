@@ -1,6 +1,7 @@
 package app.submarine
 
 import app.submarine.core.newId
+import app.submarine.core.Peer
 import app.submarine.net.DIRECT_READINESS_TTL
 import app.submarine.net.DirectReadiness
 import app.submarine.net.InternetSignal
@@ -12,11 +13,21 @@ import app.submarine.net.ServiceAccess
 import app.submarine.net.directAccessConfirmed
 import app.submarine.net.isDiskControlFile
 import app.submarine.net.permitsDirectOn
+import app.submarine.net.usesConfiguredTls
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DirectAccessPolicyTest {
+    @Test fun anOldHostCannotBypassReadinessForAPairedDiskContact() {
+        val direct=Peer("peer","Peer","10.0.0.9")
+        val cloud=direct.copy(diskUrl="https://disk.yandex.ru/d/test",encryptionKey="key")
+        assertTrue(direct.usesConfiguredTls(true))
+        assertTrue(cloud.usesConfiguredTls(false))
+        assertFalse(cloud.usesConfiguredTls(true))
+        assertFalse(direct.copy(host="").usesConfiguredTls(true))
+    }
+
     @Test fun diskListingAllowsBothDirectReadinessRecords() {
         assertTrue(isDiskControlFile(INTERNET_PROBE_FILE))
         assertTrue(isDiskControlFile(INTERNET_PROOF_FILE))

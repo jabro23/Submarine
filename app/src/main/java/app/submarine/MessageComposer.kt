@@ -20,6 +20,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -104,7 +105,9 @@ import kotlinx.coroutines.*
             .floatingConversationPanel(RoundedCornerShape(34.dp),scrolledBackdrop,panelOpacity)
         else Modifier.glassConversationPanel(GlassPanelEdge.TOP,scrolledBackdrop,boundaryShade=conversationWallpaper && panelOpacity<1f)
             .background(conversationPanelColor(panelOpacity)).padding(bottom=navigationInPanel)
-        Column(Modifier.fillMaxWidth().zIndex(if(scrolledBackdrop==null) 0f else 1f).then(panel)) {
+        var modeChange by remember(chat) { mutableStateOf<RecordingModeChange?>(null) }
+        Box(Modifier.fillMaxWidth().zIndex(if(scrolledBackdrop==null) 0f else 1f)) {
+        Column(Modifier.fillMaxWidth().then(panel)) {
         BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=5.dp)) {
             val density=androidx.compose.ui.platform.LocalDensity.current
             val measurer=androidx.compose.ui.text.rememberTextMeasurer()
@@ -205,7 +208,8 @@ import kotlinx.coroutines.*
                 if(repo!=null && (allowVoice || allowCircle) && onGif!=null)
                     key(chat) { VoiceRecordButton(repo,allowVoice,allowCircle,canSend,send,onGif,extraWidth,inputHeight,
                         sendCircle=sendCircle,onVideoRecording=onVideoRecordingChanged,
-                        enabled=!busy && (canSend || canRecord),canRecord=canRecord,floating=floating) {
+                        enabled=!busy && (canSend || canRecord),canRecord=canRecord,floating=floating,
+                        onModeChanged={ modeChange=RecordingModeChange(it) }) {
                         recording=it; onRecordingChanged(it)
                     } }
                 else Box(Modifier.padding(start=6.dp).width(48.dp+extraWidth).height(inputHeight),contentAlignment=Alignment.CenterEnd) {
@@ -237,6 +241,12 @@ import kotlinx.coroutines.*
         }
         }
         }
+        }
+        RecordingModeNotice(modeChange,scrolledBackdrop,Modifier.align(Alignment.TopEnd).padding(end=14.dp)
+            .layout { measurable,constraints ->
+                val child=measurable.measure(constraints.copy(minHeight=0))
+                layout(child.width,0) { child.placeRelative(0,-child.height-8.dp.roundToPx()) }
+            })
         }
         Spacer(Modifier.height(keyboardSpace+navigationInset-navigationInPanel))
 }

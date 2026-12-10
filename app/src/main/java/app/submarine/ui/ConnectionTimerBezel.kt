@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -66,7 +67,9 @@ private fun connectionClock(seconds:Long):String {
     }
 }
 
-@Composable internal fun ConnectionTimerBezel(seconds:Long?,range:ConnectionBezelRange,modifier:Modifier=Modifier) {
+internal val ConnectionRimWidth=2.5.dp
+
+@Composable internal fun ConnectionTimerBezel(seconds:Long?,range:ConnectionBezelRange,modifier:Modifier=Modifier,flushEdge:Boolean=false) {
     val accent=MaterialTheme.colorScheme.primary
     val track=MaterialTheme.colorScheme.surfaceContainerHighest
     val tickDirections=remember {
@@ -89,7 +92,9 @@ private fun connectionClock(seconds:Long):String {
     Canvas(modifier.then(accessible).graphicsLayer { alpha=reveal.value }) {
         val amount=reveal.value
         if(amount<=0f) return@Canvas
-        val outerRadius=size.minDimension/2f
+        val edge=size.minDimension/2f
+        val outerRadius=if(flushEdge) edge else edge-1.dp.toPx()
+        if(outerRadius<=0f) return@Canvas
         val band=size.minDimension*.082f
         val radius=outerRadius-band/2f
         val progress=if(seconds==null) lastFraction.floatValue else fraction
@@ -98,7 +103,7 @@ private fun connectionClock(seconds:Long):String {
         visibleBand.addOval(Rect(center,outerRadius))
         visibleBand.addOval(Rect(center,outerRadius-band*amount))
         clipPath(visibleBand) {
-            drawCircle(track.copy(alpha=.94f),radius,style=Stroke(band))
+            drawCircle(if(flushEdge) track else track.copy(alpha=.94f),radius,style=Stroke(band))
             if(progress>0f) drawArc(accent.copy(alpha=.50f),startAngle=-90f,sweepAngle=360f*progress,useCenter=false,
                 topLeft=center-Offset(radius,radius),size=androidx.compose.ui.geometry.Size(radius*2,radius*2),
                 style=Stroke(band,cap=StrokeCap.Butt))

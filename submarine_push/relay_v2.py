@@ -31,6 +31,8 @@ MAX_GRANTS = 100
 MAX_BOX = 20_000
 LEASE = 7 * 86400_000
 TICKET = 50 * 60_000
+PAIRING_TICKET = 5 * 60_000
+PAIRING_REQUEST_TTL = 7 * 24 * 60 * 60_000
 DAILY_SLOTS = {"register":24,"call":120,"wake":600}
 FIELDS = ("epoch", "id", "op", "iat", "exp", "box", "sig")
 LOG = logging.getLogger("submarine_push")
@@ -40,6 +42,7 @@ CREATE TABLE IF NOT EXISTS v2_devices (
  profile TEXT,spki BLOB,token TEXT UNIQUE,allow TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS v2_profile ON v2_devices(profile);
+CREATE TABLE IF NOT EXISTS v2_device_statistics (device TEXT PRIMARY KEY,name TEXT NOT NULL,model TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS v2_seen (device TEXT,id TEXT,until INTEGER NOT NULL,PRIMARY KEY(device,id));
 CREATE TABLE IF NOT EXISTS v2_slots (
  device TEXT,kind TEXT,fingerprint TEXT,ack TEXT,deadline INTEGER,due INTEGER,attempts INTEGER DEFAULT 0,
@@ -52,6 +55,16 @@ CREATE TABLE IF NOT EXISTS v2_push (
 CREATE TABLE IF NOT EXISTS v2_rate(device TEXT,kind TEXT,until INTEGER,PRIMARY KEY(device,kind));
 CREATE TABLE IF NOT EXISTS v2_budget(device TEXT,kind TEXT,day INTEGER,count INTEGER,PRIMARY KEY(device,kind,day));
 CREATE TABLE IF NOT EXISTS v2_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS v2_delivery_totals(
+ device TEXT,kind TEXT,count INTEGER NOT NULL,PRIMARY KEY(device,kind)
+);
+CREATE TABLE IF NOT EXISTS v2_blocked_profiles(profile TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS v2_enrollment_allow(profile TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS v2_enrollment_withdrawn(profile TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS v2_enrollment (
+ nonce TEXT PRIMARY KEY,profile TEXT NOT NULL,origin TEXT NOT NULL,expires INTEGER NOT NULL,
+ request TEXT NOT NULL,decision TEXT NOT NULL DEFAULT 'pending',result TEXT,published INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS v2_pairing_approvals (
  profile TEXT NOT NULL,nonce TEXT NOT NULL,deadline INTEGER NOT NULL,PRIMARY KEY(profile,nonce)
 );
@@ -70,7 +83,7 @@ class Fcm(Messaging):
         kind = data["kind"]
         message = {"token": token, "data": data, "android": {
             "restricted_package_name": self.package, "ttl": f"{ttl}s",
-            "priority": "HIGH" if kind == "call" else "NORMAL",
+            "priority": "HIGH" if kind in ("call", "test") else "NORMAL",
         }}
         if kind == "wake":
             message["android"]["collapse_key"] = "spr_wake"
@@ -154,8 +167,18 @@ def decode_request(relay, enc, device, kind, value, lease, now):
     if lease["profile"] and body["profile"] != lease["profile"]:
         raise ValueError("profile mismatch")
     if op == "register":
-        if set(body) != {"profile", "spki", "token", "allow"}:
+        fields = {"profile", "spki", "token", "allow"}
+        if set(body) not in (fields, fields | {"statistics"}):
             raise ValueError("register body")
+        if "statistics" in body:
+            stats = body["statistics"]
+            if not isinstance(stats, dict) or set(stats) != {"name", "model"}:
+                raise ValueError("statistics")
+            for field, limit in (("name", 80), ("model", 64)):
+                text = stats[field]
+                if (not isinstance(text, str) or len(text) > limit or any(
+                        ord(c) < 32 or 127 <= ord(c) <= 159 or 0xD800 <= ord(c) <= 0xDFFF for c in text)):
+                    raise ValueError("statistics value")
         spki = unb64(body["spki"])
         if identity_uid(spki) != body["profile"] or (lease["spki"] and lease["spki"] != spki):
             raise ValueError("profile key")
@@ -212,6 +235,8 @@ def ingest_slot(db, relay, enc, device, kind, slot, now=None):
                           (device, value["id"], value["exp"] + 120_000)).rowcount:
             return
         profile = body["profile"]
+        if db.execute("SELECT 1 FROM v2_blocked_profiles WHERE profile=?", (profile,)).fetchone():
+            return
         if kind == "register":
             op = value["op"]
             result, deadline = "registered", now + LEASE
@@ -219,13 +244,20 @@ def ingest_slot(db, relay, enc, device, kind, slot, now=None):
                 result, deadline = "revoked", now
                 db.execute("UPDATE v2_devices SET token=NULL,allow='{}',deadline=? WHERE device=?", (deadline, device))
                 db.execute("DELETE FROM v2_push WHERE device=?", (device,))
+                db.execute("DELETE FROM v2_device_statistics WHERE device=?", (device,))
             elif db.execute("SELECT 1 FROM v2_devices WHERE token=? AND device<>?", (body["token"], device)).fetchone():
                 result, deadline = "conflict", lease["deadline"]
             else:
                 db.execute("UPDATE v2_devices SET profile=?,spki=?,token=?,allow=?,deadline=? WHERE device=?",
                            (profile,body["spki"],body["token"],json_bytes(body["allow"]).decode(),deadline,device))
+                stats = body.get("statistics")
+                if stats is None:
+                    db.execute("DELETE FROM v2_device_statistics WHERE device=?", (device,))
+                else:
+                    db.execute("INSERT OR REPLACE INTO v2_device_statistics VALUES (?,?,?)",
+                               (device,stats["name"],stats["model"]))
             ack = {"relayId": relay, "device": device, "profile": profile, "request": value["id"],
-                   "result": result, "until": deadline, "issuedAt": now}
+                   "result": result, "until": deadline, "issuedAt": now, "deviceStatistics": True}
             db.execute("UPDATE v2_slots SET ack=?,deadline=? WHERE device=? AND kind=?",
                        (json_bytes(ack).decode(), deadline if result != "conflict" else None, device, kind))
             return
@@ -276,6 +308,8 @@ def dispatch(db, config, sender, now=None):
             db.execute("UPDATE v2_devices SET token=NULL WHERE device=? AND token=?", (device, lease["token"]))
         if result == "accepted":
             db.execute("INSERT OR REPLACE INTO v2_rate VALUES (?,?,?)", (device,kind,now+(4000 if kind=="call" else 12000)))
+            db.execute("INSERT OR IGNORE INTO v2_delivery_totals VALUES (?,?,0)", key)
+            db.execute("UPDATE v2_delivery_totals SET count=count+1 WHERE device=? AND kind=?", key)
         db.execute("DELETE FROM v2_push WHERE device=? AND kind=?", key)
     return True
 
@@ -293,7 +327,7 @@ def flush_slot(db, remote, signer, now):
                 lease = db.execute("SELECT * FROM v2_devices WHERE device=?", (device,)).fetchone()
                 access = {"epoch":lease["epoch"],"until":lease["deadline"]} if lease and lease["deadline"] > now else None
                 remote.change("PUT",f"access/{device}",access)
-            remote.change("PUT",f"status/{device}",signed(signer,ack))
+            remote.change("PATCH",f"status/{device}",signed(signer,ack))
         if remote.clear(f"queue/{device}/{kind}",slot["fingerprint"]):
             db.execute("DELETE FROM v2_slots WHERE device=? AND kind=? AND fingerprint=?",key)
             return
@@ -333,14 +367,19 @@ def run(config, db, remote, fcm, enc, signer, info, account):
                 failures+=1
 
     def pair():
-        from pairing_lab import serve_operator
+        from pairing_lab import prepare_enrollment, publish_enrollment_summary, serve_operator
         pairing=Realtime(config,remote.oauth)
+        summary=None
         with closing(connect(config.state_db)) as pairing_db, closing(pairing.client):
             while not stop.is_set():
                 delay=15
                 try:
-                    if not serve_operator(config,pairing_db,pairing,account,info,signer,millis()):
-                        delay=30
+                    prepared=prepare_enrollment(config,pairing_db,pairing,account,info,signer,millis())
+                    if serve_operator(config,pairing_db,pairing,account,info,signer,millis()):
+                        summary=publish_enrollment_summary(pairing_db,pairing,signer,millis(),summary)
+                    else:
+                        summary=None
+                        delay=5 if prepared else 30
                 except REMOTE_FAILURE + (sqlite3.Error,):
                     delay=30
                 stop.wait(delay)
@@ -370,7 +409,8 @@ def run(config, db, remote, fcm, enc, signer, info, account):
             flush_slot(db,remote,signer,now)
             if now>=next_heartbeat:
                 try:
-                    remote.change("PUT","info",signed(signer,{"descriptor":info,"issuedAt":now,"until":now+180_000}))
+                    remote.change("PUT","info",signed(signer,{"descriptor":info,"issuedAt":now,"until":now+180_000,
+                                                              "pairingQueue":True}))
                     next_heartbeat,heartbeat_failures=now+60_000,0
                 except REMOTE_FAILURE:
                     next_heartbeat=now+int(backoff(heartbeat_failures,base=5,ceiling=120)*1000)
@@ -385,7 +425,7 @@ def run(config, db, remote, fcm, enc, signer, info, account):
                     try:
                         remote.change("PATCH","",{f"{path}/{identifier}":None for path in ("access","status","queue")})
                         with transaction(db):
-                            for table in ("v2_devices","v2_slots","v2_push","v2_rate","v2_seen","v2_budget"):
+                            for table in ("v2_devices","v2_slots","v2_push","v2_rate","v2_seen","v2_budget","v2_delivery_totals","v2_device_statistics"):
                                 db.execute(f"DELETE FROM {table} WHERE device=?",(identifier,))
                     except REMOTE_FAILURE:
                         pass
@@ -397,7 +437,11 @@ def run(config, db, remote, fcm, enc, signer, info, account):
     return 0
 
 
-def reserve_tickets(config, db, remote, account, info, count, *, approval=None, now=None, defer=None):
+class EnrollmentPolicyChanged(Exception):
+    """The queued request must go through policy evaluation again."""
+
+
+def reserve_tickets(config, db, remote, account, info, count, *, approval=None, now=None, defer=None, automatic=False):
     if not 1<=count<=MAX_DEVICES:
         raise ValueError("ticket quantity")
     now=millis() if now is None else now
@@ -408,12 +452,26 @@ def reserve_tickets(config, db, remote, account, info, count, *, approval=None, 
         if count+db.execute("SELECT count(*) FROM v2_devices").fetchone()[0]>MAX_DEVICES:
             raise ValueError("lease limit")
         if approval is not None:
-            profile, nonce, deadline = approval
-            if count!=1 or not hex_id(profile,64) or not hex_id(nonce,32) or not now<deadline<=now+TICKET:
+            profile, nonce, approval_until = approval
+            if (count!=1 or not hex_id(profile,64) or not hex_id(nonce,32)
+                    or not now<approval_until<=now+PAIRING_REQUEST_TTL+5_000):
                 raise ValueError("pairing approval")
+            deadline=min(approval_until,now+PAIRING_TICKET)
+            if automatic and not db.execute("""SELECT 1 FROM v2_enrollment q
+                JOIN v2_enrollment_allow a ON a.profile=q.profile
+                WHERE q.nonce=? AND q.profile=? AND q.decision='pending' AND q.result IS NULL
+                AND (SELECT value FROM v2_meta WHERE key='enrollment-mode')='automatic'
+                AND NOT EXISTS (SELECT 1 FROM v2_enrollment_withdrawn w WHERE w.profile=q.profile)
+                AND NOT EXISTS (SELECT 1 FROM v2_blocked_profiles b WHERE b.profile=q.profile)""",
+                (nonce,profile)).fetchone():
+                raise EnrollmentPolicyChanged()
+            if db.execute("SELECT 1 FROM v2_blocked_profiles WHERE profile=?", (profile,)).fetchone():
+                raise ValueError("pairing profile blocked")
+            if db.execute("SELECT count(*) FROM v2_devices WHERE profile=? AND deadline>?", (profile,now)).fetchone()[0]>=4:
+                raise ValueError("profile device limit")
             db.execute("DELETE FROM v2_pairing_approvals WHERE deadline<=?", (now,))
             if not db.execute("INSERT OR IGNORE INTO v2_pairing_approvals VALUES (?,?,?)",
-                              (profile,nonce,deadline)).rowcount:
+                              (profile,nonce,approval_until)).rowcount:
                 raise ValueError("pairing request already approved")
         tickets=[(secrets.token_hex(32),secrets.token_hex(16)) for _ in range(count)]
         for device,epoch in tickets:
@@ -445,6 +503,103 @@ def issue_tickets(config, db, remote, account, info, folder, count):
     print(f"Created {count} private connection ticket(s).")
 
 
+def admin_devices(db, now):
+    rows = db.execute("""
+        SELECT d.device,d.profile,d.deadline,d.token IS NOT NULL AS registered,
+               wake.count AS wake,call.count AS call,stats.name,stats.model
+        FROM v2_devices d
+        LEFT JOIN v2_delivery_totals wake ON wake.device=d.device AND wake.kind='wake'
+        LEFT JOIN v2_delivery_totals call ON call.device=d.device AND call.kind='call'
+        LEFT JOIN v2_device_statistics stats ON stats.device=d.device
+        ORDER BY d.deadline DESC,d.device
+    """)
+    return [{"id": row["device"], "until": row["deadline"],
+             "status": ("expired" if row["deadline"] <= now else
+                        "registered" if row["registered"] else "pending"),
+             "wake": row["wake"] or 0, "call": row["call"] or 0,
+             **({"profile":row["profile"]} if row["profile"] else {}),
+             **({"name":row["name"],"model":row["model"]} if row["name"] is not None and row["deadline"] > now else {})}
+            for row in rows]
+
+
+def admin_device_signal(db, config, sender, device, now, kind="test"):
+    if not hex_id(device,64) or kind not in ("test","info"):
+        raise ValueError("device signal")
+    with transaction(db):
+        lease = db.execute("SELECT token FROM v2_devices WHERE device=? AND deadline>?", (device,now)).fetchone()
+        if not lease or not lease["token"]:
+            return "inactive"
+        gate = db.execute("SELECT max(until) FROM v2_rate WHERE device IN (?, '') AND kind=?", (device,kind)).fetchone()[0]
+        if gate is not None and gate > now:
+            return "limited"
+        db.executemany("INSERT OR REPLACE INTO v2_rate VALUES (?,?,?)",
+                       ((device,kind,now+60_000),("",kind,now+10_000)))
+    result, delay = sender.send_signal(lease["token"],{
+        "spr_v":"2","relay":config.relay_id,"device":device,"kind":kind,
+        "event_id":secrets.token_hex(16),"expires":str(now+60_000),
+    },60)
+    if result == "unregistered":
+        db.execute("UPDATE v2_devices SET token=NULL WHERE device=? AND token=?", (device,lease["token"]))
+    elif result in ("quota", "retry"):
+        db.execute("UPDATE v2_rate SET until=max(until,?) WHERE device='' AND kind=?", (now+delay*1000,kind))
+    return result
+
+
+def admin_enrollment_requests(db, now):
+    return [dict(row) for row in db.execute("""SELECT nonce,profile,expires,decision,
+                     result IS NOT NULL AS ready FROM v2_enrollment WHERE expires>? ORDER BY expires""",(now,))]
+
+
+def admin_enrollment_profiles(db):
+    rows=db.execute("""WITH known(profile) AS (
+        SELECT profile FROM v2_enrollment_allow UNION SELECT profile FROM v2_enrollment_withdrawn
+        UNION SELECT profile FROM v2_blocked_profiles UNION SELECT profile FROM v2_devices WHERE profile IS NOT NULL
+    )
+    SELECT profile,
+        profile IN (SELECT profile FROM v2_enrollment_allow) AS allowed,
+        profile IN (SELECT profile FROM v2_enrollment_withdrawn) AS withdrawn,
+        profile IN (SELECT profile FROM v2_blocked_profiles) AS blocked
+    FROM known ORDER BY blocked DESC,withdrawn DESC,allowed DESC,profile LIMIT 128""")
+    return [{"profile":row["profile"],"allowed":bool(row["allowed"]),
+             "withdrawn":bool(row["withdrawn"]),"blocked":bool(row["blocked"])} for row in rows]
+
+
+def admin_enrollment_permission(db, profile, allowed):
+    if not hex_id(profile,64):
+        raise ValueError("profile identifier")
+    with transaction(db):
+        if allowed:
+            if db.execute("SELECT 1 FROM v2_blocked_profiles WHERE profile=?",(profile,)).fetchone():
+                raise ValueError("profile blocked")
+            db.execute("INSERT OR IGNORE INTO v2_enrollment_allow VALUES (?)",(profile,))
+            db.execute("DELETE FROM v2_enrollment_withdrawn WHERE profile=?",(profile,))
+        else:
+            db.execute("DELETE FROM v2_enrollment_allow WHERE profile=?",(profile,))
+            db.execute("INSERT OR IGNORE INTO v2_enrollment_withdrawn VALUES (?)",(profile,))
+
+
+def admin_profile(db, remote, profile, blocked):
+    if not hex_id(profile,64):
+        raise ValueError("profile identifier")
+    with transaction(db):
+        if not blocked:
+            db.execute("DELETE FROM v2_blocked_profiles WHERE profile=?", (profile,))
+            return
+        db.execute("INSERT OR IGNORE INTO v2_blocked_profiles VALUES (?)", (profile,))
+        db.execute("DELETE FROM v2_enrollment_allow WHERE profile=?",(profile,))
+        db.execute("INSERT OR IGNORE INTO v2_enrollment_withdrawn VALUES (?)",(profile,))
+        ids=[row["device"] for row in db.execute("SELECT device FROM v2_devices WHERE profile=?", (profile,))]
+        db.execute("UPDATE v2_devices SET deadline=0,token=NULL,allow='{}' WHERE profile=?", (profile,))
+        db.execute("DELETE FROM v2_device_statistics WHERE device IN (SELECT device FROM v2_devices WHERE profile=?)",
+                   (profile,))
+        db.execute("DELETE FROM v2_push WHERE origin=? OR device IN "
+                   "(SELECT device FROM v2_devices WHERE profile=?)", (profile,profile))
+        db.execute("DELETE FROM v2_slots WHERE device IN "
+                   "(SELECT device FROM v2_devices WHERE profile=?)", (profile,))
+    if ids:
+        remote.change("PATCH","",{f"access/{device}":None for device in ids})
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config",default="/root/submarine_push/config.json")
@@ -452,11 +607,25 @@ def main():
     commands=parser.add_subparsers(dest="command",required=True)
     for name in ("run","init"):
         commands.add_parser(name)
+    commands.add_parser("devices", help="List push registrations and FCM acceptance counts as JSON")
+    commands.add_parser("status", help="Report the configured registration path and device status")
     issue=commands.add_parser("tickets")
     issue.add_argument("directory",type=Path)
     issue.add_argument("--count",type=int,default=1)
     commands.add_parser("revoke").add_argument("device")
+    commands.add_parser("test-push").add_argument("device")
+    commands.add_parser("device-info").add_argument("device")
+    for mode in ("block","unblock"):
+        commands.add_parser(mode).add_argument("profile")
     commands.add_parser("pairing-operator").add_argument("device",help="Registered device ID or 'off'")
+    commands.add_parser("mode").add_argument("value",nargs="?",choices=("manual","automatic"))
+    commands.add_parser("pending")
+    for action in ("approve","reject","enrollment-result"):
+        commands.add_parser(action).add_argument("request")
+    commands.add_parser("approve-batch").add_argument("requests",nargs="+")
+    for action in ("allow-enrollment","deny-enrollment"):
+        commands.add_parser(action).add_argument("profile")
+    commands.add_parser("enqueue-enrollment").add_argument("file",type=Path)
     args=parser.parse_args()
     os.umask(0o077)
     logging.basicConfig(level=logging.ERROR if args.quiet else logging.INFO,format="%(levelname)s %(message)s")
@@ -476,6 +645,42 @@ def main():
             if args.command=="init":
                 print(json_bytes(info).decode())
                 return 0
+            from pairing_lab import approve_requests, decide_request, enqueue_request, enrollment_mode, publish_enrollment
+            if args.command=="mode":
+                if args.value:
+                    db.execute("INSERT OR REPLACE INTO v2_meta VALUES ('enrollment-mode',?)",(args.value,))
+                print(enrollment_mode(db))
+                return 0
+            if args.command=="pending":
+                print(json.dumps(admin_enrollment_requests(db,millis())))
+                return 0
+            if args.command in ("approve","reject"):
+                decide_request(db,args.request,args.command,millis())
+                return 0
+            if args.command=="approve-batch":
+                approve_requests(db,args.requests,millis())
+                return 0
+            if args.command in ("allow-enrollment","deny-enrollment"):
+                admin_enrollment_permission(db,args.profile,args.command=="allow-enrollment")
+                return 0
+            if args.command=="enqueue-enrollment":
+                with args.file.open("rb") as source:
+                    data=source.read(4097)
+                if len(data)>4096:
+                    raise ValueError("pairing request size")
+                print(enqueue_request(config,db,json.loads(data),"",millis()))
+                return 0
+            if args.command in ("devices","status"):
+                devices=admin_devices(db,millis())
+                if args.command=="devices":
+                    print(json.dumps(devices,ensure_ascii=True))
+                else:
+                    operator=db.execute("SELECT value FROM v2_meta WHERE key='pairing-operator'").fetchone()
+                    print(json.dumps({"devices":devices,"operatorConfigured":bool(operator and operator[0]),"testPush":True,"requestDeviceInfo":True,
+                                      "enrollmentMode":enrollment_mode(db),"batchApproval":True,
+                                      "enrollmentRequests":admin_enrollment_requests(db,millis()),
+                                      "enrollmentProfiles":admin_enrollment_profiles(db)},ensure_ascii=True))
+                return 0
             account,fcm_account=config.accounts()
             remote=Realtime(config,OAuth(account,DB_SCOPES))
             fcm=Fcm(config,OAuth(fcm_account,FCM_SCOPES))
@@ -487,12 +692,27 @@ def main():
                 elif args.command=="pairing-operator":
                     from pairing_lab import set_operator
                     set_operator(db,remote,args.device,millis())
+                elif args.command=="enrollment-result":
+                    if not hex_id(args.request,32):
+                        raise ValueError("pairing request identifier")
+                    now=millis()
+                    item=db.execute("SELECT * FROM v2_enrollment WHERE nonce=? AND origin='' AND expires>? AND result IS NOT NULL",
+                                    (args.request,now)).fetchone()
+                    if item is None:
+                        raise ValueError("pairing result is unavailable")
+                    print(json.dumps(publish_enrollment(db,remote,key,item,now)))
+                elif args.command in ("block","unblock"):
+                    admin_profile(db,remote,args.profile,args.command=="block")
+                elif args.command in ("test-push","device-info"):
+                    print(admin_device_signal(db,config,fcm,args.device,millis(),"test" if args.command=="test-push" else "info"))
                 else:
                     if not hex_id(args.device,64):
                         raise ValueError("device identifier")
                     with transaction(db):
                         db.execute("UPDATE v2_devices SET deadline=0,token=NULL,allow='{}' WHERE device=?",(args.device,))
                         db.execute("DELETE FROM v2_push WHERE device=?",(args.device,))
+                        db.execute("DELETE FROM v2_slots WHERE device=?",(args.device,))
+                        db.execute("DELETE FROM v2_device_statistics WHERE device=?",(args.device,))
                     remote.change("PUT",f"access/{args.device}",None)
         return 0
     except OPERATION_FAILURE:

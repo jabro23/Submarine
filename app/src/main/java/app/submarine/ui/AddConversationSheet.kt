@@ -24,16 +24,19 @@ import androidx.compose.ui.unit.dp
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable fun AddConversationSheet(close:()->Unit,contact:()->Unit,group:()->Unit) {
+@Composable internal fun AddConversationSheet(close:()->Unit,contact:()->Unit,group:()->Unit,backdrop:ScrolledBackdrop?) {
     val shape=BottomSheetDefaults.ExpandedShape
+    val colors=MaterialTheme.colorScheme
+    val color=BottomSheetDefaults.ContainerColor
     ModalBottomSheet(
         onDismissRequest=close,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
         shape=shape,containerColor=Color.Transparent,dragHandle=null,
         contentWindowInsets={ WindowInsets(0,0,0,0) }
     ) {
         Surface(
-            modifier=Modifier.fillMaxWidth().cardBackdrop(shape),
-            shape=shape,color=frostedTint(BottomSheetDefaults.ContainerColor,.52f)
+            modifier=Modifier.fillMaxWidth().cardBackdrop(shape,scroll=backdrop,minimumBlur=if(backdrop!=null) 13.dp else 0.dp),
+            shape=shape,color=if(backdrop!=null) color.copy(alpha=.88f) else frostedTint(color,.74f),
+            contentColor=colors.onSurface
         ) {
             Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(start=20.dp,end=20.dp,bottom=24.dp),
                 verticalArrangement=Arrangement.spacedBy(10.dp)) {

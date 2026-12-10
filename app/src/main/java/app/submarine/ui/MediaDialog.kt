@@ -68,6 +68,7 @@ internal const val DESTRUCTIVE_CONFIRMATION_SECONDS=5
 @Composable internal fun MediaDialogWithAction(close:()->Unit,topAligned:Boolean=false,allowDismiss:Boolean=true,
     animateBackground:Boolean=true,
     blurBehind:Boolean=true,
+    dimBehind:Boolean=true,
     content:@Composable (Boolean,((()->Unit)?)->Unit)->Unit) {
     val progress=remember { Animatable(0f) }
     val finish by rememberUpdatedState(close)
@@ -89,12 +90,13 @@ internal const val DESTRUCTIVE_CONFIRMATION_SECONDS=5
     Dialog(onDismissRequest={if(allowDismiss) dismiss()},properties=DialogProperties(usePlatformDefaultWidth=false,
         decorFitsSystemWindows=false,dismissOnBackPress=allowDismiss,dismissOnClickOutside=allowDismiss)) {
         val window=(LocalView.current.parent as? DialogWindowProvider)?.window
-        DisposableEffect(window,topAligned) {
+        DisposableEffect(window,topAligned,dimBehind) {
             if(topAligned) window?.setGravity(Gravity.TOP or Gravity.CENTER_HORIZONTAL)
             if(animateBackground) window?.setWindowAnimations(0)
+            if(!dimBehind) window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             onDispose {}
         }
-        DialogWindowFrost(window,animateDimWithoutBlur=animateBackground,useWindowBlur=blurBehind) { progress.value }
+        DialogWindowFrost(window,animateDimWithoutBlur=animateBackground && dimBehind,useWindowBlur=blurBehind) { progress.value }
         Box((if(topAligned) Modifier.statusBarsPadding() else Modifier).graphicsLayer {
             alpha=progress.value
             scaleX=if(topAligned) 1f else .96f+.04f*alpha

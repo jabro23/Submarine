@@ -2,6 +2,7 @@
     <string name="unread_reactions_button">К новым реакциям · %1$d</string>
     <string name="contact_category_uncategorized">Чаты</string>
     <string name="show_chats_category_label">Показывать название «Чаты»</string>
+    <string name="show_custom_category_labels">Показывать названия своих категорий</string>
     <string name="conversation_notifications">Уведомления</string>
     <string name="background_economy_title">Экономная проверка сообщений</string>
     <string name="background_economy_hint">Submarine периодически проверяет Диск вместо постоянной работы в фоне. Android может отложить проверку.</string>
@@ -22,6 +23,15 @@
     <string name="attachments_category_count">%1$s · %2$d</string>
     <string name="attachments_empty">В этой категории пока нет вложений</string>
     <string name="attachments_jump">Перейти к сообщению</string>
+    <string name="image_today_time">Сегодня %1$s</string>
+    <string name="image_yesterday_time">Вчера %1$s</string>
+    <string name="image_sent">Отправлено</string>
+    <string name="image_received">Получено</string>
+    <string name="image_add_bookmark">Добавить в закладки</string>
+    <string name="image_remove_bookmark">Убрать из закладок</string>
+    <string name="image_bookmark_added">Добавлено в избранное</string>
+    <string name="image_bookmark_removed">Удалено из избранного</string>
+    <string name="image_bookmark_failed">Не удалось обновить избранное</string>
     <string name="attachments_open_hint">Фото, видео, аудио и документы</string>
     <string name="gif_library_remove">Удалить из библиотеки</string>
     <string name="gif_library_unavailable">GIF недоступна</string>
@@ -89,6 +99,7 @@
     <string name="conversation_mute_minutes">мин</string>
     <string name="compact_chat_list">Компактный список чатов</string>
     <string name="contact_row_background">Фон карточек контактов</string>
+    <string name="unread_card_water">Вода в карточках с непрочитанным</string>
     <string name="animate_compact_submarine">Анимация подлодки в списке чатов</string>
     <string name="red_unread_badges">Красные счётчики непрочитанного</string>
     <string name="next_unread_chat">Следующий чат с новыми событиями</string>
@@ -99,4 +110,7 @@
     <string name="call_direct_stun">Прямое соединение · STUN</string>
     <string name="call_local_endpoint">Мой адрес · %1$s</string>
     <string name="call_remote_endpoint">Удалённый адрес · %1$s</string>
+    <string name="cancel_attachment_send">Отменить отправку вложения</string>
+    <string name="awaiting_attachment_confirmation">Ожидаем подтверждения отправки</string>
+    <string name="notification_message_quiet_channel">Тихие уведомления о сообщениях</string>
 </resources>

@@ -16,6 +16,57 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class RepositoryFeatureTest {
+    @Test fun visibleReadIsPersistedAndLeavesOffscreenUnreadMessages() = runBlocking {
+        val app=InstrumentationRegistry.getInstrumentation().targetContext
+        val directory=File(app.cacheDir,"visible-read-${UUID.randomUUID()}").apply { mkdirs() }
+        val context=object:ContextWrapper(app) { override fun getFilesDir()=directory }
+        try {
+            val repo=Repository(context).also { it.load(); it.setReadReceipts(false) }
+            val peer="a".repeat(64)
+            repo.addPeer(Invitation(fingerprint=peer,name="Read fixture",hosts=listOf("127.0.0.1")),"127.0.0.1")
+            val older=Event(chatId=peer,origin=peer,text="Offscreen")
+            val visible=Event(chatId=peer,origin=peer,text="Visible")
+            for(event in listOf(older,visible)) repo.receive(peer,Packet(name="Read fixture",status="",event=event))
+            repo.read(peer,setOf(visible.id))
+            val restarted=Repository(context).also { it.load() }
+            assertEquals(listOf(older.id),unreadMessages(restarted.state.value,peer,restarted.identity.id).map { it.base.id })
+            assertTrue(restarted.state.value.events.none { it.kind==Kind.READ })
+        } finally {
+            directory.deleteRecursively()
+        }
+        Unit
+    }
+
+    @Test fun sharingTheSameActivityReceiptDoesNotResendAnAlbum() = runBlocking {
+        val app=InstrumentationRegistry.getInstrumentation().targetContext
+        val root=File(app.cacheDir,"share-test-${UUID.randomUUID()}").apply { mkdirs() }
+        val context=object:ContextWrapper(app) { override fun getFilesDir()=root }
+        val image=File(File(app.cacheDir,"exports").apply { mkdirs() },"share-${UUID.randomUUID()}.png")
+        try {
+            val bitmap=Bitmap.createBitmap(12,12,Bitmap.Config.ARGB_8888)
+            image.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }
+            bitmap.recycle()
+            val repo=Repository(context).also { it.load(); it.finishProfile("Share fixture","",null) }
+            val peer="a".repeat(64)
+            repo.addPeer(Invitation(fingerprint=peer,name="Share destination",hosts=listOf("127.0.0.1")),"127.0.0.1")
+            val uri=FileProvider.getUriForFile(app,app.packageName+".files",image)
+            val receipt=newId()
+            val progress=mutableListOf<Int>()
+            repo.sendShared(peer,"A caption",listOf(uri,uri),receipt,progress::add)
+            val restarted=Repository(context).also { it.load() }
+            restarted.sendShared(peer,"A caption",listOf(uri,uri),receipt) { error("Repeated import") }
+            val album=messages(restarted.state.value,peer,restarted.identity.id)
+            assertEquals(listOf(1,2),progress)
+            assertEquals(2,album.size)
+            assertEquals(1,album.map { it.base.albumId }.distinct().size)
+            assertEquals("A caption",album.first().text)
+        } finally {
+            image.delete()
+            root.deleteRecursively()
+        }
+        Unit
+    }
+
     @Test fun importedMacroQueuesOneReplyAndSkipsHistory() = runBlocking {
         val app=InstrumentationRegistry.getInstrumentation().targetContext
         val directory=File(app.cacheDir,"macro-test-${UUID.randomUUID()}").apply { mkdirs() }
@@ -131,6 +182,14 @@ class RepositoryFeatureTest {
             assertArrayEquals(image.readBytes(),restored.attachmentBytes(repo.identity.id,files.first()))
             val peer = "b".repeat(64)
             restored.addPeer(Invitation(fingerprint = peer,name = "Test",hosts = listOf("127.0.0.1")),"127.0.0.1")
+            restored.sendAlbum(peer,"","",files)
+            val outgoing=messages(restored.state.value,peer,restored.identity.id)
+            assertEquals(2,outgoing.size)
+            restored.cancelOutgoing(outgoing.last().base.id)
+            assertEquals(listOf(outgoing.first().base.id),messages(restored.state.value,peer,restored.identity.id).map { it.base.id })
+            assertTrue(outgoing.first().base.id in restored.state.value.outbox)
+            assertFalse(outgoing.last().base.id in restored.state.value.outbox)
+            restored.cancelOutgoing(outgoing.first().base.id)
             restored.setReadReceipts(false)
             restored.receive(peer,Packet(name = "Test",status = "",event = Event(chatId = "ignored",origin = "ignored",text = "hello")))
             assertEquals(1,unreadMessages(restored.state.value,peer,repo.identity.id).size)

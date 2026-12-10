@@ -9,6 +9,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -45,13 +46,11 @@ internal fun scrollDateLabel(day: LocalDate, today: LocalDate, locale: Locale): 
             }
         }
     }
-    AnimatedVisibility(visible,modifier,enter=fadeIn(tween(190))+slideInVertically { -it/3 },
-        exit=fadeOut(tween(210))+slideOutVertically { -it/3 }) {
+    AnimatedVisibility(visible,modifier,enter=fadeIn(tween(190)),exit=fadeOut(tween(210))) {
         Surface(modifier=Modifier.cardBackdrop(24.dp),shape=RoundedCornerShape(24.dp),color=frostedTint(MaterialTheme.colorScheme.floatingSurface),
             contentColor=MaterialTheme.colorScheme.onSurface,shadowElevation=4.dp) {
-            AnimatedContent(date,transitionSpec={
-                (fadeIn(tween(175))+slideInVertically {it/3}) togetherWith
-                    (fadeOut(tween(135))+slideOutVertically {-it/3})
+            AnimatedContent(date,contentAlignment=Alignment.Center,transitionSpec={
+                (fadeIn(tween(175)) togetherWith fadeOut(tween(135))).using(SizeTransform { _,_->tween(180) })
             },label="Дата переписки") { day ->
                 val label=day?.let {scrollDateLabel(it,LocalDate.now(),Locale.forLanguageTag("ru"))}.orEmpty()
                 Text(label,Modifier.padding(horizontal=13.dp,vertical=5.dp),style=MaterialTheme.typography.labelMedium)

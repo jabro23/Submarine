@@ -37,7 +37,11 @@ class PushWakeJob:JobService() {
                 withTimeout((expiry-System.currentTimeMillis()).coerceIn(1L,if(call) 25_000L else 90_000L)) {
                     app.repository.ready.first { it }
                     if(app.pushRelay.acceptsWake()) {
-                        if(call) app.disk.pollRecentCalls() else app.pushRelay.checkMessagesFromPush()
+                        when(params.jobId) {
+                            CALL -> app.disk.pollRecentCalls()
+                            INFO -> app.pushRelay.refreshDeviceStatisticsFromPush()
+                            else -> app.pushRelay.checkMessagesFromPush()
+                        }
                     }
                 }
             } catch(_:TimeoutCancellationException) { }
@@ -66,9 +70,12 @@ class PushWakeJob:JobService() {
     companion object {
         private const val WAKE=39270
         private const val CALL=39271
-        fun enqueue(context:Context,call:Boolean,highPriority:Boolean,expiry:Long):Boolean {
+        private const val INFO=39272
+        fun enqueue(context:Context,call:Boolean,highPriority:Boolean,expiry:Long):Boolean =
+            enqueue(context,if(call) CALL else WAKE,call && highPriority,expiry)
+        fun enqueueInfo(context:Context,expiry:Long):Boolean=enqueue(context,INFO,false,expiry)
+        private fun enqueue(context:Context,id:Int,highPriority:Boolean,expiry:Long):Boolean {
             val scheduler=context.getSystemService(JobScheduler::class.java)
-            val id=if(call) CALL else WAKE
             if(scheduler.getPendingJob(id)?.extras?.getLong("expiry")?.let { it>System.currentTimeMillis() }==true) return true
             fun submit(expedited:Boolean):Boolean {
                 val info=JobInfo.Builder(id,ComponentName(context,PushWakeJob::class.java))
@@ -77,12 +84,13 @@ class PushWakeJob:JobService() {
                 if(expedited && Build.VERSION.SDK_INT>=31) info.setExpedited(true)
                 return runCatching { scheduler.schedule(info.build())==JobScheduler.RESULT_SUCCESS }.getOrDefault(false)
             }
-            return (call && highPriority && Build.VERSION.SDK_INT>=31 && submit(true)) || submit(false)
+            return (highPriority && Build.VERSION.SDK_INT>=31 && submit(true)) || submit(false)
         }
         fun cancel(context:Context) {
             val scheduler=context.getSystemService(JobScheduler::class.java)
             scheduler.cancel(WAKE)
             scheduler.cancel(CALL)
+            scheduler.cancel(INFO)
         }
     }
 }
