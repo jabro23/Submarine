@@ -86,6 +86,7 @@ internal class InternetMessages(
     internal val inTransit: kotlinx.coroutines.flow.StateFlow<Set<String>> = sending
     private var factory:PeerConnectionFactory?=null
     private var focus:String?=null
+    private var focusProbePending=false
     private var typingUntil=0L
     private var backgroundSince:Long?=null
     private var nextRecoveryAt=0L
@@ -94,7 +95,9 @@ internal class InternetMessages(
         if(focus!=peer) {
             focus?.let { sessions[it]?.sendTyping(false) }
             focus=peer
+            focusProbePending=peer!=null && repo.state.value.directProbeOnOpen
             typingUntil=0
+            probeFocusedChat()
         }
     }
 
@@ -179,14 +182,16 @@ internal class InternetMessages(
     }
 
     suspend fun dispatch(peer:String,event:Event):Boolean = withContext(Dispatchers.Main.immediate) {
-        if(!BackgroundConnection.visible || !configured(peer) || !event.canUseInternetMessages()) return@withContext false
-        if(event.kind==Kind.MESSAGE && System.currentTimeMillis()-event.timestamp in 0..SIGNAL_LIFETIME) rememberRecoveryPeer(peer)
+        if(!BackgroundConnection.visible || !configured(peer)) return@withContext false
+        val recentMessage=event.kind==Kind.MESSAGE && System.currentTimeMillis()-event.timestamp in 0..SIGNAL_LIFETIME
+        if(recentMessage) rememberRecoveryPeer(peer)
         if(localReadiness()!=true) return@withContext false
         val session=sessions[peer]
         if(session==null) {
-            if(event.kind==Kind.MESSAGE && System.currentTimeMillis()-event.timestamp in 0..SIGNAL_LIFETIME) offer(peer)
+            if(recentMessage) offer(peer)
             return@withContext false
         }
+        if(!event.canUseInternetMessages()) return@withContext false
         session.sendEvent(event)
     }
 
@@ -215,6 +220,7 @@ internal class InternetMessages(
             }
         }
         if(!state.internetMessages || !BackgroundConnection.visible) return@withContext
+        probeFocusedChat()
         if(localReadiness()==true && now>=nextRecoveryAt) {
             val candidates=recoveryPeers.keys
             val peer=focus?.takeIf { it in candidates && canProbe(it,now) }
@@ -255,6 +261,17 @@ internal class InternetMessages(
 
     private fun canStart(peer:String)=enabled(peer) && BackgroundConnection.visible && peer !in sessions && sessions.size<2
     private fun canProbe(peer:String,now:Long)=canStart(peer) && pendingProbes[peer]?.valid()!=true && (attempts[peer] ?: 0L)<=now
+
+    private fun probeFocusedChat() {
+        val peer=focus ?: return
+        if(!focusProbePending || !repo.state.value.directProbeOnOpen) return
+        if(peer in sessions || pendingProbes[peer]?.valid()==true) {
+            focusProbePending=false
+        } else if(canProbe(peer,elapsedNow())) {
+            offer(peer)
+            focusProbePending=false
+        }
+    }
 
     private fun rememberRecoveryPeer(peer:String) {
         recoveryPeers.remove(peer)

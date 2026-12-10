@@ -10,6 +10,7 @@
     <string name="glass_highlight_none">No highlights</string>
     <string name="glass_highlight_original">Original</string>
     <string name="glass_highlight_volume">Dimensional</string>
+    <string name="submarine_porthole_relief">Submarine porthole depth</string>
     <string name="extra_15_seconds">"15 seconds."</string>
     <string name="extra_action_with_the_message">"Message actions"</string>
     <string name="extra_all_photos_1_s_pcs">"All photos · %1$s pcs."</string>
@@ -170,5 +171,9 @@
     <string name="typing_placement_title">Typing indicator</string>
     <string name="typing_above_composer">Show above the message field</string>
     <string name="typing_placement_requires_direct">Available when direct messaging over the internet is on.</string>
-    <string name="internet_messages_hint">When enabled on both devices, Submarine uses STUN to try a direct connection in the open chat. Yandex Disk passes encrypted connection parameters and handles undelivered messages. Messages delivered only directly stay on the devices. Disk history recovery includes cloud copies.</string>
+    <string name="internet_messages_hint">Submarine checks that both devices can use a direct connection. Yandex Disk passes encrypted connection parameters and handles undelivered messages. Messages delivered only directly stay on the devices. Disk history recovery includes cloud copies.</string>
+    <string name="direct_probe_timing">Check direct connection availability</string>
+    <string name="direct_probe_on_open">When opening a chat</string>
+    <string name="direct_probe_after_message">After sending a message</string>
+    <string name="direct_probe_disk_load">Checking when you open a chat sends more requests to Yandex Disk, even when you are only reading the conversation.</string>
 </resources>

@@ -524,6 +524,9 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             }
         }
         Toggle(stringResource(LocalizedStrings.ui_submarine_shine),state.contactSubmarineShine) { enabled -> action { repo.contactSubmarineShine(enabled) } }
+        Toggle(stringResource(LocalizedStrings.submarine_porthole_relief),state.contactSubmarineRelief) { enabled ->
+            action { repo.contactSubmarineRelief(enabled) }
+        }
         Toggle(stringResource(LocalizedStrings.animate_compact_submarine),state.animateCompactSubmarine) { enabled ->
             action { repo.animateCompactSubmarine(enabled) }
         }
@@ -957,6 +960,18 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             scope.launch { repo.internetMessages(enabled) }
         }
         SettingsHint(stringResource(LocalizedStrings.internet_messages_hint))
+        AnimatedVisibility(state.internetMessages) {
+            Column {
+                SettingsHeading(stringResource(LocalizedStrings.direct_probe_timing))
+                RadioSetting(stringResource(LocalizedStrings.direct_probe_on_open),state.directProbeOnOpen) {
+                    scope.launch { repo.directProbeOnOpen(true) }
+                }
+                RadioSetting(stringResource(LocalizedStrings.direct_probe_after_message),!state.directProbeOnOpen) {
+                    scope.launch { repo.directProbeOnOpen(false) }
+                }
+                SettingsHint(stringResource(LocalizedStrings.direct_probe_disk_load))
+            }
+        }
     }
 }
 

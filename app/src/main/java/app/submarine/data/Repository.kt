@@ -287,6 +287,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     suspend fun sendTypingStatus(enabled:Boolean)=change { it.copy(sendTypingStatus=enabled) }
     suspend fun typingStatusBelowComposer(enabled:Boolean)=change { it.copy(typingStatusBelowComposer=enabled) }
     suspend fun internetMessages(enabled:Boolean)=change { it.copy(internetMessages=enabled) }
+    suspend fun directProbeOnOpen(enabled:Boolean)=change { it.copy(directProbeOnOpen=enabled) }
     suspend fun showAudioPlayhead(enabled:Boolean)=change { it.copy(showAudioPlayhead=enabled) }
     suspend fun showHeaderEqualizer(enabled:Boolean)=change { it.copy(showHeaderEqualizer=enabled) }
     suspend fun headerEqualizerColor(rgb:Int)=change { it.copy(headerEqualizerColor=rgb.coerceIn(-1,0xffffff)) }
@@ -1556,6 +1557,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
     suspend fun connectionBezelRange(range:ConnectionBezelRange)=change { it.copy(connectionBezelRange=range) }
     suspend fun contactSubmarinePorthole(enabled:Boolean)=change { it.copy(contactSubmarinePorthole=enabled) }
     suspend fun contactSubmarineShine(enabled:Boolean)=change { it.copy(contactSubmarineShine=enabled) }
+    suspend fun contactSubmarineRelief(enabled:Boolean)=change { it.copy(contactSubmarineRelief=enabled) }
     suspend fun conversationWallpaperAccent(enabled:Boolean)=change { it.copy(conversationWallpaperAccent=enabled) }
     suspend fun scrollMediaMode(mode:ScrollMediaMode) = change { it.copy(scrollMediaMode=mode) }
     suspend fun setReadReceipts(enabled: Boolean) = change { it.copy(sendReadReceipts = enabled) }

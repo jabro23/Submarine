@@ -186,7 +186,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun notificationChat(intent:Intent):String? =
-        intent.getStringExtra("chat")?.also { BackgroundConnection.recheckDirectAccess() }
+        intent.getStringExtra("chat")
 }
 
 @OptIn(ExperimentalMaterial3Api::class,ExperimentalLayoutApi::class)
@@ -273,7 +273,12 @@ class MainActivity : ComponentActivity() {
     fun openChat(id: String) { chat = id }
     fun openChatList() { chat = null }
     val internetDisk=transport.disk
-    LaunchedEffect(chat,state.internetMessages,internetDisk) { internetDisk?.focusInternetChat(chat.takeIf { state.internetMessages }) }
+    LaunchedEffect(chat,state.internetMessages,state.directProbeOnOpen,internetDisk) {
+        if(chat!=null && state.internetMessages && state.directProbeOnOpen) {
+            BackgroundConnection.recheckDirectAccess()
+        }
+        internetDisk?.focusInternetChat(chat.takeIf { state.internetMessages })
+    }
     DisposableEffect(internetDisk) { onDispose { internetDisk?.focusInternetChat(null) } }
     fun openDiskSignIn() {
         groupPage=null
@@ -1110,12 +1115,11 @@ private class UnreadChatJump {
             folder.id to folder.members.sumOf { unreadCounts[it] ?: 0 }
         }+(null to unreadCounts.entries.sumOf { (key,count) -> if(key in assigned) 0 else count })
     }
-    val visitedUnread=remember { mutableStateMapOf<String,Int>() }
     var pendingUnread by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(unreadCounts) {
-        visitedUnread.keys.toList().forEach { key -> if(unreadCounts[key]!=visitedUnread[key]) visitedUnread.remove(key) }
+    var lastUnreadJump by rememberSaveable { mutableStateOf<String?>(null) }
+    val unreadOrder=remember(available,state.chatOrder,state.contactFolders,showFolders) {
+        unreadChatNavigationOrder(available,state.chatOrder,if(showFolders) state.contactFolders else emptyList())
     }
-    val unreadOrder=remember(keys,available) { orderedChatKeys(available,keys) }
     val folderPage=currentFolder?.id.takeIf { showFolders }
     val chatsScroll=key(showFolders,folderPage) { rememberLazyListState() }
     var measuredPorthole by remember(chatsScroll) { mutableStateOf<Rect?>(null) }
@@ -1144,16 +1148,16 @@ private class UnreadChatJump {
         } }
     } else emptySet()
     val water=rememberUnreadWaterMotion(waterEnabled && visibleKeys.any { it in waitingForWater || (unreadCounts[it] ?: 0)>0 })
-    val nextUnread=unreadOrder.filter { key -> (unreadCounts[key] ?: 0)>0 && key !in visitedUnread && key !in visibleKeys }
+    val offscreenUnread=if(listBounds==null) emptySet() else
+        unreadOrder.filterTo(hashSetOf()) { key -> (unreadCounts[key] ?: 0)>0 && key !in visibleKeys }
     val jumpToUnread by rememberUpdatedState<()->Unit>({
-        nextUnread.firstOrNull()?.let { next ->
-            visitedUnread[next]=unreadCounts.getValue(next)
+        if(pendingUnread==null) nextUnreadChat(unreadOrder,offscreenUnread,lastUnreadJump)?.let { next ->
             pendingUnread=next
             if(showFolders && next !in keys) selectedFolder=state.contactFolders.firstOrNull { next in it.members }?.id
         }
     })
     SideEffect {
-        unreadJump.count=if(!ordering && forwarding==null) nextUnread.sumOf { unreadCounts[it] ?: 0 } else 0
+        unreadJump.count=if(!ordering && forwarding==null) offscreenUnread.sumOf { unreadCounts[it] ?: 0 } else 0
     }
     DisposableEffect(unreadJump) {
         unreadJump.next={jumpToUnread()}
@@ -1167,8 +1171,11 @@ private class UnreadChatJump {
         val index=keys.indexOf(target)
         if(index>=0) {
             val prefix=3+(if(saveVisible) 1 else 0)+(if(currentFolder==null) 1 else 0)
-            chatsScroll.animateScrollToItem(prefix+index)
-            pendingUnread=null
+            try {
+                chatsScroll.animateScrollToItem(prefix+index)
+                lastUnreadJump=target
+            }
+            finally { if(pendingUnread==target) pendingUnread=null }
         }
     }
     fun order() {
@@ -1229,6 +1236,7 @@ private class UnreadChatJump {
                 dialogPortholeBounds=Rect(it.positionInRoot(),Size(it.size.width.toFloat(),it.size.height.toFloat()))
             }.then(resetOnTap),rounded=state.roundedSubmarine,
                 portholeStyle=state.videoPorthole.takeUnless { state.contactSubmarineTimer },shine=state.contactSubmarineShine,
+                relief=state.contactSubmarineRelief,
                 bezelUptime=uptime.takeIf { state.contactSubmarineTimer },bezelRange=state.connectionBezelRange,
                 bezelResetAt=submarineApp.connectionBezelResetAt)
             ConnectionDuration(uptime)
@@ -1340,6 +1348,7 @@ private class UnreadChatJump {
                     },compact=true,rounded=state.roundedSubmarine,
                         portholeStyle=state.videoPorthole.takeIf { state.contactSubmarineRim && state.contactSubmarinePorthole },
                         thinRim=state.contactSubmarineRim && !state.contactSubmarinePorthole,shine=state.contactSubmarineShine,
+                        relief=state.contactSubmarineRelief,
                         bezelUptime=uptime.takeIf { state.contactSubmarineTimer },bezelRange=state.connectionBezelRange,
                         animateCompact=state.animateCompactSubmarine,bezelResetAt=submarineApp.connectionBezelResetAt)
                 }

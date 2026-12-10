@@ -174,6 +174,7 @@ internal fun parseNickTint(data:String?):NickTint? {
     val connectionBezelRange:ConnectionBezelRange=ConnectionBezelRange.HOURS_3,
     val contactSubmarinePorthole:Boolean=false,
     val contactSubmarineShine:Boolean=true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val contactSubmarineRelief:Boolean=true,
     val conversationWallpaperAccent:Boolean=true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val scrollMediaMode:ScrollMediaMode=ScrollMediaMode.AUTO,
@@ -198,6 +199,7 @@ internal fun parseNickTint(data:String?):NickTint? {
     val typingStatusBelowComposer:Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val internetMessages:Boolean = true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val directProbeOnOpen:Boolean = false,
     val cacheDecryptedAttachments:Boolean = true,
     val attachmentCacheRetentionHours:Int = 168,
     val cleanDiskCopiesAtQuota:Boolean = true,
@@ -404,4 +406,17 @@ internal fun slowestDelivery(messages:Sequence<Message>,self:String,uploaded:Set
 internal fun orderedChatKeys(available:List<String>,preferred:List<String>):List<String> {
     val remaining=available.toMutableSet()
     return preferred.filter { remaining.remove(it) } + remaining
+}
+
+internal fun unreadChatNavigationOrder(available:List<String>,preferred:List<String>,folders:List<ContactFolder>):List<String> {
+    val assigned=folders.flatMapTo(hashSetOf()) { it.members }
+    return (orderedChatKeys(available.filterNot { it in assigned },preferred)+folders.flatMap { folder ->
+        orderedChatKeys(available.filter { it in folder.members },folder.order+preferred)
+    }).distinct()
+}
+
+internal fun nextUnreadChat(order:List<String>,offscreen:Set<String>,lastJump:String?):String? {
+    val start=lastJump?.let { order.indexOf(it)+1 } ?: 0
+    return order.asSequence().drop(start).firstOrNull { it in offscreen }
+        ?: order.asSequence().take(start).firstOrNull { it in offscreen }
 }

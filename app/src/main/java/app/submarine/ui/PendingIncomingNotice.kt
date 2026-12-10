@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
 
 internal const val PENDING_INCOMING_ROW="incoming-placeholder"
 
-@Composable internal fun IncomingPushProgress(active:Boolean) {
+@Composable internal fun IncomingPushProgress(active:Boolean,modifier:Modifier=Modifier,backdrop:ScrolledBackdrop?=null) {
     val app=LocalContext.current.applicationContext as? SubmarineApp ?: return
     val checking by app.pushRelay.checkingMessages.collectAsState()
     val running=checking>0
@@ -44,13 +44,14 @@ internal const val PENDING_INCOMING_ROW="incoming-placeholder"
             shownAt=null
         }
     }
-    androidx.compose.animation.AnimatedVisibility(active && shownAt!=null,
+    androidx.compose.animation.AnimatedVisibility(active && shownAt!=null,modifier=modifier,
         enter=fadeIn(tween(180))+expandVertically(tween(180)),
         exit=fadeOut(tween(180))+shrinkVertically(tween(180))) {
         val shape=RoundedCornerShape(20.dp)
+        val tint=frostedTint(MaterialTheme.colorScheme.floatingSurface)
         Box(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=4.dp),contentAlignment=Alignment.Center) {
-            Surface(shape=shape,modifier=Modifier.cardBackdrop(shape),
-                color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+            Surface(shape=shape,modifier=Modifier.popupBackdrop(shape,backdrop),
+                color=tint.copy(alpha=tint.alpha.coerceAtLeast(.82f))) {
                 Row(Modifier.padding(horizontal=12.dp,vertical=6.dp),
                     horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
                     if(running) CircularProgressIndicator(Modifier.size(14.dp),strokeWidth=2.dp)

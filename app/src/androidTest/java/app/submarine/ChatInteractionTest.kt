@@ -27,6 +27,75 @@ import org.junit.Test
 import java.io.File
 
 class ChatInteractionTest {
+    @Test fun unreadChatJumpUsesWhichContactCardsAreActuallyOnScreen():Unit = runBlocking {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val context=ins.targetContext
+        val root=kotlin.io.path.createTempDirectory(context.cacheDir.toPath(),"unread-cards-").toFile()
+        val keyPrefix="unread-cards-${newId()}"
+        val aliases=mutableListOf<String>()
+        var fixtureTransport:DirectTransport?=null
+        suspend fun profile(name:String):Repository {
+            val alias="$keyPrefix-$name".also(aliases::add)
+            val sandbox=object:ContextWrapper(context) {
+                override fun getFilesDir()=File(root,name).apply { mkdirs() }
+            }
+            return Repository(sandbox,Identity(alias)).also { it.load(); it.finishProfileWithAvatar(name,"","") }
+        }
+        fun find(node:AccessibilityNodeInfo?,label:String):AccessibilityNodeInfo? {
+            if(node==null) return null
+            if(node.text?.toString()==label || node.contentDescription?.toString()==label) return node
+            for(index in 0 until node.childCount) find(node.getChild(index),label)?.let { return it }
+            return null
+        }
+        fun await(label:String,shown:Boolean=true):AccessibilityNodeInfo? {
+            repeat(60) {
+                val node=find(ins.uiAutomation.rootInActiveWindow,label)
+                if((node!=null)==shown) return node
+                Thread.sleep(100)
+            }
+            throw AssertionError("Unexpected visibility of $label")
+        }
+        fun click(node:AccessibilityNodeInfo) {
+            var clickable:AccessibilityNodeInfo?=node
+            while(clickable!=null && !clickable.isClickable) clickable=clickable.parent
+            assertTrue(checkNotNull(clickable).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        }
+        try {
+            val local=profile("Local fixture")
+            val first=profile("Visible fixture")
+            val second=profile("Hidden fixture")
+            val transport=DirectTransport(local,0).also { fixtureTransport=it }
+            local.addPeer(local.parseInvitation(first.invitation()),"127.0.0.1")
+            local.addPeer(local.parseInvitation(second.invitation()),"127.0.0.1")
+            local.showContactFolders(true)
+            local.compactChatList(true)
+            local.saveContactFolder(ContactFolder(newId(),"Second category","📁",setOf(second.identity.id)))
+            local.receive(second.identity.id,Packet(name="Hidden fixture",status="",
+                event=Event(chatId=local.identity.id,origin=second.identity.id,kind=Kind.MESSAGE,text="Unread fixture")))
+            val jump=context.getString(R.string.next_unread_chat)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent {
+                    Submarine(local,transport,null,null,invitationHandled={},handledChat={})
+                } }
+                await("Visible fixture")
+                click(checkNotNull(await(jump)))
+                await("Hidden fixture")
+                await(jump,false)
+                click(checkNotNull(await(context.getString(R.string.contact_category_uncategorized))))
+                await("Visible fixture")
+                await(jump)
+                local.showContactFolders(false)
+                await("Hidden fixture")
+                await(jump,false)
+            }
+        } finally {
+            fixtureTransport?.stop()
+            java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null); aliases.forEach(::deleteEntry) }
+            check(root.canonicalFile.parentFile==context.cacheDir.canonicalFile)
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun attachmentShowsWaitingAndHidesCancelAfterTheLastByte() {
         val ins=InstrumentationRegistry.getInstrumentation()
         val app=ins.targetContext

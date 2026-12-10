@@ -68,6 +68,7 @@ private fun connectionClock(seconds:Long):String {
 }
 
 internal val ConnectionRimWidth=2.5.dp
+internal fun connectionBezelBand(diameter:Float)=diameter*.082f
 
 @Composable internal fun ConnectionTimerBezel(seconds:Long?,range:ConnectionBezelRange,modifier:Modifier=Modifier,flushEdge:Boolean=false) {
     val accent=MaterialTheme.colorScheme.primary
@@ -95,7 +96,7 @@ internal val ConnectionRimWidth=2.5.dp
         val edge=size.minDimension/2f
         val outerRadius=if(flushEdge) edge else edge-1.dp.toPx()
         if(outerRadius<=0f) return@Canvas
-        val band=size.minDimension*.082f
+        val band=connectionBezelBand(size.minDimension)
         val radius=outerRadius-band/2f
         val progress=if(seconds==null) lastFraction.floatValue else fraction
         visibleBand.reset()

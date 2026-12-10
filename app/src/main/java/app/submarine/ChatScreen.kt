@@ -392,7 +392,7 @@ import java.util.Locale
         HolidayGarland(deliveryState.holiday,Modifier.align(Alignment.TopCenter).padding(top=statusInset))
         }
         PinNavigation(pins,navigationRows,scrolledBackdrop=scrolledBackdrop)
-        IncomingPushProgress(readingVisible && !pins.listing)
+        IncomingPushProgress(readingVisible && !pins.listing,Modifier.zIndex(1f),scrolledBackdrop)
         Box(Modifier.weight(1f).fillMaxWidth()) {
         val historyOverscroll=rememberBackdropOverscroll(scrolledBackdrop)
         val joinedBackdrop=rememberJoinedMessageBackdrop(ranges!=null)

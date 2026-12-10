@@ -10,6 +10,7 @@
     <string name="glass_highlight_none">Без бликов</string>
     <string name="glass_highlight_original">Исходный</string>
     <string name="glass_highlight_volume">Объёмный</string>
+    <string name="submarine_porthole_relief">Объём иллюминатора</string>
     <string name="extra_15_seconds">"До 15 секунд"</string>
     <string name="extra_action_with_the_message">"Действия с сообщением"</string>
     <string name="extra_all_photos_1_s_pcs">"Все фото · %1$s шт."</string>
@@ -170,5 +171,9 @@
     <string name="typing_placement_title">Статус набора</string>
     <string name="typing_above_composer">Показывать над полем ввода</string>
     <string name="typing_placement_requires_direct">Доступно при включённом прямом обмене через интернет.</string>
-    <string name="internet_messages_hint">Когда режим включён на обоих устройствах, Submarine пробует установить прямую связь через STUN в открытом чате. Яндекс Диск передаёт зашифрованные параметры соединения и подхватывает недоставленные сообщения. Сообщения, доставленные только напрямую, сохраняются на устройствах. Восстановление с Диска включает облачные копии.</string>
+    <string name="internet_messages_hint">Submarine проверяет доступность прямой связи у обоих устройств. Яндекс Диск передаёт зашифрованные параметры соединения и подхватывает недоставленные сообщения. Сообщения, доставленные только напрямую, сохраняются на устройствах. Восстановление с Диска включает облачные копии.</string>
+    <string name="direct_probe_timing">Проверка возможности прямого соединения</string>
+    <string name="direct_probe_on_open">При открытии диалога</string>
+    <string name="direct_probe_after_message">После отправки сообщения</string>
+    <string name="direct_probe_disk_load">В режиме «При открытии диалога» Submarine отправляет больше запросов к Яндекс Диску, даже если вы только читаете переписку.</string>
 </resources>

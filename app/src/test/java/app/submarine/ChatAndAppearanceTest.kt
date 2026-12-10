@@ -6,12 +6,15 @@ import app.submarine.core.HolidayMode
 import app.submarine.core.GlassHighlight
 import app.submarine.core.ConversationChrome
 import app.submarine.core.ConnectionBezelRange
+import app.submarine.core.ContactFolder
 import app.submarine.core.HeaderEqualizerEffect
 import app.submarine.core.VaultState
 import app.submarine.core.CONVERSATION_PANEL_OPACITY
 import app.submarine.core.conversationPanelOpacity
 import app.submarine.core.codec
 import app.submarine.core.migrateConversationChrome
+import app.submarine.core.nextUnreadChat
+import app.submarine.core.unreadChatNavigationOrder
 import app.submarine.core.reactionChoices
 import app.submarine.core.withReactionUpdate
 import app.submarine.core.withUnreadReactions
@@ -30,6 +33,19 @@ import java.time.LocalDate
 import java.util.Locale
 
 class ChatAndAppearanceTest {
+    @Test fun unreadChatJumpFollowsCategoryOrderAndWrapsPastVisibleCards() {
+        val folders=listOf(
+            ContactFolder("work","Work","📁",setOf("group","carol"),listOf("group")),
+            ContactFolder("friends","Friends","📁",setOf("carol","bob")))
+        val order=unreadChatNavigationOrder(listOf("bob","carol","alice","group"),listOf("bob","alice"),folders)
+        assertEquals(listOf("alice","group","carol","bob"),order)
+        assertEquals("group",nextUnreadChat(order,setOf("group","carol","bob"),null))
+        assertEquals("carol",nextUnreadChat(order,setOf("alice","carol","bob"),"group"))
+        assertEquals("bob",nextUnreadChat(order,setOf("alice","bob"),"carol"))
+        assertEquals("alice",nextUnreadChat(order,setOf("alice","group"),"bob"))
+        assertNull(nextUnreadChat(order,emptySet(),"alice"))
+    }
+
     @Test fun anUpgradeSelectsModernChromeOnlyOnce() {
         val upgraded=VaultState(conversationChrome=ConversationChrome.CLASSIC).migrateConversationChrome()
         assertEquals(ConversationChrome.FLOATING,upgraded.conversationChrome)

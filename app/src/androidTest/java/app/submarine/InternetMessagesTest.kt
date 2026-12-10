@@ -82,7 +82,8 @@ class InternetMessagesTest {
             one.visibilityChanged(true)
             one.typing(bob.identity.id,true).join()
             one.typing(bob.identity.id,false).join()
-            assertEquals("Opening the chat, returning to it and typing must not probe",0,probeCount.get())
+            one.tick(emptySet())
+            assertEquals("The default must wait until a message is sent",0,probeCount.get())
             alice.send(bob.identity.id,"Direct message on both routes")
             val original=alice.state.value.events.single()
             aliceNetwork.value=false
@@ -149,6 +150,25 @@ class InternetMessagesTest {
             withTimeout(25_000) { aliceLink.first { it!=null } }
             one.typing(bob.identity.id,true).join()
             withTimeout(5_000) { bobLink.first { it==true } }
+            one.stop().join()
+            one.focus(null).join()
+            alice.directProbeOnOpen(true)
+            aliceNetwork.value=false
+            bobNetwork.value=false
+            val beforeOpen=probeCount.get()
+            val previousNonce=requested.value?.second?.nonce
+            one.focus(bob.identity.id).join()
+            one.tick(emptySet())
+            assertEquals("Opening mode still waits for local access",beforeOpen,probeCount.get())
+            aliceNetwork.value=true
+            one.tick(emptySet())
+            assertEquals("Opening mode sends a readiness probe without a message",beforeOpen+1,probeCount.get())
+            val openingProbe=withTimeout(5_000) { requested.first { it!=null && it.second.nonce!=previousNonce }!!.second }
+            one.acceptProof(bob.identity.id,requireNotNull(two.answerProbe(alice.identity.id,openingProbe)))
+            assertNull("Peer readiness is still required",aliceLink.value)
+            timeOffset.addAndGet(90_000)
+            one.tick(emptySet())
+            assertEquals("An idle open conversation does not repeatedly send readiness probes",beforeOpen+1,probeCount.get())
         } finally {
             one.stop().join()
             two.stop().join()

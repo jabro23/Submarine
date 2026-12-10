@@ -1165,6 +1165,9 @@ class DiskTransport internal constructor(
         val batchSupported=(batchCapUntil[peer.id] ?: 0L)>now
         val eligible=own.events.filter { it.chatId==peer.id && it.id in own.outbox && it.id !in progress!!.uploaded &&
             (contact || own.allowsScopedGroupEvent(repo.identity.id,peer.id,it)) }
+        if(contact && own.internetMessages) {
+            eligible.lastOrNull { it.attachment!=null && it.kind==Kind.MESSAGE }?.let { internet?.dispatch(peer.id,it) }
+        }
         val texts=eligible.filter { it.attachment==null && (attachmentRetry[it.id] ?: 0L)<=now }
         val urgent=urgentDiskText(texts,System.currentTimeMillis())
         if(urgent!=null && signalQueue.none { it.first==peer.id } && urgent.id in repo.state.value.outbox &&

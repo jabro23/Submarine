@@ -7,8 +7,11 @@ import android.os.SystemClock
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
@@ -31,9 +34,11 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.ConnectionBezelRange
 import app.submarine.net.ConnectionUptime
+import app.submarine.net.ServiceAccess
 import app.submarine.ui.BezelOverflowOverlay
 import app.submarine.ui.BezelBubbleStream
 import app.submarine.ui.FrostedAlertDialog
+import app.submarine.ui.ConnectionSubmarine
 import app.submarine.ui.bezelOverflow
 import app.submarine.ui.drawDetailedSubmarine
 import app.submarine.ui.drawBezelOverflow
@@ -45,6 +50,41 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicReference
 
 class CompactSubmarineTest {
+    @Test fun portholeReliefShadesTheInnerBezelWithoutCoveringItsOuterEdge() {
+        val instrumentation=InstrumentationRegistry.getInstrumentation()
+        val flat=AtomicReference<Rect>()
+        val raised=AtomicReference<Rect>()
+        val uptime=ConnectionUptime(SystemClock.elapsedRealtime()-60_000L)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                MaterialTheme {
+                    Row(Modifier.padding(start=16.dp,top=88.dp),horizontalArrangement=Arrangement.spacedBy(14.dp)) {
+                        listOf(false to flat,true to raised).forEach { (relief,bounds) ->
+                            ConnectionSubmarine(ServiceAccess.GOOGLE,Modifier.size(112.dp).onGloballyPositioned {
+                                bounds.set(Rect(it.positionOnScreen(),Size(it.size.width.toFloat(),it.size.height.toFloat())))
+                            },compact=true,animateCompact=false,bezelUptime=uptime,relief=relief)
+                        }
+                    }
+                }
+            } }
+            fun brightness(bitmap:Bitmap,area:Rect,position:Float):Int = (-2..2).sumOf { dx ->
+                val color=bitmap.getPixel(area.center.x.toInt()+dx,(area.top+area.height*position).toInt())
+                android.graphics.Color.red(color)+android.graphics.Color.green(color)+android.graphics.Color.blue(color)
+            }
+            instrumentation.waitForIdleSync()
+            Thread.sleep(520)
+            val bitmap=instrumentation.uiAutomation.takeScreenshot()
+            try {
+                val flatArea=checkNotNull(flat.get())
+                val raisedArea=checkNotNull(raised.get())
+                fun difference(position:Float)=brightness(bitmap,flatArea,position)-brightness(bitmap,raisedArea,position)
+                val shadow=(909..953).maxOf { difference(it/1000f) }
+                assertTrue("The lower bevel should darken, observed brightness change $shadow",shadow>30)
+                assertEquals("The outer bezel stays visible",0,difference(.985f))
+            } finally { bitmap.recycle() }
+        }
+    }
+
     @Test fun invisiblePortholeLetsExistingBubblesFinishAndResumesAtItsNewPosition() {
         val stream=BezelBubbleStream()
         val first=Rect(264f,140f,336f,212f)
