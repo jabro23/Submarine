@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="network_enable_data">Включить интернет</string>
+    <string name="network_restart_data">Перезапустить сеть</string>
+</resources>

@@ -23,9 +23,7 @@ private enum class TransportNotice(val text:Int) {
 
 @Composable internal fun ConversationTransportNotice(link:LinkState?,diskAvailable:Boolean,hidden:Boolean) {
     val restricted by BackgroundConnection.directRestricted.collectAsStateWithLifecycle(initialValue=true)
-    key(restricted) {
-        TransportNoticeContent(link.takeUnless { restricted },diskAvailable,hidden)
-    }
+    TransportNoticeContent(link.takeUnless { restricted },diskAvailable,hidden)
 }
 
 @Composable private fun TransportNoticeContent(link:LinkState?,diskAvailable:Boolean,hidden:Boolean) {

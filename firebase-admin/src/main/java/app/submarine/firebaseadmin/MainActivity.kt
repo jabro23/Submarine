@@ -251,21 +251,25 @@ class MainActivity:ComponentActivity() {
                             status.enrollmentMode?.let { mode ->
                                 Text(stringResource(R.string.enrollment_policy),style=MaterialTheme.typography.titleMedium)
                                 FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp,Alignment.CenterHorizontally)) {
-                                    for(automatic in listOf(false,true)) {
-                                        val selected=(mode=="automatic")==automatic
+                                    for((option,label) in listOf("manual" to R.string.enrollment_manual,
+                                        "automatic" to R.string.enrollment_automatic,"first-time" to R.string.enrollment_first_time)) {
+                                        val selected=mode==option
                                         FilterChip(selected=selected,enabled=!busy,onClick={
                                             if(!selected) operation {
                                                 snapshot=withContext(Dispatchers.IO) {
-                                                    relay.setAutomatic(connection,automatic)
+                                                    relay.setEnrollmentMode(connection,option)
                                                     relay.status(connection)
                                                 }
                                             }
-                                        },label={Text(stringResource(if(automatic) R.string.enrollment_automatic else R.string.enrollment_manual))})
+                                        },label={Text(stringResource(label))})
                                     }
                                 }
                                 AnimatedContent(mode,transitionSpec={fadeIn() togetherWith fadeOut()},label="Enrollment mode") { value ->
-                                    Text(stringResource(if(value=="automatic") R.string.enrollment_automatic_hint
-                                        else R.string.enrollment_manual_hint),style=MaterialTheme.typography.bodySmall)
+                                    Text(stringResource(when(value) {
+                                        "automatic" -> R.string.enrollment_automatic_hint
+                                        "first-time" -> R.string.enrollment_first_time_hint
+                                        else -> R.string.enrollment_manual_hint
+                                    }),style=MaterialTheme.typography.bodySmall)
                                 }
                             }
                             }

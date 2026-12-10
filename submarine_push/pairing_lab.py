@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from relay_protocol import hex_id, identity_uid, lines, verify
 from relay_state import transaction
 from relay_transport import RemoteError, b64, json_bytes, unb64
-from relay_v2 import EnrollmentPolicyChanged, PAIRING_REQUEST_TTL, PAIRING_TICKET, reserve_tickets, signed
+from relay_v2 import AUTO_ENROLLMENT_SQL, EnrollmentPolicyChanged, PAIRING_REQUEST_TTL, PAIRING_TICKET, reserve_tickets, signed
 
 REQUEST_TTL = PAIRING_REQUEST_TTL
 MAX_PENDING = 8
@@ -121,6 +121,11 @@ def enqueue_request(config, db, envelope, origin, now):
             if previous["request"]!=canonical or previous["origin"]!=origin:
                 raise ValueError("pairing request conflict")
             return nonce
+        old=db.execute("SELECT nonce,origin,expires FROM v2_enrollment WHERE profile=?",(profile,)).fetchone()
+        if old and origin and old["origin"]==origin and old["expires"]<expiry:
+            db.execute("INSERT OR IGNORE INTO v2_pairing_approvals VALUES (?,?,?)",
+                       (profile,old["nonce"],old["expires"]))
+            db.execute("DELETE FROM v2_enrollment WHERE nonce=?",(old["nonce"],))
         if (db.execute("SELECT 1 FROM v2_pairing_approvals WHERE profile=? AND nonce=?",(profile,nonce)).fetchone() or
                 db.execute("SELECT count(*) FROM v2_enrollment").fetchone()[0]>=MAX_PENDING or
                 db.execute("SELECT 1 FROM v2_enrollment WHERE profile=?",(profile,)).fetchone() or
@@ -157,13 +162,11 @@ def approve_requests(db, nonces, now):
 def prepare_enrollment(config, db, remote, account, info, signer, now):
     with transaction(db):
         prune_enrollment(db,now)
-    item=db.execute("""SELECT * FROM v2_enrollment WHERE result IS NULL AND expires>?
-        AND (decision<>'pending' OR (
-            (SELECT value FROM v2_meta WHERE key='enrollment-mode')='automatic'
-            AND profile IN (SELECT profile FROM v2_enrollment_allow)
-            AND profile NOT IN (SELECT profile FROM v2_enrollment_withdrawn)
-            AND profile NOT IN (SELECT profile FROM v2_blocked_profiles)))
-        ORDER BY expires LIMIT 1""",(now,)).fetchone()
+    item=db.execute(f"""SELECT q.* FROM v2_enrollment q WHERE q.result IS NULL AND q.expires>?
+        AND (q.decision<>'pending' OR ({AUTO_ENROLLMENT_SQL} AND
+             (EXISTS (SELECT 1 FROM v2_enrollment_allow a WHERE a.profile=q.profile) OR
+              (SELECT count(*) FROM v2_enrolled_profiles WHERE first_auto_at>?)<8)))
+        ORDER BY q.expires LIMIT 1""",(now,now-86_400_000)).fetchone()
     if not item:
         return False
     nonce=item["nonce"]

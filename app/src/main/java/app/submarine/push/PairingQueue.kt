@@ -24,9 +24,13 @@ internal const val PAIRING_CLOCK_MARGIN=5_000L
     val reviewed:Map<String,Long> = emptyMap(),val waiting:List<PendingPair> = emptyList()
 ) {
     fun enqueue(item:PendingPair):PairRecord {
-        if(item.nonce in reviewed || operator?.peer==item.peer || waiting.any { it.peer==item.peer || it.nonce==item.nonce } ||
-            waiting.size+(if(operator==null) 0 else 1)>=MAX_PAIRING_WAITING) return this
-        return copy(waiting=waiting+item)
+        if(item.nonce in reviewed || operator?.nonce==item.nonce || waiting.any { it.nonce==item.nonce }) return this
+        val former=listOfNotNull(operator?.takeIf { it.peer==item.peer },waiting.firstOrNull { it.peer==item.peer })
+        if(former.any { it.expires>=item.expires }) return this
+        if(former.isEmpty() && waiting.size+(if(operator==null) 0 else 1)>=MAX_PAIRING_WAITING) return this
+        val recent=(reviewed+former.associate { it.nonce to it.expires }).entries.sortedByDescending { it.value }
+            .take(64).associate { it.key to it.value }
+        return copy(operator=operator?.takeUnless { it.peer==item.peer },waiting=waiting.filterNot { it.peer==item.peer }+item,reviewed=recent)
     }
 
     fun decide(nonce:String,approve:Boolean,now:Long):PairRecord {

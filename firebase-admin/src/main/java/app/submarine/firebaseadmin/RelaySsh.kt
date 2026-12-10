@@ -152,7 +152,7 @@ internal class RelaySsh(context:Context) {
             Device(row.getString("id"),row.getString("status"),row.getLong("until"),
                 row.getInt("wake"),row.getInt("call"),row.optString("name").take(160),row.optString("model").take(128),
                 row.optString("profile").takeIf { it.matches(Regex("[a-f0-9]{64}")) }.orEmpty())
-        },result.getBoolean("operatorConfigured"),result.optString("enrollmentMode").takeIf { it in setOf("manual","automatic") },
+        },result.getBoolean("operatorConfigured"),result.optString("enrollmentMode").takeIf { it in setOf("manual","automatic","first-time") },
             List(size) { index ->
                 val row=checkNotNull(requests).getJSONObject(index)
                 EnrollmentRequest(row.getString("nonce"),row.getString("profile"),row.getLong("expires"),row.getString("decision"))
@@ -180,8 +180,9 @@ internal class RelaySsh(context:Context) {
         execute(connection,enrollmentBatch(nonces))
     }
 
-    fun setAutomatic(connection:RelayConnection,enabled:Boolean) {
-        execute(connection,if(enabled) "mode automatic" else "mode manual")
+    fun setEnrollmentMode(connection:RelayConnection,mode:String) {
+        require(mode in setOf("manual","automatic","first-time"))
+        execute(connection,"mode $mode")
     }
 
     fun setEnrollmentPermission(connection:RelayConnection,profile:String,allowed:Boolean) {

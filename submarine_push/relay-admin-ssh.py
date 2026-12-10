@@ -11,7 +11,7 @@ def relay_arguments(command):
         return [command]
     if re.fullmatch(r"(?:revoke|test-push|device-info) [a-f0-9]{64}", command):
         return command.split(" ")
-    if re.fullmatch(r"(?:approve|reject) [a-f0-9]{32}|mode (?:automatic|manual)", command):
+    if re.fullmatch(r"(?:approve|reject) [a-f0-9]{32}|mode (?:automatic|manual|first-time)", command):
         return command.split(" ")
     if re.fullmatch(r"approve-batch(?: [a-f0-9]{32}){2,8}", command):
         return command.split(" ")

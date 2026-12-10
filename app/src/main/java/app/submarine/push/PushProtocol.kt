@@ -48,7 +48,8 @@ internal fun relayTicketFromQr(payload:String):String {
     val descriptor:RelayDescriptor,val device:String,val epoch:String,val profile:String,val refreshToken:String,
     val until:Long,val registered:Boolean=false,val registrationKey:String="",val deviceStatisticsSupported:Boolean=false
 )
-@Serializable internal data class PushSettingsRecord(val active:PushSession?=null,val revocations:List<PushSession> = emptyList())
+@Serializable internal data class PushSettingsRecord(val active:PushSession?=null,val revocations:List<PushSession> = emptyList(),
+    val paused:Boolean=false)
 
 internal data class PushFirebaseConfig(val project:String,val sender:String,val app:String,val key:String) {
     companion object {

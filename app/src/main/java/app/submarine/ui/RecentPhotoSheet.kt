@@ -43,7 +43,11 @@ import kotlinx.coroutines.withContext
     Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.size(9.dp).background(if(result == null) Color.Gray else if(result.available) Color(0xFF56C98B) else Color(0xFFEF6B73),CircleShape))
         Text(label,Modifier.weight(1f),style = MaterialTheme.typography.bodySmall)
-        Text(when { result == null -> "…"; result.timeout -> "TIMEOUT"; result.elapsedMs != null -> stringResource(LocalizedStrings.ui_1_s_ms, result.elapsedMs); else -> stringResource(LocalizedStrings.ui_no_no) },style = MaterialTheme.typography.labelSmall)
+        val value=when { result == null -> "…"; result.timeout -> "TIMEOUT"; result.elapsedMs != null -> stringResource(LocalizedStrings.ui_1_s_ms, result.elapsedMs); else -> stringResource(LocalizedStrings.ui_no_no) }
+        androidx.compose.animation.Crossfade(value,Modifier.width(72.dp),label="Network probe result") { status ->
+            Text(status,maxLines=1,softWrap=false,textAlign=androidx.compose.ui.text.style.TextAlign.End,
+                modifier=Modifier.fillMaxWidth(),style=MaterialTheme.typography.labelSmall)
+        }
     }
 }
 

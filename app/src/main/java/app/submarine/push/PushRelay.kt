@@ -95,9 +95,9 @@ internal class PushRelay(private val app:SubmarineApp) {
     private fun save(record:PushSettingsRecord) {
         files.write("push-relay-v2",codec.encodeToString(PushSettingsRecord.serializer(),record).toByteArray())
         stored=record
-        val active=record.active?.takeIf { it.registered }
+        val active=record.active?.takeIf { it.registered && !record.paused }
         prefs.edit().putString("device",active?.device).putString("relay",active?.descriptor?.relayId)
-            .putBoolean("firebase-active",record.active!=null).putLong("deadline",active?.until ?: 0L).apply {
+            .putBoolean("firebase-active",record.active!=null && !record.paused).putLong("deadline",active?.until ?: 0L).apply {
                 if(active!=null) putBoolean("advertised",true)
             }.apply()
     }
@@ -114,8 +114,9 @@ internal class PushRelay(private val app:SubmarineApp) {
     }
     private fun status(session:PushSession?,stage:RelayStage) {
         synchronized(received) {
-            val confirmed=session?.registered==true && prefs.getString("received-on-device",null)==session.device
-            state.update { it.copy(enabled=session!=null,stage=stage,
+            val paused=session!=null && read().paused
+            val confirmed=!paused && session?.registered==true && prefs.getString("received-on-device",null)==session.device
+            state.update { it.copy(enabled=session!=null && !paused,stage=stage,
                 fingerprint=session?.descriptor?.fingerprint().orEmpty(),receivedPush=confirmed) }
         }
     }
@@ -235,6 +236,33 @@ internal class PushRelay(private val app:SubmarineApp) {
             scheduleMaintenance(force=true)
         } catch(e:CancellationException) { throw e }
         catch(e:Exception) { status(read().active,classify(e)) }
+    } }
+    suspend fun pause() = withContext(Dispatchers.IO) { lock.withLock {
+        val record=read()
+        val session=record.active ?: return@withLock
+        save(record.copy(paused=true))
+        PushWakeJob.cancel(app)
+        status(session,state.value.stage)
+    } }
+    suspend fun resume():Boolean = withContext(Dispatchers.IO) { lock.withLock {
+        val record=read()
+        val session=record.active?.takeIf { record.paused && it.profile==repo.identity.id } ?: return@withLock false
+        if(session.until<=System.currentTimeMillis() || state.value.stage==RelayStage.AUTH_FAILED) {
+            save(record.copy(active=null,paused=false))
+            status(null,RelayStage.OFF)
+            return@withLock false
+        }
+        save(record.copy(paused=false))
+        status(session,RelayStage.UNCONFIRMED)
+        scheduleMaintenance(force=true)
+        true
+    } }
+    suspend fun clearUnavailableRegistration()=withContext(Dispatchers.IO) { lock.withLock {
+        val record=read()
+        if(record.active!=null && state.value.stage==RelayStage.AUTH_FAILED) {
+            save(record.copy(active=null,paused=false))
+            status(null,RelayStage.OFF)
+        }
     } }
     suspend fun disable() = withContext(Dispatchers.IO) { lock.withLock {
         if(!supported) return@withLock

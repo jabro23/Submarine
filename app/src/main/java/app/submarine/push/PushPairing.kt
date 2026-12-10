@@ -144,6 +144,7 @@ internal class PushPairing(private val app:SubmarineApp) {
     private fun signedInForQueue() = !app.profileSession.signedOut.value && relay.status.value.stage==RelayStage.REGISTERED
 
     suspend fun request()=withContext(Dispatchers.IO) {
+        relay.clearUnavailableRegistration()
         lock.withLock {
             refresh()
             if(!ui.value.canRequest || relay.status.value.enabled || record.requester!=null) return@withLock

@@ -292,6 +292,51 @@ class RelayV2Tests(unittest.TestCase):
         self.assertTrue(prepare_enrollment(self.config,self.db,remote,account,{},signer,self.now))
         account.jwt.assert_called_once()
 
+    def test_first_time_enrollment_respects_operator_and_manual_revocation(self):
+        from relay_v2 import admin_revoke_device
+        operator=self.ticket(self.profile())
+        self.register(operator)
+        remote=Mock()
+        set_operator(self.db,remote,operator.device,self.now)
+        self.db.execute("INSERT INTO v2_meta VALUES ('enrollment-mode','first-time')")
+        account=Mock(email="fixture@example.invalid")
+        account.jwt.return_value="fixture-custom-token"
+        signer=ed25519.Ed25519PrivateKey.generate()
+        profile=self.profile()
+
+        def enqueue(origin, now):
+            reply=x25519.X25519PrivateKey.generate()
+            request=make_request(self.relay,profile.spki,
+                                 lambda data:profile.key.sign(data,ec.ECDSA(hashes.SHA256())),reply,now)
+            return enqueue_request(self.config,self.db,{"request":request,"spki":b64(profile.spki)},origin,now)
+
+        nonce=enqueue("",self.now)
+        self.assertFalse(prepare_enrollment(self.config,self.db,remote,account,{},signer,self.now))
+        self.db.execute("DELETE FROM v2_enrollment WHERE nonce=?",(nonce,))
+        enqueue(operator.device,self.now)
+        self.assertTrue(prepare_enrollment(self.config,self.db,remote,account,{},signer,self.now))
+        device=self.db.execute("SELECT device FROM v2_devices WHERE profile=?",(profile.uid,)).fetchone()[0]
+        admin_revoke_device(self.db,remote,device)
+        later=self.now+360_000
+        enqueue(operator.device,later)
+        self.assertFalse(prepare_enrollment(self.config,self.db,remote,account,{},signer,later))
+        admin_enrollment_permission(self.db,profile.uid,True)
+        self.assertTrue(prepare_enrollment(self.config,self.db,remote,account,{},signer,later))
+
+    def test_operator_can_replace_a_previous_request_without_replaying_it(self):
+        profile=self.profile()
+        key=x25519.X25519PrivateKey.generate()
+        sign=lambda data:profile.key.sign(data,ec.ECDSA(hashes.SHA256()))
+        def envelope(now):
+            return {"request":make_request(self.relay,profile.spki,sign,key,now),"spki":b64(profile.spki)}
+        first=envelope(self.now)
+        second=envelope(self.now+1)
+        enqueue_request(self.config,self.db,first,"operator",self.now)
+        enqueue_request(self.config,self.db,second,"operator",self.now+1)
+        with self.assertRaises(ValueError):
+            enqueue_request(self.config,self.db,first,"operator",self.now+1)
+        self.assertEqual(self.db.execute("SELECT nonce FROM v2_enrollment").fetchone()[0],second["request"]["nonce"])
+
     def test_withdrawn_permission_can_be_reissued_without_an_old_ticket(self):
         profile=self.profile()
         key=x25519.X25519PrivateKey.generate()

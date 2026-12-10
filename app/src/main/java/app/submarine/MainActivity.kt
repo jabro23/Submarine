@@ -7,6 +7,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.IntOffset
 import app.submarine.R.string as LocalizedStrings
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -23,6 +25,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.lazy.LazyRow
@@ -34,7 +37,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -44,6 +46,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -1126,15 +1129,77 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
     }
     val folderPage=currentFolder?.id.takeIf { showFolders }
     val chatsScroll=rememberLazyListState()
+    val categoryOpacity=remember { Animatable(1f) }
+    val cardReveal=remember { Animatable(1f) }
+    var swipeProgress by remember { mutableFloatStateOf(0f) }
+    var categoryTransition by remember { mutableStateOf<Job?>(null) }
+    fun applyFolder(folder:String?,keepHeaderOffset:Boolean=false) {
+        val index=chatsScroll.firstVisibleItemIndex
+        if(keepHeaderOffset && index>=2) chatsScroll.requestScrollToItem(2)
+        else if(!keepHeaderOffset && (index!=0 || chatsScroll.firstVisibleItemScrollOffset!=0)) chatsScroll.requestScrollToItem(0)
+        selectedFolder=folder
+    }
     fun selectFolder(folder:String?) {
-        if(folder!=selectedFolder) {
-            if(chatsScroll.firstVisibleItemIndex!=0 || chatsScroll.firstVisibleItemScrollOffset!=0) {
-                chatsScroll.requestScrollToItem(0)
+        if(folder==selectedFolder && categoryTransition==null) return
+        categoryTransition?.cancel()
+        swipeProgress=0f
+        categoryTransition=orderScope.launch {
+            if(folder!=selectedFolder) {
+                categoryOpacity.animateTo(0f,tween(85))
+                cardReveal.snapTo(0f)
+                applyFolder(folder)
+                withFrameNanos { }
             }
-            selectedFolder=folder
+            coroutineScope {
+                launch { categoryOpacity.animateTo(1f,tween(135)) }
+                cardReveal.animateTo(1f,tween(245,easing=androidx.compose.animation.core.LinearEasing))
+            }
+            categoryTransition=null
         }
     }
-    val categoryFade=tween<Float>(220)
+    val foldersForSwipe=remember(state.contactFolders) { listOf(null)+state.contactFolders.map { it.id } }
+    val folderIndex=foldersForSwipe.indexOf(selectedFolder).coerceAtLeast(0)
+    val rtl=androidx.compose.ui.platform.LocalLayoutDirection.current==androidx.compose.ui.unit.LayoutDirection.Rtl
+    val nextDirection=if(rtl) 1 else -1
+    val limitSwipe by rememberUpdatedState<(Float)->Float>({ distance ->
+        if(categoryTransition!=null) 0f else {
+            val delta=if(distance*nextDirection>0) 1 else -1
+            if(folderIndex+delta in foldersForSwipe.indices) distance.coerceIn(-1f,1f) else 0f
+        }
+    })
+    val finishSwipe by rememberUpdatedState<(Boolean)->Unit>({ accept ->
+        val from=swipeProgress
+        if(from!=0f && categoryTransition==null) {
+            val direction=if(from>0f) 1 else -1
+            val index=folderIndex+direction*nextDirection
+            val commit=accept && kotlin.math.abs(from)>=.28f && index in foldersForSwipe.indices
+            categoryTransition=orderScope.launch {
+                androidx.compose.animation.core.animate(from,if(commit) direction.toFloat() else 0f,
+                    animationSpec=tween(165)) { value,_ -> swipeProgress=value }
+                if(commit) {
+                    pendingUnread=null
+                    applyFolder(foldersForSwipe[index],keepHeaderOffset=true)
+                }
+                swipeProgress=0f
+                categoryTransition=null
+            }
+        }
+    })
+    val categorySwipe=if(showFolders && !ordering && foldersForSwipe.size>1) Modifier.pointerInput(Unit) {
+        var distance=0f
+        detectHorizontalDragGestures(onDragStart={ distance=0f },onDragEnd={ finishSwipe(true) },
+            onDragCancel={ finishSwipe(false) }) { _,delta ->
+            distance+=delta/size.width.coerceAtLeast(1)
+            swipeProgress=limitSwipe(distance)
+        }
+    } else Modifier
+    val previewIndex by remember(showFolders,foldersForSwipe,folderIndex,nextDirection) { derivedStateOf {
+        when {
+            swipeProgress>0f -> folderIndex+nextDirection
+            swipeProgress<0f -> folderIndex-nextDirection
+            else -> -1
+        }.takeIf { showFolders && it in foldersForSwipe.indices }
+    } }
     var measuredPorthole by remember { mutableStateOf<Rect?>(null) }
     var listBounds by remember { mutableStateOf<Rect?>(null) }
     val fadeDepth=with(LocalDensity.current) { 48.dp.toPx() }
@@ -1271,7 +1336,14 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
             ConnectionDuration(uptime)
             NetworkStatusRow(stringResource(LocalizedStrings.ui_access_to_the_global_network),networkStatus.google)
             NetworkStatusRow(stringResource(LocalizedStrings.ui_access_to_the_yandex_disk_api),networkStatus.disk)
-        } },confirmButton = { Button(onClick={scene=false},shape=RoundedCornerShape(16.dp),modifier=Modifier.heightIn(min=48.dp)) { Text(stringResource(LocalizedStrings.ui_close)) } })
+            MobileDataRecovery(networkStatus)
+        } },confirmButton = {
+            FilledTonalButton(onClick={scene=false},shape=RoundedCornerShape(16.dp),modifier=Modifier.heightIn(min=48.dp),
+                colors=ButtonDefaults.filledTonalButtonColors(containerColor=MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor=MaterialTheme.colorScheme.onSurfaceVariant)) {
+                Text(stringResource(LocalizedStrings.ui_close))
+            }
+        })
     }
     folderEditor?.let { id ->
         ContactFolderEditor(state.contactFolders.firstOrNull { it.id==id },state.peers,close={folderEditor=null},
@@ -1326,6 +1398,140 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
     }
     val forwardingGlass=listContentBackdrop.takeIf { forwardingReveal.targetState || forwardingReveal.currentState }
     val overscroll=rememberBackdropOverscroll(listContentBackdrop)
+    fun LazyListScope.categoryItems(displayFolder:ContactFolder?,pageKeys:List<String>,pageSaved:Boolean,isPreview:Boolean) {
+        val fadeCategory=if(isPreview) Modifier else Modifier.graphicsLayer {
+            translationX=chatsScroll.layoutInfo.viewportSize.width*swipeProgress
+            alpha=categoryOpacity.value
+        }
+        val headingMotion=fadeCategory.graphicsLayer {
+            val reveal=kotlin.math.abs(swipeProgress)
+            alpha=if(isPreview) reveal else 1f-reveal
+        }
+        fun rowMotion(index:Int)=if(isPreview) Modifier else Modifier.graphicsLayer {
+            translationX=chatsScroll.layoutInfo.viewportSize.width*swipeProgress
+            val start=index.coerceAtMost(7)*.07f
+            val reveal=((cardReveal.value-start)/.51f).coerceIn(0f,1f)
+            translationY=(1f-reveal)*5.dp.toPx()
+            alpha=minOf(categoryOpacity.value,reveal)
+        }
+        if(displayFolder!=null && showFolders && !ordering && pageKeys.isEmpty()) item("add-to-empty-category") {
+            val shape=androidx.compose.foundation.shape.CircleShape
+            val blurred=LocalBlurRadius.current>0f
+            val base=MaterialTheme.colorScheme.secondaryContainer
+            Surface(onClick={if(!isPreview) folderEditor=displayFolder.id},shape=shape,
+                // This item is part of the captured list and can sample only the wallpaper.
+                modifier=fadeCategory
+                    .padding(horizontal=24.dp).clip(shape).cardBackdrop(shape,scroll=null),
+                color=if(blurred) frostedTint(base) else base,
+                contentColor=MaterialTheme.colorScheme.onSecondaryContainer) {
+                Box(Modifier.heightIn(min=48.dp).padding(horizontal=24.dp,vertical=10.dp),contentAlignment=Alignment.Center) {
+                    Text(stringResource(LocalizedStrings.ui_add_contacts_to_the_folder),style=MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+        if(forwarding == null) item("contact-list-title") {
+            CompositionLocalProvider(LocalContentColor provides listInk) {
+            Row(headingMotion.fillMaxWidth().padding(start=24.dp,end=16.dp,top=18.dp),verticalAlignment=Alignment.CenterVertically,
+                horizontalArrangement=Arrangement.SpaceBetween) {
+                Text(displayFolder?.name ?: stringResource(LocalizedStrings.chat_list_default_title),Modifier.weight(1f),
+                    style=MaterialTheme.typography.titleMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
+                Row {
+                    if(ordering || pageKeys.size>1) IconButton(onClick={ if(!isPreview) order() }) {
+                        androidx.compose.animation.Crossfade(ordering,label="order") { edit ->
+                            Icon(if(edit) Icons.Outlined.Check else Icons.Outlined.Edit,if(edit) "Сохранить порядок" else "Изменить порядок")
+                        }
+                    }
+                    IconButton(onClick={ if(!isPreview) add(if(showFolders) displayFolder?.id else null) },enabled=!ordering) {
+                        Icon(Icons.Outlined.Add,if(showFolders && displayFolder!=null)
+                            stringResource(LocalizedStrings.ui_add_contact_to_category) else "Добавить")
+                    }
+                }
+            }
+            }
+        }
+        if(pageSaved) item("contact-list-saved") { Box(fadeCategory) {
+            val last=contactHistories.value?.get(repo.identity.id)?.last
+            val preview=last?.let { if(it.deleted) "Сообщение удалено" else chatPreview(it.text,it.base.attachment) }
+                ?: stringResource(LocalizedStrings.chat_list_saved_preview)
+            ChatRow(stringResource(LocalizedStrings.chat_list_saved_messages),preview,true,false,
+                opacity=state.chatCardOpacity,compact=compactContactRow,showBackground=showContactBackground) {
+                if(!isPreview && !ordering) onChat(repo.identity.id)
+            }
+        } }
+        if(forwarding==null && displayFolder==null) item(key="empty-contact-list") {
+            EmptyHistoryNotice(pageKeys.isEmpty(),stringResource(LocalizedStrings.chat_list_empty_contacts),
+                fadeCategory.padding(vertical=12.dp))
+        }
+        itemsIndexed(pageKeys,key={_,key -> key}) { rowIndex,key ->
+            val group=groups[key]
+            val peer=contacts[key]
+            val dragging=draggedChat==key
+            Row(Modifier.fillMaxWidth().animateItem(fadeInSpec=null,
+                placementSpec=if(dragging || isPreview) null else androidx.compose.animation.core.spring(),fadeOutSpec=null).then(rowMotion(rowIndex))
+                .zIndex(if(dragging) 1f else 0f).graphicsLayer {
+                    if(dragging) chatsScroll.layoutInfo.visibleItemsInfo.firstOrNull { it.key==key }?.let {
+                        translationY=draggedTop-it.offset
+                    }
+                },verticalAlignment=Alignment.CenterVertically) { Box(Modifier.weight(1f)) {
+                if(group!=null) {
+                    val requests=groupRequests.getValue(key)
+                    val last=group.lines.lastOrNull { it.id !in group.hiddenLines }
+                    val preview=when {
+                        group.invited -> "Приглашение в группу · "+group.title
+                        requests.size==1 -> stringResource(LocalizedStrings.group_contact_request_from,group.contactApplicantName(requests.single()))
+                        requests.isNotEmpty() -> stringResource(LocalizedStrings.group_contact_requests_count,requests.size)
+                        else -> last?.let { chatPreview(it.text,it.attachment,incoming=it.author!=repo.identity.id) } ?: "Групповой чат"
+                    }
+                    ChatRow(group.title,preview,false,false,photo=rememberGroupAvatar(repo,group),unread=unreadCounts[key] ?: 0,
+                        opacity=state.chatCardOpacity,eventPreview=group.invited || requests.isNotEmpty() ||
+                            last?.text?.let(::groupInvitationPreview)!=null,compact=compactContactRow,redBadge=state.redUnreadBadges,
+                        alert=state.conversationAlerts[group.id],showBackground=showContactBackground,
+                        water=water.takeIf { waterEnabled },waterPending=key in waitingForWater) {
+                        if(!isPreview && !ordering && !forwardingBusy) { if(forwarding!=null) onChat(group.id) else openGroup(group.id) }
+                    }
+                } else if(peer!=null) {
+                    val history=contactHistories.value?.get(peer.id)
+                    val unread=history?.unread ?: 0
+                    val last=history?.last
+                    val lastCall=lastCalls[peer.id]
+            val peerStatus=macroStatusLabel(state.peerMacroStatus(peer,macroClock(state.macroProfiles[peer.id]?.text?.isNotEmpty()==true)))
+            val directLink=links[peer.id]?.let { it.connected && it.internetDetails?.relayed!=true }==true
+            ChatRow(peer.displayName + remember(peerStatus) { statusEmoji(peerStatus) },if(lastCall != null && lastCall.timestamp > (last?.timelineTime ?: 0)) callDescription(lastCall) else last?.let { if(it.deleted) "Сообщение удалено" else chatPreview(it.text,it.base.attachment,incoming=it.base.origin!=repo.identity.id) } ?: peerStatus.ifBlank { stringResource(LocalizedStrings.chat_list_empty_preview) },false,directLink,unread,peer.avatar,peer.id,
+                opacity=state.chatCardOpacity,eventPreview=(lastCall!=null && lastCall.timestamp>(last?.timelineTime ?: 0)) || last?.text?.let(::groupInvitationPreview)!=null,
+                compact=compactContactRow,redBadge=state.redUnreadBadges,
+                alert=state.conversationAlerts[peer.id],showBackground=showContactBackground,
+                water=water.takeIf { waterEnabled },waterPending=key in waitingForWater) {
+                if(!isPreview && !ordering) onChat(peer.id)
+            }
+                }
+            }; AnimatedVisibility(ordering) { Icon(Icons.Outlined.Menu,stringResource(LocalizedStrings.ui_drag)+(group?.title ?: peer?.displayName.orEmpty()),Modifier.size(48.dp).pointerInput(key) {
+                detectDragGestures(onDragStart={ touch ->
+                    chatsScroll.layoutInfo.visibleItemsInfo.firstOrNull { it.key==key }?.let {
+                        draggedTop=it.offset.toFloat()
+                        draggedHeight=it.size
+                        grabbedAt=(it.size-size.height)/2f+touch.y
+                        draggedChat=key
+                    }
+                },onDragEnd={draggedChat=null},onDragCancel={draggedChat=null}) { change,delta ->
+                    change.consume()
+                    if(draggedChat==key) {
+                        draggedTop+=delta.y
+                        reorderDraggedChat()
+                    }
+                }
+            }.padding(10.dp),tint=listInk) } }
+        }
+        if(showWelcome && forwarding == null && displayFolder==null) item("contact-list-welcome") { Surface(color = frostedTint(MaterialTheme.colorScheme.surfaceContainer),shape = RoundedCornerShape(22.dp),modifier = fadeCategory.padding(24.dp).fillMaxWidth().cardBackdrop()) {
+            Column(Modifier.padding(22.dp),verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) { Caption(stringResource(LocalizedStrings.ui_your_circle_of_communication)); Text(stringResource(LocalizedStrings.ui_closer_together),style = MaterialTheme.typography.titleLarge) }
+                    IconButton(onClick = { showWelcome = false; bannerPreferences.edit().putBoolean("welcome_dismissed",true).apply() }) { Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_hide_the_dating_tip)) }
+                }
+                Text(stringResource(LocalizedStrings.ui_exchange_invitations_via_qr_or_through_links),style = MaterialTheme.typography.bodyMedium,color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = { add(if(showFolders) displayFolder?.id else null) },contentPadding = PaddingValues(0.dp)) { Text(stringResource(LocalizedStrings.ui_add_a_friend)); Icon(Icons.Outlined.NorthEast,null,Modifier.padding(start = 8.dp).size(16.dp)) }
+            }
+        } }
+    }
     Column(Modifier.fillMaxSize()) {
         if(forwarding!=null || forwardingReveal.currentState || !forwardingReveal.isIdle) {
             val selection=forwarding ?: forwardingPreview
@@ -1348,8 +1554,8 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
             }
         }
         }
-    Box(Modifier.weight(1f).fillMaxWidth()) {
-    LazyColumn(Modifier.fillMaxSize().underlapScrollPanels(forwardingGlass,bottom=false)
+    Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+    LazyColumn(Modifier.fillMaxSize().then(categorySwipe).underlapScrollPanels(forwardingGlass,bottom=false)
         .onGloballyPositioned { listBounds=Rect(it.positionInRoot(),Size(it.size.width.toFloat(),it.size.height.toFloat())) }
         .captureScrolledBackdrop(listContentBackdrop)
         .scrollDecoration(chatsScroll,transparentEdges=state.effectiveListWallpaper.isNotEmpty(),bottomFade=10.dp,bottomStrength=.28f,
@@ -1397,127 +1603,27 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
                 },create={folderEditor="new"},edit={folderEditor=it.id})
             }
         }
-        if(currentFolder!=null && showFolders && !ordering && keys.isEmpty()) item("add-to-empty-category") {
-            val shape=androidx.compose.foundation.shape.CircleShape
-            val blurred=LocalBlurRadius.current>0f
-            val base=MaterialTheme.colorScheme.secondaryContainer
-            Surface(onClick={folderEditor=currentFolder.id},shape=shape,
-                // This item is part of the captured list and can sample only the wallpaper.
-                modifier=Modifier.animateItem(fadeInSpec=categoryFade,placementSpec=null,fadeOutSpec=categoryFade)
-                    .padding(horizontal=24.dp).clip(shape).cardBackdrop(shape,scroll=null),
-                color=if(blurred) frostedTint(base) else base,
-                contentColor=MaterialTheme.colorScheme.onSecondaryContainer) {
-                Box(Modifier.heightIn(min=48.dp).padding(horizontal=24.dp,vertical=10.dp),contentAlignment=Alignment.Center) {
-                    Text(stringResource(LocalizedStrings.ui_add_contacts_to_the_folder),style=MaterialTheme.typography.labelLarge)
-                }
+        categoryItems(currentFolder,keys,saveVisible,isPreview=false)
+    }
+    previewIndex?.let { index ->
+        val id=foldersForSwipe[index]
+        val folder=state.contactFolders.firstOrNull { it.id==id }
+        val previewKeys=remember(folder,available,assigned,state.chatOrder) {
+            val members=if(folder==null) available.filterNot { it in assigned } else available.filter { it in folder.members }
+            orderedChatKeys(members,folder?.order.orEmpty()+state.chatOrder)
+        }
+        val previewTop=chatsScroll.layoutInfo.let { layout ->
+            val start=layout.visibleItemsInfo.firstOrNull { it.key=="add-to-empty-category" || it.key=="contact-list-title" }
+            ((start?.offset ?: layout.viewportStartOffset)-layout.viewportStartOffset).coerceAtLeast(0)
+        }
+        key(id) {
+            LazyColumn(Modifier.fillMaxSize().offset { IntOffset(0,previewTop) }.graphicsLayer {
+                translationX=size.width*(swipeProgress+if(swipeProgress<0f) 1f else -1f)
+            }.clearAndSetSemantics { },userScrollEnabled=false,
+                contentPadding=PaddingValues(bottom=104.dp+navigationInset)) {
+                categoryItems(folder,previewKeys,state.showSavedChat && folder==null,isPreview=true)
             }
         }
-        if(forwarding == null) item("contact-list-title") {
-            CompositionLocalProvider(LocalContentColor provides listInk) {
-            Row(Modifier.fillMaxWidth().padding(start=24.dp,end=16.dp,top=18.dp),verticalAlignment=Alignment.CenterVertically,
-                horizontalArrangement=Arrangement.SpaceBetween) {
-                Crossfade(currentFolder?.name ?: stringResource(LocalizedStrings.chat_list_default_title),
-                    modifier=Modifier.weight(1f),animationSpec=categoryFade,label="Contact category title") { title ->
-                    Text(title,style=MaterialTheme.typography.titleMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
-                }
-                Row {
-                    if(ordering || keys.size>1) IconButton(onClick=::order) {
-                        androidx.compose.animation.Crossfade(ordering,label="order") { edit ->
-                            Icon(if(edit) Icons.Outlined.Check else Icons.Outlined.Edit,if(edit) "Сохранить порядок" else "Изменить порядок")
-                        }
-                    }
-                    IconButton(onClick={add(if(showFolders) currentFolder?.id else null)},enabled=!ordering) {
-                        Icon(Icons.Outlined.Add,if(showFolders && currentFolder!=null)
-                            stringResource(LocalizedStrings.ui_add_contact_to_category) else "Добавить")
-                    }
-                }
-            }
-            }
-        }
-        if(saveVisible) item("contact-list-saved") { Box(Modifier.animateItem(fadeInSpec=categoryFade,
-            placementSpec=null,fadeOutSpec=categoryFade)) {
-            val last=contactHistories.value?.get(repo.identity.id)?.last
-            val preview=last?.let { if(it.deleted) "Сообщение удалено" else chatPreview(it.text,it.base.attachment) }
-                ?: stringResource(LocalizedStrings.chat_list_saved_preview)
-            ChatRow(stringResource(LocalizedStrings.chat_list_saved_messages),preview,true,false,
-                opacity=state.chatCardOpacity,compact=compactContactRow,showBackground=showContactBackground) {
-                if(!ordering) onChat(repo.identity.id)
-            }
-        } }
-        if(forwarding==null && currentFolder==null) item(key="empty-contact-list") {
-            EmptyHistoryNotice(keys.isEmpty(),stringResource(LocalizedStrings.chat_list_empty_contacts),
-                Modifier.animateItem(fadeInSpec=categoryFade,placementSpec=null,fadeOutSpec=categoryFade).padding(vertical=12.dp))
-        }
-        items(keys,key={it}) { key ->
-            val group=groups[key]
-            val peer=contacts[key]
-            val dragging=draggedChat==key
-            Row(Modifier.fillMaxWidth().animateItem(fadeInSpec=categoryFade,
-                placementSpec=if(dragging) null else androidx.compose.animation.core.spring(),fadeOutSpec=categoryFade)
-                .zIndex(if(dragging) 1f else 0f).graphicsLayer {
-                    if(dragging) chatsScroll.layoutInfo.visibleItemsInfo.firstOrNull { it.key==key }?.let {
-                        translationY=draggedTop-it.offset
-                    }
-                },verticalAlignment=Alignment.CenterVertically) { Box(Modifier.weight(1f)) {
-                if(group!=null) {
-                    val requests=groupRequests.getValue(key)
-                    val last=group.lines.lastOrNull { it.id !in group.hiddenLines }
-                    val preview=when {
-                        group.invited -> "Приглашение в группу · "+group.title
-                        requests.size==1 -> stringResource(LocalizedStrings.group_contact_request_from,group.contactApplicantName(requests.single()))
-                        requests.isNotEmpty() -> stringResource(LocalizedStrings.group_contact_requests_count,requests.size)
-                        else -> last?.let { chatPreview(it.text,it.attachment,incoming=it.author!=repo.identity.id) } ?: "Групповой чат"
-                    }
-                    ChatRow(group.title,preview,false,false,photo=rememberGroupAvatar(repo,group),unread=unreadCounts[key] ?: 0,
-                        opacity=state.chatCardOpacity,eventPreview=group.invited || requests.isNotEmpty() ||
-                            last?.text?.let(::groupInvitationPreview)!=null,compact=compactContactRow,redBadge=state.redUnreadBadges,
-                        alert=state.conversationAlerts[group.id],showBackground=showContactBackground,
-                        water=water.takeIf { waterEnabled },waterPending=key in waitingForWater) {
-                        if(!ordering && !forwardingBusy) { if(forwarding!=null) onChat(group.id) else openGroup(group.id) }
-                    }
-                } else if(peer!=null) {
-                    val history=contactHistories.value?.get(peer.id)
-                    val unread=history?.unread ?: 0
-                    val last=history?.last
-                    val lastCall=lastCalls[peer.id]
-            val peerStatus=macroStatusLabel(state.peerMacroStatus(peer,macroClock(state.macroProfiles[peer.id]?.text?.isNotEmpty()==true)))
-            val directLink=links[peer.id]?.let { it.connected && it.internetDetails?.relayed!=true }==true
-            ChatRow(peer.displayName + remember(peerStatus) { statusEmoji(peerStatus) },if(lastCall != null && lastCall.timestamp > (last?.timelineTime ?: 0)) callDescription(lastCall) else last?.let { if(it.deleted) "Сообщение удалено" else chatPreview(it.text,it.base.attachment,incoming=it.base.origin!=repo.identity.id) } ?: peerStatus.ifBlank { stringResource(LocalizedStrings.chat_list_empty_preview) },false,directLink,unread,peer.avatar,peer.id,
-                opacity=state.chatCardOpacity,eventPreview=(lastCall!=null && lastCall.timestamp>(last?.timelineTime ?: 0)) || last?.text?.let(::groupInvitationPreview)!=null,
-                compact=compactContactRow,redBadge=state.redUnreadBadges,
-                alert=state.conversationAlerts[peer.id],showBackground=showContactBackground,
-                water=water.takeIf { waterEnabled },waterPending=key in waitingForWater) {
-                if(!ordering) onChat(peer.id)
-            }
-                }
-            }; AnimatedVisibility(ordering) { Icon(Icons.Outlined.Menu,stringResource(LocalizedStrings.ui_drag)+(group?.title ?: peer?.displayName.orEmpty()),Modifier.size(48.dp).pointerInput(key) {
-                detectDragGestures(onDragStart={ touch ->
-                    chatsScroll.layoutInfo.visibleItemsInfo.firstOrNull { it.key==key }?.let {
-                        draggedTop=it.offset.toFloat()
-                        draggedHeight=it.size
-                        grabbedAt=(it.size-size.height)/2f+touch.y
-                        draggedChat=key
-                    }
-                },onDragEnd={draggedChat=null},onDragCancel={draggedChat=null}) { change,delta ->
-                    change.consume()
-                    if(draggedChat==key) {
-                        draggedTop+=delta.y
-                        reorderDraggedChat()
-                    }
-                }
-            }.padding(10.dp),tint=listInk) } }
-        }
-        if(showWelcome && forwarding == null && currentFolder==null) item("contact-list-welcome") { Surface(color = frostedTint(MaterialTheme.colorScheme.surfaceContainer),shape = RoundedCornerShape(22.dp),modifier = Modifier.animateItem(fadeInSpec=categoryFade,
-            placementSpec=null,fadeOutSpec=categoryFade).padding(24.dp).fillMaxWidth().cardBackdrop()) {
-            Column(Modifier.padding(22.dp),verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) { Caption(stringResource(LocalizedStrings.ui_your_circle_of_communication)); Text(stringResource(LocalizedStrings.ui_closer_together),style = MaterialTheme.typography.titleLarge) }
-                    IconButton(onClick = { showWelcome = false; bannerPreferences.edit().putBoolean("welcome_dismissed",true).apply() }) { Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_hide_the_dating_tip)) }
-                }
-                Text(stringResource(LocalizedStrings.ui_exchange_invitations_via_qr_or_through_links),style = MaterialTheme.typography.bodyMedium,color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TextButton(onClick = { add(if(showFolders) currentFolder?.id else null) },contentPadding = PaddingValues(0.dp)) { Text(stringResource(LocalizedStrings.ui_add_a_friend)); Icon(Icons.Outlined.NorthEast,null,Modifier.padding(start = 8.dp).size(16.dp)) }
-            }
-        } }
     }
     if(forwarding==null) ContactsGarland(state.holiday,chatsScroll,Modifier.align(Alignment.TopCenter))
     }

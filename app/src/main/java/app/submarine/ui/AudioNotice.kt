@@ -113,6 +113,7 @@ internal class PlayerObstacles {
     var reply by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
     var videoOpen by mutableStateOf(false)
     val videoAnchors=mutableStateMapOf<String,VideoMessageAnchor>()
+    var coveredVideo by mutableStateOf<String?>(null)
     var lastMessage by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
     var viewport by mutableStateOf(androidx.compose.ui.geometry.Rect.Zero)
     var queueBounds by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
@@ -127,10 +128,12 @@ internal data class VideoMessageAnchor(val bounds:androidx.compose.ui.geometry.R
 @Composable internal fun Modifier.trackVideoAnchor(ids:List<String>,mine:Boolean):Modifier {
     val obstacles=LocalPlayerObstacles.current
     if(obstacles==null || ids.isEmpty()) return this
+    val opacity by androidx.compose.animation.core.animateFloatAsState(
+        if(obstacles.coveredVideo in ids) 0f else 1f,androidx.compose.animation.core.tween(170),label="Video source card")
     DisposableEffect(obstacles,ids) {
         onDispose { ids.forEach { obstacles.videoAnchors.remove(it) } }
     }
-    return onGloballyPositioned {
+    return graphicsLayer { alpha=opacity }.onGloballyPositioned {
         val anchor=VideoMessageAnchor(it.boundsInWindow(),mine)
         ids.forEach { id -> obstacles.videoAnchors[id]=anchor }
     }

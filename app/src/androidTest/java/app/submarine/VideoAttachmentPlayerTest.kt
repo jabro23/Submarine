@@ -8,6 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.Box
@@ -109,7 +110,7 @@ class VideoAttachmentPlayerTest {
         }
     }
 
-    @Test fun miniPlayerUsesTheMessageSideAndStaysAboveTheVisibleBubble() = runBlocking {
+    @Test fun miniPlayerCoversTheMessageAndFloatsWhenItLeavesTheViewport() = runBlocking {
         val ins=InstrumentationRegistry.getInstrumentation()
         val root=File(ins.targetContext.cacheDir,"video-anchor-"+newId()).apply { mkdirs() }
         try {
@@ -122,45 +123,58 @@ class VideoAttachmentPlayerTest {
             repo.send(repo.identity.id,"",attachment=attachment)
             val message=messages(repo.state.value,repo.identity.id,repo.identity.id).single()
             val obstacles=PlayerObstacles()
+            val sourceVisible=mutableStateOf(true)
             val anchor=java.util.concurrent.atomic.AtomicReference<androidx.compose.ui.geometry.Rect>()
-            fun closeButton():android.graphics.Rect {
-                fun find(node:AccessibilityNodeInfo?):AccessibilityNodeInfo? {
-                    if(node==null || node.contentDescription?.toString()=="Закрыть видео") return node
-                    return (0 until node.childCount).firstNotNullOfOrNull { find(node.getChild(it)) }
-                }
-                repeat(30) {
-                    if(android.os.Build.VERSION.SDK_INT>=33) ins.uiAutomation.clearCache()
-                    find(ins.uiAutomation.rootInActiveWindow)?.let { return android.graphics.Rect().also(it::getBoundsInScreen) }
-                    Thread.sleep(100)
-                }
-                error("Mini-player controls are missing")
+            fun sample(card:androidx.compose.ui.geometry.Rect):Int {
+                val bitmap=ins.uiAutomation.takeScreenshot()
+                return try {
+                    android.graphics.Color.red(bitmap.getPixel(card.center.x.toInt(),card.center.y.toInt()))
+                } finally { bitmap.recycle() }
             }
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { activity -> activity.setContent {
                     MaterialTheme {
-                        Box(Modifier.fillMaxSize().onGloballyPositioned {
-                            val origin=it.localToScreen(Offset.Zero)
-                            val card=androidx.compose.ui.geometry.Rect(origin.x,origin.y+it.size.height*.69f,
-                                origin.x+it.size.width*.55f,origin.y+it.size.height*.78f)
-                            if(anchor.compareAndSet(null,card)) obstacles.videoAnchors[message.base.id]=VideoMessageAnchor(card,false)
+                        Box(Modifier.fillMaxSize().background(Color.White).onGloballyPositioned {
+                            val area=it.boundsInWindow()
+                            if(area.width>0f && area.height>0f) {
+                                obstacles.viewport=area
+                                val card=androidx.compose.ui.geometry.Rect(area.left,area.top+area.height*.69f,
+                                    area.left+area.width*.55f,area.top+area.height*.78f)
+                                anchor.set(card)
+                                obstacles.videoAnchors[message.base.id]=VideoMessageAnchor(card,false)
+                            }
                         }) {
                             CompositionLocalProvider(LocalPlayerObstacles provides obstacles) {
-                                VideoAttachmentPlayer(repo,message,{},{},{})
+                                VideoAttachmentPlayer(repo,message,{},{},{},sourceVisible=sourceVisible.value)
                             }
                         }
                     }
                 } }
-                Thread.sleep(420)
-                val left=closeButton()
+                fun awaitCover(expected:String?) {
+                    var covered:String?=null
+                    repeat(60) {
+                        scenario.onActivity { covered=obstacles.coveredVideo }
+                        if(covered==expected) return
+                        Thread.sleep(100)
+                    }
+                    error("Expected source coverage=${expected!=null}, actual=${covered!=null}, anchor=${anchor.get()}")
+                }
+                awaitCover(message.base.id)
+                Thread.sleep(400)
                 val card=checkNotNull(anchor.get())
-                assertTrue("The mini-player controls are above the message",left.bottom<card.top)
-                scenario.onActivity { obstacles.videoAnchors[message.base.id]=VideoMessageAnchor(card,true) }
-                Thread.sleep(320)
-                assertTrue("An outgoing message anchors the mini-player on the right",closeButton().centerX()>left.centerX()+60)
+                val covered=sample(card)
+                assertTrue("The video is drawn over the source card",covered<220)
+                scenario.onActivity { sourceVisible.value=false }
+                awaitCover(null)
+                Thread.sleep(400)
+                assertTrue("Detached video leaves the source unobstructed",sample(card)>covered+25)
+                scenario.onActivity { sourceVisible.value=true }
+                awaitCover(message.base.id)
+                Thread.sleep(400)
+                assertTrue("Returning to the message docks the video again",sample(card)<220)
             }
         } finally { root.deleteRecursively() }
     }
-
     @Test fun playPauseRotateAndMinimize() = runBlocking<Unit> {
         val ins=InstrumentationRegistry.getInstrumentation()
         val app=ins.targetContext

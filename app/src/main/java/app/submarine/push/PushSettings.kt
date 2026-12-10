@@ -100,16 +100,16 @@ import kotlinx.coroutines.launch
     }
     val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         notificationsAllowed=notifications.areNotificationsEnabled()
-        if(allowed) runAction { app.pushPairing.request() }
+        if(allowed) runAction { if(!relay.resume()) app.pushPairing.request() }
     }
     fun startSetup() {
-        if(pairing.canRequest && !status.enabled && !pairing.waiting) {
+        if(pairing.canRequest && (!status.enabled || status.stage==RelayStage.AUTH_FAILED) && !pairing.waiting) {
             if(android.os.Build.VERSION.SDK_INT>=33 && !notificationsAllowed &&
                 androidx.core.content.ContextCompat.checkSelfPermission(context,android.Manifest.permission.POST_NOTIFICATIONS)!=
                 android.content.pm.PackageManager.PERMISSION_GRANTED) permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-            else runAction { app.pushPairing.request() }
+            else runAction { if(!relay.resume()) app.pushPairing.request() }
         }
-        else setup=true
+        else runAction { if(!relay.resume()) setup=true }
     }
     val scanPrompt=stringResource(R.string.push_scan_qr)
     val scanner=rememberLauncherForActivityResult(ScanContract()) { result ->
@@ -134,7 +134,7 @@ import kotlinx.coroutines.launch
     if(!compact) Row(verticalAlignment=Alignment.CenterVertically) {
         Text(stringResource(R.string.push_enable),Modifier.weight(1f))
         Switch(checked=status.enabled,onCheckedChange={ enabled ->
-            if(enabled) startSetup() else runAction { relay.disable() }
+            if(enabled) startSetup() else runAction { relay.pause() }
         },enabled=!busy && !pairing.waiting)
     }
     Row(Modifier.fillMaxWidth().toggleable(settings.sharePushDeviceStatistics,enabled=!busy,role=Role.Checkbox,
@@ -149,9 +149,9 @@ import kotlinx.coroutines.launch
     }
     if(!compact || status.enabled) {
         PushCheck(notificationsAllowed,if(notificationsAllowed) R.string.push_notifications_allowed else R.string.push_notifications_blocked)
-        PushCheck(status.stage==RelayStage.REGISTERED,if(pairing.waiting) {
+        PushCheck(status.enabled && status.stage==RelayStage.REGISTERED,if(pairing.waiting) {
             if(pairing.canCancel) R.string.push_pair_waiting else R.string.push_checking
-        } else stateText)
+        } else if(!status.enabled && status.stage==RelayStage.REGISTERED) R.string.push_off else stateText)
         if(status.enabled) PushCheck(status.receivedPush,
             if(status.receivedPush) R.string.push_received else R.string.push_awaiting_first)
     }
@@ -188,7 +188,7 @@ import kotlinx.coroutines.launch
                     if(status.fingerprint.isNotBlank()) Text(stringResource(R.string.push_fingerprint,status.fingerprint),
                         style=MaterialTheme.typography.bodySmall)
                     FilledTonalButton(onClick={setup=true},enabled=!busy) { Text(stringResource(R.string.push_configure)) }
-                    if(status.enabled) {
+                    if(status.fingerprint.isNotBlank()) {
                         FilledTonalButton(onClick={runAction { relay.check() }},enabled=!busy) { Text(stringResource(R.string.push_check)) }
                         FilledTonalButton(onClick={relay.scheduleMaintenance(force=true)},enabled=!busy) { Text(stringResource(R.string.push_register_again)) }
                         FilledTonalButton(onClick={runAction { relay.disable() }},enabled=!busy) { Text(stringResource(R.string.push_revoke)) }

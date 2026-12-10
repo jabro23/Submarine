@@ -61,6 +61,8 @@ CREATE TABLE IF NOT EXISTS v2_delivery_totals(
 CREATE TABLE IF NOT EXISTS v2_blocked_profiles(profile TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS v2_enrollment_allow(profile TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS v2_enrollment_withdrawn(profile TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS v2_enrolled_profiles(profile TEXT PRIMARY KEY, first_auto_at INTEGER);
+INSERT OR IGNORE INTO v2_enrolled_profiles(profile) SELECT profile FROM v2_devices WHERE profile IS NOT NULL;
 CREATE TABLE IF NOT EXISTS v2_enrollment (
  nonce TEXT PRIMARY KEY,profile TEXT NOT NULL,origin TEXT NOT NULL,expires INTEGER NOT NULL,
  request TEXT NOT NULL,decision TEXT NOT NULL DEFAULT 'pending',result TEXT,published INTEGER NOT NULL DEFAULT 0
@@ -68,6 +70,16 @@ CREATE TABLE IF NOT EXISTS v2_enrollment (
 CREATE TABLE IF NOT EXISTS v2_pairing_approvals (
  profile TEXT NOT NULL,nonce TEXT NOT NULL,deadline INTEGER NOT NULL,PRIMARY KEY(profile,nonce)
 );
+"""
+
+AUTO_ENROLLMENT_SQL = """
+    NOT EXISTS (SELECT 1 FROM v2_enrollment_withdrawn w WHERE w.profile=q.profile)
+    AND NOT EXISTS (SELECT 1 FROM v2_blocked_profiles b WHERE b.profile=q.profile)
+    AND ((SELECT value FROM v2_meta WHERE key='enrollment-mode') IN ('automatic','first-time')
+         AND EXISTS (SELECT 1 FROM v2_enrollment_allow a WHERE a.profile=q.profile)
+      OR (SELECT value FROM v2_meta WHERE key='enrollment-mode')='first-time'
+         AND q.origin=(SELECT value FROM v2_meta WHERE key='pairing-operator')
+         AND NOT EXISTS (SELECT 1 FROM v2_enrolled_profiles h WHERE h.profile=q.profile))
 """
 
 
@@ -250,6 +262,7 @@ def ingest_slot(db, relay, enc, device, kind, slot, now=None):
             else:
                 db.execute("UPDATE v2_devices SET profile=?,spki=?,token=?,allow=?,deadline=? WHERE device=?",
                            (profile,body["spki"],body["token"],json_bytes(body["allow"]).decode(),deadline,device))
+                db.execute("INSERT OR IGNORE INTO v2_enrolled_profiles(profile) VALUES (?)",(profile,))
                 stats = body.get("statistics")
                 if stats is None:
                     db.execute("DELETE FROM v2_device_statistics WHERE device=?", (device,))
@@ -457,13 +470,14 @@ def reserve_tickets(config, db, remote, account, info, count, *, approval=None, 
                     or not now<approval_until<=now+PAIRING_REQUEST_TTL+5_000):
                 raise ValueError("pairing approval")
             deadline=min(approval_until,now+PAIRING_TICKET)
-            if automatic and not db.execute("""SELECT 1 FROM v2_enrollment q
-                JOIN v2_enrollment_allow a ON a.profile=q.profile
+            if automatic and not db.execute(f"""SELECT 1 FROM v2_enrollment q
                 WHERE q.nonce=? AND q.profile=? AND q.decision='pending' AND q.result IS NULL
-                AND (SELECT value FROM v2_meta WHERE key='enrollment-mode')='automatic'
-                AND NOT EXISTS (SELECT 1 FROM v2_enrollment_withdrawn w WHERE w.profile=q.profile)
-                AND NOT EXISTS (SELECT 1 FROM v2_blocked_profiles b WHERE b.profile=q.profile)""",
+                AND {AUTO_ENROLLMENT_SQL}""",
                 (nonce,profile)).fetchone():
+                raise EnrollmentPolicyChanged()
+            first_auto = automatic and not db.execute("SELECT 1 FROM v2_enrollment_allow WHERE profile=?",(profile,)).fetchone()
+            if first_auto and db.execute("SELECT count(*) FROM v2_enrolled_profiles WHERE first_auto_at>?",
+                                         (now-86_400_000,)).fetchone()[0]>=8:
                 raise EnrollmentPolicyChanged()
             if db.execute("SELECT 1 FROM v2_blocked_profiles WHERE profile=?", (profile,)).fetchone():
                 raise ValueError("pairing profile blocked")
@@ -473,6 +487,7 @@ def reserve_tickets(config, db, remote, account, info, count, *, approval=None, 
             if not db.execute("INSERT OR IGNORE INTO v2_pairing_approvals VALUES (?,?,?)",
                               (profile,nonce,approval_until)).rowcount:
                 raise ValueError("pairing request already approved")
+            db.execute("INSERT OR IGNORE INTO v2_enrolled_profiles VALUES (?,?)",(profile,now if first_auto else None))
         tickets=[(secrets.token_hex(32),secrets.token_hex(16)) for _ in range(count)]
         for device,epoch in tickets:
             db.execute("INSERT INTO v2_devices(device,epoch,deadline,profile) VALUES (?,?,?,?)",(device,epoch,deadline,profile))
@@ -600,6 +615,19 @@ def admin_profile(db, remote, profile, blocked):
         remote.change("PATCH","",{f"access/{device}":None for device in ids})
 
 
+def admin_revoke_device(db, remote, device):
+    if not hex_id(device,64):
+        raise ValueError("device identifier")
+    with transaction(db):
+        db.execute("INSERT OR IGNORE INTO v2_enrollment_withdrawn SELECT profile FROM v2_devices WHERE device=? AND profile IS NOT NULL",(device,))
+        db.execute("DELETE FROM v2_enrollment_allow WHERE profile=(SELECT profile FROM v2_devices WHERE device=?)",(device,))
+        db.execute("UPDATE v2_devices SET deadline=0,token=NULL,allow='{}' WHERE device=?",(device,))
+        db.execute("DELETE FROM v2_push WHERE device=?",(device,))
+        db.execute("DELETE FROM v2_slots WHERE device=?",(device,))
+        db.execute("DELETE FROM v2_device_statistics WHERE device=?",(device,))
+    remote.change("PUT",f"access/{device}",None)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config",default="/root/submarine_push/config.json")
@@ -618,7 +646,7 @@ def main():
     for mode in ("block","unblock"):
         commands.add_parser(mode).add_argument("profile")
     commands.add_parser("pairing-operator").add_argument("device",help="Registered device ID or 'off'")
-    commands.add_parser("mode").add_argument("value",nargs="?",choices=("manual","automatic"))
+    commands.add_parser("mode").add_argument("value",nargs="?",choices=("manual","automatic","first-time"))
     commands.add_parser("pending")
     for action in ("approve","reject","enrollment-result"):
         commands.add_parser(action).add_argument("request")
@@ -706,14 +734,7 @@ def main():
                 elif args.command in ("test-push","device-info"):
                     print(admin_device_signal(db,config,fcm,args.device,millis(),"test" if args.command=="test-push" else "info"))
                 else:
-                    if not hex_id(args.device,64):
-                        raise ValueError("device identifier")
-                    with transaction(db):
-                        db.execute("UPDATE v2_devices SET deadline=0,token=NULL,allow='{}' WHERE device=?",(args.device,))
-                        db.execute("DELETE FROM v2_push WHERE device=?",(args.device,))
-                        db.execute("DELETE FROM v2_slots WHERE device=?",(args.device,))
-                        db.execute("DELETE FROM v2_device_statistics WHERE device=?",(args.device,))
-                    remote.change("PUT",f"access/{args.device}",None)
+                    admin_revoke_device(db,remote,args.device)
         return 0
     except OPERATION_FAILURE:
         LOG.error("Operation failed; check the configuration, local state and Firebase permissions")

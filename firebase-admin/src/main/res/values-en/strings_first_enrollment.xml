@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="enrollment_first_time">First requests</string>
+    <string name="enrollment_first_time_hint">The relay approves first requests from the operator phone’s contacts. Profiles with withdrawn permission require a manual decision.</string>
+</resources>

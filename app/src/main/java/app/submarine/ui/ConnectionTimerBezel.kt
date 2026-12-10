@@ -7,6 +7,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.animation.Crossfade
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -61,9 +62,15 @@ private fun connectionClock(seconds:Long):String {
 @Composable internal fun ConnectionDuration(uptime:ConnectionUptime) {
     val seconds=elapsedConnectionSeconds(uptime)
     Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
-        Text(seconds?.let(::connectionClock) ?: "—",style=MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings="tnum"))
-        Text(stringResource(if(seconds==null) R.string.connection_duration_offline else R.string.connection_duration_label),
-            style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        val lastClock=remember { mutableStateOf("—") }
+        SideEffect { if(seconds!=null) lastClock.value=connectionClock(seconds) }
+        Crossfade(seconds!=null,label="Network clock") { online ->
+            Column(horizontalAlignment=Alignment.CenterHorizontally) {
+                Text(if(online) lastClock.value else "—",maxLines=1,style=MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings="tnum"))
+                Text(stringResource(if(online) R.string.connection_duration_label else R.string.connection_duration_offline),maxLines=1,
+                    style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
 }
 
@@ -90,7 +97,12 @@ internal fun connectionBezelBand(diameter:Float)=diameter*.082f
     val description=stringResource(R.string.connection_duration_description,seconds?.let(::connectionClock) ?: "—")
     val accessible=if(seconds!=null) Modifier.semantics { contentDescription=description } else Modifier
     val visibleBand=remember { Path() }
-    Canvas(modifier.then(accessible).graphicsLayer { alpha=reveal.value }) {
+    Canvas(modifier.then(accessible).graphicsLayer {
+        alpha=reveal.value
+        val radial=if(seconds==null) 1f+.24f*(1f-reveal.value) else 1f
+        scaleX=radial
+        scaleY=radial
+    }) {
         val amount=reveal.value
         if(amount<=0f) return@Canvas
         val edge=size.minDimension/2f
@@ -102,7 +114,7 @@ internal fun connectionBezelBand(diameter:Float)=diameter*.082f
         visibleBand.reset()
         visibleBand.fillType=PathFillType.EvenOdd
         visibleBand.addOval(Rect(center,outerRadius))
-        visibleBand.addOval(Rect(center,outerRadius-band*amount))
+        visibleBand.addOval(Rect(center,outerRadius-band*(if(seconds==null) 1f else amount)))
         clipPath(visibleBand) {
             drawCircle(if(flushEdge) track else track.copy(alpha=.94f),radius,style=Stroke(band))
             if(progress>0f) drawArc(accent.copy(alpha=.50f),startAngle=-90f,sweepAngle=360f*progress,useCenter=false,

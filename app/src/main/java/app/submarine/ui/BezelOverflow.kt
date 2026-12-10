@@ -29,7 +29,7 @@ import kotlin.math.sqrt
 
 internal class BezelBubbleStream {
     data class Bubble(val index:Int,val anchor:Rect,val born:Long,val riseSpeed:Float) {
-        fun age(now:Long)=(now-born)*riseSpeed/(2_100f+index%7*170f)
+        fun age(now:Long)=(now-born).coerceAtLeast(0L)*riseSpeed/(1_700f+index%13*105f)
     }
 
     var particles by mutableStateOf<List<Bubble>>(emptyList())
@@ -45,8 +45,11 @@ internal class BezelBubbleStream {
         when {
             anchor==null -> { nextSpawn=0L; particles=alive }
             now>=nextSpawn -> {
-                particles=(alive+List(3) { Bubble(index++,anchor,now,riseSpeed) }).takeLast(62)
-                nextSpawn=now+(105f/riseSpeed).toLong()
+                val count=2+index%5
+                particles=(alive+List(count) { offset ->
+                    Bubble(index++,anchor,now+(offset*24L+offset*offset*4L),riseSpeed)
+                }).takeLast(62)
+                nextSpawn=now+((145f+index%11*15f)/riseSpeed).toLong()
             }
             alive.size!=particles.size -> particles=alive
         }
@@ -98,7 +101,7 @@ private fun DrawScope.drawBezelBubble(anchor:Rect,index:Int,rise:Float,opacity:F
     val base=anchor.center.y-anchor.height*.5f*sqrt(1f-lane*lane)
     val at=Offset(x,base-base.coerceAtLeast(0f)*(.66f+(index%8)*.047f)*rise)
     val fade=opacity*FastOutSlowInEasing.transform(minOf(1f,8f*rise,4.5f*(1f-rise)).coerceAtLeast(0f))
-    val radius=(1.35f+index%7*.43f).dp.toPx()*(.72f+.47f*rise)
+    val radius=(.95f+(index*7%19)*.18f).dp.toPx()*(.76f+.40f*rise)
     val stroke=maxOf(.58.dp.toPx(),radius*.24f)
     drawCircle(Color(0xff072531),radius+stroke*.3f,at,alpha=fade*.6f,style=Stroke(stroke*1.65f))
     drawCircle(Color(0xff53cde9),radius,at,alpha=fade*.25f)

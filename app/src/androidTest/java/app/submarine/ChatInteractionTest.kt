@@ -179,6 +179,44 @@ class ChatInteractionTest {
                 visit(listOf("Visible fixture","Second fixture"))
                 local.read(first.identity.id)
                 await(jump,false)
+                fun swipe(from:String,to:String,left:Boolean,commit:Boolean=true) {
+                    val card=Rect().also(checkNotNull(await(from))::getBoundsInScreen)
+                    val screen=Rect().also(ins.uiAutomation.rootInActiveWindow::getBoundsInScreen)
+                    val start=screen.width()*if(left) .78f else .22f
+                    val direction=if(left) -1 else 1
+                    val down=SystemClock.uptimeMillis()
+                    var trackedFinger=false
+                    for(step in 0..14) {
+                        val action=when(step) { 0 -> MotionEvent.ACTION_DOWN; 14 -> MotionEvent.ACTION_UP; else -> MotionEvent.ACTION_MOVE }
+                        val distance=if(commit) .56f else .17f
+                        val x=screen.left+start+direction*screen.width()*distance*step/14
+                        val event=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,x,card.exactCenterY(),0)
+                        try {
+                            event.source=InputDevice.SOURCE_TOUCHSCREEN
+                            assertTrue(ins.uiAutomation.injectInputEvent(event,true))
+                        } finally { event.recycle() }
+                        SystemClock.sleep(14)
+                        if(step in 4..6 && commit && !trackedFinger) {
+                            if(android.os.Build.VERSION.SDK_INT>=33) ins.uiAutomation.clearCache()
+                            find(ins.uiAutomation.rootInActiveWindow,from)?.let { node ->
+                                val moved=Rect().also(node::getBoundsInScreen)
+                                trackedFinger=(moved.centerX()-card.centerX())*direction>0
+                            }
+                        }
+                    }
+                    if(commit) {
+                        await(to)
+                        assertTrue("The current list must move while the finger is down",trackedFinger)
+                    } else {
+                        SystemClock.sleep(350)
+                        await(from)
+                        await(to,false)
+                    }
+                    assertEquals(initialPorthole,portholeBounds())
+                }
+                swipe("Second fixture","Third fixture",left=true,commit=false)
+                swipe("Second fixture","Third fixture",left=true)
+                swipe("Third fixture","Second fixture",left=false)
             }
         } finally {
             fixtureTransport?.stop()

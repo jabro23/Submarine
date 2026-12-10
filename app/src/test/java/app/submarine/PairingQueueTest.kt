@@ -10,6 +10,15 @@ class PairingQueueTest {
     private fun request(contact:String,nonce:String=contact,expires:Long=300_000) =
         PendingPair("operator",contact,"",nonce=nonce,expires=expires)
 
+    @Test fun newerRequestReplacesAnOlderRequestForTheSameContact() {
+        val first=request("a","first",300_000)
+        val second=request("a","second",400_000)
+        val replacement=PairRecord().enqueue(first).moveToRelay(1).enqueue(second)
+        assertNull(replacement.operator)
+        assertEquals(listOf(second),replacement.waiting)
+        assertEquals(replacement,replacement.enqueue(first))
+    }
+
     @Test fun pendingRequestsSurviveRestartAndAreApprovedInOrder() {
         val state=PairRecord().enqueue(request("a")).enqueue(request("b")).enqueue(request("c"))
         val restored=codec.decodeFromString<PairRecord>(codec.encodeToString(state))

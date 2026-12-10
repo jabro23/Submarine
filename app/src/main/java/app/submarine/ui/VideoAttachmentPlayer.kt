@@ -228,7 +228,7 @@ private val videoToolBackground=Color(0xFF19282D)
         player.setOnPreparedListener {
             ready=true
             duration=it.duration.coerceAtLeast(0)
-            if(circle && activeNow && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            if(activeNow && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                 beginPlayback()
             }
         }
@@ -297,6 +297,20 @@ private val videoToolBackground=Color(0xFF19282D)
         position=value.coerceIn(0,duration)
         if(circle) player.seekTo(position.toLong(),MediaPlayer.SEEK_CLOSEST) else player.seekTo(position)
     }
+    LaunchedEffect(playing,mini) {
+        controls=true
+        if(playing) {
+            delay(1_100)
+            controls=false
+        }
+    }
+    val miniReveal=remember { Animatable(.86f) }
+    LaunchedEffect(circle,closingPlayer) {
+        if(!circle) {
+            miniReveal.animateTo(if(closingPlayer) .86f else 1f,tween(220))
+            if(closingPlayer) requestClose()
+        }
+    }
     fun resize() { mini=!mini; controls=true }
     val obstacles=LocalPlayerObstacles.current
     DisposableEffect(obstacles) { obstacles?.videoOpen=true; onDispose { obstacles?.videoOpen=false } }
@@ -315,22 +329,38 @@ private val videoToolBackground=Color(0xFF19282D)
         settings.groups.find { it.id==message.base.chatId }?.lines?.find { it.id==message.base.id }?.author
     }
     val onLeft=!(source?.mine ?: ((groupAuthor ?: message.base.origin)==repo.identity.id))
-    val compactHeight=if(overlayBottom>0f) with(density) { ((overlayBottom-topLimit).toDp()-restingBottom-6.dp).coerceIn(0.dp,164.dp) }
-        else 164.dp
+    val attached=source?.bounds?.takeIf { sourceVisible && it.width>0f && it.height>0f &&
+        obstacles?.viewport?.overlaps(it)!=false }
+    val playerVisible by remember(miniReveal) { derivedStateOf { miniReveal.value>=.98f } }
+    val covering=mini && !closingPlayer && attached!=null && playerVisible
+    DisposableEffect(obstacles,message.base.id,covering) {
+        val id=message.base.id
+        if(covering) obstacles?.coveredVideo=id
+        onDispose { if(covering && obstacles?.coveredVideo==id) obstacles.coveredVideo=null }
+    }
+    val targetWidth=with(density) { attached?.width?.toDp()?.coerceAtLeast(140.dp) ?: 244.dp }
+    val compactWidth by animateDpAsState(targetWidth,tween(220),label="video width")
+    val targetSide=with(density) {
+        val padding=if(onLeft) attached?.let { it.left-overlayLeft } else attached?.let { overlayRight-it.right }
+        val room=((overlayRight-overlayLeft).toDp()-targetWidth-8.dp).coerceAtLeast(8.dp)
+        (padding?.toDp() ?: 8.dp).coerceIn(8.dp,room)
+    }
+    val compactSide by animateDpAsState(targetSide,tween(220),label="video horizontal position")
+    val idealHeight=if(attached!=null) with(density) {
+        maxOf(attached.height.toDp(),(targetWidth/aspect.coerceAtLeast(.4f)).coerceAtMost(290.dp))
+    } else 164.dp
+    val availableHeight=if(overlayBottom>0f) with(density) { ((overlayBottom-topLimit).toDp()-restingBottom-6.dp).coerceAtLeast(0.dp) }
+        else idealHeight
+    val targetHeight=minOf(idealHeight,availableHeight)
+    val compactHeight by animateDpAsState(targetHeight,tween(220),label="video height")
     val targetBottom=with(density) {
         val gap=8.dp.toPx()
-        val height=compactHeight.toPx()
+        val height=targetHeight.toPx()
         val lowestBottom=overlayBottom-restingBottom.toPx()
         val highestBottom=minOf(lowestBottom,topLimit+height+6.dp.toPx())
-        val anchor=source?.bounds?.takeIf { sourceVisible && it.height>0f }
+        val anchor=attached
         val chosenBottom=if(anchor!=null) {
-            val above=anchor.top-gap
-            val below=anchor.bottom+gap+height
-            when {
-                above>=highestBottom -> minOf(above,lowestBottom)
-                below<=lowestBottom -> maxOf(below,highestBottom)
-                else -> above.coerceIn(highestBottom,lowestBottom)
-            }
+            (anchor.center.y+height/2f).coerceIn(highestBottom,lowestBottom)
         } else {
             val left=if(onLeft) overlayLeft+gap else overlayRight-gap-244.dp.toPx()
             val resting=Rect(left,lowestBottom-height,left+244.dp.toPx(),lowestBottom)
@@ -343,14 +373,12 @@ private val videoToolBackground=Color(0xFF19282D)
     val compactBottom=animatedBottom
     val opacity by animateFloatAsState(if((mini || circle) && !sourceVisible) .48f else 1f,tween(260),label="videoOpacity")
     val body:@Composable (() -> Unit,() -> Unit)->Unit = { resizePlayer,closePlayer ->
-        val reveal=remember { Animatable(.92f) }
-        LaunchedEffect(Unit) { reveal.animateTo(1f,tween(200)) }
-        BoxWithConstraints((if(mini) Modifier.absolutePadding(left=if(onLeft) 8.dp else 0.dp,
-            right=if(onLeft) 0.dp else 8.dp,bottom=compactBottom).width(244.dp).height(compactHeight) else Modifier.fillMaxSize())
-            .graphicsLayer { scaleX=reveal.value; scaleY=reveal.value }
+        BoxWithConstraints((if(mini) Modifier.absolutePadding(left=if(onLeft) compactSide else 0.dp,
+            right=if(onLeft) 0.dp else compactSide,bottom=compactBottom).width(compactWidth).height(compactHeight) else Modifier.fillMaxSize())
+            .graphicsLayer { if(mini) { scaleX=miniReveal.value; scaleY=miniReveal.value; alpha=((miniReveal.value-.86f)/.14f).coerceIn(0f,1f) } }
             .then(if(mini) Modifier.shadow(8.dp,RoundedCornerShape(18.dp)).border(1.dp,MaterialTheme.colorScheme.primary.copy(alpha=.42f*opacity),RoundedCornerShape(18.dp)) else Modifier)
             .clip(RoundedCornerShape(if(mini) 18.dp else 0.dp))
-            .then(if(circle) Modifier else Modifier.clickable { controls=!controls }),
+            .then(if(circle) Modifier else Modifier.clickable(enabled=ready,onClick=::togglePlayback)),
             contentAlignment=Alignment.Center) {
             val turn=rotated && !mini
             val width=if(turn) maxHeight else maxWidth
@@ -486,7 +514,7 @@ private val videoToolBackground=Color(0xFF19282D)
     if(mini) Box(Modifier.fillMaxSize().clip(androidx.compose.ui.graphics.RectangleShape).onGloballyPositioned {
         val bounds=it.boundsInWindow()
         overlayBottom=bounds.bottom; overlayLeft=bounds.left; overlayRight=bounds.right
-    },contentAlignment=if(onLeft) AbsoluteAlignment.BottomLeft else AbsoluteAlignment.BottomRight) { body(::resize,close) }
+    },contentAlignment=if(onLeft) AbsoluteAlignment.BottomLeft else AbsoluteAlignment.BottomRight) { body(::resize,{ closingPlayer=true }) }
     else MediaDialogWithAction({ if(closingPlayer) close() else resize() },blurBehind=false) { _,dismiss ->
         val view=androidx.compose.ui.platform.LocalView.current
         val window=(view.parent as? DialogWindowProvider)?.window

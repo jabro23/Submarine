@@ -347,10 +347,9 @@ import java.util.Locale
                     diskContact -> ""
                     else -> stringResource(LocalizedStrings.chat_waiting_connection)
                 }
-                androidx.compose.animation.Crossfade(subtitle to (remoteTyping && !typingBelow),
-                    modifier=Modifier.animateContentSize(animationSpec=tween(240),alignment=Alignment.TopStart),label="groupOrProfileStatus") { (value,typing) ->
+                androidx.compose.animation.Crossfade(subtitle to (remoteTyping && !typingBelow),label="groupOrProfileStatus") { (value,typing) ->
                     if(typing) DirectTypingIndicator(compact=floating)
-                    else if(value.isNotEmpty()) ContactSubtitle(value,compact=floating)
+                    else ContactSubtitle(value.ifEmpty { "\u00a0" },compact=floating)
                 }
             }
             }
@@ -392,7 +391,6 @@ import java.util.Locale
         HolidayGarland(deliveryState.holiday,Modifier.align(Alignment.TopCenter).padding(top=statusInset))
         }
         PinNavigation(pins,navigationRows,scrolledBackdrop=scrolledBackdrop)
-        IncomingPushProgress(readingVisible && !pins.listing,Modifier.zIndex(1f),scrolledBackdrop)
         Box(Modifier.weight(1f).fillMaxWidth()) {
         val historyOverscroll=rememberBackdropOverscroll(scrolledBackdrop)
         val joinedBackdrop=rememberJoinedMessageBackdrop(ranges!=null)
@@ -582,6 +580,7 @@ import java.util.Locale
                 if(peer!=null) key(chat) {
                     ConversationTransportNotice(link,deliveryState.diskUrl.isNotEmpty() && peer.diskUrl.isNotEmpty(),hideHistoryBadge)
                 }
+                IncomingPushProgress(readingVisible && !hideHistoryBadge,backdrop=scrolledBackdrop)
                 HistoryScrollDate(list,hidden=autoScrolling || hideHistoryBadge) { timeline.getOrNull(it)?.timestamp }
             }
             }

@@ -51,6 +51,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 
+private val videoPosterWorker=Dispatchers.IO.limitedParallelism(1)
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable fun AttachmentPreview(repo: Repository, author: String, file: Attachment, visible: Boolean = true, large: Boolean = false, messageId:String?=null, modifier: Modifier = Modifier, onLongPress: (() -> Unit)? = null, selecting: Boolean = false, save: (() -> Unit)? = null, drag: ((Float)->Unit)? = null, swipe: ((Int)->Unit)? = null, circleBubbleVisits:MutableSet<String>?=null, circleAutoplay:Boolean=false,circleScrolling:Boolean=false, open: () -> Unit) {
     if(!large && file.mime.startsWith("audio/")) {
@@ -63,6 +65,40 @@ import java.nio.ByteBuffer
 
     if(!large && file.isVideoCircle) {
         VideoCircleThumbnail(repo,author,file,modifier,visible,onLongPress,open,messageId,circleBubbleVisits,circleAutoplay,circleScrolling)
+        return
+    }
+    if(!large && file.mime.startsWith("video/")) {
+        val work=LocalHistoryMediaWork.current
+        val posterKey="video-${file.sha256}"
+        val cached=remember(repo,posterKey) { repo.attachmentCache.peekCirclePoster(posterKey) }
+        val poster by produceState(cached,repo,author,file,visible,work) {
+            if(value==null && visible) {
+                work?.awaitIdle()
+                value=withContext(videoPosterWorker) {
+                    repo.attachmentCache.loadCirclePoster(posterKey) {
+                        try {
+                            app.submarine.data.AudioBytes(repo.attachmentBytes(author,file)).use { source ->
+                                android.media.MediaMetadataRetriever().use { retriever ->
+                                    retriever.setDataSource(source)
+                                    retriever.getScaledFrameAtTime(0L,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,384,384)
+                                }
+                            }
+                        } catch(e:CancellationException) { throw e }
+                        catch(_:Exception) { null }
+                    }
+                }
+            }
+        }
+        Box(modifier.widthIn(max=248.dp).fillMaxWidth().aspectRatio(16f/9).clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .combinedClickable(onClick=open,onLongClick=onLongPress),contentAlignment=Alignment.Center) {
+            androidx.compose.animation.AnimatedVisibility(poster!=null,modifier=Modifier.matchParentSize(),enter=fadeIn()) {
+                poster?.let { Image(it.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop) }
+            }
+            FilledTonalIconButton(onClick=open) {
+                Icon(Icons.Outlined.PlayArrow,stringResource(LocalizedStrings.ui_open_video))
+            }
+        }
         return
     }
 
@@ -251,16 +287,7 @@ import java.nio.ByteBuffer
                 }
             }
         }
-        if(!large && file.mime.startsWith("video/")) {
-            Surface(onClick=open,shape=RoundedCornerShape(18.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh) {
-                Row(Modifier.widthIn(max=240.dp).padding(12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                    FilledTonalIconButton(onClick=open) { Icon(Icons.Outlined.PlayArrow,stringResource(LocalizedStrings.ui_open_video)) }
-                    Column { Text(file.name,maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                        Text(stringResource(LocalizedStrings.ui_video)+android.text.format.Formatter.formatShortFileSize(androidx.compose.ui.platform.LocalContext.current,file.size.toLong()),style=MaterialTheme.typography.labelSmall) }
-                }
-            }
-        }
-        else if(!large && !isImage) {
+        if(!large && !isImage) {
             val context=androidx.compose.ui.platform.LocalContext.current
             val scope=rememberCoroutineScope()
             Surface(shape=RoundedCornerShape(18.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh) {
