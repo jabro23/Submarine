@@ -22,6 +22,7 @@ import android.text.Spanned
 import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
 import android.util.TypedValue
+import android.util.SizeF
 import android.view.View
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
@@ -265,6 +266,16 @@ internal object MacroWidgetState {
         val accent=if(light) 0xff126470.toInt() else 0xff8fe6e2.toInt()
         val extra=options.textSize.extraSp
         return RemoteViews(context.packageName,R.layout.macro_widget_item).apply {
+            fun weatherIcon(view:Int,icon:WidgetWeatherIcon?) {
+                setViewVisibility(view,if(icon==null) View.GONE else View.VISIBLE)
+                if(icon!=null) {
+                    setImageViewIcon(view,android.graphics.drawable.Icon.createWithResource(context,icon.drawable)
+                        .setTint(if(light) icon.lightTint else icon.darkTint))
+                    setContentDescription(view,icon.description)
+                }
+            }
+            weatherIcon(R.id.macro_widget_weather_left,row.leftWeather)
+            weatherIcon(R.id.macro_widget_weather_right,row.rightWeather)
             setViewPadding(R.id.macro_widget_item,0,pad,(5*context.resources.displayMetrics.density).toInt(),pad)
             setTextViewTextSize(R.id.macro_widget_item_left,TypedValue.COMPLEX_UNIT_SP,(13+extra).toFloat())
             setTextViewTextSize(R.id.macro_widget_item_right,TypedValue.COMPLEX_UNIT_SP,(12+extra).toFloat())
@@ -302,8 +313,16 @@ internal object MacroWidgetState {
         val secondary=if(light) 0xff28545d.toInt() else 0xffb7d4da.toInt()
         val accent=if(light) 0xff126470.toInt() else 0xff8fe6e2.toInt()
         val views=RemoteViews(context.packageName,R.layout.macro_widget)
+        val configuration=context.resources.configuration
+        val landscape=configuration.orientation==Configuration.ORIENTATION_LANDSCAPE
+        val dimensions=manager(context).getAppWidgetOptions(id)
+        val width=if(preview!=null) configuration.screenWidthDp-56 else dimensions.getInt(
+            if(landscape) AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH else AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,220)
+        val height=if(preview!=null) 184 else dimensions.getInt(
+            if(landscape) AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT else AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,166)
         views.setImageViewBitmap(R.id.widget_back,WidgetGlass.background(light,options.glass,
-            if(options.glass) options.transparency else 0,options.softness))
+            if(options.glass) options.transparency else 0,options.softness,
+            cardSize=SizeF(width.coerceAtLeast(1).toFloat(),height.coerceAtLeast(1).toFloat())))
         views.setTextViewText(R.id.macro_widget_title,kind.title)
         views.setTextViewText(R.id.macro_widget_place,if(!enabled) "Включите макрос в Submarine" else data?.place ?: "Готово к обновлению")
         views.setTextColor(R.id.macro_widget_title,ink)
@@ -351,15 +370,21 @@ internal object MacroWidgetState {
         }
         views.setTextViewText(R.id.macro_widget_status,status)
         views.setTextColor(R.id.macro_widget_status,secondary)
-        views.setImageViewIcon(R.id.widget_refresh,android.graphics.drawable.Icon.createWithResource(context,R.drawable.widget_refresh_icon).setTint(accent))
-        views.setImageViewIcon(R.id.widget_settings,android.graphics.drawable.Icon.createWithResource(context,R.drawable.widget_settings_icon).setTint(secondary))
+        val actions=RemoteViews(context.packageName,R.layout.macro_widget_actions)
+        actions.setImageViewIcon(R.id.widget_refresh,android.graphics.drawable.Icon.createWithResource(context,R.drawable.widget_refresh_icon).setTint(accent))
+        actions.setImageViewIcon(R.id.widget_settings,android.graphics.drawable.Icon.createWithResource(context,R.drawable.widget_settings_icon).setTint(secondary))
         val controls=if(options.glassButtons) R.drawable.widget_glass_control else R.drawable.widget_controls_bg
-        views.setImageViewResource(R.id.macro_widget_refresh_background,controls)
-        views.setImageViewResource(R.id.macro_widget_settings_background,controls)
-        views.setViewVisibility(R.id.macro_widget_refresh_control,if(enabled) View.VISIBLE else View.GONE)
-        views.setViewVisibility(R.id.widget_refresh,if(refreshing) View.INVISIBLE else View.VISIBLE)
-        views.setViewVisibility(R.id.macro_widget_refreshing,if(refreshing && enabled) View.VISIBLE else View.GONE)
-        views.setViewVisibility(R.id.macro_widget_settings_control,if(options.showSettings) View.VISIBLE else View.GONE)
+        actions.setImageViewResource(R.id.macro_widget_refresh_background,controls)
+        actions.setImageViewResource(R.id.macro_widget_settings_background,controls)
+        actions.setViewVisibility(R.id.macro_widget_refresh_control,if(enabled) View.VISIBLE else View.GONE)
+        actions.setViewVisibility(R.id.widget_refresh,if(refreshing) View.INVISIBLE else View.VISIBLE)
+        actions.setViewVisibility(R.id.macro_widget_refreshing,if(refreshing && enabled) View.VISIBLE else View.GONE)
+        actions.setViewVisibility(R.id.macro_widget_settings_control,if(options.showSettings) View.VISIBLE else View.GONE)
+        val actionHost=if(options.buttonsAtBottom) R.id.macro_widget_actions_bottom else R.id.macro_widget_actions_top
+        for(host in intArrayOf(R.id.macro_widget_actions_top,R.id.macro_widget_actions_bottom)) {
+            views.removeAllViews(host)
+            views.setViewVisibility(host,if(host==actionHost && (enabled || options.showSettings)) View.VISIBLE else View.GONE)
+        }
         if(preview==null) {
             val flags=PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             val refresh=Intent(REFRESH).setComponent(component(context,kind)).addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
@@ -367,9 +392,9 @@ internal object MacroWidgetState {
             val settings=Intent(context,MacroWidgetSettings::class.java).setAction("app.submarine.widget.SETTINGS")
                 .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,id)
             val refreshAction=PendingIntent.getBroadcast(context,id,refresh,flags)
-            views.setOnClickPendingIntent(R.id.macro_widget_refresh_control,refreshAction)
-            views.setOnClickPendingIntent(R.id.widget_refresh,refreshAction)
-            views.setOnClickPendingIntent(R.id.widget_settings,PendingIntent.getActivity(context,id,settings,flags))
+            actions.setOnClickPendingIntent(R.id.macro_widget_refresh_control,refreshAction)
+            actions.setOnClickPendingIntent(R.id.widget_refresh,refreshAction)
+            actions.setOnClickPendingIntent(R.id.widget_settings,PendingIntent.getActivity(context,id,settings,flags))
             val open=Intent(context,MacroWidgetSettings::class.java).setAction("app.submarine.widget.OPEN")
                 .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,id)
             if(enabled) open.putExtra(EXTRA_MACRO_WIDGET_OPEN,kind.name)
@@ -377,6 +402,7 @@ internal object MacroWidgetState {
             views.setPendingIntentTemplate(R.id.macro_widget_list,PendingIntent.getActivity(context,id,
                 Intent(open).setAction("app.submarine.widget.OPEN_ROW"),PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
         }
+        views.addView(actionHost,actions)
         return views
     }
 

@@ -89,7 +89,7 @@ class MacroWidgetTest {
                 assertEquals(kind,MacroWidgetState.kind(context,id))
                 val now=System.currentTimeMillis()
                 val rows=if(kind==MacroWidgetKind.TRAINS) listOf(MacroWidgetRow("Прошла","1",now-10_000),
-                    MacroWidgetRow("10:24","2",now+600_000)) else listOf(MacroWidgetRow("+3°C","Ясно"))
+                    MacroWidgetRow("10:24","2",now+600_000)) else listOf(MacroWidgetRow("+3°C","Ясно",leftWeather=WidgetWeatherIcon.MOON))
                 val sample=MacroWidgetCard("Проверка",rows,now)
                 ins.runOnMainSync {
                     fun render(theme:MacroWidgetTheme)=MacroWidgetState.views(context,id,kind,MacroWidgetOptions(theme=theme),preview=sample)
@@ -110,9 +110,11 @@ class MacroWidgetTest {
                     assertEquals(if(kind==MacroWidgetKind.TRAINS) "10:24" else "+3°C",
                         row(light,0).text.toString())
                     val slim=MacroWidgetState.views(context,id,kind,
-                        MacroWidgetOptions(showSettings=false,glassButtons=false,textSize=MacroWidgetTextSize.COMPACT),
+                        MacroWidgetOptions(showSettings=false,glassButtons=false,textSize=MacroWidgetTextSize.COMPACT,buttonsAtBottom=true),
                         refreshing=true,preview=sample).apply(context,FrameLayout(context))
                     assertEquals(View.GONE,slim.findViewById<View>(R.id.macro_widget_settings_control).visibility)
+                    assertEquals(View.VISIBLE,slim.findViewById<View>(R.id.macro_widget_actions_bottom).visibility)
+                    assertEquals(View.GONE,slim.findViewById<View>(R.id.macro_widget_actions_top).visibility)
                     assertEquals(View.VISIBLE,slim.findViewById<View>(R.id.macro_widget_refreshing).visibility)
                     assertEquals(View.INVISIBLE,slim.findViewById<View>(R.id.widget_refresh).visibility)
                     assertTrue(slim.findViewById<TextView>(R.id.macro_widget_status).text.contains("Обновляем"))
@@ -120,6 +122,11 @@ class MacroWidgetTest {
                     assertTrue(light.findViewById<TextView>(R.id.macro_widget_status).text.contains(
                         android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(now))))
                     if(kind==MacroWidgetKind.WEATHER) {
+                        assertEquals(WidgetWeatherIcon.SUN,widgetWeatherIcon(0,true))
+                        assertEquals(WidgetWeatherIcon.MOON,widgetWeatherIcon(0,false))
+                        val icon=light.findViewById<ImageView>(R.id.macro_widget_weather_left)
+                        assertEquals(View.VISIBLE,icon.visibility)
+                        assertNotNull(icon.drawable)
                         val today=java.time.LocalDate.now()
                         val days=(-1L..8L).map { app.submarine.net.WeatherDay(today.plusDays(it),it.toDouble(),0.0,0,null,null) }
                         val week=weatherWidgetWeek(days,today) { "${it?.toInt()}°" }

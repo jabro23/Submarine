@@ -160,6 +160,9 @@ class MacroWidgetSettings:ComponentActivity() {
                             options=options.copy(textSize=MacroWidgetTextSize.entries[it])
                         }
                         WidgetOptions("Кнопки",listOf("Обычные","Стеклянные"),if(options.glassButtons) 1 else 0) { options=options.copy(glassButtons=it==1) }
+                        WidgetOptions("Положение кнопок",listOf("Сверху","Снизу"),if(options.buttonsAtBottom) 1 else 0) {
+                            options=options.copy(buttonsAtBottom=it==1)
+                        }
                         WidgetSwitch("Показывать кнопку настроек",options.showSettings) { options=options.copy(showSettings=it) }
                         if(!options.showSettings) Text("Открыть настройки можно из раздела «Макросы» в Submarine.",style=MaterialTheme.typography.bodySmall)
                         Button(onClick=::save,modifier=Modifier.fillMaxWidth()) { Text("Готово") }
@@ -207,14 +210,15 @@ class MacroWidgetSettings:ComponentActivity() {
             val unit=if(options.fahrenheit) "°F" else "°C"
             val temperature=if(options.fahrenheit) "+37$unit" else "+3$unit"
             val rows=when(options.weatherMode) {
-                WeatherWidgetMode.NOW -> listOf(MacroWidgetRow(temperature,"Облачно",leftTemperature=temperature),
+                WeatherWidgetMode.NOW -> listOf(MacroWidgetRow(temperature,"Облачно",leftTemperature=temperature,leftWeather=WidgetWeatherIcon.PARTLY),
                     MacroWidgetRow("Ветер","12 км/ч"))
-                WeatherWidgetMode.HOURS -> listOf(MacroWidgetRow("10:00",temperature,rightTemperature=temperature),
-                    MacroWidgetRow("11:00",temperature,rightTemperature=temperature))
-                WeatherWidgetMode.TODAY -> listOf(MacroWidgetRow(temperature,"Осадки 20%",leftTemperature=temperature))
+                WeatherWidgetMode.HOURS -> listOf(MacroWidgetRow("10:00",temperature,rightTemperature=temperature,rightWeather=WidgetWeatherIcon.SUN),
+                    MacroWidgetRow("11:00",temperature,rightTemperature=temperature,rightWeather=WidgetWeatherIcon.CLOUD))
+                WeatherWidgetMode.TODAY -> listOf(MacroWidgetRow(temperature,"Осадки 20%",leftTemperature=temperature,leftWeather=WidgetWeatherIcon.PARTLY))
                 WeatherWidgetMode.DAYS -> {
                     val today=java.time.LocalDate.now()
-                    val days=(0L..6L).map { app.submarine.net.WeatherDay(today.plusDays(it),3.0+it,-2.0,null,null,null) }
+                    val codes=listOf(0,2,3,61,71,45,95)
+                    val days=codes.mapIndexed { index,code -> app.submarine.net.WeatherDay(today.plusDays(index.toLong()),3.0+index,-2.0,code,null,null) }
                     weatherWidgetWeek(days,today) { value ->
                         value?.let { "${(if(options.fahrenheit) it*1.8+32 else it).roundToInt()}°" } ?: "—"
                     }

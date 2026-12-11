@@ -34,11 +34,13 @@ internal val macroWidgetIntervals=listOf(0,15,30,60,120)
     val softness:Int=65,val transparency:Int=24,val rowCount:Int=3,val city:WeatherCity?=null,
     val weatherMode:WeatherWidgetMode=WeatherWidgetMode.NOW,val fahrenheit:Boolean=false,
     val feelsLike:Boolean=true,val wind:Boolean=true,val precipitation:Boolean=true,
-    val showSettings:Boolean=true,val glassButtons:Boolean=true,val textSize:MacroWidgetTextSize=MacroWidgetTextSize.LARGE
+    val showSettings:Boolean=true,val glassButtons:Boolean=true,val textSize:MacroWidgetTextSize=MacroWidgetTextSize.LARGE,
+    val buttonsAtBottom:Boolean=false
 )
 
 @Serializable internal data class MacroWidgetRow(val left:String,val right:String,val departure:Long=0,
-    val leftTemperature:String?=null,val rightTemperature:String?=null)
+    val leftTemperature:String?=null,val rightTemperature:String?=null,
+    val leftWeather:WidgetWeatherIcon?=null,val rightWeather:WidgetWeatherIcon?=null)
 @Serializable internal data class MacroWidgetCard(val place:String,val rows:List<MacroWidgetRow>,val updated:Long,
     val fromDisk:Boolean=false,val failed:Boolean=false)
 
@@ -54,7 +56,7 @@ internal fun macroWeatherCity(context:Context,profile:String):WeatherCity? = con
 internal fun macroWidgetIdentity(context:Context,kind:MacroWidgetKind,profile:String,state:VaultState,options:MacroWidgetOptions):String {
     return when(kind) {
         MacroWidgetKind.TRAINS -> state.trainMacro.let { "$profile/${it.from?.code}/${it.to?.code}/${it.stationMode}/${it.transfers}" }
-        MacroWidgetKind.WEATHER -> "weather-2/$profile/${(options.city ?: macroWeatherCity(context,profile))?.id}/${options.weatherMode}/${options.fahrenheit}/${options.feelsLike}/${options.wind}/${options.precipitation}"
+        MacroWidgetKind.WEATHER -> "weather-3/$profile/${(options.city ?: macroWeatherCity(context,profile))?.id}/${options.weatherMode}/${options.fahrenheit}/${options.feelsLike}/${options.wind}/${options.precipitation}"
     }
 }
 
@@ -115,7 +117,8 @@ internal suspend fun weatherWidgetCard(app:SubmarineApp,profile:String,options:M
         WeatherWidgetMode.NOW -> buildList {
             data.current?.let { current ->
                 val temperature=degrees(current.temperature)
-                add(MacroWidgetRow(temperature,weatherWidgetCondition(current.code),leftTemperature=temperature))
+                add(MacroWidgetRow(temperature,weatherWidgetCondition(current.code),leftTemperature=temperature,
+                    leftWeather=widgetWeatherIcon(current.code,current.daylight)))
                 if(options.feelsLike && current.feelsLike!=null) add(MacroWidgetRow("Ощущается",degrees(current.feelsLike)))
                 if(options.wind && current.wind!=null) add(MacroWidgetRow("Ветер","${current.wind.roundToInt()} км/ч"))
             }
@@ -124,12 +127,14 @@ internal suspend fun weatherWidgetCard(app:SubmarineApp,profile:String,options:M
         WeatherWidgetMode.HOURS -> data.hours.asSequence().filter { it.time>=local.withMinute(0).withSecond(0).withNano(0) }.take(4).map { hour ->
             val temperature=degrees(hour.temperature)
             MacroWidgetRow(hour.time.format(DateTimeFormatter.ofPattern("HH:mm")),
-                listOfNotNull(temperature,falls(hour.chance)).joinToString(" · "),rightTemperature=temperature)
+                listOfNotNull(temperature,falls(hour.chance)).joinToString(" · "),rightTemperature=temperature,
+                rightWeather=widgetWeatherIcon(hour.code,hour.daylight))
         }.toList()
         WeatherWidgetMode.TODAY -> today?.let { day ->
             val temperature="${degrees(day.high,"°")} / ${degrees(day.low)}"
             buildList {
-                add(MacroWidgetRow(temperature,weatherWidgetCondition(day.code),leftTemperature=temperature))
+                add(MacroWidgetRow(temperature,weatherWidgetCondition(day.code),leftTemperature=temperature,
+                    leftWeather=widgetWeatherIcon(day.code)))
                 falls(day.chance)?.let { add(MacroWidgetRow(it,"")) }
             }
         }.orEmpty()
@@ -147,7 +152,8 @@ internal fun weatherWidgetWeek(days:List<app.submarine.net.WeatherDay>,today:Loc
         val left="${degrees(first.high)}/${degrees(first.low)}"
         val right=second?.let { "${degrees(it.high)}/${degrees(it.low)}" }
         MacroWidgetRow("${dates.format(first.date)} $left",second?.let { "${dates.format(it.date)} $right" }.orEmpty(),
-            leftTemperature=left,rightTemperature=right)
+            leftTemperature=left,rightTemperature=right,leftWeather=widgetWeatherIcon(first.code),
+            rightWeather=widgetWeatherIcon(second?.code))
     }
 }
 
