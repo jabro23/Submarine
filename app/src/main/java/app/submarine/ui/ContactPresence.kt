@@ -1,7 +1,6 @@
 package app.submarine.ui
 
 import android.os.SystemClock
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -44,8 +43,9 @@ import kotlinx.coroutines.delay
     }
 }
 
-@Composable internal fun ConnectionInformation(link:LinkState,refresh:()->Unit) {
-    var expanded by remember { mutableStateOf(false) }
+@Composable internal fun ConnectionInformation(link:LinkState,expanded:Boolean,onToggle:()->Unit,refresh:()->Unit) {
+    var displayed by remember { mutableStateOf(link) }
+    if(expanded) SideEffect { displayed=link }
     val currentRefresh by rememberUpdatedState(refresh)
     LaunchedEffect(expanded) {
         while(expanded) {
@@ -53,22 +53,24 @@ import kotlinx.coroutines.delay
             delay(3_000)
         }
     }
-    FilledTonalButton(onClick={ expanded=!expanded },modifier=Modifier.fillMaxWidth()) {
-        Text(stringResource(R.string.contact_connection_details))
-    }
-    AnimatedVisibility(expanded) {
+    ExpandableSetting(expanded,spacing=14.dp,header={
+        FilledTonalButton(onClick=onToggle,modifier=Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.contact_connection_details))
+        }
+    }) {
         Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
-            val details=link.internetDetails
+            val current=if(expanded) link else displayed
+            val details=current.internetDetails
             Text(stringResource(if(details?.relayed==true) R.string.contact_connection_turn else R.string.direct_transfer),
                 style=MaterialTheme.typography.titleSmall)
-            Text(link.detail,style=MaterialTheme.typography.bodyMedium)
+            Text(current.detail,style=MaterialTheme.typography.bodyMedium)
             details?.protocol?.let { Text(stringResource(R.string.contact_connection_protocol,it.uppercase()),
                 style=MaterialTheme.typography.bodySmall) }
             details?.rttMs?.let { Text(stringResource(R.string.contact_connection_rtt,it),style=MaterialTheme.typography.bodySmall) }
-            if(link.connectedSince>0) {
-                val elapsed by produceState(0L,link.connectedSince) {
-                    while(true) {
-                        value=(SystemClock.elapsedRealtime()-link.connectedSince).coerceAtLeast(0L)/1000L
+            if(current.connectedSince>0) {
+                val elapsed by produceState(0L,current.connectedSince,expanded) {
+                    while(expanded) {
+                        value=(SystemClock.elapsedRealtime()-current.connectedSince).coerceAtLeast(0L)/1000L
                         delay(1_000L)
                     }
                 }

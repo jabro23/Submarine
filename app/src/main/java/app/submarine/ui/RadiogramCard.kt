@@ -57,13 +57,13 @@ import kotlin.math.sin
 internal const val RADIOGRAM_TITLE="Радиограмма"
 internal fun radioKey(profile:String,message:String,text:String)=digest("$profile/$message/$text".encodeToByteArray())
 
-@Composable internal fun RadiogramCard(profile:String,id:String,text:String,preview:RadioOptions?=null) {
+@Composable internal fun RadiogramCard(profile:String,id:String,text:String,preview:RadioOptions?=null,modifier:Modifier=Modifier) {
     val context=LocalContext.current
     val key=remember(profile,id,text) { radioKey(profile,id,text) }
     val track=remember(text) { MorseTimeline.encode(text) }
     val owner=LocalLifecycleOwner.current
     val options=preview ?: updatedRadioOptions.value ?: remember(context) { radioOptions(context) }
-    var historyReady by remember(key) { mutableStateOf(preview!=null) }
+    var historyReady by remember(key) { mutableStateOf(preview!=null || RadiogramPlayer.hasCachedProgress(key)) }
     LaunchedEffect(key) {
         if(preview==null) RadiogramPlayer.load(context,key)
         historyReady=true
@@ -76,6 +76,8 @@ internal fun radioKey(profile:String,message:String,text:String)=digest("$profil
             if(preview==null) RadiogramPlayer.pause(key) else RadiogramPlayer.disposePreview(key)
         }
     }
+    // The first visible layout must use the restored transcript, not the unread layout.
+    if(!historyReady) return
     val progress by remember(key) { derivedStateOf { RadiogramPlayer.state(key) } }
     val speed=progress.playbackSpeed ?: progress.speed ?: options.speed
     var settings by remember(key) { mutableStateOf(false) }
@@ -91,9 +93,9 @@ internal fun radioKey(profile:String,message:String,text:String)=digest("$profil
     val metal=if(options.style==RadioStyle.RECEIVER) listOf(Color(0xFF34454A),Color(0xFF17272A),Color(0xFF0F1A1D))
         else listOf(Color(0xFF1E3930),Color(0xFF10241D),Color(0xFF081713))
     val ink=Color(0xFFDCECE4)
-    Column(Modifier.widthIn(min=200.dp,max=320.dp).clip(shape).cardBackdrop(shape)
+    Column(modifier.widthIn(min=200.dp,max=320.dp).clip(shape).cardBackdrop(shape)
         .background(Brush.verticalGradient(metal)).border(1.dp,Brush.verticalGradient(listOf(Color(0xFF728982),Color(0xFF24332F))),shape)
-        .padding(11.dp).animateContentSize(),verticalArrangement=Arrangement.spacedBy(7.dp)) {
+        .padding(11.dp).animateContentSize(tween(190)),verticalArrangement=Arrangement.spacedBy(7.dp)) {
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Outlined.Sensors,null,tint=ink)
             Column(Modifier.weight(1f)) {
@@ -141,7 +143,7 @@ internal fun radioKey(profile:String,message:String,text:String)=digest("$profil
                 modifier=Modifier.fillMaxWidth().clip(display).background(Color(0xFF0A1713)).padding(8.dp))
         }
         Row(Modifier.fillMaxWidth().padding(horizontal=3.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
-            IconButton(enabled=historyReady,onClick={RadiogramPlayer.toggle(context,key,track,options,preview==null)},
+            IconButton(onClick={RadiogramPlayer.toggle(context,key,track,options,preview==null)},
                 modifier=Modifier.size(48.dp)) {
                 Box(Modifier.size(42.dp).background(Brush.verticalGradient(listOf(Color(0xFF33483F),Color(0xFF14251C))),CircleShape)
                     .border(1.dp,accent.copy(alpha=.56f),CircleShape),contentAlignment=Alignment.Center) {
@@ -156,7 +158,8 @@ internal fun radioKey(profile:String,message:String,text:String)=digest("$profil
                     "${radioTime(speed.elapsed(progress.position))} / ${radioTime(speed.elapsed(track.duration))}",
                     color=ink,style=MaterialTheme.typography.labelSmall,maxLines=2)
                 LinearProgressIndicator(progress={ (progress.position.toFloat()/track.duration.coerceAtLeast(1)).coerceIn(0f,1f) },
-                    modifier=Modifier.fillMaxWidth().height(4.dp),color=accent,trackColor=accent.copy(alpha=.16f))
+                    modifier=Modifier.fillMaxWidth().height(4.dp),color=accent,trackColor=accent.copy(alpha=.16f),
+                    drawStopIndicator={})
             }
             TextButton(onClick={RadiogramPlayer.speed(key,speed.next())},contentPadding=PaddingValues(horizontal=6.dp)) {
                 AnimatedContent(speed,label="radio speed") { Text(it.label,color=accent,maxLines=1,softWrap=false) }
@@ -241,11 +244,14 @@ private fun radioTime(ms:Int):String {
 @Composable internal fun RadiogramSettings(showHeading:Boolean=true) {
     val context=LocalContext.current
     var options by remember { mutableStateOf(radioOptions(context)) }
-    fun update(value:RadioOptions,saveSpeed:Boolean=false) { options=value; saveRadioOptions(context,value,saveSpeed) }
+    fun update(value:RadioOptions,saveSpeed:Boolean=false,saveStyle:Boolean=false) {
+        options=value
+        saveRadioOptions(context,value,saveSpeed,saveStyle)
+    }
     if(showHeading) SettingsHeading("Радиограммы")
     Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
         for(style in RadioStyle.entries) FilterChip(selected=options.style==style,
-            onClick={update(options.copy(style=style))},label={Text(style.title)})
+            onClick={update(options.copy(style=style),saveStyle=true)},label={Text(style.title)})
         RadiogramCard("preview","settings","Приём. Связь установлена",options)
         Text("Скорость по умолчанию")
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {

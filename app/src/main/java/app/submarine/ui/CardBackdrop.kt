@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.window.PopupProperties
 import app.submarine.core.GlassHighlight
 import app.submarine.core.GlassStyle
 import kotlin.math.ceil
@@ -406,7 +407,7 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
 @Composable internal fun FrostedDropdownMenu(expanded:Boolean,onDismissRequest:()->Unit,
     shape:RoundedCornerShape=RoundedCornerShape(20.dp),fadeScrollEdges:Boolean=false,
     scrolledBackdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current,
-    preferContent:Boolean=false,border:BorderStroke?=null,
+    preferContent:Boolean=false,border:BorderStroke?=null,keepAnchorFocus:Boolean=false,
     content:@Composable ColumnScope.()->Unit) {
     val contentBackdrop=scrolledBackdrop.takeIf { preferContent || LocalPopupGlassSource.current==app.submarine.core.PopupGlassSource.SCREEN }
     val blur=LocalCardBackdrop.current!=null || contentBackdrop!=null
@@ -425,6 +426,7 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
         Modifier.padding(vertical=5.dp).shadow(4.dp,shape,clip=false,ambientColor=shadowColor,spotColor=shadowColor)
     } else Modifier
     DropdownMenu(expanded,onDismissRequest,modifier=menuShadow.then(if(border!=null) Modifier.border(border,shape) else Modifier),
+        properties=PopupProperties(focusable=!keepAnchorFocus),
         shape=shape,containerColor=if(blur) Color.Transparent else color,
         shadowElevation=if(softShadow) 0.dp else MenuDefaults.ShadowElevation) {
         if(scrollHeight!=null) {

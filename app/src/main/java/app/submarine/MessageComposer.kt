@@ -12,6 +12,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.*
@@ -143,7 +144,16 @@ import kotlinx.coroutines.*
         Column(Modifier.fillMaxWidth()) {
         AnimatedVisibility(sendRadio && radioAvailable,
             modifier=Modifier.padding(horizontal=16.dp).align(Alignment.End)) {
-            AssistChip(onClick={sendRadio=false},label={Text("Передача азбукой Морзе")})
+            val colors=MaterialTheme.colorScheme
+            val glass=LocalBlurRadius.current>0f && (LocalCardBackdrop.current!=null ||
+                LocalPopupGlassSource.current==PopupGlassSource.SCREEN && scrolledBackdrop!=null)
+            Surface(onClick={sendRadio=false},shape=CircleShape,
+                modifier=if(glass) Modifier.popupBackdrop(CircleShape,scrolledBackdrop,8.dp) else Modifier,
+                color=if(glass) frostedTint(colors.primaryContainer,.82f) else colors.primaryContainer,
+                contentColor=colors.onPrimaryContainer) {
+                Text("Передача азбукой Морзе",Modifier.padding(horizontal=16.dp,vertical=10.dp),
+                    style=MaterialTheme.typography.labelLarge)
+            }
         }
         Column(Modifier.fillMaxWidth().then(panel)) {
         BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=5.dp)) {
@@ -212,6 +222,7 @@ import kotlinx.coroutines.*
                     modifier=Modifier.align(Alignment.CenterStart).then(toolOffset(toolsCount-1)).size(48.dp),
                     commands=commands,scrolledBackdrop=scrolledBackdrop,activeIndicator=trainCountdownActive,
                     radioAction=if(radioAvailable) ({sendRadio=!sendRadio}) else null,radioSelected=sendRadio,
+                    preserveKeyboard=imeHeight>0.dp,
                     openTrains=if(macrosEnabled && enableTrains) ({openTrains(TrainCommand.OPEN)}) else null,
                     openWeather=if(macrosEnabled && enableWeather) ({
                         focusManager.clearFocus()

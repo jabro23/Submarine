@@ -921,9 +921,11 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                             remember(line,origin) { line.asMessage(group) }
                                         }
                                         val reactions=group.reactions[line.id].orEmpty()
+                                        val radio=radiogramText(line.text)
                                         MessageBubbleContent(
                                             modifier=Modifier.widthIn(max=290.dp).padding(top=androidx.compose.animation.core.animateDpAsState(if(tightTop) 1.dp else 7.dp,androidx.compose.animation.core.tween(220),label="bubbleTop").value,bottom=androidx.compose.animation.core.animateDpAsState(if(tightBottom) 1.dp else 7.dp,androidx.compose.animation.core.tween(220),label="bubbleBottom").value),
                                             floatingMetadata=bareCircle,reactionsBelowMedia=line.attachment!=null || line.id in group.replies || app.submarine.net.firstWebLink(line.text)!=null,showFooterTime=!tightBottom,
+                                            animateHeight=radio==null,
                                             runWidth=runWidth,naturalWidth={ width -> measurements.natural[line.id]=width },
                                             spacing=4.dp,timestamp=remember(line.time) {java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault()).format(java.util.Date(line.time))},
                                             delivery=if(!mine) null else (if(run!=null && !state.showEachMessageTime) run.mapNotNull { stages[group.lines[it].id] }.minOrNull() else stages[line.id])?.label,mode=state.deliveryMode,mine=mine,edited=group.lineChanges[line.id]?.text!=null,
@@ -948,7 +950,6 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                                 }
                                             }
                                             if(line.text.isNotEmpty()) {
-                                                val radio=radiogramText(line.text)
                                                 if(radio!=null) RadiogramCard(repo.identity.id,line.id,radio)
                                                 else if(contactCard(line.text)!=null) SharedContactCard(repo,line.text,line.author,group.id,selected.isNotEmpty()) {toggleLine(line.id)}
                                                 else {

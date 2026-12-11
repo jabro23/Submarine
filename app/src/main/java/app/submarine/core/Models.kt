@@ -294,7 +294,7 @@ internal const val CONVERSATION_PANEL_OPACITY="conversation-panels"
 internal val VaultState.conversationPanelOpacity:Float
     get() = (wallpaperPanelOpacity[CONVERSATION_PANEL_OPACITY] ?: wallpaperPanelOpacity["chat-top"]
         ?: wallpaperPanelOpacity["group-top"] ?: wallpaperPanelOpacity["chat-bottom"]
-        ?: wallpaperPanelOpacity["group-bottom"] ?: .75f).coerceIn(0f,1f)
+        ?: wallpaperPanelOpacity["group-bottom"] ?: .86f).coerceIn(0f,1f)
 
 @Serializable data class Invitation(val version: Int = 1, val fingerprint: String, val name: String, val hosts: List<String>, val port: Int = DEFAULT_PORT, val diskUrl: String = "", val signingKey: String = "", val encryptionKey: String = "", val signature: String = "")
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)

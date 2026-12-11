@@ -36,7 +36,7 @@ internal enum class RadioSpeed(val rate:Float,val label:String,val preference:In
 }
 
 internal data class RadioOptions(
-    val style:RadioStyle=RadioStyle.TERMINAL,val speed:RadioSpeed=RadioSpeed.FASTER,val frequency:Int=700,
+    val style:RadioStyle=RadioStyle.SONAR,val speed:RadioSpeed=RadioSpeed.FASTER,val frequency:Int=700,
     val noise:Boolean=true,val volume:Int=20,val analog:Boolean=false,val glow:Boolean=true,
     val requireSound:Boolean=true
 )
@@ -45,6 +45,7 @@ internal val updatedRadioOptions=mutableStateOf<RadioOptions?>(null)
 internal fun radioSoundRequired(context:Context)=(updatedRadioOptions.value ?: radioOptions(context)).requireSound
 private val radioSendingOverride=mutableStateOf<Boolean?>(null)
 private const val RADIO_SPEED_CHOICE="default-playback-speed"
+private const val RADIO_STYLE_CHOICE="display-style"
 
 @Composable internal fun radioSendingEnabled():Boolean {
     val context=LocalContext.current
@@ -58,21 +59,26 @@ internal fun setRadioSendingEnabled(context:Context,enabled:Boolean) {
 }
 
 internal fun radioOptions(context:Context):RadioOptions = context.getSharedPreferences("radiogram-options",0).let { prefs ->
-    val style=prefs.getString("style",null)
+    val explicitStyle=prefs.getString(RADIO_STYLE_CHOICE,null)
     val explicitSpeed=RadioSpeed.entries.firstOrNull { it.preference==prefs.getInt(RADIO_SPEED_CHOICE,0) }
     // Older builds saved ×1 even when only an unrelated setting was changed.
     val speed=explicitSpeed ?: if(prefs.getInt("speed",0)==RadioSpeed.DOUBLE.preference) RadioSpeed.DOUBLE else RadioSpeed.FASTER
-    RadioOptions(RadioStyle.entries.firstOrNull { it.name==style } ?: RadioStyle.TERMINAL,
+    // The old key also contained the default terminal style after unrelated changes.
+    val style=RadioStyle.entries.firstOrNull { it.name==explicitStyle }
+        ?: if(prefs.getString("style",null)==RadioStyle.RECEIVER.name) RadioStyle.RECEIVER else RadioStyle.SONAR
+    RadioOptions(style,
         speed,
         prefs.getInt("frequency",700).coerceIn(450,950),
         prefs.getBoolean("recorded-noise",true),prefs.getInt("volume",20).coerceIn(0,30),
         prefs.getBoolean("analog",false),prefs.getBoolean("glow",true),prefs.getBoolean("require-sound",true))
 }
 
-internal fun saveRadioOptions(context:Context,options:RadioOptions,saveSpeed:Boolean=false) {
+internal fun saveRadioOptions(context:Context,options:RadioOptions,saveSpeed:Boolean=false,saveStyle:Boolean=false) {
     updatedRadioOptions.value=options
-    context.getSharedPreferences("radiogram-options",0).edit().putString("style",options.style.name)
-        .apply { if(saveSpeed) putInt(RADIO_SPEED_CHOICE,options.speed.preference) }
+    context.getSharedPreferences("radiogram-options",0).edit().apply {
+        if(saveStyle) putString(RADIO_STYLE_CHOICE,options.style.name)
+        if(saveSpeed) putInt(RADIO_SPEED_CHOICE,options.speed.preference)
+    }
         .putInt("frequency",options.frequency).putBoolean("recorded-noise",options.noise)
         .putInt("volume",options.volume).putBoolean("analog",options.analog).putBoolean("glow",options.glow)
         .putBoolean("require-sound",options.requireSound).apply()
@@ -119,6 +125,7 @@ internal object RadiogramPlayer {
     private var ambience:RadioAmbience?=null
 
     fun state(key:String)=progress[key] ?: RadioProgress()
+    fun hasCachedProgress(key:String)=key in progress
     private fun history(context:Context)=history ?: RadioHistory(context.applicationContext).also { history=it }
 
     suspend fun load(context:Context,key:String) {
@@ -276,6 +283,7 @@ internal object RadiogramPlayer {
 }
 
 private const val RADIO_FADE_MS=12L
+private const val RADIO_COMPLETION_FADE_MS=32L
 private fun AudioManager.hasMediaVolume()=getStreamVolume(AudioManager.STREAM_MUSIC)>0 && !isStreamMute(AudioManager.STREAM_MUSIC)
 
 private fun MediaPlayer.radioFade(from:Float,to:Float):VolumeShaper =
@@ -345,7 +353,7 @@ internal class RadioWave(private val track:MorseTimeline,private val options:Rad
             val envelope=(edge/112.0).coerceIn(0.0,1.0)
             sin(2*PI*options.frequency*frame/rate)*envelope*9500
         }
-        val fade=(minOf(frame,samples-1-frame)/(RADIO_FADE_MS*16.0)).coerceIn(0.0,1.0)
+        val fade=minOf(1.0,frame/(RADIO_FADE_MS*16.0),(samples-1-frame)/(RADIO_COMPLETION_FADE_MS*16.0))
         val hash=(frame*0x45d9f3b).let { (it xor (it ushr 16))*0x45d9f3b }
         val background=if(options.noise) ambience?.sample(frame) ?: 0.0 else 0.0
         val noise=(background/(1+abs(background)/6500.0))*options.volume/28.0

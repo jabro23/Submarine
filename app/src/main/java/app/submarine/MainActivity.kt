@@ -861,7 +861,12 @@ class MainActivity : ComponentActivity() {
                     macroClock(state.macroProfiles[peer.id]?.text?.isNotEmpty()==true)))
                 val presence=contactPresenceLabel(state.contactPresence[peer.id].takeIf { state.showActivity })
                 if(presence.isNotEmpty()) Text(presence,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                if(activeLink!=null) ConnectionInformation(activeLink) { submarineApp.disk.inspectInternetChat(peer.id) }
+                if(activeLink!=null) {
+                    var expanded by remember(peer.id) { mutableStateOf(false) }
+                    ConnectionInformation(activeLink,expanded,onToggle={expanded=!expanded}) {
+                        submarineApp.disk.inspectInternetChat(peer.id)
+                    }
+                }
                 Text(stringResource(LocalizedStrings.ui_contact_key),style = MaterialTheme.typography.labelLarge)
                 Text(peer.id.chunked(8).joinToString(" "),style = MaterialTheme.typography.bodySmall)
                 Text(stringResource(LocalizedStrings.ui_check_this_key_with_the_interlocutor_through),style = MaterialTheme.typography.bodySmall)

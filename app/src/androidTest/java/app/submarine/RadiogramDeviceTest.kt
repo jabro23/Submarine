@@ -11,6 +11,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
@@ -26,6 +27,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.KeyStore
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.abs
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -42,17 +45,111 @@ class RadiogramDeviceTest {
         val original=updatedRadioOptions.value
         try {
             prefs.edit().putInt("speed",1).commit()
+            prefs.edit().putString("style",RadioStyle.TERMINAL.name).commit()
             val defaults=radioOptions(context)
             assertEquals(RadioSpeed.FASTER,defaults.speed)
+            assertEquals(RadioStyle.SONAR,defaults.style)
             saveRadioOptions(context,defaults.copy(volume=9))
             assertEquals(RadioSpeed.FASTER,radioOptions(context).speed)
             saveRadioOptions(context,defaults.copy(speed=RadioSpeed.NORMAL),saveSpeed=true)
             assertEquals(RadioSpeed.NORMAL,radioOptions(context).speed)
+            saveRadioOptions(context,radioOptions(context).copy(style=RadioStyle.TERMINAL),saveStyle=true)
+            assertEquals(RadioStyle.TERMINAL,radioOptions(context).style)
             saveRadioOptions(context,radioOptions(context).copy(glow=false))
             assertEquals(RadioSpeed.NORMAL,radioOptions(context).speed)
         } finally {
             updatedRadioOptions.value=original
             parent.deleteSharedPreferences(name)
+        }
+    }
+
+    @Test fun restoredCardAppearsAtFullHeightOnFirstLayoutAndAfterReopening() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val context=ins.targetContext
+        val id=newId()
+        val text="Приём. Связь установлена. Радиограмма уже расшифрована."
+        val key=radioKey("reopen-test",id,text)
+        val track=MorseTimeline.encode(text)
+        RadioHistory(context).use { it.write(key,RadioProgress(track.duration,text.length,complete=true)) }
+        val window=ins.startActivitySync(Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val shown=mutableStateOf(true)
+        val mounted=AtomicBoolean(false)
+        val heights=ConcurrentLinkedQueue<Int>()
+        try {
+            ins.runOnMainSync {
+                window.setContent {
+                    MaterialTheme {
+                        if(shown.value) {
+                            DisposableEffect(Unit) {
+                                mounted.set(true)
+                                onDispose { mounted.set(false) }
+                            }
+                            RadiogramCard("reopen-test",id,text,
+                                modifier=Modifier.width(180.dp).onSizeChanged { heights.add(it.height) })
+                        }
+                    }
+                }
+            }
+            fun assertOneHeight() {
+                val until=SystemClock.elapsedRealtime()+5000
+                while(heights.isEmpty() && SystemClock.elapsedRealtime()<until) Thread.sleep(25)
+                Thread.sleep(500)
+                val measured=heights.filter { it>0 }
+                assertTrue(measured.isNotEmpty())
+                assertEquals(1,measured.distinct().size)
+            }
+            assertOneHeight()
+            val full=heights.first()
+            ins.runOnMainSync { shown.value=false }
+            val until=SystemClock.elapsedRealtime()+5000
+            while(mounted.get() && SystemClock.elapsedRealtime()<until) Thread.sleep(25)
+            assertFalse(mounted.get())
+            heights.clear()
+            ins.runOnMainSync { shown.value=true }
+            assertOneHeight()
+            assertEquals(full,heights.first())
+        } finally {
+            ins.runOnMainSync { window.finish() }
+            RadioHistory(context).use { it.writableDatabase.delete("progress","id=?",arrayOf(key)) }
+        }
+    }
+
+    @Test fun firstPlaybackExpandsAcrossIntermediateHeights() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val context=ins.targetContext
+        val id=newId()
+        val text="EEEEEEEEEEEEEEEEEEEE"
+        val track=MorseTimeline.encode(text)
+        val key=radioKey("expand-test",id,text)
+        val options=RadioOptions(speed=RadioSpeed.DOUBLE,noise=false,requireSound=false)
+        val window=ins.startActivitySync(Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val heights=ConcurrentLinkedQueue<Int>()
+        try {
+            ins.runOnMainSync {
+                window.setContent {
+                    MaterialTheme {
+                        RadiogramCard("expand-test",id,text,preview=options,
+                            modifier=Modifier.width(130.dp).onSizeChanged { heights.add(it.height) })
+                    }
+                }
+            }
+            val until=SystemClock.elapsedRealtime()+5000
+            while(heights.isEmpty() && SystemClock.elapsedRealtime()<until) Thread.sleep(25)
+            assertTrue(heights.isNotEmpty())
+            ins.runOnMainSync { RadiogramPlayer.toggle(context,key,track,options,save=false) }
+            val deadline=SystemClock.elapsedRealtime()+9000
+            var finished=false
+            while(!finished && SystemClock.elapsedRealtime()<deadline) {
+                ins.runOnMainSync { finished=RadiogramPlayer.state(key).complete }
+                if(!finished) Thread.sleep(25)
+            }
+            assertTrue("Playback completed",finished)
+            Thread.sleep(300)
+            val measured=heights.toList()
+            assertTrue(measured.last()-measured.first()>40*context.resources.displayMetrics.density)
+            if(android.animation.ValueAnimator.areAnimatorsEnabled()) assertTrue(measured.distinct().size>=4)
+        } finally {
+            ins.runOnMainSync { RadiogramPlayer.disposePreview(key); window.finish() }
         }
     }
 
@@ -167,7 +264,7 @@ class RadiogramDeviceTest {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         assertTrue(RadioOptions().requireSound)
         assertTrue(RadioOptions().noise)
-        assertEquals(RadioStyle.TERMINAL,RadioOptions().style)
+        assertEquals(RadioStyle.SONAR,RadioOptions().style)
         assertEquals(RadioSpeed.FASTER,RadioOptions().speed)
         val ambience=RadioAmbience.load(context)
         assertEquals(ambience.sample(0),ambience.sample(ambience.period),0.0)

@@ -385,6 +385,7 @@ internal fun MessageRoute.marker():MessageTransportMarker? = when(this) {
     naturalWidth:((Int)->Unit)?=null,
     saveGif:(()->Unit)?=null,
     floatingMetadata:Boolean=false,
+    animateHeight:Boolean=true,
     transport:MessageTransportMarker?=null,
     showTransport:Boolean=true,
     reactions:(@Composable ()->Unit)?=null,
@@ -493,11 +494,12 @@ internal fun MessageRoute.marker():MessageTransportMarker? = when(this) {
         val actionGap=if(!inline && reactions!=null && (!mine || reactionsBelowMedia)) 12.dp.roundToPx() else gap
         val actionBottom=if(reactionsBelowMedia && reactions!=null) 4.dp.roundToPx() else 0
         val height=bottom+if(!inline && action!=null) actionGap+action.height+actionBottom else 0
-        val frameHeight=bubbleHeight.updateTarget(height,scope,tween(220))
-            .coerceIn(constraints.minHeight,constraints.maxHeight)
-        val clockY=footerY.updateTarget(clockTop+(rowHeight-clock.height).coerceAtLeast(0)/2,scope,tween(220))
-        val pencilY=editY.updateTarget(if(stackedEdit) footerTop else clockTop+(rowHeight-(edit?.height ?: clock.height)).coerceAtLeast(0)/2,scope,tween(220))
-        val actionY=actionsY.updateTarget(if(inline) footerTop+(rowHeight-(action?.height ?: rowHeight))/2 else bottom+actionGap,scope,tween(220))
+        fun position(target:Int,animation:DeferredTargetAnimation<Int,androidx.compose.animation.core.AnimationVector1D>) =
+            if(animateHeight) animation.updateTarget(target,scope,tween(220)) else target
+        val frameHeight=position(height,bubbleHeight).coerceIn(constraints.minHeight,constraints.maxHeight)
+        val clockY=position(clockTop+(rowHeight-clock.height).coerceAtLeast(0)/2,footerY)
+        val pencilY=position(if(stackedEdit) footerTop else clockTop+(rowHeight-(edit?.height ?: clock.height)).coerceAtLeast(0)/2,editY)
+        val actionY=position(if(inline) footerTop+(rowHeight-(action?.height ?: rowHeight))/2 else bottom+actionGap,actionsY)
         layout(width,frameHeight) {
             content.placeRelative(if(alignRight) width-padding-content.width else padding,0)
             if(footerFraction>0f) clock.placeRelativeWithLayer(width-padding-clock.width,clockY) { alpha=footerFraction }

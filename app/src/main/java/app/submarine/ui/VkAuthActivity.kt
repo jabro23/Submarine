@@ -42,6 +42,9 @@ internal fun isVkAccountLanding(scheme:String?,host:String?,path:String?,action:
         path.orEmpty().contains(it,ignoreCase=true) || action.orEmpty().contains(it,ignoreCase=true)
     }
 
+internal fun keepCheckingVkLogin(automatic:Boolean,formVisible:Boolean,attempt:Int):Boolean =
+    automatic || !formVisible && attempt<24
+
 internal object VkWebSession {
     private val roots = listOf("vk.com", "vk.ru")
     private val hosts = roots.flatMap { root -> listOf(root, "m.$root", "id.$root", "login.$root", "oauth.$root") }
@@ -95,6 +98,8 @@ open class VkAuthActivity : Activity() {
     private var web: WebView? = null
     private var loading: View? = null
     private var currentUrl: String = VK_MOBILE_LOGIN
+    private var settledPage:String?=null
+    private var loginProbe=0
     protected open val automatic=false
     private val promoScript: String by lazy {
         assets.open("vk-promo.js").bufferedReader().use { it.readText() }
@@ -200,6 +205,8 @@ open class VkAuthActivity : Activity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun createWeb(url: String) {
+        loginProbe++
+        settledPage=null
         web?.let { old ->
             (old.parent as? ViewGroup)?.removeView(old)
             old.stopLoading()
@@ -223,14 +230,19 @@ open class VkAuthActivity : Activity() {
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             webViewClient = object : WebViewClient() {
                 override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                    if(web!==view) return
+                    loginProbe++
+                    settledPage=null
                     currentUrl = url
                     loading?.visibility = View.VISIBLE
                 }
 
                 override fun onPageFinished(view: WebView, url: String) {
+                    if(web!==view || view.url!=url) return
+                    settledPage=url
                     runCatching { view.evaluateJavascript(promoScript, null) }
                     CookieManager.getInstance().flush()
-                    settleLogin(view, 0)
+                    settleLogin(view,++loginProbe,0)
                 }
 
                 override fun onPageCommitVisible(view: WebView, url: String) {
@@ -250,7 +262,7 @@ open class VkAuthActivity : Activity() {
                     request: WebResourceRequest,
                     response: WebResourceResponse
                 ) {
-                    if(automatic && request.isForMainFrame) finish()
+                    if(automatic && request.isForMainFrame && response.statusCode !in setOf(401,403)) finish()
                 }
 
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -273,7 +285,9 @@ open class VkAuthActivity : Activity() {
         view.postDelayed({
             if (web === view) view.loadUrl(url)
         }, 250)
-        if(automatic) view.postDelayed({ if(web===view && !isFinishing) finish() },6500)
+        if(automatic) view.postDelayed({
+            if(web===view && !isFinishing && !completeOnVerifiedPage(view)) finish()
+        },15_000)
     }
 
     private fun recreateWeb(url: String) {
@@ -281,24 +295,26 @@ open class VkAuthActivity : Activity() {
         createWeb(target)
     }
 
-    private fun settleLogin(view: WebView, attempt: Int) {
-        if (web !== view || isFinishing) return
+    private fun completeOnVerifiedPage(view:WebView):Boolean {
+        if(settledPage==null || view.url!=settledPage) return false
         val page=Uri.parse(view.url.orEmpty())
         val action=if(page.isHierarchical) page.getQueryParameter("act") else null
         if(isVkAccountLanding(page.scheme,page.host,page.path,action) && VkWebSession.refresh()) {
             CookieManager.getInstance().flush()
             setResult(RESULT_OK)
             finish()
-            return
+            return true
         }
+        return false
+    }
+
+    private fun settleLogin(view:WebView,probe:Int,attempt:Int) {
+        if(web!==view || isFinishing || loginProbe!=probe || completeOnVerifiedPage(view)) return
         view.evaluateJavascript(settleScript) { result ->
-            if (result.trim() == "true") {
-                if(automatic) finish() else loading?.visibility = View.GONE
-            } else if (attempt < 24) {
-                view.postDelayed({ settleLogin(view, attempt + 1) }, 250)
-            } else {
-                if(automatic) finish() else loading?.visibility = View.GONE
-            }
+            if(web!==view || isFinishing || loginProbe!=probe) return@evaluateJavascript
+            if(keepCheckingVkLogin(automatic,result?.trim()=="true",attempt)) {
+                view.postDelayed({ settleLogin(view,probe,attempt+1) },250)
+            } else loading?.visibility=View.GONE
         }
     }
 

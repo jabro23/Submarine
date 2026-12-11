@@ -461,9 +461,11 @@ import java.util.Locale
                     Surface(shape = bubbleShape,border = if(message.base.id in selected) BorderStroke(1.5.dp,MaterialTheme.colorScheme.primary) else null,color = messageTint(background),modifier = measure.widthIn(max = 290.dp).then(bubbleBackdrop).clip(bubbleShape).flashPin(pins.highlight==message.base.id).combinedClickable(
                         interactionSource=null,indication=messageIndication,onClick = { if(selected.isNotEmpty()) toggle(message) else menu(message) },onLongClick = { toggle(message) })) {
                         val gifMessage = !message.deleted && message.base.attachment?.isGif==true
+                        val radio=radiogramText(message.text).takeUnless { message.deleted }
                         MessageBubbleContent(
                             modifier=Modifier.padding(top=androidx.compose.animation.core.animateDpAsState(if(tightTop) 1.dp else 8.dp,tween(220),label="bubbleTop").value,bottom=androidx.compose.animation.core.animateDpAsState(if(tightBottom) 1.dp else if(gifMessage) 4.dp else 8.dp,tween(220),label="bubbleBottom").value),
                             floatingMetadata=bareCircle,reactionsBelowMedia=!message.deleted && (message.base.attachment!=null || message.base.replyTo!=null || groupInvitationPreview(message.text)!=null || app.submarine.net.firstWebLink(message.text)!=null),showFooterTime=!tightBottom,
+                            animateHeight=radio==null,
                             runWidth=runWidth,naturalWidth=record,
                             spacing=if(gifMessage) 3.dp else 4.dp,
                             mine=mine,edited=message.edited && !message.deleted,
@@ -505,7 +507,6 @@ import java.util.Locale
                                     openGroup(invitePreview.id)
                                 }
                                 if(invitePreview==null && message.text.isNotEmpty()) {
-                                    val radio=radiogramText(message.text)
                                     if(radio!=null) RadiogramCard(repo.identity.id,message.base.id,radio)
                                     else if(contactCard(message.text)!=null) SharedContactCard(repo,message.text,message.base.origin,chat,selected.isNotEmpty()) { toggle(message) }
                                     else {

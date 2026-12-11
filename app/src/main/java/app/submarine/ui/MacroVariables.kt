@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.activity.compose.BackHandler
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -36,19 +38,26 @@ import kotlinx.coroutines.delay
     activeIndicator:Boolean=false,
     radioAction:(()->Unit)?=null,
     radioSelected:Boolean=false,
+    preserveKeyboard:Boolean=false,
     insert:(String)->Unit
 ) {
     val values=state?.localMacroValues().orEmpty()
     if(values.isEmpty() && commands.isEmpty() && openTrains==null && openWeather==null && radioAction==null) return
     var expanded by remember { mutableStateOf(false) }
+    var keepAnchorFocus by remember { mutableStateOf(false) }
+    fun openMenu() {
+        keepAnchorFocus=preserveKeyboard
+        expanded=true
+    }
+    BackHandler(expanded && keepAnchorFocus) { expanded=false }
     val label=stringResource(when { openTrains!=null || openWeather!=null || radioAction!=null -> Strings.macro_title; commands.isEmpty() -> Strings.macro_insert_variable
         else -> Strings.macro_insert_command_or_variable })
     val indicatorDescription=stringResource(Strings.train_countdown_active)
     Box(modifier,contentAlignment=Alignment.Center) {
-        if(compact) IconButton(enabled=enabled,onClick={expanded=true},modifier=Modifier.size(42.dp)
+        if(compact) IconButton(enabled=enabled,onClick=::openMenu,modifier=Modifier.size(42.dp)
             .then(if(activeIndicator) Modifier.semantics { stateDescription=indicatorDescription } else Modifier)) {
             Icon(Icons.Outlined.DataObject,label,Modifier.size(19.dp))
-        } else FilledTonalButton(enabled=enabled,onClick={expanded=true}) {
+        } else FilledTonalButton(enabled=enabled,onClick=::openMenu) {
             Icon(Icons.Outlined.DataObject,null,Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
             Text(label)
@@ -58,7 +67,8 @@ import kotlinx.coroutines.delay
             Box(Modifier.size(8.dp).background(Color(0xFFE43F50),CircleShape))
         }
         MacroPopupBackdrop(scrolledBackdrop) {
-            FrostedDropdownMenu(expanded,{expanded=false},fadeScrollEdges=true,scrolledBackdrop=scrolledBackdrop) {
+            FrostedDropdownMenu(expanded,{expanded=false},fadeScrollEdges=true,scrolledBackdrop=scrolledBackdrop,
+                keepAnchorFocus=keepAnchorFocus) {
                 if(radioAction!=null) DropdownMenuItem(
                     text={ Text(if(radioSelected) "Отключить радиограмму" else "Отправить радиограмму") },
                     leadingIcon={ Text("· − ·") },onClick={ expanded=false; radioAction() })
