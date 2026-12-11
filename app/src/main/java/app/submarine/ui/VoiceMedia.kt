@@ -489,11 +489,13 @@ internal class RecordingModeChange(val mode:ComposerMode)
     val reserved by animateFloatAsState(if(radioActive) 1f else 0f,tween(180),label="Recording mode notice space")
     AnimatedVisibility(current!=null,modifier=modifier.layout { measurable,constraints ->
         val child=measurable.measure(constraints.copy(minHeight=0))
-        val height=(child.height*reserved).roundToInt()
-        layout(child.width,height) { child.placeRelative(0,height-child.height) }
+        val gap=10.dp.roundToPx()
+        val occupied=child.height+gap
+        val height=(occupied*reserved).roundToInt()
+        layout(child.width,height) { child.placeRelative(0,height-occupied) }
     },enter=fadeIn()+scaleIn(initialScale=.9f),exit=fadeOut()+scaleOut(targetScale=.9f)) {
         val shape=CircleShape
-        Surface(modifier=Modifier.padding(bottom=6.dp).conversationControlBackdrop(shape,historyBackdrop)
+        Surface(modifier=Modifier.conversationControlBackdrop(shape,historyBackdrop)
             .then(if(radioActive) Modifier.clickable(role=Role.Button,onClick=cancelRadio) else Modifier),shape=shape,
             color=frostedTint(MaterialTheme.colorScheme.floatingSurface),
             contentColor=MaterialTheme.colorScheme.onSurface) {
