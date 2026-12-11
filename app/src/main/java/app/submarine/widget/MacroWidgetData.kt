@@ -56,7 +56,10 @@ internal fun macroWeatherCity(context:Context,profile:String):WeatherCity? = con
 internal fun macroWidgetIdentity(context:Context,kind:MacroWidgetKind,profile:String,state:VaultState,options:MacroWidgetOptions):String {
     return when(kind) {
         MacroWidgetKind.TRAINS -> state.trainMacro.let { "$profile/${it.from?.code}/${it.to?.code}/${it.stationMode}/${it.transfers}" }
-        MacroWidgetKind.WEATHER -> "weather-3/$profile/${(options.city ?: macroWeatherCity(context,profile))?.id}/${options.weatherMode}/${options.fahrenheit}/${options.feelsLike}/${options.wind}/${options.precipitation}"
+        MacroWidgetKind.WEATHER -> {
+            val format=if(options.weatherMode==WeatherWidgetMode.DAYS) "weather-4" else "weather-3"
+            "$format/$profile/${(options.city ?: macroWeatherCity(context,profile))?.id}/${options.weatherMode}/${options.fahrenheit}/${options.feelsLike}/${options.wind}/${options.precipitation}"
+        }
     }
 }
 
@@ -146,14 +149,9 @@ internal suspend fun weatherWidgetCard(app:SubmarineApp,profile:String,options:M
 
 internal fun weatherWidgetWeek(days:List<app.submarine.net.WeatherDay>,today:LocalDate,degrees:(Double?)->String):List<MacroWidgetRow> {
     val dates=DateTimeFormatter.ofPattern("EE",java.util.Locale.getDefault())
-    return days.filter { it.date>=today }.take(7).chunked(2).map { pair ->
-        val first=pair.first()
-        val second=pair.getOrNull(1)
-        val left="${degrees(first.high)}/${degrees(first.low)}"
-        val right=second?.let { "${degrees(it.high)}/${degrees(it.low)}" }
-        MacroWidgetRow("${dates.format(first.date)} $left",second?.let { "${dates.format(it.date)} $right" }.orEmpty(),
-            leftTemperature=left,rightTemperature=right,leftWeather=widgetWeatherIcon(first.code),
-            rightWeather=widgetWeatherIcon(second?.code))
+    return days.filter { it.date>=today }.take(7).map { day ->
+        val temperature="${degrees(day.high)} / ${degrees(day.low)}"
+        MacroWidgetRow(dates.format(day.date),temperature,rightTemperature=temperature,rightWeather=widgetWeatherIcon(day.code))
     }
 }
 

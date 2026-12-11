@@ -232,7 +232,7 @@ internal object MacroWidgetState {
 
     private fun visibleRows(kind:MacroWidgetKind,options:MacroWidgetOptions,data:MacroWidgetCard?):List<MacroWidgetRow> {
         val now=System.currentTimeMillis()
-        val limit=if(kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.DAYS) 4
+        val limit=if(kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.DAYS) 7
             else options.rowCount.coerceIn(1,if(kind==MacroWidgetKind.TRAINS) 3 else 4)
         return data?.rows.orEmpty().filter { it.departure==0L || it.departure>=now }.take(limit)
     }
@@ -244,8 +244,9 @@ internal object MacroWidgetState {
             AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT else AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT
         val height=manager(context).getAppWidgetOptions(id).getInt(heightOption,160)
         val scale=configuration.fontScale.coerceAtLeast(1f)
-        val chrome=42+(27+options.textSize.extraSp*2)*scale
-        val row=(22+options.textSize.extraSp)*scale
+        val status=if(options.buttonsAtBottom) 34f else 14f*scale
+        val chrome=42+(17+options.textSize.extraSp)*scale+status
+        val row=maxOf(24f,(22+options.textSize.extraSp)*scale)
         val extra=((height-chrome-row*count)/(2*count)).coerceIn(0f,9f)
         return (extra*context.resources.displayMetrics.density).toInt()
     }
@@ -265,18 +266,24 @@ internal object MacroWidgetState {
         val ink=if(light) 0xff102931.toInt() else 0xfff0f8fc.toInt()
         val accent=if(light) 0xff126470.toInt() else 0xff8fe6e2.toInt()
         val extra=options.textSize.extraSp
-        return RemoteViews(context.packageName,R.layout.macro_widget_item).apply {
+        val layout=if(weekly) R.layout.macro_widget_weather_day else R.layout.macro_widget_item
+        return RemoteViews(context.packageName,layout).apply {
             fun weatherIcon(view:Int,icon:WidgetWeatherIcon?) {
-                setViewVisibility(view,if(icon==null) View.GONE else View.VISIBLE)
+                setViewVisibility(view,when {
+                    icon!=null -> View.VISIBLE
+                    weekly -> View.INVISIBLE
+                    else -> View.GONE
+                })
                 if(icon!=null) {
                     setImageViewIcon(view,android.graphics.drawable.Icon.createWithResource(context,icon.drawable)
                         .setTint(if(light) icon.lightTint else icon.darkTint))
                     setContentDescription(view,icon.description)
                 }
             }
-            weatherIcon(R.id.macro_widget_weather_left,row.leftWeather)
+            if(!weekly) weatherIcon(R.id.macro_widget_weather_left,row.leftWeather)
             weatherIcon(R.id.macro_widget_weather_right,row.rightWeather)
-            setViewPadding(R.id.macro_widget_item,0,pad,(5*context.resources.displayMetrics.density).toInt(),pad)
+            val density=context.resources.displayMetrics.density
+            setViewPadding(R.id.macro_widget_item,if(weekly) (3*density).toInt() else 0,pad,(5*density).toInt(),pad)
             setTextViewTextSize(R.id.macro_widget_item_left,TypedValue.COMPLEX_UNIT_SP,(13+extra).toFloat())
             setTextViewTextSize(R.id.macro_widget_item_right,TypedValue.COMPLEX_UNIT_SP,(12+extra).toFloat())
             setTextViewText(R.id.macro_widget_item_left,emphasizeTemperature(row.left,row.leftTemperature))
@@ -318,7 +325,7 @@ internal object MacroWidgetState {
         val dimensions=manager(context).getAppWidgetOptions(id)
         val width=if(preview!=null) configuration.screenWidthDp-56 else dimensions.getInt(
             if(landscape) AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH else AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,220)
-        val height=if(preview!=null) 184 else dimensions.getInt(
+        val height=if(preview!=null) macroWidgetPreviewHeight(kind,options)-16 else dimensions.getInt(
             if(landscape) AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT else AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,166)
         views.setImageViewBitmap(R.id.widget_back,WidgetGlass.background(light,options.glass,
             if(options.glass) options.transparency else 0,options.softness,
@@ -338,7 +345,7 @@ internal object MacroWidgetState {
         if(preview!=null) {
             rows.forEachIndexed { index,row -> views.addView(R.id.macro_widget_preview_rows,rowView(context,options,kind,row,index,0)) }
         } else if(Build.VERSION.SDK_INT>=31) {
-            val items=RemoteViews.RemoteCollectionItems.Builder().setViewTypeCount(1)
+            val items=RemoteViews.RemoteCollectionItems.Builder().setViewTypeCount(if(kind==MacroWidgetKind.WEATHER) 2 else 1)
             val pad=rowPadding(context,id,kind,options,rows.size)
             rows.forEachIndexed { index,row -> items.addItem(index.toLong(),rowView(context,options,kind,row,index,pad).apply {
                 setOnClickFillInIntent(R.id.macro_widget_item,Intent())
@@ -419,7 +426,7 @@ class MacroWidgetRowsService:RemoteViewsService() {
             override fun getCount()=rows.size
             override fun getViewAt(position:Int)=rows.getOrNull(position)
             override fun getLoadingView():RemoteViews?=null
-            override fun getViewTypeCount()=1
+            override fun getViewTypeCount()=2
             override fun getItemId(position:Int)=position.toLong()
             override fun hasStableIds()=false
         }

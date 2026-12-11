@@ -127,15 +127,27 @@ class MacroWidgetTest {
                         val icon=light.findViewById<ImageView>(R.id.macro_widget_weather_left)
                         assertEquals(View.VISIBLE,icon.visibility)
                         assertNotNull(icon.drawable)
+                        val iconSize=(24*context.resources.displayMetrics.density+0.5f).toInt()
+                        assertEquals(iconSize,icon.layoutParams.width)
+                        assertEquals(iconSize,icon.layoutParams.height)
                         val today=java.time.LocalDate.now()
                         val days=(-1L..8L).map { app.submarine.net.WeatherDay(today.plusDays(it),it.toDouble(),0.0,0,null,null) }
                         val week=weatherWidgetWeek(days,today) { "${it?.toInt()}°" }
-                        assertEquals(listOf("0°/0°","1°/0°","2°/0°","3°/0°","4°/0°","5°/0°","6°/0°"),
-                            week.flatMap { listOfNotNull(it.leftTemperature,it.rightTemperature) })
+                        assertEquals((0..6).map { "$it° / 0°" },week.map { it.rightTemperature })
                         val view=MacroWidgetState.views(context,id,kind,MacroWidgetOptions(weatherMode=WeatherWidgetMode.DAYS),
                             preview=sample.copy(rows=week)).apply(context,FrameLayout(context))
-                        val finalDay=row(view,3).text as Spanned
-                        assertEquals(1,finalDay.getSpans(0,finalDay.length,RelativeSizeSpan::class.java).size)
+                        val weekRows=view.findViewById<android.widget.LinearLayout>(R.id.macro_widget_preview_rows)
+                        assertEquals(7,weekRows.childCount)
+                        week.forEachIndexed { index, day ->
+                            val dayRow=weekRows.getChildAt(index)
+                            assertEquals(day.left,row(view,index).text.toString())
+                            val temperature=dayRow.findViewById<TextView>(R.id.macro_widget_item_right).text as Spanned
+                            assertEquals(day.right,temperature.toString())
+                            assertEquals(1,temperature.getSpans(0,temperature.length,RelativeSizeSpan::class.java).size)
+                            val dayIcon=dayRow.findViewById<ImageView>(R.id.macro_widget_weather_right)
+                            assertEquals(View.VISIBLE,dayIcon.visibility)
+                            assertEquals(iconSize,dayIcon.layoutParams.width)
+                        }
                     }
                 }
                 host.deleteAppWidgetId(id)

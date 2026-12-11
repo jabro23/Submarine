@@ -231,6 +231,9 @@ class MacroWidgetSettings:ComponentActivity() {
     AndroidView(factory={ host -> FrameLayout(host) },update={ host ->
         host.removeAllViews()
         host.addView(views.apply(host.context,host),FrameLayout.LayoutParams(-1,-1))
-    },modifier=Modifier.fillMaxWidth().height(200.dp).clip(RoundedCornerShape(20.dp))
+    },modifier=Modifier.fillMaxWidth().height(macroWidgetPreviewHeight(kind,options).dp).clip(RoundedCornerShape(20.dp))
         .background(Brush.linearGradient(listOf(Color(0xff466f84),Color(0xff243d58)))).padding(8.dp))
 }
+
+internal fun macroWidgetPreviewHeight(kind:MacroWidgetKind,options:MacroWidgetOptions):Int =
+    if(kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.DAYS) 290 else 200
