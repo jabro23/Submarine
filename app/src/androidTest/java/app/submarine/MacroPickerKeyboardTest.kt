@@ -3,12 +3,12 @@ package app.submarine
 import android.os.Build
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.view.View
 import android.view.WindowInsets
+import android.view.WindowManager
 import android.view.inspector.WindowInspector
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets as ComposeInsets
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -20,7 +20,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
@@ -49,7 +48,6 @@ class MacroPickerKeyboardTest {
                     MaterialTheme {
                         val requester=remember { FocusRequester() }
                         val keyboard=LocalSoftwareKeyboardController.current
-                        val preserve=ComposeInsets.ime.getBottom(LocalDensity.current)>0
                         LaunchedEffect(Unit) {
                             requester.requestFocus()
                             withFrameNanos {}
@@ -57,7 +55,7 @@ class MacroPickerKeyboardTest {
                         }
                         Column(Modifier.padding(24.dp)) {
                             OutlinedTextField("Текст сообщения",{},Modifier.focusRequester(requester))
-                            MacroVariablePicker(null,compact=true,radioAction={},preserveKeyboard=preserve,
+                            MacroVariablePicker(null,compact=true,radioAction={},
                                 modifier=Modifier.onGloballyPositioned {
                                     val center=it.localToScreen(Offset(it.size.width/2f,it.size.height/2f))
                                     if(center.x.isFinite() && center.y.isFinite()) button.set(center.x.roundToInt() to center.y.roundToInt())
@@ -74,7 +72,7 @@ class MacroPickerKeyboardTest {
                 return visible
             }
             assertTrue("Keyboard and macro button are visible",await { button.get()!=null && keyboardVisible() })
-            var previous=emptySet<android.view.View>()
+            var previous=emptySet<View>()
             val (x,y)=checkNotNull(button.get())
             scenario.onActivity { activity ->
                 previous=WindowInspector.getGlobalWindowViews().toSet()
@@ -87,15 +85,18 @@ class MacroPickerKeyboardTest {
                     try { activity.dispatchTouchEvent(event) } finally { event.recycle() }
                 }
             }
+            var menu:View?=null
             assertTrue("Macro menu opened",await {
-                var menuOpened=false
                 scenario.onActivity {
-                    menuOpened=WindowInspector.getGlobalWindowViews().any { view ->
+                    menu=WindowInspector.getGlobalWindowViews().firstOrNull { view ->
                         view !in previous && view.isShown && view.width>0 && view.height>0
                     }
                 }
-                menuOpened
+                menu!=null
             })
+            val popupFlags=(menu?.layoutParams as? WindowManager.LayoutParams)?.flags ?: 0
+            assertTrue("Macro menu does not take input focus",
+                popupFlags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE!=0)
             assertTrue("Keyboard remains visible while the menu is open",keyboardVisible())
         }
     }

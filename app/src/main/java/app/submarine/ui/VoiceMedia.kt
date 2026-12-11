@@ -13,16 +13,19 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.ui.semantics.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.runtime.saveable.rememberSaveable
 import android.graphics.SurfaceTexture
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
@@ -40,6 +43,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.*
@@ -469,24 +473,50 @@ internal fun nextComposerMode(modes:List<ComposerMode>,current:ComposerMode):Com
 
 internal class RecordingModeChange(val mode:ComposerMode)
 
-@Composable internal fun RecordingModeNotice(change:RecordingModeChange?,historyBackdrop:ScrolledBackdrop?,modifier:Modifier=Modifier) {
-    if(change==null) return
-    var visible by remember { mutableStateOf(false) }
+@Composable internal fun RecordingModeNotice(change:RecordingModeChange?,radioActive:Boolean,historyBackdrop:ScrolledBackdrop?,
+    modifier:Modifier=Modifier,cancelRadio:()->Unit) {
+    var recent by remember { mutableStateOf<ComposerMode?>(null) }
     LaunchedEffect(change) {
-        visible=true
-        delay(950)
-        visible=false
+        recent=change?.mode
+        if(change!=null) {
+            delay(950)
+            recent=null
+        }
     }
-    AnimatedVisibility(visible,modifier=modifier,enter=fadeIn()+scaleIn(initialScale=.9f),exit=fadeOut()+scaleOut(targetScale=.9f)) {
+    val current=if(radioActive) ComposerMode.RADIO else recent
+    var displayed by remember { mutableStateOf(current ?: ComposerMode.VOICE) }
+    SideEffect { if(current!=null) displayed=current }
+    val reserved by animateFloatAsState(if(radioActive) 1f else 0f,tween(180),label="Recording mode notice space")
+    AnimatedVisibility(current!=null,modifier=modifier.layout { measurable,constraints ->
+        val child=measurable.measure(constraints.copy(minHeight=0))
+        val height=(child.height*reserved).roundToInt()
+        layout(child.width,height) { child.placeRelative(0,height-child.height) }
+    },enter=fadeIn()+scaleIn(initialScale=.9f),exit=fadeOut()+scaleOut(targetScale=.9f)) {
         val shape=CircleShape
-        Surface(modifier=Modifier.conversationControlBackdrop(shape,historyBackdrop),shape=shape,
+        Surface(modifier=Modifier.padding(bottom=6.dp).conversationControlBackdrop(shape,historyBackdrop)
+            .then(if(radioActive) Modifier.clickable(role=Role.Button,onClick=cancelRadio) else Modifier),shape=shape,
             color=frostedTint(MaterialTheme.colorScheme.floatingSurface),
             contentColor=MaterialTheme.colorScheme.onSurface) {
-            Row(Modifier.heightIn(min=40.dp).padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically,
-                horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                Icon(if((change.mode==ComposerMode.VIDEO)) Icons.Outlined.Videocam else Icons.Outlined.Mic,null,Modifier.size(18.dp))
-                Text(stringResource(if((change.mode==ComposerMode.VIDEO)) LocalizedStrings.ui_video_message else LocalizedStrings.ui_voice_message),
-                    style=MaterialTheme.typography.labelLarge,softWrap=false,maxLines=1)
+            AnimatedContent(current ?: displayed,
+                transitionSpec={ (fadeIn(tween(160))+slideInVertically(tween(190)) { it/4 })
+                    .togetherWith(fadeOut(tween(130))+slideOutVertically(tween(170)) { -it/4 })
+                    .using(SizeTransform { _,_ -> tween(190) }) },
+                contentAlignment=Alignment.CenterEnd,label="Recording mode") { mode ->
+                val icon=when(mode) {
+                    ComposerMode.VIDEO -> Icons.Outlined.Videocam
+                    ComposerMode.VOICE -> Icons.Outlined.Mic
+                    ComposerMode.RADIO -> Icons.Outlined.Sensors
+                }
+                val label=when(mode) {
+                    ComposerMode.VIDEO -> stringResource(LocalizedStrings.ui_video_message)
+                    ComposerMode.VOICE -> stringResource(LocalizedStrings.ui_voice_message)
+                    ComposerMode.RADIO -> "Передача азбукой Морзе"
+                }
+                Row(Modifier.heightIn(min=40.dp).padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    Icon(icon,null,Modifier.size(18.dp))
+                    Text(label,style=MaterialTheme.typography.labelLarge,softWrap=false,maxLines=1)
+                }
             }
         }
     }

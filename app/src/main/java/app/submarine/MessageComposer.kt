@@ -6,13 +6,11 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.*
@@ -21,7 +19,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -142,17 +139,8 @@ import kotlinx.coroutines.*
         var modeChange by remember(chat) { mutableStateOf<RecordingModeChange?>(null) }
         Box(Modifier.fillMaxWidth().zIndex(if(scrolledBackdrop==null) 0f else 1f)) {
         Column(Modifier.fillMaxWidth()) {
-        AnimatedVisibility(sendRadio && radioAvailable,
-            modifier=Modifier.padding(horizontal=16.dp).align(Alignment.End)) {
-            val colors=MaterialTheme.colorScheme
-            Surface(onClick={sendRadio=false},shape=CircleShape,
-                modifier=Modifier.conversationControlBackdrop(backdrop=scrolledBackdrop),
-                color=frostedTint(colors.floatingSurface),
-                contentColor=colors.onSurface) {
-                Text("Передача азбукой Морзе",Modifier.padding(horizontal=16.dp,vertical=10.dp),
-                    style=MaterialTheme.typography.labelLarge)
-            }
-        }
+        RecordingModeNotice(modeChange,sendRadio && radioAvailable,scrolledBackdrop,
+            Modifier.align(Alignment.End).padding(end=14.dp),cancelRadio={sendRadio=false})
         Column(Modifier.fillMaxWidth().then(panel)) {
         BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=5.dp)) {
             val density=androidx.compose.ui.platform.LocalDensity.current
@@ -219,7 +207,7 @@ import kotlinx.coroutines.*
                 if(showMacros) MacroVariablePicker(serviceMacros,enabled=!busy && !recording,compact=true,
                     modifier=Modifier.align(Alignment.CenterStart).then(toolOffset(toolsCount-1)).size(48.dp),
                     commands=commands,scrolledBackdrop=scrolledBackdrop,activeIndicator=trainCountdownActive,
-                    radioAction=if(radioMacroAvailable) ({sendRadio=!sendRadio}) else null,radioSelected=sendRadio,
+                    radioAction=if(radioMacroAvailable) ({modeChange=null; sendRadio=!sendRadio}) else null,radioSelected=sendRadio,
                     preserveKeyboard=imeHeight>0.dp,
                     openTrains=if(macrosEnabled && enableTrains) ({openTrains(TrainCommand.OPEN)}) else null,
                     openWeather=if(macrosEnabled && enableWeather) ({
@@ -309,11 +297,6 @@ import kotlinx.coroutines.*
         }
         }
         }
-        RecordingModeNotice(modeChange,scrolledBackdrop,Modifier.align(Alignment.TopEnd).padding(end=14.dp)
-            .layout { measurable,constraints ->
-                val child=measurable.measure(constraints.copy(minHeight=0))
-                layout(child.width,0) { child.placeRelative(0,-child.height-8.dp.roundToPx()) }
-            })
         }
         Spacer(Modifier.height(keyboardSpace+navigationInset-navigationInPanel))
 }

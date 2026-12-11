@@ -18,10 +18,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import app.submarine.R.string as Strings
 import app.submarine.core.*
 import kotlinx.coroutines.delay
@@ -45,8 +48,10 @@ import kotlinx.coroutines.delay
     if(values.isEmpty() && commands.isEmpty() && openTrains==null && openWeather==null && radioAction==null) return
     var expanded by remember { mutableStateOf(false) }
     var keepAnchorFocus by remember { mutableStateOf(false) }
+    val anchorView=LocalView.current
     fun openMenu() {
-        keepAnchorFocus=preserveKeyboard
+        val imeVisible=ViewCompat.getRootWindowInsets(anchorView)?.isVisible(WindowInsetsCompat.Type.ime())==true
+        keepAnchorFocus=preserveKeyboard || imeVisible
         expanded=true
     }
     BackHandler(expanded && keepAnchorFocus) { expanded=false }

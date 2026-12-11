@@ -12,6 +12,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.StrokeCap
@@ -110,7 +111,7 @@ import app.submarine.core.VideoPortholeStyle
             }
         }
         if(bezelUptime==null && portholeStyle!=null) VideoPorthole(portholeStyle,Modifier.matchParentSize())
-        ConnectionTimerBezel(bezelSeconds,bezelRange,Modifier.matchParentSize(),flushEdge=compact)
+        ConnectionTimerBezel(bezelSeconds,bezelRange,Modifier.matchParentSize().zIndex(if(compact) 1f else 0f),flushEdge=compact)
         PortholeRelief(relief,bezelSeconds!=null,compact,Modifier.matchParentSize())
     }
 }
@@ -120,7 +121,9 @@ import app.submarine.core.VideoPortholeStyle
     val bezel by animateFloatAsState(if(hasBezel) 1f else 0f,tween(300,easing=FastOutSlowInEasing),label="Porthole face radius")
     Box(modifier.drawWithCache {
         val diameter=size.minDimension
-        val width=(diameter*.051f).coerceIn(2.5.dp.toPx(),7.dp.toPx())
+        val width=if(compact) (diameter*.033f).coerceIn(1.5.dp.toPx(),3.dp.toPx())
+            else (diameter*.051f).coerceIn(2.5.dp.toPx(),7.dp.toPx())
+        val shadowStrength=if(compact) .70f else 1f
         val edge=diameter*.5f
         val bezelInset=connectionBezelBand(diameter)+(if(compact) 0f else 1.dp.toPx())
         val shadow=Brush.linearGradient(
@@ -138,8 +141,8 @@ import app.submarine.core.VideoPortholeStyle
                 val inset=width*.66f+(bezelInset-width*.66f)*bezel
                 val face=edge-inset
                 if(face>width) {
-                    drawCircle(shadow,face+width*.20f,alpha=opacity*.60f,style=Stroke(width*1.30f))
-                    drawCircle(shadow,face+width*.12f,alpha=opacity,style=Stroke(width*.54f))
+                    drawCircle(shadow,face+width*.20f,alpha=opacity*shadowStrength*.60f,style=Stroke(width*1.30f))
+                    drawCircle(shadow,face+width*.12f,alpha=opacity*shadowStrength,style=Stroke(width*.54f))
                     drawCircle(light,face-width*.20f,alpha=opacity,style=Stroke(width*.44f))
                 }
             }
