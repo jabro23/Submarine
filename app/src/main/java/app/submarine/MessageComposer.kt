@@ -97,8 +97,8 @@ import kotlinx.coroutines.*
     val trainCountdownActive=trainReminders.any { it.profile==repo?.identity?.id }
     var trainLaunch by remember(chat) { mutableStateOf<TrainCommand?>(null) }
     var sendRadio by remember(chat) { mutableStateOf(false) }
-    val radioEnabled=radioSendingEnabled()
-    val radioAvailable=radioEnabled && repo!=null && !editing && files.isEmpty()
+    val radioAvailable=repo!=null && !editing && files.isEmpty()
+    val radioMacroAvailable=radioMacroEnabled() && radioAvailable
     LaunchedEffect(radioAvailable) { if(!radioAvailable) sendRadio=false }
     var weatherOpen by remember(chat) { mutableStateOf(false) }
     fun openTrains(command:TrainCommand) {
@@ -145,12 +145,10 @@ import kotlinx.coroutines.*
         AnimatedVisibility(sendRadio && radioAvailable,
             modifier=Modifier.padding(horizontal=16.dp).align(Alignment.End)) {
             val colors=MaterialTheme.colorScheme
-            val glass=LocalBlurRadius.current>0f && (LocalCardBackdrop.current!=null ||
-                LocalPopupGlassSource.current==PopupGlassSource.SCREEN && scrolledBackdrop!=null)
             Surface(onClick={sendRadio=false},shape=CircleShape,
-                modifier=if(glass) Modifier.popupBackdrop(CircleShape,scrolledBackdrop,8.dp) else Modifier,
-                color=if(glass) frostedTint(colors.primaryContainer,.82f) else colors.primaryContainer,
-                contentColor=colors.onPrimaryContainer) {
+                modifier=Modifier.conversationControlBackdrop(backdrop=scrolledBackdrop),
+                color=frostedTint(colors.floatingSurface),
+                contentColor=colors.onSurface) {
                 Text("Передача азбукой Морзе",Modifier.padding(horizontal=16.dp,vertical=10.dp),
                     style=MaterialTheme.typography.labelLarge)
             }
@@ -182,7 +180,7 @@ import kotlinx.coroutines.*
             }
             val enableTrains=recordingSettings?.trainMacro?.enabled==true || trainCountdownActive
             val enableWeather=recordingSettings?.weatherMacroEnabled==true
-            val showMacros=radioAvailable || macrosEnabled && (enableTrains || enableWeather || commands.isNotEmpty() || !serviceMacros?.localMacroValues().isNullOrEmpty())
+            val showMacros=radioMacroAvailable || macrosEnabled && (enableTrains || enableWeather || commands.isNotEmpty() || !serviceMacros?.localMacroValues().isNullOrEmpty())
             val toolsCount=1+(if(separateAttachment) 1 else 0)+(if(showMacros) 1 else 0)
             val baseline=with(density) {(maxWidth-48.dp*toolsCount-86.dp).roundToPx().coerceAtLeast(1)}
             val text=editorValue.text
@@ -221,7 +219,7 @@ import kotlinx.coroutines.*
                 if(showMacros) MacroVariablePicker(serviceMacros,enabled=!busy && !recording,compact=true,
                     modifier=Modifier.align(Alignment.CenterStart).then(toolOffset(toolsCount-1)).size(48.dp),
                     commands=commands,scrolledBackdrop=scrolledBackdrop,activeIndicator=trainCountdownActive,
-                    radioAction=if(radioAvailable) ({sendRadio=!sendRadio}) else null,radioSelected=sendRadio,
+                    radioAction=if(radioMacroAvailable) ({sendRadio=!sendRadio}) else null,radioSelected=sendRadio,
                     preserveKeyboard=imeHeight>0.dp,
                     openTrains=if(macrosEnabled && enableTrains) ({openTrains(TrainCommand.OPEN)}) else null,
                     openWeather=if(macrosEnabled && enableWeather) ({

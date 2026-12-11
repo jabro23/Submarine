@@ -219,8 +219,8 @@ internal fun joinedWallpaperSampleOrigin(bounds:Rect,wallpaperOrigin:Offset):Off
     return cardBackdrop(shape,null,showShine,scroll=scroll,minimumBlur=minimumBlur)
 }
 
-@Composable internal fun Modifier.draftChipBackdrop(shape:Shape):Modifier =
-    clip(shape).cardBackdrop(shape,null,true,roundUnevenCorners=true)
+@Composable internal fun Modifier.draftChipBackdrop(shape:Shape,backdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current):Modifier =
+    clip(shape).cardBackdrop(shape,null,true,scroll=backdrop,roundUnevenCorners=true)
 
 internal val LocalPopupGlassSource=staticCompositionLocalOf { app.submarine.core.PopupGlassSource.SCREEN }
 private val LocalMacroDialogOpacity=staticCompositionLocalOf { 0f }

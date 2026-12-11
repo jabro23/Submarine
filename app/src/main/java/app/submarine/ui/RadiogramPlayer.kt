@@ -43,19 +43,19 @@ internal data class RadioOptions(
 
 internal val updatedRadioOptions=mutableStateOf<RadioOptions?>(null)
 internal fun radioSoundRequired(context:Context)=(updatedRadioOptions.value ?: radioOptions(context)).requireSound
-private val radioSendingOverride=mutableStateOf<Boolean?>(null)
+private val radioMacroOverride=mutableStateOf<Boolean?>(null)
 private const val RADIO_SPEED_CHOICE="default-playback-speed"
 private const val RADIO_STYLE_CHOICE="display-style"
 
-@Composable internal fun radioSendingEnabled():Boolean {
+@Composable internal fun radioMacroEnabled():Boolean {
     val context=LocalContext.current
-    val saved=remember(context) { context.getSharedPreferences("radiogram-options",0).getBoolean("sending-enabled",true) }
-    return radioSendingOverride.value ?: saved
+    val saved=remember(context) { context.getSharedPreferences("radiogram-options",0).getBoolean("sending-enabled",false) }
+    return radioMacroOverride.value ?: saved
 }
 
-internal fun setRadioSendingEnabled(context:Context,enabled:Boolean) {
+internal fun setRadioMacroEnabled(context:Context,enabled:Boolean) {
     context.getSharedPreferences("radiogram-options",0).edit().putBoolean("sending-enabled",enabled).apply()
-    radioSendingOverride.value=enabled
+    radioMacroOverride.value=enabled
 }
 
 internal fun radioOptions(context:Context):RadioOptions = context.getSharedPreferences("radiogram-options",0).let { prefs ->

@@ -479,12 +479,9 @@ internal class RecordingModeChange(val mode:ComposerMode)
     }
     AnimatedVisibility(visible,modifier=modifier,enter=fadeIn()+scaleIn(initialScale=.9f),exit=fadeOut()+scaleOut(targetScale=.9f)) {
         val shape=CircleShape
-        val glass=LocalCardBackdrop.current!=null || historyBackdrop!=null
-        val backdrop=Modifier.clip(shape).cardBackdrop(shape,scroll=historyBackdrop,
-            minimumBlur=if(historyBackdrop!=null) 8.dp else 0.dp)
-        Surface(modifier=backdrop,shape=shape,shadowElevation=if(glass) 0.dp else 4.dp,
-            color=frostedTint(MaterialTheme.colorScheme.primaryContainer),
-            contentColor=MaterialTheme.colorScheme.onPrimaryContainer) {
+        Surface(modifier=Modifier.conversationControlBackdrop(shape,historyBackdrop),shape=shape,
+            color=frostedTint(MaterialTheme.colorScheme.floatingSurface),
+            contentColor=MaterialTheme.colorScheme.onSurface) {
             Row(Modifier.heightIn(min=40.dp).padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically,
                 horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 Icon(if((change.mode==ComposerMode.VIDEO)) Icons.Outlined.Videocam else Icons.Outlined.Mic,null,Modifier.size(18.dp))

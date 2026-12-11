@@ -114,7 +114,7 @@ class RadiogramDeviceTest {
         }
     }
 
-    @Test fun firstPlaybackExpandsAcrossIntermediateHeights() {
+    @Test fun firstPlaybackExpandsTheRadiogramAndMessageBubbleTogether() {
         val ins=InstrumentationRegistry.getInstrumentation()
         val context=ins.targetContext
         val id=newId()
@@ -123,19 +123,25 @@ class RadiogramDeviceTest {
         val key=radioKey("expand-test",id,text)
         val options=RadioOptions(speed=RadioSpeed.DOUBLE,noise=false,requireSound=false)
         val window=ins.startActivitySync(Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
-        val heights=ConcurrentLinkedQueue<Int>()
+        val radioHeight=AtomicInteger(0)
+        val sizes=ConcurrentLinkedQueue<Pair<Int,Int>>()
         try {
             ins.runOnMainSync {
                 window.setContent {
                     MaterialTheme {
-                        RadiogramCard("expand-test",id,text,preview=options,
-                            modifier=Modifier.width(130.dp).onSizeChanged { heights.add(it.height) })
+                        MessageBubbleContent(
+                            modifier=Modifier.width(155.dp).onSizeChanged { sizes.add(radioHeight.get() to it.height) },
+                            spacing=4.dp,timestamp="12:00",delivery=null,mode="",animateHeight=false
+                        ) {
+                            RadiogramCard("expand-test",id,text,preview=options,
+                                modifier=Modifier.width(130.dp).onSizeChanged { radioHeight.set(it.height) })
+                        }
                     }
                 }
             }
             val until=SystemClock.elapsedRealtime()+5000
-            while(heights.isEmpty() && SystemClock.elapsedRealtime()<until) Thread.sleep(25)
-            assertTrue(heights.isNotEmpty())
+            while(sizes.isEmpty() && SystemClock.elapsedRealtime()<until) Thread.sleep(25)
+            assertTrue(sizes.isNotEmpty())
             ins.runOnMainSync { RadiogramPlayer.toggle(context,key,track,options,save=false) }
             val deadline=SystemClock.elapsedRealtime()+9000
             var finished=false
@@ -145,8 +151,11 @@ class RadiogramDeviceTest {
             }
             assertTrue("Playback completed",finished)
             Thread.sleep(300)
-            val measured=heights.toList()
-            assertTrue(measured.last()-measured.first()>40*context.resources.displayMetrics.density)
+            val measured=sizes.toList()
+            val footerHeight=measured.first().let { (radio,bubble) -> bubble-radio }
+            assertTrue("The bubble and radiogram resize together: ${measured.distinct()}",
+                measured.all { (radio,bubble) -> radio>0 && bubble-radio==footerHeight })
+            assertTrue(measured.last().second-measured.first().second>40*context.resources.displayMetrics.density)
             if(android.animation.ValueAnimator.areAnimatorsEnabled()) assertTrue(measured.distinct().size>=4)
         } finally {
             ins.runOnMainSync { RadiogramPlayer.disposePreview(key); window.finish() }

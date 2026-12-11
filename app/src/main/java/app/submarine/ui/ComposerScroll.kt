@@ -107,12 +107,12 @@ private val latestMessagesButtonSize=48.dp
     val endInset=lerp((latestMessagesButtonSize-24.dp)/2,right,expanded)
     val startInset=lerp(0.dp,left,expanded)
     val label=if(pending>0) "К новым сообщениям · $pending" else "К последним сообщениям"
-    AnimatedVisibility(visible,modifier.clipToBounds(),
-        enter=fadeIn(tween(190))+slideInVertically(tween(220)) { it },
-        exit=fadeOut(tween(190))+slideOutVertically(tween(220)) { it }) {
+    AnimatedVisibility(visible,modifier,
+        enter=fadeIn(tween(190))+slideInVertically(tween(220)) { it/4 },
+        exit=fadeOut(tween(190))+slideOutVertically(tween(220)) { it/4 }) {
         DisposableEffect(obstacles) { onDispose { obstacles?.scrollBounds=null } }
         Surface(shape=CircleShape,
-            modifier=Modifier.height(latestMessagesButtonSize).width(lerp(latestMessagesButtonSize,regularWidth,expanded)).draftChipBackdrop(CircleShape)
+            modifier=Modifier.height(latestMessagesButtonSize).width(lerp(latestMessagesButtonSize,regularWidth,expanded)).conversationControlBackdrop()
                 .clickable(role=Role.Button,onClick=jump)
                 .onGloballyPositioned { obstacles?.scrollBounds=it.boundsInWindow() },
             color=frostedTint(MaterialTheme.colorScheme.floatingSurface),contentColor=MaterialTheme.colorScheme.onSurface) {

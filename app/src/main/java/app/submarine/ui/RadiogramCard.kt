@@ -95,7 +95,7 @@ internal fun radioKey(profile:String,message:String,text:String)=digest("$profil
     val ink=Color(0xFFDCECE4)
     Column(modifier.widthIn(min=200.dp,max=320.dp).clip(shape).cardBackdrop(shape)
         .background(Brush.verticalGradient(metal)).border(1.dp,Brush.verticalGradient(listOf(Color(0xFF728982),Color(0xFF24332F))),shape)
-        .padding(11.dp).animateContentSize(tween(190)),verticalArrangement=Arrangement.spacedBy(7.dp)) {
+        .padding(11.dp),verticalArrangement=Arrangement.spacedBy(7.dp)) {
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Outlined.Sensors,null,tint=ink)
             Column(Modifier.weight(1f)) {
@@ -140,7 +140,8 @@ internal fun radioKey(profile:String,message:String,text:String)=digest("$profil
             RadiogramTranscript(decoded,showCursor=!progress.complete &&
                 (options.style!=RadioStyle.TERMINAL || progress.position/420%2==0),ink=ink,accent=accent,
                 monospace=options.style!=RadioStyle.RECEIVER,
-                modifier=Modifier.fillMaxWidth().clip(display).background(Color(0xFF0A1713)).padding(8.dp))
+                modifier=Modifier.fillMaxWidth().clip(display).background(Color(0xFF0A1713))
+                    .animateContentSize(tween(190)).padding(8.dp))
         }
         Row(Modifier.fillMaxWidth().padding(horizontal=3.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
             IconButton(onClick={RadiogramPlayer.toggle(context,key,track,options,preview==null)},

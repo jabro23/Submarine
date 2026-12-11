@@ -90,10 +90,10 @@ import kotlinx.coroutines.flow.collectLatest
     val currentCount=count.takeIf { it>0 } ?: displayed
     val label=stringResource(R.string.unread_reactions_button,currentCount)
     AnimatedVisibility(visible && count>0,modifier=modifier,
-        enter=expandVertically(tween(220),expandFrom=Alignment.Bottom)+fadeIn(tween(200))+scaleIn(tween(220),initialScale=.9f),
-        exit=shrinkVertically(tween(200),shrinkTowards=Alignment.Bottom)+fadeOut(tween(160))) {
+        enter=expandVertically(tween(220),expandFrom=Alignment.Bottom,clip=false)+fadeIn(tween(200))+scaleIn(tween(220),initialScale=.9f),
+        exit=shrinkVertically(tween(200),shrinkTowards=Alignment.Bottom,clip=false)+fadeOut(tween(160))) {
         Surface(onClick=jump,enabled=enabled,shape=CircleShape,
-            modifier=Modifier.height(44.dp).draftChipBackdrop(CircleShape)
+            modifier=Modifier.height(44.dp).conversationControlBackdrop()
                 .semantics { contentDescription=label },
             color=frostedTint(MaterialTheme.colorScheme.floatingSurface)) {
             Row(Modifier.padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically,

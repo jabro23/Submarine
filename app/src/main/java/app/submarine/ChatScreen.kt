@@ -546,7 +546,7 @@ import java.util.Locale
         val editBadge:@Composable (Boolean)->Unit = { atTop ->
             DisposableEffect(obstacles,atTop) { onDispose { if(obstacles?.editAtTop==atTop) obstacles.edit=null } }
             val shape=RoundedCornerShape(24.dp)
-            Surface(modifier=Modifier.draftChipBackdrop(shape).onGloballyPositioned {
+            Surface(modifier=Modifier.conversationControlBackdrop(shape).onGloballyPositioned {
                 if(atTop==(files.isNotEmpty() || preparing)) {
                     obstacles?.editAtTop=atTop
                     obstacles?.edit=it.boundsInWindow()

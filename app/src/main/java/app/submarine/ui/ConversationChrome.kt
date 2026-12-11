@@ -10,11 +10,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+
+internal fun Modifier.conversationControlShadow(shape:Shape):Modifier =
+    shadow(4.dp,shape,clip=false,ambientColor=Color.Black.copy(alpha=.42f),spotColor=Color.Black.copy(alpha=.48f))
+
+@Composable internal fun Modifier.conversationControlBackdrop(
+    shape:Shape=CircleShape,backdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current
+):Modifier = conversationControlShadow(shape).draftChipBackdrop(shape,backdrop)
 
 @Composable internal fun Modifier.floatingConversationPanel(shape:Shape,backdrop:ScrolledBackdrop?,opacity:Float):Modifier =
     clip(shape).cardBackdrop(shape,scroll=backdrop).background(conversationPanelColor(opacity),shape)
@@ -27,8 +36,9 @@ import androidx.compose.ui.unit.dp
 
 @Composable internal fun ConversationHeaderPart(floating:Boolean,backdrop:ScrolledBackdrop?,opacity:Float,
     modifier:Modifier=Modifier,circle:Boolean=false,spacing:Dp=0.dp,content:@Composable RowScope.()->Unit) {
-    val surface=if(!floating) Modifier else Modifier.fillMaxHeight().floatingConversationPanel(
-        if(circle) CircleShape else RoundedCornerShape(24.dp),backdrop,opacity)
+    val shape=if(circle) CircleShape else RoundedCornerShape(24.dp)
+    val surface=if(!floating) Modifier else Modifier.fillMaxHeight()
+        .conversationControlShadow(shape).floatingConversationPanel(shape,backdrop,opacity)
     Row(modifier.then(surface),verticalAlignment=Alignment.CenterVertically,
         horizontalArrangement=Arrangement.spacedBy(spacing),content=content)
 }
@@ -42,7 +52,7 @@ internal fun TextStyle.withHeaderLineHeight(compact:Boolean):TextStyle =
         .background(MaterialTheme.colorScheme.surfaceVariant).padding(10.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth().then(if(floating) Modifier else Modifier.clip(shape)
             .background(MaterialTheme.colorScheme.surface)),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
-            val surface=if(floating) Modifier.clip(shape).background(MaterialTheme.colorScheme.surface) else Modifier
+            val surface=if(floating) Modifier.conversationControlShadow(shape).background(MaterialTheme.colorScheme.surface,shape) else Modifier
             Box(surface.size(32.dp),contentAlignment=Alignment.Center) { Text("‹") }
             Box(Modifier.weight(1f).then(surface).height(32.dp),contentAlignment=Alignment.Center) { Text("Submarine") }
             Box(surface.size(32.dp),contentAlignment=Alignment.Center) { Text("⋮") }
