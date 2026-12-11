@@ -14,10 +14,26 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLException
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.*
 import kotlinx.serialization.Serializable
 
 internal class TrainHttpError(val code:Int,val retryAt:Long?=null):IOException()
+
+internal suspend fun <T> fetchTrainSchedule(retryTransient:Boolean,waitBeforeRetry:suspend ()->Unit={delay(800)},
+    fetch:suspend ()->T):T = try {
+    fetch()
+} catch(e:IOException) {
+    val transient=when(e) {
+        is TrainHttpError -> e.code==408 || e.code in 500..599
+        is SSLException -> false
+        else -> true
+    }
+    if(!retryTransient || !transient) throw e
+    waitBeforeRetry()
+    fetch()
+}
 internal interface TrainHttp {
     fun <T> read(method:String,parameters:Map<String,String>,key:String,parse:(InputStream)->T):T
 }

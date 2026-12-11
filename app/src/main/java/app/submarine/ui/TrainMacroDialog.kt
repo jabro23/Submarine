@@ -95,6 +95,7 @@ private val trainLightColors=lightColorScheme(
     var picker by remember { mutableStateOf<TrainPicker?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
     var requestedQuery by remember { mutableStateOf<TrainQuery?>(null) }
+    var consumedRefresh by remember { mutableIntStateOf(0) }
     var refreshOnOpen by remember { mutableStateOf(command==TrainCommand.UPDATE || command==TrainCommand.NEXT) }
     var requestError by remember { mutableStateOf<String?>(null) }
     var shownError by remember { mutableStateOf<String?>(null) }
@@ -102,7 +103,7 @@ private val trainLightColors=lightColorScheme(
     var nextOnly by remember { mutableStateOf(command==TrainCommand.NEXT) }
     var favorites by remember { mutableStateOf(false) }
     var filtersOpen by remember { mutableStateOf(false) }
-    var attribution by remember { mutableStateOf<TrainAttribution?>(null) }
+    var attribution by remember(key) { mutableStateOf<TrainAttribution?>(null) }
     val tracked by TrainReminders.active.collectAsState()
     val activeIds=remember(tracked) { tracked.filter { it.profile==repo.identity.id }.mapTo(hashSetOf()) { it.id } }
     var awaitingPermission by remember { mutableStateOf<TrackedTrain?>(null) }
@@ -154,11 +155,6 @@ private val trainLightColors=lightColorScheme(
             repo.updateTrainMacro(options.copy(from=options.to,to=options.from))
         }
     }
-    LaunchedEffect(key) {
-        attribution=null
-        if(key.isNotBlank()) attribution=try { runInterruptible(Dispatchers.IO) { api.copyright(key) } }
-            catch(e:CancellationException) { throw e } catch(_:Exception) { null }
-    }
     val from=options.from
     val to=options.to
     val query=from?.takeIf { options.stationMode || to!=null && to.code!=it.code }?.let {
@@ -166,33 +162,56 @@ private val trainLightColors=lightColorScheme(
     }
     var cache by remember(query) { mutableStateOf<TrainScheduleCache?>(null) }
     var loading by remember(query) { mutableStateOf(false) }
+    var scheduleReady by remember(query,key) { mutableStateOf(false) }
+    LaunchedEffect(key,scheduleReady) {
+        if(scheduleReady && key.isNotBlank() && attribution==null)
+            attribution=try { runInterruptible(Dispatchers.IO) { api.copyright(key) } }
+            catch(e:CancellationException) { throw e } catch(_:Exception) { null }
+    }
     fun refreshSchedule() { requestedQuery=query; refresh++ }
     LaunchedEffect(query,key,options.refreshMinutes,refresh,lifecycle) {
+        requestError=null
         val selected=query ?: return@LaunchedEffect
-        cache=runInterruptible(Dispatchers.IO) { store.schedule(selected.cacheKey) }
+        val saved=runInterruptible(Dispatchers.IO) { store.schedule(selected.cacheKey) }
+        cache=saved
         suspend fun publish(saved:TrainScheduleCache?) {
             val before=liveOptions
             if(before.from?.code!=selected.from || !before.stationMode && before.to?.code!=selected.to) return
             val next=saved?.rows?.filter { it.departureInstant?.isAfter(Instant.now())==true }?.minByOrNull { it.departureInstant!! }
-            repo.updateTrainValues(before,if(saved!=null && next!=null) trainValues(next,before,saved.updated) else emptyMap())
+            try { repo.updateTrainValues(before,if(saved!=null && next!=null) trainValues(next,before,saved.updated) else emptyMap()) }
+            catch(e:CancellationException) { throw e } catch(_:Exception) { /* Schedule display remains available. */ }
         }
         publish(cache)
-        requestError=null
-        if(key.isBlank() || options.refreshMinutes==-1 && requestedQuery!=selected && !refreshOnOpen) return@LaunchedEffect
+        val manual=requestedQuery==selected && consumedRefresh!=refresh
+        if(manual) consumedRefresh=refresh
+        if(key.isBlank() || options.refreshMinutes==-1 && !manual && !refreshOnOpen) {
+            scheduleReady=saved!=null
+            return@LaunchedEffect
+        }
+        val explicit=manual || refreshOnOpen && command==TrainCommand.UPDATE
         refreshOnOpen=false
         var attempted=false
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
         if(options.refreshMinutes==-1 && attempted) return@repeatOnLifecycle
+        if(!attempted && !explicit && saved!=null && System.currentTimeMillis()-saved.updated in 0L..TRAIN_RECENT_SCHEDULE_MS) {
+            scheduleReady=true
+            attempted=true
+            if(options.refreshMinutes<=0) return@repeatOnLifecycle
+            delay(options.refreshMinutes*60_000L)
+        }
         do {
             loading=true
             requestError=null
             try {
-                val result=runInterruptible(Dispatchers.IO) {
-                    val rows=api.allDepartures(key,selected)
-                    TrainScheduleCache(System.currentTimeMillis(),rows).also { store.saveSchedule(selected.cacheKey,it) }
+                val result=fetchTrainSchedule(retryTransient=!explicit || attempted) {
+                    runInterruptible(Dispatchers.IO) {
+                        val rows=api.allDepartures(key,selected)
+                        TrainScheduleCache(System.currentTimeMillis(),rows).also { runCatching { store.saveSchedule(selected.cacheKey,it) } }
+                    }
                 }
                 cache=result
                 publish(result)
+                scheduleReady=true
             } catch(e:CancellationException) { throw e }
             catch(e:Exception) {
                 requestError=trainError(e)

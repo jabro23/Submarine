@@ -64,6 +64,7 @@
     <string name="restore_disk_interrupted">Восстановление было прервано. Продолжить с оставшихся пакетов?</string>
     <string name="recording_gesture_switch">Смахните вверх по кнопке «Отправить», чтобы сменить режим. Удерживайте кнопку, чтобы записать голосовое сообщение или видеокружок.</string>
     <string name="recording_gesture_hold">Для записи удерживайте кнопку «Отправить».</string>
+    <string name="video_circle_rim_title">Окантовка видеокружков</string>
     <string name="recording_switch_title">Переключение режимов отправки</string>
     <string name="recording_switch_swipe">Свайп вверх</string>
     <string name="recording_switch_tap">Короткое нажатие</string>

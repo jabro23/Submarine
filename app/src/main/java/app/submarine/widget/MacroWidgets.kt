@@ -405,7 +405,7 @@ internal object MacroWidgetState {
             val open=Intent(context,if(enabled) MacroWidgetLaunch::class.java else MacroWidgetSettings::class.java)
                 .setAction("app.submarine.widget.OPEN")
                 .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,id)
-            if(enabled) open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            if(enabled) open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
                 .putExtra(EXTRA_MACRO_WIDGET_OPEN,kind.name)
             views.setOnClickPendingIntent(R.id.widget_root,PendingIntent.getActivity(context,id,open,flags))
             views.setPendingIntentTemplate(R.id.macro_widget_list,PendingIntent.getActivity(context,id,

@@ -3,6 +3,8 @@ package app.submarine.ui
 import android.os.Build
 import android.view.Window
 import android.view.WindowManager
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.ColumnScope
@@ -220,11 +222,15 @@ internal fun joinedWallpaperSampleOrigin(bounds:Rect,wallpaperOrigin:Offset):Off
     clip(shape).cardBackdrop(shape,null,true,roundUnevenCorners=true)
 
 internal val LocalPopupGlassSource=staticCompositionLocalOf { app.submarine.core.PopupGlassSource.SCREEN }
+private val LocalMacroDialogOpacity=staticCompositionLocalOf { 0f }
+internal val LocalWidgetMacroTransition=staticCompositionLocalOf { false }
 
 @Composable internal fun MacroPopupBackdrop(screen:ScrolledBackdrop?=LocalScrolledBackdrop.current,content:@Composable ()->Unit) {
-    if(LocalPopupGlassSource.current==app.submarine.core.PopupGlassSource.SCREEN) {
-        CompositionLocalProvider(LocalCardBackdrop provides null,LocalScrolledBackdrop provides screen,content=content)
-    } else content()
+    CompositionLocalProvider(LocalMacroDialogOpacity provides .86f) {
+        if(LocalPopupGlassSource.current==app.submarine.core.PopupGlassSource.SCREEN) {
+            CompositionLocalProvider(LocalCardBackdrop provides null,LocalScrolledBackdrop provides screen,content=content)
+        } else content()
+    }
 }
 
 @Composable internal fun Modifier.popupBackdrop(shape:Shape,scroll:ScrolledBackdrop?=LocalScrolledBackdrop.current,
@@ -460,6 +466,8 @@ internal val LocalDialogBackdropDim=staticCompositionLocalOf { true }
 ) {
     val tinted=frostedTint(containerColor,.87f)
     val dimBackdrop=LocalDialogBackdropDim.current
+    val widgetTransition=LocalWidgetMacroTransition.current
+    val opacityFloor=maxOf(minimumContainerOpacity,LocalMacroDialogOpacity.current)
     val wallpaperOnly=LocalPopupGlassSource.current==app.submarine.core.PopupGlassSource.WALLPAPER
     val surfaceModifier=if(wallpaperOnly && useWindowFrost) modifier.clip(shape).popupBackdrop(shape) else modifier
     AlertDialog(
@@ -471,7 +479,7 @@ internal val LocalDialogBackdropDim=staticCompositionLocalOf { true }
                     window?.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
                     window?.setWindowAnimations(0)
                 }
-            } else if(!useWindowFrost || wallpaperOnly || LocalBlurRadius.current<=0f) {
+            } else if(widgetTransition || !useWindowFrost || wallpaperOnly || LocalBlurRadius.current<=0f) {
                 SideEffect { window?.setWindowAnimations(app.submarine.R.style.SubmarineDialogFade) }
             }
             confirmButton()
@@ -482,17 +490,26 @@ internal val LocalDialogBackdropDim=staticCompositionLocalOf { true }
         title=title,
         text=if(text!=null) {
             {
-                if(useWindowFrost && dimBackdrop) DialogWindowFrost((LocalView.current.parent as? DialogWindowProvider)?.window)
+                if(dimBackdrop && (useWindowFrost || widgetTransition)) {
+                    val window=(LocalView.current.parent as? DialogWindowProvider)?.window
+                    if(widgetTransition) {
+                        var visible by remember(window) { mutableStateOf(false) }
+                        LaunchedEffect(window) { withFrameNanos {}; visible=true }
+                        val transition=animateFloatAsState(if(visible) 1f else 0f,tween(220),label="Widget macro backdrop")
+                        DialogWindowFrost(window,animateDimWithoutBlur=true,useWindowBlur=useWindowFrost,maximumDim=.22f) { transition.value }
+                    } else DialogWindowFrost(window)
+                }
                 text()
             }
         } else null,
         shape=shape,
-        containerColor=tinted.copy(alpha=maxOf(tinted.alpha,minimumContainerOpacity)),
+        containerColor=tinted.copy(alpha=maxOf(tinted.alpha,opacityFloor)),
         properties=properties
     )
 }
 
-@Composable internal fun DialogWindowFrost(window:Window?,animateDimWithoutBlur:Boolean=false,useWindowBlur:Boolean=true,progress:()->Float={1f}) {
+@Composable internal fun DialogWindowFrost(window:Window?,animateDimWithoutBlur:Boolean=false,useWindowBlur:Boolean=true,
+    maximumDim:Float=1f,progress:()->Float={1f}) {
     val radius=with(LocalDensity.current) { LocalBlurRadius.current.dp.roundToPx() }
     val blurEnabled=useWindowBlur && Build.VERSION.SDK_INT>=31 && radius>0 &&
         LocalPopupGlassSource.current==app.submarine.core.PopupGlassSource.SCREEN
@@ -500,6 +517,7 @@ internal val LocalDialogBackdropDim=staticCompositionLocalOf { true }
     val animation by rememberUpdatedState(progress)
     val original=remember(window,blurEnabled) { if(blurEnabled) window.attributes.blurBehindRadius else 0 }
     val originalDim=remember(window) { window.attributes.dimAmount }
+    val targetDim=minOf(originalDim,maximumDim)
     val flag=WindowManager.LayoutParams.FLAG_BLUR_BEHIND
     DisposableEffect(window,blurEnabled) {
         val previouslySet=window.attributes.flags and flag!=0
@@ -509,7 +527,7 @@ internal val LocalDialogBackdropDim=staticCompositionLocalOf { true }
                 blurBehindRadius=(radius*fraction).roundToInt()
                 flags=flags or flag
             }
-            dimAmount=originalDim*fraction
+            dimAmount=targetDim*fraction
         }
         onDispose {
             window.attributes=window.attributes.apply {
@@ -524,7 +542,7 @@ internal val LocalDialogBackdropDim=staticCompositionLocalOf { true }
     LaunchedEffect(window,radius) {
         snapshotFlow { animation().coerceIn(0f,1f) }.collect { fraction ->
             val blur=(radius*fraction).roundToInt()
-            val dim=originalDim*fraction
+            val dim=targetDim*fraction
             window.attributes.apply {
                 if(blurEnabled && blurBehindRadius!=blur || dimAmount!=dim) {
                     if(blurEnabled) blurBehindRadius=blur

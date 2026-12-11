@@ -16,6 +16,7 @@ import app.submarine.net.TrainTrip
 import app.submarine.net.TrainStop
 
 internal const val TRAIN_CACHE_TTL=86_400_000L
+internal const val TRAIN_RECENT_SCHEDULE_MS=15_000L
 
 @Serializable internal data class TrainScheduleCache(val updated:Long,val rows:List<TrainTrip>)
 @Serializable internal data class TrainThreadCache(val updated:Long,val stops:List<TrainStop>)

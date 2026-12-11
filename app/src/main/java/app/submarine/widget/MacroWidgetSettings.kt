@@ -36,6 +36,7 @@ import app.submarine.ui.TrainMacroDialog
 import app.submarine.ui.LocalBlurRadius
 import app.submarine.ui.LocalGlassStyle
 import app.submarine.ui.LocalPopupGlassSource
+import app.submarine.ui.LocalWidgetMacroTransition
 import app.submarine.ui.activeInterfaceBlur
 import app.submarine.ui.forDevice
 import app.submarine.ui.WeatherCityDialog
@@ -184,6 +185,7 @@ open class MacroWidgetSettings:ComponentActivity() {
                             else if(fromHome) finish() else openMacro=false }
                         CompositionLocalProvider(LocalBlurRadius provides state.activeInterfaceBlur(),
                             LocalGlassStyle provides state.glassStyle.forDevice(),
+                            LocalWidgetMacroTransition provides fromHome,
                             LocalPopupGlassSource provides if(fromHome) PopupGlassSource.SCREEN else state.popupGlassSource) {
                             when(kind) {
                                 MacroWidgetKind.TRAINS -> TrainMacroDialog(repo,state.trainMacro,TrainCommand.OPEN,close=close,promptForSetup=!fromHome)

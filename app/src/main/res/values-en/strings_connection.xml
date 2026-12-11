@@ -64,6 +64,7 @@
     <string name="restore_disk_interrupted">The restore was interrupted. Resume with the remaining packets?</string>
     <string name="recording_gesture_switch">Swipe up on Send to switch modes. Press and hold to record a voice or video message.</string>
     <string name="recording_gesture_hold">Press and hold Send to record.</string>
+    <string name="video_circle_rim_title">Video message rim</string>
     <string name="recording_switch_title">Switching message modes</string>
     <string name="recording_switch_swipe">Swipe up</string>
     <string name="recording_switch_tap">Tap</string>

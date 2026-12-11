@@ -3,13 +3,41 @@ package app.submarine
 import app.submarine.core.*
 import app.submarine.net.*
 import java.io.InputStream
+import java.io.IOException
 import java.time.LocalDate
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
 class TrainMacroTest {
     private val date=LocalDate.parse("2026-12-10")
     private val key="fixture-key"
+
+    @Test fun startupScheduleRetriesATransientFailureBeforeShowingAnError() = runBlocking {
+        var attempts=0
+        var waits=0
+        val result=fetchTrainSchedule(retryTransient=true,waitBeforeRetry={waits++}) {
+            if(++attempts==1) throw IOException()
+            "updated schedule"
+        }
+        assertEquals("updated schedule",result)
+        assertEquals(2,attempts)
+        assertEquals(1,waits)
+    }
+
+    @Test fun retryDoesNotIgnoreRateLimitsOrLoopOnRepeatedFailure() = runBlocking {
+        for(code in listOf(401,429,503)) {
+            var attempts=0
+            val error=runCatching {
+                fetchTrainSchedule(retryTransient=true,waitBeforeRetry={}) {
+                    attempts++
+                    throw TrainHttpError(code)
+                }
+            }.exceptionOrNull() as TrainHttpError
+            assertEquals(code,error.code)
+            assertEquals(if(code==503) 2 else 1,attempts)
+        }
+    }
 
     @Test fun onlyExactEnabledCommandsOpenLocally() {
         assertNull(TrainMacroOptions().match("/train"))

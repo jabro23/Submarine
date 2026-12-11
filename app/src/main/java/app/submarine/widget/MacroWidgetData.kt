@@ -4,6 +4,7 @@ import android.content.Context
 import app.submarine.SubmarineApp
 import app.submarine.core.VaultState
 import app.submarine.data.TrainScheduleCache
+import app.submarine.data.TRAIN_RECENT_SCHEDULE_MS
 import app.submarine.data.TrainStore
 import app.submarine.data.WeatherLocalCache
 import app.submarine.net.TrainApi
@@ -80,7 +81,7 @@ internal suspend fun trainWidgetCard(context:Context,state:VaultState,profile:St
         fun schedule(date:LocalDate):TrainScheduleCache? {
             val query=TrainQuery(from.code,to?.code,date,options.transfers && !options.stationMode)
             val saved=store.schedule(query.cacheKey)
-            if(!network || !force && saved!=null && now-saved.updated in 0L..15_000L) return saved
+            if(!network || !force && saved!=null && now-saved.updated in 0L..TRAIN_RECENT_SCHEDULE_MS) return saved
             return try { TrainScheduleCache(System.currentTimeMillis(),api.allDepartures(key,query)).also { store.saveSchedule(query.cacheKey,it) } }
             catch(e:CancellationException) { throw e }
             catch(_:Exception) { failed=true; saved }

@@ -318,11 +318,6 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
     Column(Modifier.fillMaxSize().scrollDecoration(scroll).verticalScroll(scroll).padding(24.dp),verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(if(appearance) "Оформление" else "Основные",style = MaterialTheme.typography.headlineLarge)
         if(appearance) {
-        FilledTonalButton(onClick=openRadiograms) {
-            Icon(Icons.Outlined.Sensors,null)
-            Spacer(Modifier.width(8.dp))
-            Text("Радиограммы")
-        }
         SettingsHeading(stringResource(LocalizedStrings.ui_theme))
         val themeMode = if(state.themeMode == "legacy") { if(state.dark) "dark" else "light" } else state.themeMode
         for((mode,label) in listOf("system" to stringResource(LocalizedStrings.extra_system_default),"light" to stringResource(LocalizedStrings.extra_light),"dark" to stringResource(LocalizedStrings.extra_dark))) {
@@ -453,7 +448,8 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         AnimatedVisibility(state.videoCircles,enter=expandVertically(tween(225))+fadeIn(tween(180)),
             exit=shrinkVertically(tween(210))+fadeOut(tween(160))) {
             Column(Modifier.fillMaxWidth().padding(bottom=12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(LocalizedStrings.ui_video_circles),Modifier.padding(start=settingsTextInset),style=MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(6.dp))
+                SettingsHeading(stringResource(LocalizedStrings.video_circle_rim_title))
                 Row(Modifier.fillMaxWidth().selectableGroup(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                     VideoPortholeStyle.entries.forEach { style ->
                         val selected=state.videoPorthole==style
@@ -480,6 +476,12 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                 SettingsHint(stringResource(LocalizedStrings.ui_volume_controls_the_size_and_number_of))
             }
         }
+        FilledTonalButton(onClick=openRadiograms) {
+            Icon(Icons.Outlined.Sensors,null)
+            Spacer(Modifier.width(8.dp))
+            Text("Радиограммы")
+        }
+        Spacer(Modifier.height(12.dp))
         SettingsHeading(stringResource(LocalizedStrings.ui_cards_on_the_chat_list))
         }
         Toggle(stringResource(LocalizedStrings.compact_chat_list),state.compactChatList) { enabled -> action { repo.compactChatList(enabled) } }

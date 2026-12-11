@@ -1,5 +1,7 @@
 package app.submarine
 
+import androidx.core.content.res.use
+
 import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetManager
 import android.accessibilityservice.AccessibilityService
@@ -65,7 +67,7 @@ class MacroWidgetTest {
                 }
                 assertTrue("No refresh animation for $kind",sawAnimation)
                 assertTrue("No completed manual refresh for $kind",done)
-                if(kind==MacroWidgetKind.TRAINS) {
+                run {
                     fun awaitWidgetWindow(visible:Boolean):Boolean {
                         val until=android.os.SystemClock.elapsedRealtime()+5_000
                         while(android.os.SystemClock.elapsedRealtime()<until) {
@@ -73,7 +75,9 @@ class MacroWidgetTest {
                             ins.runOnMainSync {
                                 val launch=ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
                                     .filterIsInstance<MacroWidgetLaunch>().singleOrNull()
-                                matches=if(visible) launch?.isTaskRoot==true else launch==null
+                                matches=if(visible) launch?.isTaskRoot==true &&
+                                    launch.obtainStyledAttributes(intArrayOf(android.R.attr.windowDisablePreview)).use { it.getBoolean(0,false) }
+                                else launch==null
                             }
                             if(matches) return true
                             Thread.sleep(50)
@@ -84,7 +88,7 @@ class MacroWidgetTest {
                         val view=host.createView(app,id,provider)
                         assertTrue(view.findViewById<View>(R.id.widget_root).performClick())
                     }
-                    assertTrue("Train widget did not open a separate task",awaitWidgetWindow(true))
+                    assertTrue("Widget did not open a separate task with the launch preview disabled for $kind",awaitWidgetWindow(true))
                     ins.waitForIdleSync()
                     assertTrue(ins.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
                     assertTrue("Back did not close the widget task",awaitWidgetWindow(false))
