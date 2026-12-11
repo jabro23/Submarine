@@ -99,11 +99,15 @@ internal object SharedAudio {
     }
     fun spectrumPositionMs():Int =
         if(playing && !seekInFlight) player?.currentPosition ?: position else position
+    fun pauseForRadiogram() {
+        if(ready && playing) player?.let(::pause) else if(!ready && player!=null) close()
+    }
     fun toggle(){
         val current=player ?: return
         if(!ready)return
         if(playing){pause(current);return}
         if(videoBlocksAudio)return
+        RadiogramPlayer.stop()
         current.start();playing=true;notifyPlayer()
         ticker=scope.launch { while(isActive && playing){
             if(!seekInFlight) {
@@ -115,10 +119,12 @@ internal object SharedAudio {
     }
     fun videoCapture(active:Boolean) {
         videoCapture=active
+        if(active) RadiogramPlayer.stop()
         if(active && ready && playing) player?.let(::pause)
     }
     fun videoPlayback(owner:Any,active:Boolean) {
         if(active) {
+            RadiogramPlayer.stop()
             videoOwner=owner
             videoPlaying=true
             if(ready && playing) player?.let(::pause)
@@ -150,6 +156,7 @@ internal object SharedAudio {
         start(repo,owner,file,selected.coerceAtLeast(0))
     }
     private fun start(repo:Repository,owner:String,file:Attachment,at:Int){
+        RadiogramPlayer.stop()
         release();index=at;author=owner;fileId=file.id;notifyPlayer()
         val current=MediaPlayer();player=current
         fun fail(){if(player===current){close();author=owner;fileId=file.id;failed=true}}

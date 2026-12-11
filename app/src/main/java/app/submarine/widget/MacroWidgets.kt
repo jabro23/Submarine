@@ -402,9 +402,11 @@ internal object MacroWidgetState {
             actions.setOnClickPendingIntent(R.id.macro_widget_refresh_control,refreshAction)
             actions.setOnClickPendingIntent(R.id.widget_refresh,refreshAction)
             actions.setOnClickPendingIntent(R.id.widget_settings,PendingIntent.getActivity(context,id,settings,flags))
-            val open=Intent(context,MacroWidgetSettings::class.java).setAction("app.submarine.widget.OPEN")
+            val open=Intent(context,if(enabled) MacroWidgetLaunch::class.java else MacroWidgetSettings::class.java)
+                .setAction("app.submarine.widget.OPEN")
                 .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,id)
-            if(enabled) open.putExtra(EXTRA_MACRO_WIDGET_OPEN,kind.name)
+            if(enabled) open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                .putExtra(EXTRA_MACRO_WIDGET_OPEN,kind.name)
             views.setOnClickPendingIntent(R.id.widget_root,PendingIntent.getActivity(context,id,open,flags))
             views.setPendingIntentTemplate(R.id.macro_widget_list,PendingIntent.getActivity(context,id,
                 Intent(open).setAction("app.submarine.widget.OPEN_ROW"),PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))

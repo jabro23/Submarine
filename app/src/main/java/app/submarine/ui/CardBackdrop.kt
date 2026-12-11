@@ -391,6 +391,12 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
     return paletteGlassColor(base).copy(alpha=minOf(base.alpha,alpha,maxAlpha))
 }
 
+@Composable internal fun macroResultTint(base:Color):Color {
+    val tint=frostedTint(base)
+    return if(LocalPopupGlassSource.current==app.submarine.core.PopupGlassSource.SCREEN)
+        tint.copy(alpha=maxOf(.87f,tint.alpha)) else tint
+}
+
 @Composable internal fun FrostedDropdownMenu(expanded:Boolean,onDismissRequest:()->Unit,
     shape:RoundedCornerShape=RoundedCornerShape(20.dp),fadeScrollEdges:Boolean=false,
     scrolledBackdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current,

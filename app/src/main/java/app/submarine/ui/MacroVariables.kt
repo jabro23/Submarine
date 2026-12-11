@@ -34,12 +34,14 @@ import kotlinx.coroutines.delay
     openTrains:(()->Unit)?=null,
     openWeather:(()->Unit)?=null,
     activeIndicator:Boolean=false,
+    radioAction:(()->Unit)?=null,
+    radioSelected:Boolean=false,
     insert:(String)->Unit
 ) {
     val values=state?.localMacroValues().orEmpty()
-    if(values.isEmpty() && commands.isEmpty() && openTrains==null && openWeather==null) return
+    if(values.isEmpty() && commands.isEmpty() && openTrains==null && openWeather==null && radioAction==null) return
     var expanded by remember { mutableStateOf(false) }
-    val label=stringResource(when { openTrains!=null || openWeather!=null -> Strings.macro_title; commands.isEmpty() -> Strings.macro_insert_variable
+    val label=stringResource(when { openTrains!=null || openWeather!=null || radioAction!=null -> Strings.macro_title; commands.isEmpty() -> Strings.macro_insert_variable
         else -> Strings.macro_insert_command_or_variable })
     val indicatorDescription=stringResource(Strings.train_countdown_active)
     Box(modifier,contentAlignment=Alignment.Center) {
@@ -57,6 +59,9 @@ import kotlinx.coroutines.delay
         }
         MacroPopupBackdrop(scrolledBackdrop) {
             FrostedDropdownMenu(expanded,{expanded=false},fadeScrollEdges=true,scrolledBackdrop=scrolledBackdrop) {
+                if(radioAction!=null) DropdownMenuItem(
+                    text={ Text(if(radioSelected) "Отключить радиограмму" else "Отправить радиограмму") },
+                    leadingIcon={ Text("· − ·") },onClick={ expanded=false; radioAction() })
                 if(openTrains!=null) DropdownMenuItem(text={ Text(stringResource(Strings.train_macro_title)) },
                     leadingIcon={ Icon(Icons.Outlined.Train,null) },onClick={ expanded=false; openTrains() })
                 if(openWeather!=null) DropdownMenuItem(text={ Text(stringResource(Strings.weather_macro_title)) },

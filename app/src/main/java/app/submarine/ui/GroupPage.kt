@@ -427,7 +427,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                     GroupIcon(76)
                                     Text(group.title,style=MaterialTheme.typography.headlineSmall,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
                                     Text(stringResource(LocalizedStrings.ui_you_re_invited)+name(group.admin),style=MaterialTheme.typography.bodyMedium)
-                                    androidx.compose.animation.AnimatedContent(joining || busy,label="Invitation confirmation") { waiting ->
+                                    androidx.compose.animation.AnimatedContent(joining,label="Invitation confirmation") { waiting ->
                                         if(waiting) {
                                             Surface(shape=RoundedCornerShape(18.dp),color=MaterialTheme.colorScheme.surfaceVariant) {
                                                 Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically,
@@ -437,10 +437,10 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                                 }
                                             }
                                         } else Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                                            Button(modifier=Modifier.fillMaxWidth(),onClick={run {repo.groupAction(group.id,"join")}}) {
+                                            Button(modifier=Modifier.fillMaxWidth(),enabled=!busy,onClick={run {repo.groupAction(group.id,"join")}}) {
                                                 Text(stringResource(LocalizedStrings.ui_join_a_group))
                                             }
-                                            FilledTonalButton(modifier=Modifier.fillMaxWidth(),
+                                            FilledTonalButton(modifier=Modifier.fillMaxWidth(),enabled=!busy,
                                                 onClick={run {repo.respondToGroupInvitation(group.admin,group.id,accept=false)}},
                                                 colors=ButtonDefaults.filledTonalButtonColors(
                                                     containerColor=MaterialTheme.colorScheme.errorContainer,
@@ -640,7 +640,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                                     }
                                                     val tap={confirmation=(if(incoming) "contactAccept" else "contactAsk") to actor}
                                                     if(incoming) FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-                                                        Button(onClick=tap,enabled=!busy,shape=RoundedCornerShape(14.dp)) {Text(label)}
+                                                Button(onClick=tap,enabled=!busy && state.canNotifyGroupLeave(group,repo.identity.id),shape=RoundedCornerShape(14.dp)) {Text(label)}
                                                         Button(onClick={ run { repo.declineGroupContact(group.id,actor) } },
                                                             enabled=!busy,shape=RoundedCornerShape(14.dp),
                                                             colors=ButtonDefaults.buttonColors(
@@ -652,10 +652,13 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                                     else {
                                                         if(pending) Text(stringResource(LocalizedStrings.group_request_sent),style=MaterialTheme.typography.bodySmall)
                                                         val colors=MaterialTheme.colorScheme
-                                                        FilledTonalButton(onClick=tap,enabled=!busy,shape=RoundedCornerShape(14.dp),
+                                                        FilledTonalButton(onClick=tap,enabled=!busy && state.canNotifyGroupLeave(group,repo.identity.id),shape=RoundedCornerShape(14.dp),
                                                             colors=ButtonDefaults.filledTonalButtonColors(
                                                                 containerColor=androidx.compose.ui.graphics.lerp(colors.primaryContainer,colors.primary,.18f),
                                                                 contentColor=colors.onPrimaryContainer)) {Text(label)}
+                                                        if(pending) GroupAppearanceRemoval(stringResource(LocalizedStrings.group_proposal_withdraw),!busy) {
+                                                            run { repo.withdrawGroupContact(group.id,actor) }
+                                                        }
                                                     }
                                                 }
                                                 if(actor==group.admin) Text(stringResource(LocalizedStrings.ui_administrator),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -686,7 +689,9 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                                 }) {
                                                     Text(stringResource(LocalizedStrings.group_resend_invitation))
                                                 }
-                                                FilledTonalButton(onClick={confirmation="revokeInvite" to actor},
+                                            }
+                                            if(admin) {
+                                                FilledTonalButton(onClick={confirmation="revokeInvite" to actor},enabled=!busy,
                                                     colors=ButtonDefaults.filledTonalButtonColors(containerColor=MaterialTheme.colorScheme.errorContainer,
                                                         contentColor=MaterialTheme.colorScheme.onErrorContainer)) {
                                                     Text(stringResource(LocalizedStrings.revoke_group_invitation))
@@ -943,7 +948,9 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                                 }
                                             }
                                             if(line.text.isNotEmpty()) {
-                                                if(contactCard(line.text)!=null) SharedContactCard(repo,line.text,line.author,group.id,selected.isNotEmpty()) {toggleLine(line.id)}
+                                                val radio=radiogramText(line.text)
+                                                if(radio!=null) RadiogramCard(repo.identity.id,line.id,radio)
+                                                else if(contactCard(line.text)!=null) SharedContactCard(repo,line.text,line.author,group.id,selected.isNotEmpty()) {toggleLine(line.id)}
                                                 else {
                                                     MessageTextWithLinkPreview(line.text)
                                                     WebLinkCard(line.text,line.attachment,repo,origin,selected.isNotEmpty()) { toggleLine(line.id) }
@@ -1037,12 +1044,12 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                             } },leaving)
                             }
                             }
-                            MessageComposer(group.id,draft,{draft=it},false,reply?.let {it.text.ifBlank {it.attachment?.name.orEmpty()}}.orEmpty(),attachments,busy,{if(reply!=null) reply=null else attachments=emptyList()},{picking=true},{
+                            MessageComposer(group.id,draft,{draft=it},false,reply?.let {radiogramPreview(it.text).ifBlank {it.attachment?.name.orEmpty()}}.orEmpty(),attachments,busy,{if(reply!=null) reply=null else attachments=emptyList()},{picking=true},{ radio ->
                                 val outgoing=draft; val files=attachments
                                 remindDiskSignIn()
                                 run {
                                     preparing=files.isNotEmpty()
-                                    try { repo.sendGroup(group.id,outgoing,files,reply?.id); reply=null; draft=""; attachments=emptyList(); follow=true }
+                                    try { repo.sendGroup(group.id,outgoing,files,reply?.id,radiogram=radio); reply=null; draft=""; attachments=emptyList(); follow=true }
                                     finally { preparing=false }
                                 }
                             },limit=3000,repo=repo,groupMacros=true,onVideoRecordingChanged={recordingCircle=it},showDraftOverlay=false,showReplyOverlay=false,panelOpacity=if(hasWallpaper) state.conversationPanelOpacity else 0f,sendCircle={file -> remindDiskSignIn(); repo.sendGroup(group.id,"",listOf(file))},preparing=preparing && oversized==null,clearAttachments={attachments=emptyList()},attachmentPickerOpen=picking,discardAttachment={ voice -> attachments=attachments.filterNot { it.id==voice.id } },onGif={attachments=(attachments+it).take(10)},attachmentInside=state.attachmentInsideComposer,attachmentInHeader=state.attachmentShortcut,scrolledBackdrop=scrolledBackdrop,navigationInset=bottomInset,conversationWallpaper=hasWallpaper)
@@ -1050,9 +1057,15 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                         } }
                         val chosenId=chosen
                         if(chosenId.isNotEmpty()) MessageMenuDialog(stringResource(LocalizedStrings.extra_action_with_the_message),
-                            group.lines.find {it.id==chosenId}?.text.orEmpty(),{chosen=""},historyBackdrop=scrolledBackdrop) {
+                            group.lines.find {it.id==chosenId}?.text?.let { if(radiogramText(it)!=null) RADIOGRAM_TITLE else it }.orEmpty(),{chosen=""},historyBackdrop=scrolledBackdrop) {
                             ReactionPicker(group.reactions[chosenId]?.get(repo.identity.id)) { emoji -> run {repo.groupAction(group.id,"react",emoji,chosenId)} }
                             group.lines.find {it.id==chosen}?.let { line ->
+                                radiogramText(line.text)?.takeUnless { radioSoundRequired(context) }?.let { text ->
+                                    QuickCommand("Показать текст без воспроизведения",Icons.Outlined.Visibility) {
+                                        RadiogramPlayer.reveal(context,radioKey(repo.identity.id,line.id,text),text.length)
+                                        chosen=""
+                                    }
+                                }
                                 val active=group.pins[line.id]?.active==true
                                 PinQuickAction(active) { chosen=""; run {repo.groupAction(group.id,"pin",(!active).toString(),line.id)} }
                                 CopyMessageLinkCommand(line.text) { showNotice -> chosen=""; if(showNotice) feedback("Ссылка скопирована",true) }

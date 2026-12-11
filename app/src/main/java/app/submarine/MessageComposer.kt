@@ -36,7 +36,7 @@ import app.submarine.data.Repository
 import app.submarine.ui.*
 import kotlinx.coroutines.*
 
-@Composable internal fun MessageComposer(chat:String,draft:String,onDraft:(String)->Unit,editing:Boolean,quote:String,files:List<Attachment>,busy:Boolean,cancel:()->Unit,attach:()->Unit,send:()->Unit,limit:Int=16_000,repo:Repository?=null,onGif:((Attachment)->Unit)?=null,discardAttachment:(Attachment)->Unit={cancel()},attachmentPickerOpen:Boolean=false,clearAttachments:()->Unit={files.forEach(discardAttachment)},attachmentInHeader:Boolean=false,onRecordingChanged:(Boolean)->Unit={},showDraftOverlay:Boolean=true,preparing:Boolean=false,sendCircle:(suspend (Attachment)->Unit)?=null,panelOpacity:Float=0f,cancelReply:()->Unit=cancel,showReplyOverlay:Boolean=true,attachmentInside:Boolean=false,scrolledBackdrop:ScrolledBackdrop?=null,onVideoRecordingChanged:(Boolean)->Unit={},groupMacros:Boolean=false,navigationInset:Dp=0.dp,conversationWallpaper:Boolean=false) {
+@Composable internal fun MessageComposer(chat:String,draft:String,onDraft:(String)->Unit,editing:Boolean,quote:String,files:List<Attachment>,busy:Boolean,cancel:()->Unit,attach:()->Unit,send:(Boolean)->Unit,limit:Int=16_000,repo:Repository?=null,onGif:((Attachment)->Unit)?=null,discardAttachment:(Attachment)->Unit={cancel()},attachmentPickerOpen:Boolean=false,clearAttachments:()->Unit={files.forEach(discardAttachment)},attachmentInHeader:Boolean=false,onRecordingChanged:(Boolean)->Unit={},showDraftOverlay:Boolean=true,preparing:Boolean=false,sendCircle:(suspend (Attachment)->Unit)?=null,panelOpacity:Float=0f,cancelReply:()->Unit=cancel,showReplyOverlay:Boolean=true,attachmentInside:Boolean=false,scrolledBackdrop:ScrolledBackdrop?=null,onVideoRecordingChanged:(Boolean)->Unit={},groupMacros:Boolean=false,navigationInset:Dp=0.dp,conversationWallpaper:Boolean=false) {
     var editorValue by remember(chat) { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(draft)) }
     val editorFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(draft,editing) {
@@ -95,6 +95,10 @@ import kotlinx.coroutines.*
     val trainReminders by TrainReminders.active.collectAsState()
     val trainCountdownActive=trainReminders.any { it.profile==repo?.identity?.id }
     var trainLaunch by remember(chat) { mutableStateOf<TrainCommand?>(null) }
+    var sendRadio by remember(chat) { mutableStateOf(false) }
+    val radioEnabled=radioSendingEnabled()
+    val radioAvailable=radioEnabled && repo!=null && !editing && files.isEmpty()
+    LaunchedEffect(radioAvailable) { if(!radioAvailable) sendRadio=false }
     var weatherOpen by remember(chat) { mutableStateOf(false) }
     fun openTrains(command:TrainCommand) {
         focusManager.clearFocus()
@@ -104,12 +108,13 @@ import kotlinx.coroutines.*
         trainLaunch=command
     }
     fun sendOrOpenMacro() {
+        if(sendRadio && radioAvailable) { send(true); sendRadio=false; return }
         val settings=recordingSettings
         val train=settings?.trainMacro?.takeIf { option ->
             settings.chatMacros.none { it.enabled && it.definition.command==option.command }
         }
         val command=train?.match(draft).takeIf { !editing && files.isEmpty() }
-        if(command==null) send() else {
+        if(command==null) send(false) else {
             onDraft("")
             openTrains(command)
         }
@@ -135,6 +140,11 @@ import kotlinx.coroutines.*
             .background(conversationPanelColor(panelOpacity)).padding(bottom=navigationInPanel)
         var modeChange by remember(chat) { mutableStateOf<RecordingModeChange?>(null) }
         Box(Modifier.fillMaxWidth().zIndex(if(scrolledBackdrop==null) 0f else 1f)) {
+        Column(Modifier.fillMaxWidth()) {
+        AnimatedVisibility(sendRadio && radioAvailable,
+            modifier=Modifier.padding(horizontal=16.dp).align(Alignment.End)) {
+            AssistChip(onClick={sendRadio=false},label={Text("Передача азбукой Морзе")})
+        }
         Column(Modifier.fillMaxWidth().then(panel)) {
         BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=5.dp)) {
             val density=androidx.compose.ui.platform.LocalDensity.current
@@ -162,7 +172,7 @@ import kotlinx.coroutines.*
             }
             val enableTrains=recordingSettings?.trainMacro?.enabled==true || trainCountdownActive
             val enableWeather=recordingSettings?.weatherMacroEnabled==true
-            val showMacros=macrosEnabled && (enableTrains || enableWeather || commands.isNotEmpty() || !serviceMacros?.localMacroValues().isNullOrEmpty())
+            val showMacros=radioAvailable || macrosEnabled && (enableTrains || enableWeather || commands.isNotEmpty() || !serviceMacros?.localMacroValues().isNullOrEmpty())
             val toolsCount=1+(if(separateAttachment) 1 else 0)+(if(showMacros) 1 else 0)
             val baseline=with(density) {(maxWidth-48.dp*toolsCount-86.dp).roundToPx().coerceAtLeast(1)}
             val text=editorValue.text
@@ -201,8 +211,9 @@ import kotlinx.coroutines.*
                 if(showMacros) MacroVariablePicker(serviceMacros,enabled=!busy && !recording,compact=true,
                     modifier=Modifier.align(Alignment.CenterStart).then(toolOffset(toolsCount-1)).size(48.dp),
                     commands=commands,scrolledBackdrop=scrolledBackdrop,activeIndicator=trainCountdownActive,
-                    openTrains=if(enableTrains) ({openTrains(TrainCommand.OPEN)}) else null,
-                    openWeather=if(enableWeather) ({
+                    radioAction=if(radioAvailable) ({sendRadio=!sendRadio}) else null,radioSelected=sendRadio,
+                    openTrains=if(macrosEnabled && enableTrains) ({openTrains(TrainCommand.OPEN)}) else null,
+                    openWeather=if(macrosEnabled && enableWeather) ({
                         focusManager.clearFocus()
                         keyboard?.hide()
                         emojiOpen=false
@@ -242,13 +253,19 @@ import kotlinx.coroutines.*
                 val allowVoice=recordingSettings?.voiceMessages==true
                 val allowCircle=recordingSettings?.videoCircles==true && LocalContext.current.packageManager
                     .hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY)
-                val canSend=draft.isNotBlank() || files.isNotEmpty()
+                val canSend=(draft.isNotBlank() || files.isNotEmpty()) &&
+                    (!sendRadio || draft.length<=limit-RADIOGRAM_PREFIX.length)
                 val canRecord=!editing && voice==null && files.none { it.isVideoCircle } && files.size<10
                 if(repo!=null && (allowVoice || allowCircle) && onGif!=null)
                     key(chat) { VoiceRecordButton(repo,allowVoice,allowCircle,canSend,::sendOrOpenMacro,onGif,extraWidth,inputHeight,
                         sendCircle=sendCircle,onVideoRecording=onVideoRecordingChanged,
                         enabled=!busy && (canSend || canRecord),canRecord=canRecord,floating=floating,
-                        onModeChanged={ modeChange=RecordingModeChange(it) }) {
+                        allowRadio=radioAvailable,radioSelected=sendRadio,
+                        focusText={editorFocus.requestFocus(); keyboard?.show()},
+                        onModeChanged={ mode ->
+                            sendRadio=mode==ComposerMode.RADIO
+                            modeChange=mode.takeUnless { sendRadio }?.let(::RecordingModeChange)
+                        }) {
                         recording=it; onRecordingChanged(it)
                     } }
                 else Box(Modifier.padding(start=6.dp).width(48.dp+extraWidth).height(inputHeight),contentAlignment=Alignment.CenterEnd) {
@@ -258,7 +275,8 @@ import kotlinx.coroutines.*
                     IconButton(onClick=::sendOrOpenMacro,enabled=!busy && canSend,
                         modifier=fill.composerActionFlash(!busy && canSend,ink)) {
                         if(busy) CircularProgressIndicator(Modifier.size(22.dp),color=ink)
-                        else Icon(Icons.AutoMirrored.Outlined.Send,stringResource(LocalizedStrings.ui_send),
+                        else Icon(if(sendRadio) Icons.Outlined.Sensors else Icons.AutoMirrored.Outlined.Send,
+                            if(sendRadio) "Отправить радиограмму" else stringResource(LocalizedStrings.ui_send),
                             modifier=if(floating) Modifier.offset(x=1.dp) else Modifier,tint=ink)
                     }
                 }
@@ -277,6 +295,7 @@ import kotlinx.coroutines.*
                 editorValue = androidx.compose.ui.text.input.TextFieldValue(updated,androidx.compose.ui.text.TextRange(start+emoji.length))
                 onDraft(updated); true
             } else false
+        }
         }
         }
         }

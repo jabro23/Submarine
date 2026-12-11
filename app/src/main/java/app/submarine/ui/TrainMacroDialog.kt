@@ -80,7 +80,8 @@ private val trainLightColors=lightColorScheme(
 
 @OptIn(ExperimentalMaterial3Api::class,ExperimentalLayoutApi::class)
 @Composable internal fun TrainMacroDialog(repo:Repository,options:TrainMacroOptions,command:TrainCommand,close:()->Unit,
-    screenBackdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current,sendToChat:(suspend (String)->Unit)?=null) = MacroPopupBackdrop(screenBackdrop) {
+    screenBackdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current,promptForSetup:Boolean=true,
+    sendToChat:(suspend (String)->Unit)?=null) = MacroPopupBackdrop(screenBackdrop) {
     val context=LocalContext.current
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     val scope=rememberCoroutineScope()
@@ -148,7 +149,7 @@ private val trainLightColors=lightColorScheme(
     }
     LaunchedEffect(repo) {
         key=runInterruptible(Dispatchers.IO) { store.key(repo.identity.id) }
-        if(key.isBlank()) settings=true
+        if(key.isBlank() && promptForSetup) settings=true
         if(command==TrainCommand.BACK && options.from!=null && options.to!=null) {
             repo.updateTrainMacro(options.copy(from=options.to,to=options.from))
         }
@@ -520,8 +521,8 @@ private enum class TrainPicker(val title:String,val level:Int=-1) {
             trip.arrivalPlatform?.let { Text("Прибытие · путь / платформа: $it",style=MaterialTheme.typography.labelMedium) }
         }
     }
-    if(onOpen==null) Surface(modifier,shape=shape,color=frostedTint(tint),content=card)
-    else Surface(onClick=onOpen,modifier=modifier,shape=shape,color=frostedTint(tint),content=card)
+    if(onOpen==null) Surface(modifier,shape=shape,color=macroResultTint(tint),content=card)
+    else Surface(onClick=onOpen,modifier=modifier,shape=shape,color=macroResultTint(tint),content=card)
 }
 
 @Composable private fun TrainTimeColumn(label:String,time:String?,station:String?,modifier:Modifier) {

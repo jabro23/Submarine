@@ -20,6 +20,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -46,15 +48,19 @@ import kotlinx.serialization.json.Json
     var open by remember { mutableStateOf(false) }
     var key by remember { mutableStateOf("") }
     var keyReady by remember { mutableStateOf(false) }
-    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.weight(1f)) {
-            Toggle(stringResource(R.string.train_macro_title),options.enabled) { enabled ->
-                scope.launch { repo.updateTrainMacro(options.copy(enabled=enabled)) }
+    Row(Modifier.fillMaxWidth().padding(horizontal=settingsTextInset),
+        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+        FilledTonalButton(onClick={open=true},modifier=Modifier.weight(1f)) {
+            Icon(Icons.Outlined.Train,null,Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Column {
+                Text(stringResource(R.string.train_macro_title))
+                Text("Настроить",style=MaterialTheme.typography.labelSmall)
             }
         }
-        FilledTonalIconButton(onClick={open=true}) {
-            Icon(Icons.Outlined.Train,stringResource(R.string.train_macro_settings))
-        }
+        Switch(checked=options.enabled,onCheckedChange={ enabled ->
+            scope.launch { repo.updateTrainMacro(options.copy(enabled=enabled)) }
+        },modifier=Modifier.semantics { contentDescription="Макрос электричек" })
     }
     LaunchedEffect(open) {
         if(open) {

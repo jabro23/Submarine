@@ -10,6 +10,8 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import app.submarine.widget.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -63,6 +65,30 @@ class MacroWidgetTest {
                 }
                 assertTrue("No refresh animation for $kind",sawAnimation)
                 assertTrue("No completed manual refresh for $kind",done)
+                if(kind==MacroWidgetKind.TRAINS) {
+                    fun awaitWidgetWindow(visible:Boolean):Boolean {
+                        val until=android.os.SystemClock.elapsedRealtime()+5_000
+                        while(android.os.SystemClock.elapsedRealtime()<until) {
+                            var matches=false
+                            ins.runOnMainSync {
+                                val launch=ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                                    .filterIsInstance<MacroWidgetLaunch>().singleOrNull()
+                                matches=if(visible) launch?.isTaskRoot==true else launch==null
+                            }
+                            if(matches) return true
+                            Thread.sleep(50)
+                        }
+                        return false
+                    }
+                    ins.runOnMainSync {
+                        val view=host.createView(app,id,provider)
+                        assertTrue(view.findViewById<View>(R.id.widget_root).performClick())
+                    }
+                    assertTrue("Train widget did not open a separate task",awaitWidgetWindow(true))
+                    ins.waitForIdleSync()
+                    assertTrue(ins.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
+                    assertTrue("Back did not close the widget task",awaitWidgetWindow(false))
+                }
                 host.deleteAppWidgetId(id)
             }
         } finally {

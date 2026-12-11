@@ -432,7 +432,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         val lines=(group.lines+line).takeLast(2000)
         return putGroup(queued,group.copy(lines=lines,pendingLineIds=(group.pendingLineIds+line.id).intersect(lines.map { it.id }.toSet()),
             forwardedLines=if(w.author=="forwarded") group.forwardedLines+line.id else group.forwardedLines,
-            replies=if(quoted==null) group.replies else group.replies+(line.id to ReplyReference(quoted.id,quoted.author,quoted.text.take(500),quoted.attachment?.name.orEmpty()))))
+            replies=if(quoted==null) group.replies else group.replies+(line.id to ReplyReference(quoted.id,quoted.author,radiogramPreview(quoted.text).take(500),quoted.attachment?.name.orEmpty()))))
     }
     private fun groupRoster(s:VaultState,g:SubGroup,version:Long):GroupWire {
         val names=g.members.associateWith { member ->
@@ -571,7 +571,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         val time=maxOf(System.currentTimeMillis(),(g.lines.lastOrNull()?.time ?: 0L)+1)
         val row=GroupLine(newId(),identity.id,s.name,wire.value,time,file,album=wire.albumPart(file))
         val ref=g.lines.find { it.id==wire.author && !it.system }?.let {
-            ReplyReference(it.id,it.author,it.text.take(500),it.attachment?.name.orEmpty())
+            ReplyReference(it.id,it.author,radiogramPreview(it.text).take(500),it.attachment?.name.orEmpty())
         }
         val packet=GroupWire("meshLine",g.id,value=ref?.let { codec.encodeToString(it) }.orEmpty(),line=row,
             version=requireNotNull(g.deliveryRoster).version,author=wire.author)
@@ -614,7 +614,21 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         val request=group.contactRequests.getValue(target)
         require(requestDigest==null || digest(request.encodeToByteArray())==requestDigest)
         val updated=group.copy(contactRequests=group.contactRequests-target)
-        groupSend(putGroup(state,updated),group.admin,GroupWire("contactDecline",id,author=target))
+        val local=putGroup(state,updated)
+        if(state.canNotifyGroupLeave(group,identity.id))
+            groupSend(local,group.admin,GroupWire("contactDecline",id,author=target))
+        else local
+    }
+
+    suspend fun withdrawGroupContact(id:String,target:String)=change { state ->
+        val group=state.groups.first { it.id==id }
+        require(!group.closed && !group.invited && identity.id in group.members)
+        if(target !in group.requestedContacts) return@change state
+        val queued=state.events.asSequence().filter {
+            it.id in state.outbox && it.chatId==group.admin && it.isGroupWire("contactAsk")
+        }.filter { codec.decodeFromString<GroupWire>(it.text).let { wire -> wire.group==id && wire.author==target } }
+            .map { it.id }.toSet()
+        putGroup(state.copy(outbox=state.outbox-queued),group.copy(requestedContacts=group.requestedContacts-target))
     }
 
     private fun addGroupContact(state:VaultState,actor:String,link:String):VaultState {
@@ -777,8 +791,10 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         val request=group.invitationProposals.first { it.id==requestId }
         require(request.proposer==identity.id && request.status==GroupProposalStatus.WAITING &&
             identity.id in group.members && group.admin!=identity.id && !group.closed && !group.invited)
-        groupSend(putGroupProposal(state,group,request.copy(status=GroupProposalStatus.WITHDRAWN,updatedAt=System.currentTimeMillis())),
-            group.admin,GroupWire("inviteWithdraw",id,members=setOf(request.target),author=request.id))
+        val updated=putGroupProposal(state,group,request.copy(status=GroupProposalStatus.WITHDRAWN,updatedAt=System.currentTimeMillis()))
+        if(state.canNotifyGroupLeave(group,identity.id))
+            groupSend(updated,group.admin,GroupWire("inviteWithdraw",id,members=setOf(request.target),author=request.id))
+        else updated
     }
 
     internal suspend fun decideGroupInviteProposal(id:String,requestId:String,approve:Boolean)=change { state ->
@@ -969,8 +985,14 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         val updated=group.copy(version=revision,pending=group.pending-target,
             revokedInvitations=group.revokedInvitations+(target to revision))
         val relay=group.invitationProposals.firstOrNull { it.target==target && it.relayVersion>0 && it.status==GroupProposalStatus.SENT }
-        val revoked=if(relay!=null) sendGroupInvitationGrant(putGroup(state,updated),updated,relay,revision,revoked=true)
-            else groupSend(putGroup(state,updated),target,GroupWire("revokeInvite",id,group.title,version=revision))
+        val local=putGroup(state,updated)
+        val revoked=when {
+            relay!=null && state.diskUrl.isNotEmpty() && hasGroupLink(state,group,relay.proposer) ->
+                sendGroupInvitationGrant(local,updated,relay,revision,revoked=true)
+            relay==null && state.peers.any { it.id==target } ->
+                groupSend(local,target,GroupWire("revokeInvite",id,group.title,version=revision))
+            else -> local
+        }
         updateSentGroupProposals(revoked,id,target,GroupProposalStatus.REVOKED)
     }
 
@@ -1019,6 +1041,11 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             it.id==groupId && it.admin==admin && it.invited && !it.closed && !state.groupJoinRequested(it,identity.id)
         }
         require(invite?.id==groupId && invite.admin==admin)
+        if(!accept && (if(invite.relayBroker!=null) invite.relayExpiresAt<System.currentTimeMillis() ||
+                state.diskUrl.isEmpty() || state.peers.none { it.id==invite.relayBroker && it.hasGroupDiskKeys() }
+            else state.peers.none { it.id==admin } && invite.scopedInvitationPeer(identity.id,admin)==null)) {
+            return@change putGroup(state,invite.copy(closed=true))
+        }
         if(invite.relayBroker!=null) return@change answerGroupInvitationGrant(state,invite,accept)
         val updated=groupSend(state,admin,GroupWire(if(accept) "join" else "declineInvite",groupId,version=invite.invitationVersion))
         if(accept) updated else putGroup(updated,invite.copy(closed=true))
@@ -1036,10 +1063,12 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             }
         }
     }
-    suspend fun sendGroup(id:String,text:String,attachments:List<Attachment>,replyTo:String?=null,shareReceipt:String?=null) {
+    suspend fun sendGroup(id:String,text:String,attachments:List<Attachment>,replyTo:String?=null,shareReceipt:String?=null,radiogram:Boolean=false) {
         require(attachments.size<=10)
-        val message=state.value.snapshotMessage(text)
-        val outgoing=if(attachments.isEmpty()) listOfNotNull(linkAttachment(message)) else attachments
+        val resolved=state.value.snapshotMessage(text)
+        require(!radiogram || attachments.isEmpty() && resolved.isNotBlank())
+        val message=if(radiogram) RADIOGRAM_PREFIX+resolved else resolved
+        val outgoing=if(attachments.isEmpty() && !radiogram) listOfNotNull(linkAttachment(message)) else attachments
         val album=if(attachments.count { it.isAlbumPhoto() }>1) newId() else null
         val committed=changeShared(shareReceipt) { state ->
         val group=state.groups.first { it.id==id }
@@ -1095,7 +1124,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                     ?: g.scopedInvitationKeys[actor]?.name ?: g.memberNames[actor] ?: actor.take(8)
                 val line=GroupLine(lineId ?: newId(),actor,speaker,w.value,System.currentTimeMillis(),file,album=w.albumPart(file))
                 val original=g.lines.find {it.id==w.author && !it.system}
-                val reference=original?.let {ReplyReference(it.id,it.author,it.text.take(500),it.attachment?.name.orEmpty())}
+                val reference=original?.let {ReplyReference(it.id,it.author,radiogramPreview(it.text).take(500),it.attachment?.name.orEmpty())}
                 event=GroupWire("line",g.id,value=reference?.let {codec.encodeToString(it)}.orEmpty(),line=line,version=v,author=w.author); next=g.copy(replies=if(reference==null) g.replies else g.replies+(line.id to reference),lines=(g.lines+line).takeLast(2000),forwardedLines=if(w.author=="forwarded") g.forwardedLines+line.id else g.forwardedLines); g.members
             }
             "pin" -> {
@@ -1326,7 +1355,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                 event.attachment,album=wire.albumPart(event.attachment))
             val lines=(group.lines+line).sortedBy { it.time }.takeLast(2000)
             val reply=group.lines.firstOrNull { it.id==wire.author && !it.system }?.let {
-                ReplyReference(it.id,it.author,it.text.take(500),it.attachment?.name.orEmpty())
+                ReplyReference(it.id,it.author,radiogramPreview(it.text).take(500),it.attachment?.name.orEmpty())
             }
             return putGroup(s,group.copy(lines=lines,
                 replies=if(reply==null) group.replies else group.replies+(id to reply),
@@ -1717,16 +1746,19 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             file
         }
     }
-    suspend fun send(chat: String, text: String, quote: String = "", forwarded: Boolean = false, attachment: Attachment? = null, replyTo: ReplyReference? = null,shareReceipt:String?=null) {
+    suspend fun send(chat: String, text: String, quote: String = "", forwarded: Boolean = false, attachment: Attachment? = null, replyTo: ReplyReference? = null,shareReceipt:String?=null,radiogram:Boolean=false) {
+        require(!radiogram || attachment==null && text.isNotBlank())
         require(text.isNotBlank() || attachment != null)
-        val message=if(forwarded) text.trim() else state.value.snapshotMessage(text.trim())
-        val outgoing=attachment ?: if(!forwarded) linkAttachment(message) else null
+        val resolved=if(forwarded) text.trim() else state.value.snapshotMessage(text.trim())
+        val message=if(radiogram) RADIOGRAM_PREFIX+resolved else resolved
+        require(!radiogram || message.length<=16000)
+        val outgoing=attachment ?: if(!forwarded && !radiogram) linkAttachment(message) else null
         val committed=changeShared(shareReceipt) { s -> require(chat == identity.id || s.peers.any { it.id == chat }); append(s, Event(chatId = chat, origin = identity.id, timestamp = s.nextMessageTime(chat), text = message, quote = quote.take(500), forwarded = forwarded, attachment = outgoing, replyTo = replyTo)) }
         if(committed && attachment?.isGif==true) attachmentCache.recordGifSend(listOf(attachment))
     }
     suspend fun edit(message:Message,text:String,file:Attachment?=null) {
         require(message.base.attachment?.isVideoCircle!=true)
-        mutate(message,Kind.EDIT,state.value.snapshotMessage(text.trim()),file?.takeIf { it!=message.base.attachment })
+        mutate(message,Kind.EDIT,(if(radiogramText(message.text)!=null) RADIOGRAM_PREFIX else "")+state.value.snapshotMessage(radiogramText(text)?.trim() ?: text.trim()),file?.takeIf { it!=message.base.attachment })
     }
     suspend fun sendAlbum(chat: String, text: String, quote: String, attachments: List<Attachment>, replyTo: ReplyReference? = null,shareReceipt:String?=null) {
         require(attachments.size in 1..10)

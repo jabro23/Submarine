@@ -115,11 +115,16 @@ class ConnectionService: Service() {
         if(intent?.action == "stop") { BackgroundConnection.setEnabled(this,false); stopSelf(); return START_NOT_STICKY }
         if(!BackgroundConnection.enabled(this)) { stopSelf(); return START_NOT_STICKY }
         val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel("background-connection","Фоновая связь",NotificationManager.IMPORTANCE_LOW).apply { setSound(null,null); enableVibration(false) })
+        val channel="background-connection-no-badge"
+        manager.createNotificationChannel(NotificationChannel(channel,"Фоновая связь",NotificationManager.IMPORTANCE_LOW).apply {
+            setSound(null,null)
+            enableVibration(false)
+            setShowBadge(false)
+        })
         val open = PendingIntent.getActivity(this,3102,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val stop = PendingIntent.getService(this,3103,Intent(this,ConnectionService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         lastNoticeIcon=LauncherIcons.notificationIcon(this)
-        notice = NotificationCompat.Builder(this,"background-connection").setSmallIcon(lastNoticeIcon).setGroup("submarine-background").setCategory(NotificationCompat.CATEGORY_SERVICE).setContentTitle("Submarine · в фоне").setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setSilent(true).addAction(0,"Выключить",stop)
+        notice = NotificationCompat.Builder(this,channel).setSmallIcon(lastNoticeIcon).setGroup("submarine-background").setCategory(NotificationCompat.CATEGORY_SERVICE).setContentTitle("Submarine · в фоне").setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setSilent(true).addAction(0,"Выключить",stop)
         lastNetworkStatus = networkStatus()
         val notification = notice.setContentText(lastNetworkStatus).build()
         try {

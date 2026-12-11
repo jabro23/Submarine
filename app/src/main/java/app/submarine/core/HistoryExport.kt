@@ -23,7 +23,11 @@ fun exportHistory(state: VaultState, chat: String, self: String): String = build
             if(event.forwarded) appendLine("[Переслано]")
             if(event.replyTo != null) appendLine("Ответ на: ${event.replyTo.excerpt.ifEmpty { event.replyTo.attachmentName }}")
             else if(event.quote.isNotEmpty()) appendLine("Ответ на: ${event.quote}")
-            if(message.text.isNotEmpty()) appendLine(message.text)
+            val radio=radiogramText(message.text)
+            if(radio!=null) {
+                appendLine("[Радиограмма]")
+                appendLine(radio)
+            } else if(message.text.isNotEmpty()) appendLine(message.text)
             event.attachment?.let { appendLine("[Вложение: ${it.name}, ${it.size} байт]") }
             if(message.edited) appendLine("[Изменено]")
         }

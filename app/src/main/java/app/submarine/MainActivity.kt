@@ -423,6 +423,7 @@ class MainActivity : ComponentActivity() {
         "settings","push-requests" -> "chats"
         "details","security" -> "about"
         "macros" -> "general"
+        "appearance-radiograms" -> "appearance"
         else -> "settings"
     }
     BackHandler(chat != null || dive || forwarding != null || tab != "chats") { if(forwarding != null) cancelForward() else if(dive) dive = false else if(chat != null) chat = null else tab = parentSettings(tab) }
@@ -731,7 +732,7 @@ class MainActivity : ComponentActivity() {
                         cancelReply={replyReference=null},
                         replyTarget=replyReference,
                         attach = { attachmentSheet = true },attachmentPickerOpen=attachmentSheet,
-                        send = {
+                        send = { radio ->
                             if(isCurrentChat && !busy && (draft.isNotBlank() || selectedFiles.isNotEmpty())) {
                                 val outgoing=draft
                                 val attachments=selectedFiles
@@ -746,7 +747,7 @@ class MainActivity : ComponentActivity() {
                                         when {
                                             edit!=null -> repo.edit(edit,outgoing,attachments.singleOrNull())
                                             attachments.isNotEmpty() -> repo.sendAlbum(chat,outgoing,quote,attachments,reply)
-                                            else -> repo.send(chat,outgoing,quote,replyTo=reply)
+                                            else -> repo.send(chat,outgoing,quote,replyTo=reply,radiogram=radio)
                                         }
                                         draft=""; replyReference=null; composer.cancelEdit(); selectedFiles=emptyList()
                                     } finally { busy=false; preparing=false }
@@ -764,11 +765,12 @@ class MainActivity : ComponentActivity() {
                     "network" -> NetworkScreen(repo,transport,state,links,add = { invite = true },edit = { editHost = it },dive = { dive = true })
                     "settings" -> SettingsHome { tab = it }
                     "quick" -> SettingsFeedbackHost { QuickSetup(repo) }
-                    "appearance" -> SettingsFeedbackHost { GeneralSettings(repo,state,true) }
+                    "appearance" -> SettingsFeedbackHost { GeneralSettings(repo,state,true,openRadiograms={tab="appearance-radiograms"}) }
                     "notifications" -> SettingsFeedbackHost { NotificationSettings(repo) }
                     "push-requests" -> app.submarine.push.PushPairingScreen()
                     "calls" -> SettingsFeedbackHost { CallSettings(repo,state) }
                     "general" -> SettingsFeedbackHost { GeneralSettings(repo,state,openMacros={tab="macros"}) }
+                    "appearance-radiograms" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp)) { RadiogramSettings() }
                     "macros" -> SettingsFeedbackHost { MacroSettings(repo) }
                     "about" -> SettingsFeedbackHost(lowerNotice=true) { AboutScreen(repo, checkUpdate = { updateRequest++ },details = { tab = "details" },security = { tab = "security" }) }
                     "security" -> SettingsFeedbackHost { SecurityScreen(repo) }
@@ -895,8 +897,14 @@ class MainActivity : ComponentActivity() {
             CallScreen(call,callPeer,calls,state.callRecordingEnabled,state.experimentalVideo,openDiskSignIn=::openDiskSignIn) { Avatar(callPeer?.displayName ?: "",photo = callPeer?.avatar.orEmpty(),size = 96.dp,actor=callPeer?.id) }
         }
         messageMenu?.let { message ->
-            MessageMenuDialog(stringResource(LocalizedStrings.extra_message),if(message.deleted) "Сообщение удалено" else message.text.ifBlank { message.base.attachment?.name.orEmpty() },
+            MessageMenuDialog(stringResource(LocalizedStrings.extra_message),if(message.deleted) "Сообщение удалено" else radiogramPreview(message.text).ifBlank { message.base.attachment?.name.orEmpty() },
                 {messageMenu=null},historyBackdrop=menuHistoryBackdrop) {
+                radiogramText(message.text)?.takeUnless { message.deleted || radioSoundRequired(context) }?.let { text ->
+                    QuickCommand("Показать текст без воспроизведения",Icons.Outlined.Visibility) {
+                        RadiogramPlayer.reveal(context,radioKey(repo.identity.id,message.base.id,text),text.length)
+                        messageMenu=null
+                    }
+                }
                 if(!message.deleted) ReactionPicker(message.reactions[repo.identity.id]) { emoji -> action { repo.react(message,emoji) }; messageMenu=null }
                 if(!message.deleted) {
                     val chatId=message.base.chatId

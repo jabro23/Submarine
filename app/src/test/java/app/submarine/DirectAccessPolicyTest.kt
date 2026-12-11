@@ -13,12 +13,27 @@ import app.submarine.net.ServiceAccess
 import app.submarine.net.directAccessConfirmed
 import app.submarine.net.isDiskControlFile
 import app.submarine.net.permitsDirectOn
+import app.submarine.net.probeAccess
 import app.submarine.net.usesConfiguredTls
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DirectAccessPolicyTest {
+    @Test fun diskSuccessAppearsWhileGoogleIsStillPending() {
+        val reachable=ProbeResult(true)
+        val timeout=ProbeResult(false,timeout=true)
+        assertEquals(ServiceAccess.CHECKING,probeAccess(null,null))
+        assertEquals(ServiceAccess.CHECKING,probeAccess(null,timeout))
+        assertEquals(ServiceAccess.CHECKING,probeAccess(timeout,null))
+        assertEquals(ServiceAccess.DISK_ONLY,probeAccess(null,reachable))
+        assertEquals(ServiceAccess.DISK_ONLY,probeAccess(timeout,reachable))
+        assertEquals(ServiceAccess.GOOGLE,probeAccess(reachable,reachable))
+        assertEquals(ServiceAccess.GOOGLE,probeAccess(reachable,null))
+        assertEquals(ServiceAccess.UNREACHABLE,probeAccess(timeout,ProbeResult(false)))
+    }
+
     @Test fun anOldHostCannotBypassReadinessForAPairedDiskContact() {
         val direct=Peer("peer","Peer","10.0.0.9")
         val cloud=direct.copy(diskUrl="https://disk.yandex.ru/d/test",encryptionKey="key")

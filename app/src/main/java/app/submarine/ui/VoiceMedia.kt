@@ -171,7 +171,8 @@ private enum class RecordGesture { Tap, Switch, Cancel }
     repo:Repository,allowVoice:Boolean,allowCircle:Boolean,canSend:Boolean,send:()->Unit,
     attach:(Attachment)->Unit,extraWidth:Dp,inputHeight:Dp,sendCircle:(suspend (Attachment)->Unit)?=null,
     onVideoRecording:(Boolean)->Unit={},enabled:Boolean=true,canRecord:Boolean=true,floating:Boolean=false,
-    onModeChanged:(Boolean)->Unit={},
+    allowRadio:Boolean=false,radioSelected:Boolean=false,focusText:()->Unit={},
+    onModeChanged:(ComposerMode)->Unit={},
     onRecording:(Boolean)->Unit
 ) {
     val context=LocalContext.current
@@ -193,10 +194,15 @@ private enum class RecordGesture { Tap, Switch, Cancel }
     val porthole=mediaSettings.videoPorthole
     val holdVideo=mediaSettings.holdVideoCircle
     val switchOnTap by rememberUpdatedState(mediaSettings.tapSwitchRecordingMode)
-    val video=allowCircle && (!allowVoice || preferVideo)
-    val sendLabel=stringResource(LocalizedStrings.ui_send)
+    val modes=remember(allowVoice,allowCircle,allowRadio) { composerModes(allowVoice,allowCircle,allowRadio) }
+    val preferred=if(preferVideo) ComposerMode.VIDEO else ComposerMode.VOICE
+    val mode=if(allowRadio && radioSelected) ComposerMode.RADIO else preferred.takeIf { it in modes } ?: modes.firstOrNull() ?: ComposerMode.VOICE
+    val video=mode==ComposerMode.VIDEO
+    val radio=mode==ComposerMode.RADIO
+    val canSwitch=enabled && canRecord && modes.size>1
+    val sendLabel=if(radio) "Отправить радиограмму" else stringResource(LocalizedStrings.ui_send)
     val switchLabel=stringResource(LocalizedStrings.recording_switch_action)
-    val recordLabel=stringResource(if(video) LocalizedStrings.ui_video_message else LocalizedStrings.ui_voice_message)
+    val recordLabel=if(radio) "Радиограмма" else stringResource(if(video) LocalizedStrings.ui_video_message else LocalizedStrings.ui_voice_message)
     var capture by remember { mutableStateOf<Job?>(null) }
     var started by remember {mutableLongStateOf(0L)}
     var seconds by remember {mutableIntStateOf(0)}
@@ -208,15 +214,19 @@ private enum class RecordGesture { Tap, Switch, Cancel }
     var recordControl by remember { mutableStateOf<Offset?>(null) }
     val videoAmplitude=remember { kotlinx.coroutines.flow.MutableStateFlow(0f) }
     fun switchMode() {
-        preferVideo=!preferVideo
-        val choice=preferVideo
-        scope.launch { repo.lastVideoMode(choice) }
+        val choice=nextComposerMode(modes,mode)
+        if(choice!=ComposerMode.RADIO) {
+            preferVideo=choice==ComposerMode.VIDEO
+            val saved=preferVideo
+            scope.launch { repo.lastVideoMode(saved) }
+        }
         onModeChanged(choice)
         view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
     }
     val tap by rememberUpdatedState {
         if(enabled && canSend) send()
-        else if(switchOnTap && acceptsRecording && allowVoice && allowCircle) switchMode()
+        else if(switchOnTap && canSwitch) switchMode()
+        else if(radio && acceptsRecording) focusText()
     }
     val request=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         android.widget.Toast.makeText(context,if(it.values.all {granted->granted}) "Удерживайте кнопку для записи"
@@ -361,12 +371,13 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                 contentDescription=if(canSend) sendLabel else recordLabel
                 if(!enabled) disabled()
                 if(enabled && canSend) onClick(sendLabel) { tap(); true }
-                else if(switchOnTap && acceptsRecording && allowVoice && allowCircle) onClick(switchLabel) { tap(); true }
-                if(enabled && canRecord && allowVoice && allowCircle) customActions=listOf(CustomAccessibilityAction(switchLabel) {
+                else if(switchOnTap && canSwitch) onClick(switchLabel) { tap(); true }
+                else if(radio && acceptsRecording) onClick("Ввести текст") { tap(); true }
+                if(canSwitch) customActions=listOf(CustomAccessibilityAction(switchLabel) {
                     switchMode()
                     true
                 })
-            }.pointerInput(repo,lifecycle,allowVoice,allowCircle,video,holdVideo,enabled,canSend) {
+            }.pointerInput(repo,lifecycle,modes,mode,holdVideo,enabled,canSend,canSwitch) {
                 if(!enabled) return@pointerInput
                 val swipeDistance=28.dp.toPx()
                 val cancelDistance=100.dp.toPx()
@@ -381,7 +392,7 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                             result=when {
                                 change==null || change.isConsumed -> RecordGesture.Cancel
                                 delta!=null && delta.y<=-swipeDistance && abs(delta.y)>abs(delta.x) ->
-                                    if(!switchOnTap && acceptsRecording && allowVoice && allowCircle) RecordGesture.Switch else RecordGesture.Cancel
+                                    if(!switchOnTap && canSwitch) RecordGesture.Switch else RecordGesture.Cancel
                                 delta!=null && abs(delta.x)>swipeDistance -> RecordGesture.Cancel
                                 change.changedToUpIgnoreConsumed() -> RecordGesture.Tap
                                 else -> null
@@ -398,6 +409,7 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                         RecordGesture.Cancel -> Unit
                         null -> {
                             if(!acceptsRecording) return@awaitEachGesture
+                            if(radio) { if(!canSend) focusText(); return@awaitEachGesture }
                             val released=CompletableDeferred<Boolean>()
                             begin(released)
                             if(!video || holdVideo) try {
@@ -417,6 +429,7 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                 Box(Modifier.size(44.dp).then(if(floating) Modifier.background(accent,CircleShape) else Modifier),
                     contentAlignment=Alignment.Center) {
                 Crossfade(when {
+                    radio -> Icons.Outlined.Sensors
                     canSend && started==0L -> Icons.AutoMirrored.Outlined.Send
                     video -> Icons.Outlined.Videocam
                     else -> Icons.Outlined.Mic
@@ -443,7 +456,18 @@ private enum class RecordGesture { Tap, Switch, Cancel }
     }
 }
 
-internal class RecordingModeChange(val video:Boolean)
+internal enum class ComposerMode { VOICE, VIDEO, RADIO }
+
+internal fun composerModes(voice:Boolean,video:Boolean,radio:Boolean)=buildList {
+    if(voice) add(ComposerMode.VOICE)
+    if(video) add(ComposerMode.VIDEO)
+    if(radio) add(ComposerMode.RADIO)
+}
+
+internal fun nextComposerMode(modes:List<ComposerMode>,current:ComposerMode):ComposerMode =
+    if(modes.isEmpty()) current else modes[(modes.indexOf(current)+1)%modes.size]
+
+internal class RecordingModeChange(val mode:ComposerMode)
 
 @Composable internal fun RecordingModeNotice(change:RecordingModeChange?,historyBackdrop:ScrolledBackdrop?,modifier:Modifier=Modifier) {
     if(change==null) return
@@ -463,8 +487,8 @@ internal class RecordingModeChange(val video:Boolean)
             contentColor=MaterialTheme.colorScheme.onPrimaryContainer) {
             Row(Modifier.heightIn(min=40.dp).padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically,
                 horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                Icon(if(change.video) Icons.Outlined.Videocam else Icons.Outlined.Mic,null,Modifier.size(18.dp))
-                Text(stringResource(if(change.video) LocalizedStrings.ui_video_message else LocalizedStrings.ui_voice_message),
+                Icon(if((change.mode==ComposerMode.VIDEO)) Icons.Outlined.Videocam else Icons.Outlined.Mic,null,Modifier.size(18.dp))
+                Text(stringResource(if((change.mode==ComposerMode.VIDEO)) LocalizedStrings.ui_video_message else LocalizedStrings.ui_voice_message),
                     style=MaterialTheme.typography.labelLarge,softWrap=false,maxLines=1)
             }
         }

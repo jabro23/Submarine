@@ -152,7 +152,8 @@ object MessageNotifications {
                 unread.filter { it.timelineTime<migrationCutoff }.map { it.base.id }))
             fun summary(message: Message): String = buildString {
                 val invite=groupInvitationPreview(message.text)
-                if(invite!=null) append(context.getString(R.string.notification_group_invite,invite.title))
+                if(radiogramText(message.text)!=null) append("Радиограмма")
+                else if(invite!=null) append(context.getString(R.string.notification_group_invite,invite.title))
                 else if(message.text.isNotBlank()) append(message.text.take(1000))
                 message.base.attachment?.let { file ->
                     if(isNotEmpty()) append("\n")
@@ -184,7 +185,7 @@ object MessageNotifications {
             post(group.id,group.title,unread.map { it.id }+proposals.map { it.id }+listOfNotNull(relayInvite),
                 group=true,canReply=unread.isNotEmpty()) {
                 (unread.map { line ->
-                    PreviewLine(line.name,line.text.ifBlank { line.attachment?.name ?: context.getString(R.string.extra_message) }.take(1000),line.time)
+                    PreviewLine(line.name,(if(radiogramText(line.text)!=null) "Радиограмма" else line.text).ifBlank { line.attachment?.name ?: context.getString(R.string.extra_message) }.take(1000),line.time)
                 }+proposals.map { request ->
                     PreviewLine(group.contactApplicantName(request.proposer),
                         context.getString(R.string.group_proposal_notification,request.name),request.updatedAt)

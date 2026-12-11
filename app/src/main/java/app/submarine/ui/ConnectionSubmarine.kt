@@ -25,9 +25,6 @@ import androidx.compose.ui.res.imageResource
 import app.submarine.R
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import app.submarine.net.ServiceAccess
 import app.submarine.net.ConnectionUptime
 import app.submarine.core.ConnectionBezelRange
@@ -38,28 +35,21 @@ import app.submarine.core.VideoPortholeStyle
     portholeStyle:VideoPortholeStyle?=null,thinRim:Boolean=false,shine:Boolean=false,
     bezelUptime:ConnectionUptime?=null,bezelRange:ConnectionBezelRange=ConnectionBezelRange.HOURS_3,animateCompact:Boolean=true,
     bezelResetAt:Long?=null,relief:Boolean=false) {
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val depth = remember { Animatable(0f) }
-    val light = remember { Animatable(0f) }
+    val underwater = access != ServiceAccess.GOOGLE
+    val depth = remember { Animatable(if(underwater) 1f else 0f) }
+    val light = remember { Animatable(if(access==ServiceAccess.DISK_ONLY) 1f else 0f) }
     val phase = remember { Animatable(0f) }
-    val underwater = access == ServiceAccess.DISK_ONLY || access == ServiceAccess.UNREACHABLE
-    LaunchedEffect(underwater,lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            depth.animateTo(if(underwater) 1f else 0f,tween(1800,easing = FastOutSlowInEasing))
-        }
+    LaunchedEffect(underwater) {
+        depth.animateTo(if(underwater) 1f else 0f,tween(1800,easing = FastOutSlowInEasing))
     }
-    LaunchedEffect(access,lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            light.animateTo(if(access == ServiceAccess.DISK_ONLY) 1f else 0f,tween(1200))
-        }
+    LaunchedEffect(access==ServiceAccess.DISK_ONLY) {
+        if(access==ServiceAccess.DISK_ONLY) light.animateTo(1f,tween(240))
+        else light.snapTo(0f)
     }
-    LaunchedEffect(lifecycle,compact,animateCompact) {
+    LaunchedEffect(compact,animateCompact) {
         if(compact && !animateCompact) return@LaunchedEffect
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            val duration=if(compact) 24_000 else 4_800
-            phase.snapTo(0f)
-            phase.animateTo(1f,infiniteRepeatable(tween(duration,easing = LinearEasing)))
-        }
+        val duration=if(compact) 24_000 else 4_800
+        phase.animateTo(1f,infiniteRepeatable(tween(duration,easing = LinearEasing)))
     }
     val description = when(access) {
         ServiceAccess.GOOGLE -> "Субмарина на поверхности, свет выключен"

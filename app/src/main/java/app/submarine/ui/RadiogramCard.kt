@@ -1,0 +1,264 @@
+package app.submarine.ui
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Sensors
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.VolumeOff
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.submarine.core.MorseTimeline
+import app.submarine.net.digest
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+internal const val RADIOGRAM_TITLE="Радиограмма"
+internal fun radioKey(profile:String,message:String,text:String)=digest("$profile/$message/$text".encodeToByteArray())
+
+@Composable internal fun RadiogramCard(profile:String,id:String,text:String,preview:RadioOptions?=null) {
+    val context=LocalContext.current
+    val key=remember(profile,id,text) { radioKey(profile,id,text) }
+    val track=remember(text) { MorseTimeline.encode(text) }
+    val owner=LocalLifecycleOwner.current
+    val options=preview ?: updatedRadioOptions.value ?: remember(context) { radioOptions(context) }
+    var historyReady by remember(key) { mutableStateOf(preview!=null) }
+    LaunchedEffect(key) {
+        if(preview==null) RadiogramPlayer.load(context,key)
+        historyReady=true
+    }
+    DisposableEffect(key,owner) {
+        val observer=LifecycleEventObserver { _,event -> if(event==Lifecycle.Event.ON_STOP) RadiogramPlayer.pause(key) }
+        owner.lifecycle.addObserver(observer)
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            if(preview==null) RadiogramPlayer.pause(key) else RadiogramPlayer.disposePreview(key)
+        }
+    }
+    val progress by remember(key) { derivedStateOf { RadiogramPlayer.state(key) } }
+    val speed=progress.playbackSpeed ?: progress.speed ?: options.speed
+    var settings by remember(key) { mutableStateOf(false) }
+    if(settings) FrostedAlertDialog(onDismissRequest={settings=false},
+        title={Text("Радиограммы")},text={
+            Column(Modifier.heightIn(max=530.dp).verticalScroll(rememberScrollState())) { RadiogramSettings(showHeading=false) }
+        },confirmButton={TextButton(onClick={settings=false}) {Text("Готово")}})
+    val pulse=progress.playing && track.pulseAt(progress.position)!=null
+    val gain by animateFloatAsState(if(pulse) 1f else 0f,tween(if(pulse) 40 else 160),label="radio signal")
+    val accent=if(options.style==RadioStyle.RECEIVER) Color(0xFFFFCE76) else Color(0xFFA3FAAA)
+    val shape=RoundedCornerShape(19.dp)
+    val display=RoundedCornerShape(11.dp)
+    val metal=if(options.style==RadioStyle.RECEIVER) listOf(Color(0xFF34454A),Color(0xFF17272A),Color(0xFF0F1A1D))
+        else listOf(Color(0xFF1E3930),Color(0xFF10241D),Color(0xFF081713))
+    val ink=Color(0xFFDCECE4)
+    Column(Modifier.widthIn(min=200.dp,max=320.dp).clip(shape).cardBackdrop(shape)
+        .background(Brush.verticalGradient(metal)).border(1.dp,Brush.verticalGradient(listOf(Color(0xFF728982),Color(0xFF24332F))),shape)
+        .padding(11.dp).animateContentSize(),verticalArrangement=Arrangement.spacedBy(7.dp)) {
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Outlined.Sensors,null,tint=ink)
+            Column(Modifier.weight(1f)) {
+                Text(RADIOGRAM_TITLE,color=ink,style=MaterialTheme.typography.titleSmall)
+                Text("Азбука Морзе",color=ink.copy(alpha=.74f),style=MaterialTheme.typography.labelSmall)
+            }
+            val halo=if(options.glow) gain else 0f
+            Box(Modifier.size(24.dp).background(Brush.radialGradient(listOf(accent.copy(alpha=.54f*halo),Color.Transparent)),CircleShape),
+                contentAlignment=Alignment.Center) {
+                Box(Modifier.size(11.dp).background(Brush.radialGradient(listOf(
+                    Color(0xFF364831).let { androidx.compose.ui.graphics.lerp(it,accent,gain) },Color(0xFF27332C))),CircleShape)
+                    .border(1.dp,Color(0xFF717D69),CircleShape))
+            }
+            if(preview==null) IconButton(onClick={settings=true},modifier=Modifier.size(36.dp)) {
+                Icon(Icons.Outlined.Settings,"Настройки радиограмм",tint=ink,modifier=Modifier.size(18.dp))
+            }
+        }
+        val letter=if(progress.complete && progress.playing) track.letterAt(progress.position) else
+            track.lastLetterAt(progress.position).takeIf { progress.playing }
+        val activeCode=track.letterAt(progress.position)?.code.orEmpty()
+        Box(Modifier.fillMaxWidth().clip(display).background(Color(0xFF061911))
+            .border(1.dp,accent.copy(alpha=.22f),display)) {
+            val animateTrace=progress.playing && android.animation.ValueAnimator.areAnimatorsEnabled()
+            RadioScope(options.style,accent,gain,if(animateTrace) progress.position else 0,animateTrace,options.glow)
+            if(activeCode.isNotEmpty() && progress.playing) Text(activeCode.replace('.','·').replace('-','−'),
+                Modifier.align(Alignment.BottomCenter).padding(bottom=3.dp),color=accent,fontFamily=FontFamily.Monospace,
+                style=MaterialTheme.typography.labelSmall)
+        }
+        val shownEnd=if(progress.complete) text.length else progress.revealed.coerceIn(0,text.length)
+        AnimatedVisibility(progress.playing || progress.complete || progress.position>0 || shownEnd>0,enter=fadeIn(),exit=fadeOut()) {
+            val highlight=letter?.takeIf { it.textEnd<=shownEnd }
+            val shine=if(highlight==null) 0f else (1f-(progress.position-highlight.end).coerceAtLeast(0)/360f).coerceIn(0f,1f)
+            val decoded=buildAnnotatedString {
+                if(highlight==null) append(text.substring(0,shownEnd)) else {
+                    append(text.substring(0,highlight.textStart))
+                    withStyle(SpanStyle(color=androidx.compose.ui.graphics.lerp(ink,accent,shine),background=accent.copy(alpha=shine*.22f))) {
+                        append(text.substring(highlight.textStart,highlight.textEnd))
+                    }
+                    append(text.substring(highlight.textEnd,shownEnd))
+                }
+            }
+            RadiogramTranscript(decoded,showCursor=!progress.complete &&
+                (options.style!=RadioStyle.TERMINAL || progress.position/420%2==0),ink=ink,accent=accent,
+                monospace=options.style!=RadioStyle.RECEIVER,
+                modifier=Modifier.fillMaxWidth().clip(display).background(Color(0xFF0A1713)).padding(8.dp))
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal=3.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+            IconButton(enabled=historyReady,onClick={RadiogramPlayer.toggle(context,key,track,options,preview==null)},
+                modifier=Modifier.size(48.dp)) {
+                Box(Modifier.size(42.dp).background(Brush.verticalGradient(listOf(Color(0xFF33483F),Color(0xFF14251C))),CircleShape)
+                    .border(1.dp,accent.copy(alpha=.56f),CircleShape),contentAlignment=Alignment.Center) {
+                    AnimatedContent(progress.playing || progress.loading,label="radio play") { playing ->
+                        Icon(if(playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            if(playing) "Пауза" else if(progress.complete) "Воспроизвести снова" else "Воспроизвести",tint=accent)
+                    }
+                }
+            }
+            Column(Modifier.weight(1f).padding(start=6.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                Text(if(progress.failed) "Звук недоступен" else
+                    "${radioTime(speed.elapsed(progress.position))} / ${radioTime(speed.elapsed(track.duration))}",
+                    color=ink,style=MaterialTheme.typography.labelSmall,maxLines=2)
+                LinearProgressIndicator(progress={ (progress.position.toFloat()/track.duration.coerceAtLeast(1)).coerceIn(0f,1f) },
+                    modifier=Modifier.fillMaxWidth().height(4.dp),color=accent,trackColor=accent.copy(alpha=.16f))
+            }
+            TextButton(onClick={RadiogramPlayer.speed(key,speed.next())},contentPadding=PaddingValues(horizontal=6.dp)) {
+                AnimatedContent(speed,label="radio speed") { Text(it.label,color=accent,maxLines=1,softWrap=false) }
+            }
+        }
+        AnimatedVisibility(progress.needsSound && options.requireSound,
+            enter=expandVertically(expandFrom=Alignment.Top)+fadeIn(),exit=shrinkVertically(shrinkTowards=Alignment.Top)+fadeOut()) {
+            Surface(shape=RoundedCornerShape(16.dp),color=Color(0xFF293C36),
+                contentColor=ink,modifier=Modifier.fillMaxWidth().semantics { liveRegion=LiveRegionMode.Polite }) {
+                Row(Modifier.padding(horizontal=11.dp,vertical=8.dp),
+                    horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.VolumeOff,null,Modifier.size(18.dp),tint=accent)
+                    Text("Включите звук, чтобы прослушать",style=MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+    }
+}
+
+@Composable internal fun RadiogramTranscript(text:AnnotatedString,showCursor:Boolean,ink:Color,accent:Color,
+    monospace:Boolean,modifier:Modifier=Modifier) {
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    Text(text,modifier.drawWithContent {
+        drawContent()
+        if(showCursor) layout?.let { result ->
+            val caret=result.getCursorRect(result.layoutInput.text.length)
+            val width=minOf(3.dp.toPx(),size.width)
+            val left=caret.left.coerceIn(0f,(size.width-width).coerceAtLeast(0f))
+            drawRect(accent,Offset(left,caret.top+caret.height*.18f),Size(width,caret.height*.64f))
+        }
+    },color=ink,fontFamily=if(monospace) FontFamily.Monospace else FontFamily.Default,
+        style=MaterialTheme.typography.bodyMedium,onTextLayout={layout=it})
+}
+
+private fun radioTime(ms:Int):String {
+    val seconds=ms/1000
+    return "${seconds/60}:${(seconds%60).toString().padStart(2,'0')}"
+}
+
+@Composable private fun RadioScope(style:RadioStyle,ink:Color,gain:Float,position:Int,playing:Boolean,glow:Boolean) {
+    Canvas(Modifier.fillMaxWidth().height(55.dp)) {
+        val center=Offset(size.width*.5f,size.height*.87f)
+        val width=size.width
+        val height=size.height
+        if(style==RadioStyle.RECEIVER) {
+            val radius=height*.70f
+            for(tick in 0..10) {
+                val angle=PI*(1.12+tick*.076)
+                fun point(r:Float)=center+Offset(cos(angle).toFloat()*r,sin(angle).toFloat()*r)
+                drawLine(ink.copy(alpha=.56f),point(radius-5.dp.toPx()),point(radius),strokeWidth=1.dp.toPx())
+            }
+            val angle=PI*(1.14+.68*gain)
+            drawLine(ink,center,center+Offset(cos(angle).toFloat()*radius,sin(angle).toFloat()*radius),2.dp.toPx())
+            drawCircle(ink.copy(alpha=.7f),2.dp.toPx(),center)
+        } else {
+            for(i in 1..8) drawLine(ink.copy(alpha=.09f),Offset(0f,height*i/9),Offset(width,height*i/9))
+            val targetWidth=if(style==RadioStyle.SONAR) width*.72f else width
+            if(style==RadioStyle.SONAR) {
+                for(i in 1..10) drawLine(ink.copy(alpha=.10f),Offset(width*i/11,0f),Offset(width*i/11,height))
+                val radar=Offset(width*.88f,height*.5f)
+                val radius=height*.37f
+                drawCircle(ink.copy(alpha=.20f),radius,radar,style=androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()))
+                if(playing) for(tail in 18 downTo 0) {
+                    val a=(position-tail*28)*2*PI/2600
+                    val tip=radar+Offset(cos(a).toFloat(),sin(a).toFloat())*radius
+                    drawLine(ink.copy(alpha=(19-tail)/32f),radar,tip,1.dp.toPx())
+                }
+            }
+            val trace=Path()
+            for(i in 0..90) {
+                val x=targetWidth*i/90
+                val wave=sin(i*.67+position*.024)*sin(i*.21)
+                val y=height*.48f+(wave*(.025+gain*.35)*height).toFloat()
+                if(i==0) trace.moveTo(x,y) else trace.lineTo(x,y)
+            }
+            if(glow && gain>0f) drawPath(trace,ink.copy(alpha=.16f*gain),style=androidx.compose.ui.graphics.drawscope.Stroke(6.dp.toPx()))
+            drawPath(trace,ink.copy(alpha=.44f+.55f*gain),style=androidx.compose.ui.graphics.drawscope.Stroke(1.4.dp.toPx()))
+        }
+    }
+}
+
+@Composable internal fun RadiogramSettings(showHeading:Boolean=true) {
+    val context=LocalContext.current
+    var options by remember { mutableStateOf(radioOptions(context)) }
+    fun update(value:RadioOptions,saveSpeed:Boolean=false) { options=value; saveRadioOptions(context,value,saveSpeed) }
+    if(showHeading) SettingsHeading("Радиограммы")
+    Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
+        for(style in RadioStyle.entries) FilterChip(selected=options.style==style,
+            onClick={update(options.copy(style=style))},label={Text(style.title)})
+        RadiogramCard("preview","settings","Приём. Связь установлена",options)
+        Text("Скорость по умолчанию")
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            for(speed in RadioSpeed.entries) FilterChip(selected=options.speed==speed,
+                onClick={update(options.copy(speed=speed),saveSpeed=true)},label={Text(speed.label)})
+        }
+        Text("Частота сигнала · ${options.frequency} Гц")
+        Slider(options.frequency.toFloat(),{update(options.copy(frequency=it.toInt()))},valueRange=450f..950f)
+        Toggle("Шум радиоэфира",options.noise) { update(options.copy(noise=it)) }
+        Text("Громкость шума · ${options.volume*100/30}%")
+        Slider(options.volume.toFloat(),{update(options.copy(volume=it.toInt()))},enabled=options.noise,valueRange=0f..30f)
+        Toggle("Аналоговые звуковые эффекты",options.analog) { update(options.copy(analog=it)) }
+        Toggle("Свечение индикаторов",options.glow) { update(options.copy(glow=it)) }
+        Toggle("Прослушивать только со звуком",options.requireSound) { update(options.copy(requireSound=it)) }
+    }
+}

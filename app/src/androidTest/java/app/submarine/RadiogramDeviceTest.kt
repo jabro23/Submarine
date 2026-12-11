@@ -1,0 +1,242 @@
+package app.submarine
+
+import android.media.MediaPlayer
+import android.media.PlaybackParams
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.content.Intent
+import android.os.SystemClock
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
+import app.submarine.core.*
+import app.submarine.data.Repository
+import app.submarine.net.Identity
+import app.submarine.ui.*
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.KeyStore
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+
+class RadiogramDeviceTest {
+    @Test fun oldImplicitSpeedUsesTheNewDefaultAndExplicitChoicesAreKept() {
+        val parent=InstrumentationRegistry.getInstrumentation().targetContext
+        val name="radiogram-speed-test-${newId()}"
+        val prefs=parent.getSharedPreferences(name,0)
+        val context=object:android.content.ContextWrapper(parent) {
+            override fun getSharedPreferences(name:String,mode:Int)=prefs
+        }
+        val original=updatedRadioOptions.value
+        try {
+            prefs.edit().putInt("speed",1).commit()
+            val defaults=radioOptions(context)
+            assertEquals(RadioSpeed.FASTER,defaults.speed)
+            saveRadioOptions(context,defaults.copy(volume=9))
+            assertEquals(RadioSpeed.FASTER,radioOptions(context).speed)
+            saveRadioOptions(context,defaults.copy(speed=RadioSpeed.NORMAL),saveSpeed=true)
+            assertEquals(RadioSpeed.NORMAL,radioOptions(context).speed)
+            saveRadioOptions(context,radioOptions(context).copy(glow=false))
+            assertEquals(RadioSpeed.NORMAL,radioOptions(context).speed)
+        } finally {
+            updatedRadioOptions.value=original
+            parent.deleteSharedPreferences(name)
+        }
+    }
+
+    @Test fun blinkingCursorDoesNotChangeTheHeightOfWrappedText() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val context=ins.targetContext
+        val window=ins.startActivitySync(Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val decoded=mutableStateOf(AnnotatedString("ПРИЁМ"))
+        val cursor=mutableStateOf(false)
+        val height=AtomicInteger(0)
+        fun awaitHeight(predicate:(Int)->Boolean):Int {
+            val deadline=SystemClock.elapsedRealtime()+5000
+            while(SystemClock.elapsedRealtime()<deadline) {
+                val value=height.get()
+                if(predicate(value)) return value
+                Thread.sleep(25)
+            }
+            throw AssertionError("Unexpected transcript height: ${height.get()}")
+        }
+        try {
+            ins.runOnMainSync {
+                window.setContent {
+                    MaterialTheme {
+                        RadiogramTranscript(decoded.value,cursor.value,Color.White,Color.Green,true,
+                            Modifier.width(110.dp).onSizeChanged { height.set(it.height) })
+                    }
+                }
+            }
+            val singleLine=awaitHeight { it>0 }
+            ins.runOnMainSync { decoded.value=AnnotatedString("ПРИЁМ. СВЯЗЬ УСТАНОВЛЕНА") }
+            val wrapped=awaitHeight { it>singleLine }
+            repeat(4) { frame ->
+                ins.runOnMainSync { cursor.value=frame%2==0 }
+                ins.waitForIdleSync()
+                Thread.sleep(100)
+                assertEquals(wrapped,height.get())
+            }
+        } finally { ins.runOnMainSync { window.finish() } }
+    }
+
+    @Test fun replayKeepsDecodedTextAndAudioFocusLossPausesAtTheCurrentPosition() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val context=ins.targetContext
+        val window=ins.startActivitySync(Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val key="radio-playback-test-${newId()}"
+        val track=MorseTimeline.encode("SOS ✨")
+        val manager=context.getSystemService(AudioManager::class.java)
+        val interruption=AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
+            .setOnAudioFocusChangeListener { }.build()
+        fun await(predicate:(RadioProgress)->Boolean):RadioProgress {
+            val until=SystemClock.elapsedRealtime()+7_000
+            var value=RadioProgress()
+            while(SystemClock.elapsedRealtime()<until) {
+                ins.runOnMainSync { value=RadiogramPlayer.state(key) }
+                if(predicate(value)) return value
+                Thread.sleep(25)
+            }
+            throw AssertionError("Unexpected playback state: $value")
+        }
+        try {
+            ins.runOnMainSync { RadiogramPlayer.toggle(context,key,track,RadioOptions(speed=RadioSpeed.FASTER,requireSound=false),save=false) }
+            await { it.complete && !it.playing }
+            ins.runOnMainSync { RadiogramPlayer.toggle(context,key,track,RadioOptions(speed=RadioSpeed.FASTER,requireSound=false),save=false) }
+            val replay=await { it.playing && it.position in 100..(track.duration/2) }
+            assertEquals(track.text.length,replay.revealed)
+            assertEquals(RadioSpeed.FASTER,replay.playbackSpeed)
+            assertNull(replay.speed)
+            ins.runOnMainSync { assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED,manager.requestAudioFocus(interruption)) }
+            val paused=await { !it.playing && it.position>=replay.position }
+            assertTrue(paused.position<track.duration)
+            assertTrue(paused.complete)
+            assertNull(paused.playbackSpeed)
+            assertNull(paused.speed)
+        } finally {
+            ins.runOnMainSync {
+                manager.abandonAudioFocusRequest(interruption)
+                RadiogramPlayer.disposePreview(key)
+                window.finish()
+            }
+        }
+    }
+
+    @Test fun proceduralAudioSupportsPauseSeekAndSpeedOnAndroid() {
+        val timeline=MorseTimeline.encode("Приём. Связь установлена")
+        val source=RadioWave(timeline,RadioOptions())
+        val player=MediaPlayer()
+        try {
+            player.setDataSource(source)
+            player.prepare()
+            assertEquals(timeline.duration.toDouble(),player.duration.toDouble(),35.0)
+            player.start()
+            val until=SystemClock.elapsedRealtime()+3000
+            while(player.currentPosition<160 && SystemClock.elapsedRealtime()<until) Thread.sleep(25)
+            player.pause()
+            val pausedAt=player.currentPosition
+            assertTrue(pausedAt>=160)
+            Thread.sleep(110)
+            assertEquals(pausedAt.toDouble(),player.currentPosition.toDouble(),45.0)
+            player.playbackParams=PlaybackParams().allowDefaults().setSpeed(RadioSpeed.FASTER.rate).setPitch(1f)
+            player.start()
+            Thread.sleep(230)
+            assertTrue(player.currentPosition>=pausedAt+200)
+            assertEquals(1.5f,player.playbackParams.speed,0.01f)
+            player.playbackParams=PlaybackParams().allowDefaults().setSpeed(RadioSpeed.DOUBLE.rate).setPitch(1f)
+            assertEquals(2f,player.playbackParams.speed,0.01f)
+            assertEquals(1f,player.playbackParams.pitch,0.01f)
+        } finally { player.release() }
+    }
+
+    @Test fun soundBeginsAndEndsAtZeroWithBakedAmbience() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        assertTrue(RadioOptions().requireSound)
+        assertTrue(RadioOptions().noise)
+        assertEquals(RadioStyle.TERMINAL,RadioOptions().style)
+        assertEquals(RadioSpeed.FASTER,RadioOptions().speed)
+        val ambience=RadioAmbience.load(context)
+        assertEquals(ambience.sample(0),ambience.sample(ambience.period),0.0)
+        val track=MorseTimeline.encode("👩‍🚀")
+        val wave=RadioWave(track,RadioOptions(),ambience)
+        val pcm=ByteArray(track.duration*32)
+        assertEquals(pcm.size,wave.readAt(44,pcm,0,pcm.size))
+        assertArrayEquals(byteArrayOf(0,0),pcm.copyOfRange(0,2))
+        assertArrayEquals(byteArrayOf(0,0),pcm.copyOfRange(pcm.size-2,pcm.size))
+        val samples=ShortArray(pcm.size/2)
+        ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(samples)
+        assertTrue(samples.maxOf { abs(it.toInt()) }>=256)
+        val silent=RadioWave(track,RadioOptions(noise=false),ambience)
+        silent.readAt(44,pcm,0,pcm.size)
+        assertTrue(pcm.all { it==0.toByte() })
+    }
+
+    @Test fun decodingPositionSurvivesReopeningLocalDatabase() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val key="radio-device-test-${newId()}"
+        val expected=RadioProgress(position=420,revealed=7,complete=true)
+        RadioHistory(context).use { it.write(key,expected) }
+        RadioHistory(context).use {
+            assertEquals(expected,it.read(key))
+            it.writableDatabase.delete("progress","id=?",arrayOf(key))
+        }
+    }
+
+    @Test fun directAndGroupMessagesKeepTheSameVersionedTextAfterDelivery() = runBlocking {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val root=kotlin.io.path.createTempDirectory(context.cacheDir.toPath(),"radiogram-").toFile()
+        val aliases=mutableListOf<String>()
+        suspend fun client(name:String):Repository {
+            val dir=File(root,name).apply { mkdir() }
+            val alias="radio-test-${newId()}".also(aliases::add)
+            return Repository(object:android.content.ContextWrapper(context) {
+                override fun getFilesDir()=dir
+                override fun getDatabasePath(name:String)=File(dir,name)
+            },Identity(alias)).also { it.load(); it.finishProfile(name,"",null) }
+        }
+        suspend fun deliver(from:Repository,to:Repository,event:Event) {
+            assertEquals(event.id,to.receive(from.identity.id,Packet(name=from.state.value.name,status="",event=event)))
+        }
+        try {
+            val admin=client("Admin")
+            val guest=client("Guest")
+            admin.addPeer(Invitation(fingerprint=guest.identity.id,name="Guest",hosts=listOf("localhost")),"localhost")
+            guest.addPeer(Invitation(fingerprint=admin.identity.id,name="Admin",hosts=listOf("localhost")),"localhost")
+            val text="Приём. A1 👩‍🚀"
+            admin.send(guest.identity.id,text,radiogram=true)
+            val direct=admin.state.value.events.last()
+            deliver(admin,guest,direct)
+            assertEquals(text,radiogramText(messages(guest.state.value,admin.identity.id,guest.identity.id).last().text))
+            assertNull(direct.attachment)
+
+            admin.createGroup("Radio",setOf(guest.identity.id))
+            val group=admin.state.value.groups.single().id
+            deliver(admin,guest,admin.state.value.events.last { it.isGroupWire("invite") })
+            guest.groupAction(group,"join")
+            deliver(guest,admin,guest.state.value.events.last { it.isGroupWire("join") })
+            deliver(admin,guest,admin.state.value.events.last { it.isGroupWire("roster") })
+            admin.sendGroup(group,text,emptyList(),radiogram=true)
+            deliver(admin,guest,admin.state.value.events.last { it.isGroupWire("line") })
+            val line=guest.state.value.groups.single().lines.last()
+            assertEquals(text,radiogramText(line.asMessage(guest.state.value.groups.single()).text))
+            assertNull(line.attachment)
+        } finally {
+            root.deleteRecursively()
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null); aliases.forEach(::deleteEntry) }
+        }
+    }
+}

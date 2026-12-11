@@ -62,13 +62,13 @@
     <string name="restore_disk_after_profile">В быстрой настройке можно восстановить доступные старые сообщения и выбрать чаты.</string>
     <string name="restore_disk_resume">Продолжить восстановление</string>
     <string name="restore_disk_interrupted">Восстановление было прервано. Продолжить с оставшихся пакетов?</string>
-    <string name="recording_gesture_switch">Смахните вверх по кнопке «Отправить», чтобы переключиться между голосовым сообщением и видеокружком. Для записи удерживайте кнопку.</string>
+    <string name="recording_gesture_switch">Смахните вверх по кнопке «Отправить», чтобы сменить режим. Удерживайте кнопку, чтобы записать голосовое сообщение или видеокружок.</string>
     <string name="recording_gesture_hold">Для записи удерживайте кнопку «Отправить».</string>
-    <string name="recording_switch_title">Переключение голосовых и видеокружков</string>
+    <string name="recording_switch_title">Переключение режимов отправки</string>
     <string name="recording_switch_swipe">Свайп вверх</string>
     <string name="recording_switch_tap">Короткое нажатие</string>
-    <string name="recording_switch_action">Сменить режим записи</string>
-    <string name="recording_gesture_tap">При пустом поле короткое нажатие меняет режим. Для записи удерживайте кнопку.</string>
+    <string name="recording_switch_action">Сменить режим отправки</string>
+    <string name="recording_gesture_tap">При пустом поле короткое нажатие меняет режим. Удерживайте кнопку, чтобы записать голосовое сообщение или видеокружок.</string>
     <string name="saved_gif_preview">Сохранённая GIF</string>
     <string name="delivery_text">Расширенный</string>
     <string name="delivery_dots">Пузырьки</string>

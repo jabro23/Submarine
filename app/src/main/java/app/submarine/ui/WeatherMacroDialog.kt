@@ -46,7 +46,7 @@ private val weatherRefreshIntervals=listOf(0,5,10,15,30,60)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun WeatherMacroDialog(profile:String,close:()->Unit,initialCity:WeatherCity?=null,
-    screenBackdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current) = MacroPopupBackdrop(screenBackdrop) {
+    screenBackdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current,promptForSetup:Boolean=true) = MacroPopupBackdrop(screenBackdrop) {
     val context=LocalContext.current
     val handler=LocalUriHandler.current
     val lifecycle=LocalLifecycleOwner.current.lifecycle
@@ -57,7 +57,7 @@ private val weatherRefreshIntervals=listOf(0,5,10,15,30,60)
     var city by remember(profile,initialCity) { mutableStateOf(initialCity ?: settings.getString(profile,null)?.let {
         runCatching { Json.decodeFromString<WeatherCity>(it) }.getOrNull()
     }) }
-    var choosing by remember { mutableStateOf(city==null) }
+    var choosing by remember { mutableStateOf(city==null && promptForSetup) }
     var autoMinutes by remember { mutableIntStateOf(settings.getInt("auto-minutes",15).takeIf { it in weatherRefreshIntervals } ?: 15) }
     var backupSettings by remember { mutableStateOf(false) }
     var view by remember { mutableStateOf(WeatherView.DAY) }
@@ -351,7 +351,7 @@ private val weatherRefreshIntervals=listOf(0,5,10,15,30,60)
 @Composable private fun WeatherCard(featured:Boolean=false,content:@Composable ColumnScope.()->Unit) {
     val tint=if(featured) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
     val shape=RoundedCornerShape(18.dp)
-    Surface(Modifier.fillMaxWidth().cardBackdrop(shape),shape=shape,color=frostedTint(tint)) {
+    Surface(Modifier.fillMaxWidth().cardBackdrop(shape),shape=shape,color=macroResultTint(tint)) {
         Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp),content=content)
     }
 }

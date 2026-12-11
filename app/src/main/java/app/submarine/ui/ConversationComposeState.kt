@@ -5,6 +5,7 @@ import app.submarine.core.Attachment
 import app.submarine.core.GroupLine
 import app.submarine.core.Message
 import app.submarine.core.ReplyReference
+import app.submarine.core.radiogramPreview
 
 internal class ChatComposeState {
     val reply=mutableStateOf<ReplyReference?>(null)
@@ -21,7 +22,7 @@ internal class ChatComposeState {
 
     fun startReply(message:Message) {
         cancelEdit()
-        reply.value=ReplyReference(message.base.messageId,message.base.origin,message.text.take(500),message.base.attachment?.name.orEmpty())
+        reply.value=ReplyReference(message.base.messageId,message.base.origin,radiogramPreview(message.text).take(500),message.base.attachment?.name.orEmpty())
     }
 
     fun startEdit(message:Message) {

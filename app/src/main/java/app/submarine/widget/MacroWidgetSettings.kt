@@ -29,10 +29,15 @@ import app.submarine.MainActivity
 import app.submarine.SubmarineApp
 import app.submarine.core.TrainCommand
 import app.submarine.core.VaultState
+import app.submarine.core.PopupGlassSource
 import app.submarine.net.WeatherApi
 import app.submarine.net.parseDiskWeatherCities
 import app.submarine.ui.TrainMacroDialog
-import app.submarine.ui.LocalDialogBackdropDim
+import app.submarine.ui.LocalBlurRadius
+import app.submarine.ui.LocalGlassStyle
+import app.submarine.ui.LocalPopupGlassSource
+import app.submarine.ui.activeInterfaceBlur
+import app.submarine.ui.forDevice
 import app.submarine.ui.WeatherCityDialog
 import app.submarine.ui.WeatherMacroDialog
 import kotlin.math.roundToInt
@@ -77,7 +82,9 @@ import kotlin.math.roundToInt
     if(!manager.isRequestPinAppWidgetSupported) Text("Выберите виджет Submarine в меню рабочего стола.",style=MaterialTheme.typography.bodySmall)
 }
 
-class MacroWidgetSettings:ComponentActivity() {
+class MacroWidgetLaunch:MacroWidgetSettings()
+
+open class MacroWidgetSettings:ComponentActivity() {
     @OptIn(ExperimentalLayoutApi::class)
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
@@ -107,7 +114,7 @@ class MacroWidgetSettings:ComponentActivity() {
                     finish()
                 }
                 LaunchedEffect(ready,lock.ready,enabled) { if(ready && lock.ready && !enabled) openMacro=false }
-                Surface(Modifier.fillMaxSize()) {
+                Surface(Modifier.fillMaxSize(),color=if(fromHome && openMacro) Color.Transparent else MaterialTheme.colorScheme.surface) {
                     if(!openMacro || !fromHome) Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp),
                         verticalArrangement=Arrangement.spacedBy(10.dp)) {
                         Text(kind.title,style=MaterialTheme.typography.headlineMedium)
@@ -173,11 +180,14 @@ class MacroWidgetSettings:ComponentActivity() {
                         chooseCity=false
                     }
                     if(openMacro && enabled) {
-                        val close={ if(fromHome) finish() else openMacro=false }
-                        CompositionLocalProvider(LocalDialogBackdropDim provides !fromHome) {
+                        val close={ if(this@MacroWidgetSettings is MacroWidgetLaunch) finishAndRemoveTask()
+                            else if(fromHome) finish() else openMacro=false }
+                        CompositionLocalProvider(LocalBlurRadius provides state.activeInterfaceBlur(),
+                            LocalGlassStyle provides state.glassStyle.forDevice(),
+                            LocalPopupGlassSource provides if(fromHome) PopupGlassSource.SCREEN else state.popupGlassSource) {
                             when(kind) {
-                                MacroWidgetKind.TRAINS -> TrainMacroDialog(repo,state.trainMacro,TrainCommand.OPEN,close=close)
-                                MacroWidgetKind.WEATHER -> WeatherMacroDialog(repo.identity.id,close=close,initialCity=city)
+                                MacroWidgetKind.TRAINS -> TrainMacroDialog(repo,state.trainMacro,TrainCommand.OPEN,close=close,promptForSetup=!fromHome)
+                                MacroWidgetKind.WEATHER -> WeatherMacroDialog(repo.identity.id,close=close,initialCity=city,promptForSetup=!fromHome)
                             }
                         }
                     }

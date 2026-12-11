@@ -1,6 +1,7 @@
 package app.submarine.core
 
 internal fun chatPreview(text:String,file:Attachment?,incoming:Boolean?=null):String {
+    if(radiogramText(text)!=null) return "Радиограмма"
     groupInvitationPreview(text)?.let { return "Приглашение в группу · "+it.title }
     contactCard(text)?.let { return "Контакт · "+it.name }
     if(file==null) return text

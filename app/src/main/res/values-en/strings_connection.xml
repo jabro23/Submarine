@@ -62,12 +62,12 @@
     <string name="restore_disk_after_profile">Use Quick Setup to select chats and restore any available older messages.</string>
     <string name="restore_disk_resume">Resume restore</string>
     <string name="restore_disk_interrupted">The restore was interrupted. Resume with the remaining packets?</string>
-    <string name="recording_gesture_switch">Swipe up on Send to switch between voice and video messages. Press and hold to record.</string>
+    <string name="recording_gesture_switch">Swipe up on Send to switch modes. Press and hold to record a voice or video message.</string>
     <string name="recording_gesture_hold">Press and hold Send to record.</string>
-    <string name="recording_switch_title">Switching between voice and video messages</string>
+    <string name="recording_switch_title">Switching message modes</string>
     <string name="recording_switch_swipe">Swipe up</string>
     <string name="recording_switch_tap">Tap</string>
-    <string name="recording_switch_action">Switch recording mode</string>
+    <string name="recording_switch_action">Switch message mode</string>
     <string name="recording_gesture_tap">Tap with an empty message field to switch modes. Press and hold to record.</string>
     <string name="saved_gif_preview">Saved GIF</string>
     <string name="delivery_text">Text</string>

@@ -9,6 +9,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.selects.select
 import org.json.JSONObject
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
@@ -25,6 +26,12 @@ fun serviceAccess(google: Boolean, disk: Boolean) = when {
     google -> ServiceAccess.GOOGLE
     disk -> ServiceAccess.DISK_ONLY
     else -> ServiceAccess.UNREACHABLE
+}
+internal fun probeAccess(google:ProbeResult?,disk:ProbeResult?):ServiceAccess = when {
+    google?.available==true -> ServiceAccess.GOOGLE
+    disk?.available==true -> ServiceAccess.DISK_ONLY
+    google!=null && disk!=null -> ServiceAccess.UNREACHABLE
+    else -> ServiceAccess.CHECKING
 }
 internal val NetworkStatus.directAccessConfirmed:Boolean
     get() = access==ServiceAccess.GOOGLE && google?.available==true
@@ -71,12 +78,13 @@ class ServiceReachability(context: Context) {
                 }
             }
             connectivity.registerDefaultNetworkCallback(callback)
-            val manualRefresh=launch(start=CoroutineStart.UNDISPATCHED) { refresh.collect { changes.trySend(Unit) } }
+            val manualRefresh=launch(start=CoroutineStart.UNDISPATCHED) { refresh.collect { invalidate() } }
             var status = NetworkStatus()
             var observedGeneration=-1L
             var unsuccessful = 0
             try {
                 while(isActive) {
+                    changes.tryReceive()
                     val network=connectivity.activeNetwork
                     val version=generation.get()
                     if(status.network!=network || observedGeneration!=version) {
@@ -85,23 +93,25 @@ class ServiceReachability(context: Context) {
                         emit(status)
                     }
                     val results = Channel<Pair<Boolean,ProbeResult>>(2)
-                    launch(Dispatchers.IO) { results.send(true to probe(true,network)) }
-                    launch(Dispatchers.IO) { results.send(false to probe(false,network)) }
-                    var google: Boolean? = null
-                    var disk: Boolean? = null
-                    repeat(2) {
-                        val (isGoogle, available) = results.receive()
-                        if(isGoogle) google = available.available else disk = available.available
-                        val access = when {
-                            google == true -> ServiceAccess.GOOGLE
-                            google == false && disk == true -> ServiceAccess.DISK_ONLY
-                            google == false && disk == false -> ServiceAccess.UNREACHABLE
-                            else -> status.access
+                    val google=launch(Dispatchers.IO) { results.send(true to probe(true,network)) }
+                    val disk=launch(Dispatchers.IO) { results.send(false to probe(false,network)) }
+                    try {
+                        for(attempt in 0..1) {
+                            val (isGoogle,result)=select<Pair<Boolean,ProbeResult>?> {
+                                changes.onReceive { null }
+                                results.onReceive { it }
+                            } ?: break
+                            if(connectivity.activeNetwork!=network || generation.get()!=version) break
+                            status=if(isGoogle) status.copy(google=result) else status.copy(disk=result)
+                            status=status.copy(access=probeAccess(status.google,status.disk))
+                            emit(status)
                         }
-                        status = if(isGoogle) status.copy(access = access,google = available) else status.copy(access = access,disk = available)
-                        if(connectivity.activeNetwork==network && generation.get()==version) emit(status)
+                    } finally {
+                        google.cancel()
+                        disk.cancel()
+                        results.cancel()
                     }
-                    results.close()
+                    if(generation.get()!=version) { unsuccessful=0; continue }
                     unsuccessful = if (status.access == ServiceAccess.GOOGLE) 0 else (unsuccessful + 1).coerceAtMost(4)
                     val interval = reachabilityInterval(unsuccessful)
                     if (withTimeoutOrNull(interval) { changes.receive() } != null) unsuccessful = 0

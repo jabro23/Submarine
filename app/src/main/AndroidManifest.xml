@@ -78,6 +78,9 @@
         <activity android:name=".widget.MacroWidgetSettings" android:exported="true">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" /></intent-filter>
         </activity>
+        <activity android:name=".widget.MacroWidgetLaunch" android:exported="false"
+            android:excludeFromRecents="true" android:taskAffinity="${applicationId}.macroWidget"
+            android:theme="@style/Theme.Submarine.MacroWidget" />
         <activity android:name=".SubmarineQrActivity" android:exported="false" android:screenOrientation="portrait" android:theme="@style/Theme.Submarine" />
         <activity android:name=".ui.VkAuthActivity" android:exported="false" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity android:name=".ui.VkSilentAuthActivity" android:exported="false" android:theme="@style/SubmarineSilentVkLogin"

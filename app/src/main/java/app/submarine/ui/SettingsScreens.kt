@@ -298,7 +298,7 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable fun GeneralSettings(repo: Repository,state: VaultState,appearance:Boolean=false,openMacros:()->Unit={}) {
+@Composable fun GeneralSettings(repo: Repository,state: VaultState,appearance:Boolean=false,openMacros:()->Unit={},openRadiograms:()->Unit={}) {
     val context = LocalContext.current; val scope = rememberCoroutineScope(); val scroll = rememberScrollState()
     val feedback=LocalSettingsFeedback.current; var busy by remember { mutableStateOf(false) }
     var targetList by rememberSaveable { mutableStateOf(true) }
@@ -318,6 +318,11 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
     Column(Modifier.fillMaxSize().scrollDecoration(scroll).verticalScroll(scroll).padding(24.dp),verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(if(appearance) "Оформление" else "Основные",style = MaterialTheme.typography.headlineLarge)
         if(appearance) {
+        FilledTonalButton(onClick=openRadiograms) {
+            Icon(Icons.Outlined.Sensors,null)
+            Spacer(Modifier.width(8.dp))
+            Text("Радиограммы")
+        }
         SettingsHeading(stringResource(LocalizedStrings.ui_theme))
         val themeMode = if(state.themeMode == "legacy") { if(state.dark) "dark" else "light" } else state.themeMode
         for((mode,label) in listOf("system" to stringResource(LocalizedStrings.extra_system_default),"light" to stringResource(LocalizedStrings.extra_light),"dark" to stringResource(LocalizedStrings.extra_dark))) {
@@ -811,10 +816,16 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         Toggle(stringResource(LocalizedStrings.ui_automatically_include_the_following_audio_attachment),state.autoNextAudio) { action {repo.autoNextAudio(it)} }
         Toggle(stringResource(LocalizedStrings.ui_replaying),state.repeatAudio) { action {repo.repeatAudio(it)} }
         val recordingEnabled=state.voiceMessages || state.videoCircles
-        val canSwitch=state.voiceMessages && state.videoCircles &&
+        val canSwitch=state.voiceMessages || state.videoCircles &&
             context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY)
         var previousSwitch by remember { mutableStateOf(canSwitch) }
-        SideEffect { if(recordingEnabled) previousSwitch=canSwitch }
+        var previousVideo by remember { mutableStateOf(state.videoCircles) }
+        SideEffect {
+            if(recordingEnabled) {
+                previousSwitch=canSwitch
+                previousVideo=state.videoCircles
+            }
+        }
         ExpandableSetting(recordingEnabled,header={
             Toggle(stringResource(LocalizedStrings.ui_voice_communications),state.voiceMessages) { action {repo.voiceMessages(it)} }
             Toggle(stringResource(LocalizedStrings.audio_playhead_toggle),state.showAudioPlayhead) { action {repo.showAudioPlayhead(it)} }
@@ -847,7 +858,7 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                     }) { hint ->
                     SettingsHint(stringResource(hint))
                 }
-                AnimatedVisibility(state.videoCircles || !recordingEnabled && previousSwitch,
+                AnimatedVisibility(state.videoCircles || !recordingEnabled && previousVideo,
                     enter=expandVertically(tween(225))+fadeIn(tween(180)),
                     exit=shrinkVertically(tween(210))+fadeOut(tween(160))) {
                     Column(Modifier.fillMaxWidth().padding(top=8.dp)) {
@@ -1317,7 +1328,7 @@ private val LocalSelectionActionLabels=compositionLocalOf { true }
 
 internal fun selectedMessageText(messages:Sequence<String>):String = messages.filter { it.isNotBlank() }.map { text ->
     if(app.submarine.core.contactCard(text)!=null || app.submarine.core.groupInvitationPreview(text)!=null)
-        text.substringBeforeLast('\n') else text
+        text.substringBeforeLast('\n') else app.submarine.core.radiogramPreview(text)
 }.joinToString("\n\n")
 
 @Composable internal fun RowScope.SelectionCopyAction(text:String,onCopied:()->Unit) {

@@ -179,6 +179,14 @@ class GroupInvitationModerationTest {
             guest.groupAction(groupId,"join")
             deliver(guest,admin,event(guest,admin,"join"))
             assertTrue(guest.identity.id in admin.state.value.groups.single().members)
+
+            val removed=client("Removed")
+            link(admin,removed)
+            admin.inviteGroupMembers(groupId,setOf(removed.identity.id))
+            admin.removePeer(removed.identity.id,history=false)
+            assertTrue(removed.identity.id in admin.state.value.groups.single().pending)
+            admin.revokeGroupInvitation(groupId,removed.identity.id)
+            assertFalse(removed.identity.id in admin.state.value.groups.single().pending)
         } finally {
             root.deleteRecursively()
             KeyStore.getInstance("AndroidKeyStore").apply { load(null); aliases.forEach(::deleteEntry) }
