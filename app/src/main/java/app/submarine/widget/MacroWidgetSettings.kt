@@ -129,7 +129,7 @@ class MacroWidgetSettings:ComponentActivity() {
                                 }
                                 if(options.weatherMode!=WeatherWidgetMode.DAYS)
                                     WidgetSwitch("Вероятность осадков",options.precipitation) { options=options.copy(precipitation=it) }
-                                else Text("Для всех семи дней на рабочем столе может понадобиться увеличить высоту виджета.",style=MaterialTheme.typography.bodySmall)
+                                else Text("Если семь дней не помещаются, прокрутите прогноз внутри виджета.",style=MaterialTheme.typography.bodySmall)
                             } else {
                                 Text(listOfNotNull(state.trainMacro.from?.name,state.trainMacro.to?.name.takeUnless { state.trainMacro.stationMode })
                                     .joinToString(" → ").ifBlank { "Станции выбираются в макросе «Электрички»" })

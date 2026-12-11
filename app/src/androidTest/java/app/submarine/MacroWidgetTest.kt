@@ -96,13 +96,19 @@ class MacroWidgetTest {
                         .apply(context,FrameLayout(context))
                     val dark=render(MacroWidgetTheme.DARK)
                     val light=render(MacroWidgetTheme.LIGHT)
+                    fun row(view:View,index:Int)=view.findViewById<android.widget.LinearLayout>(R.id.macro_widget_preview_rows)
+                        .getChildAt(index).findViewById<TextView>(R.id.macro_widget_item_left)
+                    val refresh=light.findViewById<View>(R.id.macro_widget_refresh_control)
+                    val header=refresh.parent as android.view.ViewGroup
+                    assertEquals(header.childCount-1,header.indexOfChild(refresh))
+                    assertTrue(light.findViewById<View>(R.id.macro_widget_list).isVerticalFadingEdgeEnabled)
                     assertEquals(kind.title,dark.findViewById<TextView>(R.id.macro_widget_title).text.toString())
                     assertNotEquals(dark.findViewById<TextView>(R.id.macro_widget_title).currentTextColor,
                         light.findViewById<TextView>(R.id.macro_widget_title).currentTextColor)
                     assertNotNull(light.findViewById<ImageView>(R.id.widget_back).drawable)
                     assertEquals(View.VISIBLE,light.findViewById<View>(R.id.widget_refresh).visibility)
                     assertEquals(if(kind==MacroWidgetKind.TRAINS) "10:24" else "+3°C",
-                        light.findViewById<TextView>(R.id.macro_widget_left_1).text.toString())
+                        row(light,0).text.toString())
                     val slim=MacroWidgetState.views(context,id,kind,
                         MacroWidgetOptions(showSettings=false,glassButtons=false,textSize=MacroWidgetTextSize.COMPACT),
                         refreshing=true,preview=sample).apply(context,FrameLayout(context))
@@ -110,8 +116,7 @@ class MacroWidgetTest {
                     assertEquals(View.VISIBLE,slim.findViewById<View>(R.id.macro_widget_refreshing).visibility)
                     assertEquals(View.INVISIBLE,slim.findViewById<View>(R.id.widget_refresh).visibility)
                     assertTrue(slim.findViewById<TextView>(R.id.macro_widget_status).text.contains("Обновляем"))
-                    assertTrue(light.findViewById<TextView>(R.id.macro_widget_left_1).textSize>
-                        slim.findViewById<TextView>(R.id.macro_widget_left_1).textSize)
+                    assertTrue(row(light,0).textSize>row(slim,0).textSize)
                     assertTrue(light.findViewById<TextView>(R.id.macro_widget_status).text.contains(
                         android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(now))))
                     if(kind==MacroWidgetKind.WEATHER) {
@@ -122,7 +127,7 @@ class MacroWidgetTest {
                             week.flatMap { listOfNotNull(it.leftTemperature,it.rightTemperature) })
                         val view=MacroWidgetState.views(context,id,kind,MacroWidgetOptions(weatherMode=WeatherWidgetMode.DAYS),
                             preview=sample.copy(rows=week)).apply(context,FrameLayout(context))
-                        val finalDay=view.findViewById<TextView>(R.id.macro_widget_left_4).text as Spanned
+                        val finalDay=row(view,3).text as Spanned
                         assertEquals(1,finalDay.getSpans(0,finalDay.length,RelativeSizeSpan::class.java).size)
                     }
                 }
