@@ -121,11 +121,11 @@ class ConversationControlsTest {
                                 Box(Modifier.fillMaxSize().captureScrolledBackdrop(history).background(historyColor.value))
                                 VoiceRecordButton(repository,true,true,false,{}, {},0.dp,56.dp,
                                     onModeChanged={ mode.value=RecordingModeChange(it) },onRecording={})
-                                RecordingModeNotice(mode.value,history,Modifier.align(Alignment.TopEnd).padding(top=120.dp,end=28.dp)
+                                RecordingModeNotice(mode.value,radioActive=false,history,Modifier.align(Alignment.TopEnd).padding(top=120.dp,end=28.dp)
                                     .onGloballyPositioned {
                                         val p=it.localToScreen(Offset.Zero)
                                         bounds.set(Rect(p.x.toInt(),p.y.toInt(),p.x.toInt()+it.size.width,p.y.toInt()+it.size.height))
-                                    })
+                                    },cancelRadio={})
                             }
                         }
                     }
@@ -136,7 +136,7 @@ class ConversationControlsTest {
                     val image=checkNotNull(automation.takeScreenshot())
                     try {
                         val notice=checkNotNull(bounds.get())
-                        return image.getPixel(notice.right-(11*density).toInt(),notice.centerY())
+                        return image.getPixel(notice.right-(11*density).toInt(),notice.bottom-(30*density).toInt())
                     } finally { image.recycle() }
                 }
                 SystemClock.sleep(360)

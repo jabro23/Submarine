@@ -4,6 +4,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.provider.Settings
 import android.telephony.TelephonyManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -32,10 +34,12 @@ import kotlinx.coroutines.delay
     val context=LocalContext.current
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     if(!context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)) return
+    val networkSettings=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        BackgroundConnection.recheckDirectAccess()
+    }
     val telephony=remember(context) { context.getSystemService(TelephonyManager::class.java) }
     val enabled by produceState<Boolean?>(null,telephony,lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            BackgroundConnection.recheckDirectAccess()
             while(true) {
                 value=runCatching { telephony?.isDataEnabled }.getOrNull()
                 delay(1_000)
@@ -46,9 +50,9 @@ import kotlinx.coroutines.delay
     Box(Modifier.height(64.dp),contentAlignment=Alignment.Center) {
         AnimatedVisibility(unavailable && enabled!=null,enter=fadeIn(),exit=fadeOut()) {
             Button(shape=RoundedCornerShape(16.dp),contentPadding=PaddingValues(horizontal=12.dp,vertical=8.dp),onClick={
-                try { context.startActivity(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)) }
+                try { networkSettings.launch(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)) }
                 catch(_:android.content.ActivityNotFoundException) {
-                    context.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
+                    networkSettings.launch(Intent(Settings.ACTION_WIRELESS_SETTINGS))
                 }
             }) {
                 Text(stringResource(if(enabled==false) R.string.network_enable_data else R.string.network_restart_data),
