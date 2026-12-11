@@ -12,8 +12,8 @@ android {
         applicationId = "app.submarine.firebaseadmin"
         minSdk = 29
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.11"
+        versionCode = 13
+        versionName = "1.12"
     }
     if (releaseKey.isPresent) {
         signingConfigs.create("externalRelease") {

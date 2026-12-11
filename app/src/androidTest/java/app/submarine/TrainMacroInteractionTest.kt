@@ -72,6 +72,15 @@ class TrainMacroInteractionTest {
                 tap(app.getString(R.string.train_macro_title))
                 await("API-ключ")
                 tap(app.getString(R.string.ui_close))
+                tap("Фильтры")
+                await("Предстоящие")
+                tap("Фильтры")
+                val collapsed=(1..30).any {
+                    SystemClock.sleep(100)
+                    if(android.os.Build.VERSION.SDK_INT>=33) ins.uiAutomation.clearCache()
+                    find(ins.uiAutomation.rootInActiveWindow,"Предстоящие")==null
+                }
+                assertTrue("The filter controls should disappear after collapsing",collapsed)
                 SystemClock.sleep(350)
                 val title=android.graphics.Rect().also(await(app.getString(R.string.train_macro_title))::getBoundsInScreen)
                 val frame=ins.uiAutomation.takeScreenshot()

@@ -45,7 +45,8 @@ private val weatherClock=DateTimeFormatter.ofPattern("HH:mm",Locale.ROOT)
 private val weatherRefreshIntervals=listOf(0,5,10,15,30,60)
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable internal fun WeatherMacroDialog(profile:String,close:()->Unit,initialCity:WeatherCity?=null) {
+@Composable internal fun WeatherMacroDialog(profile:String,close:()->Unit,initialCity:WeatherCity?=null,
+    screenBackdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current) = MacroPopupBackdrop(screenBackdrop) {
     val context=LocalContext.current
     val handler=LocalUriHandler.current
     val lifecycle=LocalLifecycleOwner.current.lifecycle

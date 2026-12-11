@@ -43,6 +43,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -89,6 +90,7 @@ import java.util.Date
 private data class DeviceNote(val name:String="",val model:String="",val android:String="") {
     val title:String get()=name.ifBlank { model }
 }
+private data class RouterAction(val target:RelayConnection,val installKey:Boolean)
 
 @Composable private fun adminInputColors():TextFieldColors {
     val palette=MaterialTheme.colorScheme
@@ -111,8 +113,13 @@ class MainActivity:ComponentActivity() {
             MaterialTheme(colorScheme=colors) {
                 var host by rememberSaveable { mutableStateOf(preferences.getString("host","192.168.24.1").orEmpty()) }
                 var port by rememberSaveable { mutableStateOf(preferences.getString("port","22").orEmpty()) }
+                var username by rememberSaveable { mutableStateOf(preferences.getString("ssh-username","root").orEmpty()) }
                 var fingerprint by rememberSaveable { mutableStateOf(preferences.getString("fingerprint","").orEmpty()) }
-                val connection=RelayConnection(host.trim(),port.toIntOrNull() ?: 0,normalizeRelayFingerprint(fingerprint).orEmpty())
+                val connection=RelayConnection(host.trim(),port.toIntOrNull() ?: 0,normalizeRelayFingerprint(fingerprint).orEmpty(),username.trim())
+                var discovered by remember { mutableStateOf<RouterAction?>(null) }
+                var passwordAction by remember { mutableStateOf<RouterAction?>(null) }
+                var dropbearReply by remember(host,port,username) { mutableStateOf<DropbearReply?>(null) }
+                var keyInstallFeedback by remember(host,port,username) { mutableIntStateOf(0) }
                 var snapshot by remember(connection) { mutableStateOf<RelayStatus?>(null) }
                 var selectedRequests by remember(connection) { mutableStateOf(emptySet<String>()) }
                 var confirmingRequests by remember(connection) { mutableStateOf(emptyList<String>()) }
@@ -147,16 +154,63 @@ class MainActivity:ComponentActivity() {
                         catch(_:RelayHostKeyMismatch) { error=R.string.relay_wrong_fingerprint }
                         catch(_:RelayKeyNotAuthorized) { error=R.string.relay_key_not_authorized }
                         catch(_:RelayUnreachable) { error=R.string.relay_unreachable }
+                        catch(_:RelayDropbearUnavailable) { error=R.string.relay_dropbear_denied }
+                        catch(_:RelayPasswordRejected) { error=R.string.relay_password_rejected }
+                        catch(_:RelayKeyInstallFailed) { error=R.string.relay_key_install_failed }
+                        catch(_:RelayKeyInstallConflict) { error=R.string.relay_key_install_conflict }
                         catch(_:Exception) { error=R.string.operation_failed }
                         finally { busy=false }
                     }
+                }
+                fun saveConnection(target:RelayConnection) {
+                    preferences.edit().putString("host",target.host).putString("port",target.port.toString())
+                        .putString("ssh-username",target.username).putString("fingerprint",target.fingerprint).apply()
+                }
+                suspend fun readDropbear(target:RelayConnection,password:ByteArray?=null) {
+                    val reply=try {
+                        withContext(Dispatchers.IO) { relay.readDropbearFingerprint(target,password) }
+                    } catch(e:RelayKeyNotAuthorized) {
+                        passwordAction=RouterAction(target,false)
+                        return
+                    } catch(e:RelayDropbearUnavailable) {
+                        if(password!=null) throw e
+                        passwordAction=RouterAction(target,false)
+                        return
+                    } finally { password?.fill(0) }
+                    fingerprint=reply.fingerprint
+                    dropbearReply=reply
+                    saveConnection(target)
+                    clipboard.setText(AnnotatedString(reply.fingerprint))
+                }
+                suspend fun continueRouterAction(action:RouterAction) {
+                    if(action.installKey) passwordAction=action else readDropbear(action.target)
+                }
+                fun startRouterAction(installKey:Boolean) {
+                    if(!connection.endpointValid) { error=R.string.relay_invalid_endpoint; return }
+                    focusManager.clearFocus()
+                    dropbearReply=null
+                    keyInstallFeedback=0
+                    operation {
+                        if(connection.fingerprint.isEmpty()) {
+                            val pin=withContext(Dispatchers.IO) { relay.discoverFingerprint(connection) }
+                            discovered=RouterAction(connection.copy(fingerprint=pin),installKey)
+                        } else continueRouterAction(RouterAction(connection,installKey))
+                    }
+                }
+                suspend fun installKey(target:RelayConnection,password:ByteArray) {
+                    val added=try {
+                        withContext(Dispatchers.IO) { relay.installManagementKey(target,password) }
+                    } finally { password.fill(0) }
+                    keyInstallFeedback=if(added) R.string.relay_key_added else R.string.relay_key_already_present
+                    saveConnection(target)
+                    snapshot=withContext(Dispatchers.IO) { relay.status(target) }
+                    configuring=false
                 }
                 fun refresh() {
                     if(!connection.valid) { error=R.string.relay_invalid_connection; return }
                     operation {
                         val result=withContext(Dispatchers.IO) { relay.status(connection) }
-                        preferences.edit().putString("host",host).putString("port",port)
-                            .putString("fingerprint",connection.fingerprint).apply()
+                        saveConnection(connection)
                         snapshot=result
                         configuring=false
                     }
@@ -220,6 +274,8 @@ class MainActivity:ComponentActivity() {
                             shape=RoundedCornerShape(18.dp),
                             keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Number),
                             label={Text(stringResource(R.string.ssh_port))})
+                        OutlinedTextField(username,{username=it.take(64)},Modifier.fillMaxWidth(),enabled=!busy,singleLine=true,
+                            shape=RoundedCornerShape(18.dp),label={Text(stringResource(R.string.relay_ssh_username))})
                         OutlinedTextField(fingerprint,{fingerprint=normalizeRelayFingerprint(it) ?: it.take(512)},Modifier.fillMaxWidth(),
                             enabled=!busy,singleLine=true,shape=RoundedCornerShape(18.dp),
                             label={Text(stringResource(R.string.host_fingerprint))},
@@ -228,13 +284,25 @@ class MainActivity:ComponentActivity() {
                             verticalArrangement=Arrangement.spacedBy(4.dp)) {
                             if(snapshot==null) AdminButton(stringResource(R.string.connect),
                                 ::refresh,enabled=!busy,colors=ButtonDefaults.buttonColors())
+                            AdminButton(stringResource(R.string.relay_read_dropbear),{startRouterAction(false)},enabled=!busy)
+                            AdminButton(stringResource(R.string.relay_install_key_auto),{startRouterAction(true)},enabled=!busy)
                             AdminButton(stringResource(R.string.admin_key),enabled=!busy,onClick={
                                 operation { publicKey=withContext(Dispatchers.IO) { relay.authorizedKey() } }
                             })
                         }
+                        dropbearReply?.let { reply ->
+                            Text(stringResource(R.string.relay_dropbear_success),style=MaterialTheme.typography.labelLarge)
+                            SelectionContainer {
+                                Text(reply.output,style=MaterialTheme.typography.bodySmall,fontFamily=FontFamily.Monospace)
+                            }
+                            AdminButton(stringResource(R.string.relay_copy_output),
+                                onClick={clipboard.setText(AnnotatedString(reply.output))})
+                        }
                         }
                         }
                         AnimatedVisibility(busy) { LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=8.dp)) }
+                        if(keyInstallFeedback!=0) Text(stringResource(keyInstallFeedback),Modifier.padding(top=8.dp),
+                            color=palette.primary,style=MaterialTheme.typography.bodyMedium)
                         }
                         }
                         var visibleError by remember { mutableIntStateOf(0) }
@@ -481,6 +549,50 @@ class MainActivity:ComponentActivity() {
                             }
                         })},
                         dismissButton={TextButton(onClick={confirmingRequests=emptyList()}) { Text(stringResource(android.R.string.cancel)) }})
+                }
+                discovered?.let { action ->
+                    val target=action.target
+                    AlertDialog(onDismissRequest={discovered=null},shape=RoundedCornerShape(30.dp),
+                        title={Text(stringResource(R.string.relay_confirm_host))},
+                        text={
+                            Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                                Text(stringResource(R.string.relay_verify_host_hint,target.host,target.port))
+                                SelectionContainer { Text(target.fingerprint,fontFamily=FontFamily.Monospace) }
+                            }
+                        },
+                        confirmButton={Button(onClick={
+                            discovered=null
+                            fingerprint=target.fingerprint
+                            saveConnection(target)
+                            operation { continueRouterAction(action) }
+                        }) { Text(stringResource(R.string.relay_host_verified)) }},
+                        dismissButton={TextButton(onClick={discovered=null}) { Text(stringResource(android.R.string.cancel)) }})
+                }
+                passwordAction?.let { action ->
+                    val target=action.target
+                    var password by remember(action) { mutableStateOf("") }
+                    AlertDialog(onDismissRequest={passwordAction=null},shape=RoundedCornerShape(30.dp),
+                        title={Text(stringResource(R.string.relay_ssh_password))},
+                        text={
+                            Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                                Text(stringResource(if(action.installKey) R.string.relay_install_key_hint else R.string.relay_password_hint,
+                                    target.username,target.host))
+                                OutlinedTextField(password,{password=it.take(256)},Modifier.fillMaxWidth(),singleLine=true,
+                                    shape=RoundedCornerShape(18.dp),visualTransformation=PasswordVisualTransformation(),
+                                    label={Text(stringResource(R.string.relay_ssh_password))},
+                                    keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(
+                                        keyboardType=androidx.compose.ui.text.input.KeyboardType.Password))
+                            }
+                        },
+                        confirmButton={Button(enabled=password.isNotEmpty() && !busy,onClick={
+                            val bytes=password.toByteArray()
+                            password=""
+                            passwordAction=null
+                            operation {
+                                if(action.installKey) installKey(target,bytes) else readDropbear(target,bytes)
+                            }
+                        }) { Text(stringResource(if(action.installKey) R.string.relay_install_key_auto else R.string.relay_run_dropbear)) }},
+                        dismissButton={TextButton(onClick={passwordAction=null}) { Text(stringResource(android.R.string.cancel)) }})
                 }
                 publicKey?.let { key ->
                     AlertDialog(onDismissRequest={publicKey=null},shape=RoundedCornerShape(30.dp),title={Text(stringResource(R.string.admin_key))},

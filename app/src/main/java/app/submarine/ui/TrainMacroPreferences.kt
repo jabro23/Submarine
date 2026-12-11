@@ -67,7 +67,7 @@ import kotlinx.serialization.json.Json
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun TrainMacroPreferences(repo:Repository,options:TrainMacroOptions,store:TrainStore,api:TrainApi,
-    savedKey:String,close:()->Unit,onKey:(String)->Unit,onClear:()->Unit) {
+    savedKey:String,close:()->Unit,onKey:(String)->Unit,onClear:()->Unit) = MacroPopupBackdrop {
     val context=LocalContext.current
     val handler=LocalUriHandler.current
     val scope=rememberCoroutineScope()

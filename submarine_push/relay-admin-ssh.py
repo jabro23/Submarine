@@ -6,6 +6,10 @@ import re
 import sys
 
 
+DROPBEAR_KEY_FILE = "/etc/dropbear/dropbear_ed25519_host_key"
+DROPBEAR_FINGERPRINT_COMMAND = f"dropbearkey -y -f {DROPBEAR_KEY_FILE}"
+
+
 def relay_arguments(command):
     if command in ("status", "devices"):
         return [command]
@@ -21,8 +25,11 @@ def relay_arguments(command):
 
 
 if __name__ == "__main__":
+    command = os.environ.get("SSH_ORIGINAL_COMMAND", "")
+    if command == DROPBEAR_FINGERPRINT_COMMAND:
+        os.execv("/usr/bin/dropbearkey", ["dropbearkey", "-y", "-f", DROPBEAR_KEY_FILE])
     try:
-        arguments = relay_arguments(os.environ.get("SSH_ORIGINAL_COMMAND", ""))
+        arguments = relay_arguments(command)
     except ValueError:
         sys.exit("Relay management command denied")
     os.execv("/usr/bin/python3", ["python3", "-B", "/root/submarine_push/relay_v2.py", "--quiet", *arguments])

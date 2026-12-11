@@ -23,10 +23,14 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONObject
 
-internal data class RelayConnection(val host:String,val port:Int,val fingerprint:String) {
-    val valid:Boolean get()=host.matches(Regex("[A-Za-z0-9][A-Za-z0-9.:-]{0,252}")) &&
-        port in 1..65535 && fingerprint.matches(Regex("SHA256:[A-Za-z0-9+/]{43}"))
+internal data class RelayConnection(val host:String,val port:Int,val fingerprint:String,val username:String="root") {
+    val endpointValid:Boolean get()=host.matches(Regex("[A-Za-z0-9][A-Za-z0-9.:-]{0,252}")) &&
+        port in 1..65535 && username.matches(Regex("[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}"))
+    val valid:Boolean get()=endpointValid && fingerprint.matches(Regex("SHA256:[A-Za-z0-9+/]{43}"))
 }
+internal const val DROPBEAR_FINGERPRINT_COMMAND="dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key"
+private const val MANAGEMENT_KEY_OPTIONS="no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty," +
+    "command=\"/usr/bin/python3 -B /root/submarine_push/relay-admin-ssh.py\" "
 private val pastedFingerprint=Regex("(?i)\\bFingerprint:\\s*SHA256:([A-Za-z0-9+/]{43})(?=$|\\s|=)")
 private val singleFingerprint=Regex("(?i)(?:SHA256:)?([A-Za-z0-9+/]{43})=?")
 
@@ -39,6 +43,67 @@ internal fun normalizeRelayFingerprint(raw:String):String? {
 internal class RelayHostKeyMismatch:Exception()
 internal class RelayKeyNotAuthorized:Exception()
 internal class RelayUnreachable:Exception()
+internal class RelayDropbearUnavailable:Exception()
+internal class RelayPasswordRejected:Exception()
+internal class RelayKeyInstallFailed:Exception()
+internal class RelayKeyInstallConflict:Exception()
+
+internal data class DropbearReply(val output:String,val fingerprint:String)
+
+internal fun checkedDropbearReply(output:String,expected:String):DropbearReply {
+    val fingerprint=normalizeRelayFingerprint(output) ?: throw RelayDropbearUnavailable()
+    if(fingerprint!=expected) throw RelayHostKeyMismatch()
+    return DropbearReply(output.trim(),fingerprint)
+}
+
+internal fun managementKeyInstallCommand(line:String):String {
+    require(line.startsWith(MANAGEMENT_KEY_OPTIONS))
+    val key=Regex("ssh-rsa ([A-Za-z0-9+/]+={0,2}) submarine-firebase-admin")
+        .matchEntire(line.removePrefix(MANAGEMENT_KEY_OPTIONS)) ?: throw IllegalArgumentException("Invalid management key")
+    val blob=key.groupValues[1]
+    return """
+        set -eu
+        [ "${'$'}(id -u)" -eq 0 ] || exit 13
+        [ -d /etc/dropbear ] && [ -f /root/submarine_push/relay-admin-ssh.py ] || exit 14
+        file=/etc/dropbear/authorized_keys
+        lock=/tmp/submarine-admin-keys.lock
+        umask 077
+        mkdir "${'$'}lock" || exit 15
+        trap 'rmdir "${'$'}lock"' 0
+        trap 'exit 1' 1 2 15
+        [ ! -L "${'$'}file" ] && { [ ! -e "${'$'}file" ] || [ -f "${'$'}file" ]; } || exit 16
+        line='$line'
+        if [ -f "${'$'}file" ]; then
+            if grep -Fqx -- "${'$'}line" "${'$'}file"; then printf '%s\n' present; exit 0; fi
+            if awk -v blob='$blob' '!/^[[:space:]]*#/ { for(i=1;i<NF;i++) if(${'$'}i=="ssh-rsa" && ${'$'}(i+1)==blob) found=1 } END { exit(found ? 0 : 1) }' "${'$'}file"; then
+                exit 17
+            fi
+        fi
+        if [ -s "${'$'}file" ] && [ "${'$'}(tail -c 1 "${'$'}file" | wc -l)" -eq 0 ]; then
+            printf '\n%s\n' "${'$'}line" >> "${'$'}file"
+        else
+            printf '%s\n' "${'$'}line" >> "${'$'}file"
+        fi
+        printf '%s\n' added
+    """.trimIndent()
+}
+
+private class FingerprintRepository(private val expected:String?):HostKeyRepository {
+    var seen:String?=null
+        private set
+    override fun check(host:String,key:ByteArray):Int {
+        val hash=MessageDigest.getInstance("SHA-256").digest(key)
+        val fingerprint="SHA256:"+Base64.encodeToString(hash,Base64.NO_WRAP or Base64.NO_PADDING)
+        seen=fingerprint
+        return if(fingerprint==expected) HostKeyRepository.OK else HostKeyRepository.CHANGED
+    }
+    override fun add(hostkey:HostKey,userinfo:UserInfo?)=Unit
+    override fun remove(host:String,type:String)=Unit
+    override fun remove(host:String,type:String,key:ByteArray)=Unit
+    override fun getKnownHostsRepositoryID()="pinned-fingerprint"
+    override fun getHostKey():Array<HostKey> = emptyArray()
+    override fun getHostKey(host:String?,type:String?):Array<HostKey> = emptyArray()
+}
 
 internal data class Device(val id:String,val status:String,val until:Long,val wake:Int,val call:Int,val name:String,val model:String,
     val profile:String)
@@ -134,8 +199,7 @@ internal class RelaySsh(context:Context) {
             return try {
                 val publicKey=ByteArrayOutputStream().also { pair.writePublicKey(it,"submarine-firebase-admin") }
                     .toString("US-ASCII").trim()
-                "no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty," +
-                    "command=\"/usr/bin/python3 -B /root/submarine_push/relay-admin-ssh.py\" $publicKey"
+                MANAGEMENT_KEY_OPTIONS+publicKey
             } finally { pair.dispose() }
         } finally { privateKey.fill(0) }
     }
@@ -193,39 +257,60 @@ internal class RelaySsh(context:Context) {
         execute(connection,unblockProfile(profile))
     }
 
-    private fun execute(connection:RelayConnection,command:String):String {
-        require(connection.valid)
-        val client=JSch()
-        var hostMismatch=false
-        client.hostKeyRepository=object:HostKeyRepository {
-            override fun check(host:String,key:ByteArray):Int {
-                val hash=MessageDigest.getInstance("SHA-256").digest(key)
-                val fingerprint="SHA256:"+Base64.encodeToString(hash,Base64.NO_WRAP or Base64.NO_PADDING)
-                hostMismatch=fingerprint!=connection.fingerprint
-                return if(hostMismatch) HostKeyRepository.CHANGED else HostKeyRepository.OK
-            }
-            override fun add(hostkey:HostKey,userinfo:UserInfo?)=Unit
-            override fun remove(host:String,type:String)=Unit
-            override fun remove(host:String,type:String,key:ByteArray)=Unit
-            override fun getKnownHostsRepositoryID()="pinned-fingerprint"
-            override fun getHostKey():Array<HostKey> = emptyArray()
-            override fun getHostKey(host:String?,type:String?):Array<HostKey> = emptyArray()
+    fun discoverFingerprint(connection:RelayConnection):String {
+        require(connection.endpointValid)
+        val repository=FingerprintRepository(expected=null)
+        val client=JSch().apply { hostKeyRepository=repository }
+        val session=client.getSession(connection.username,connection.host,connection.port)
+        try {
+            session.setConfig("StrictHostKeyChecking","yes")
+            session.setConfig("server_host_key","ssh-ed25519")
+            session.setConfig("PreferredAuthentications","")
+            session.connect(8_000)
+        } catch(_:JSchException) {
+            return repository.seen ?: throw RelayUnreachable()
+        } finally { session.disconnect() }
+        throw RelayUnreachable()
+    }
+
+    fun readDropbearFingerprint(connection:RelayConnection,password:ByteArray?=null):DropbearReply =
+        checkedDropbearReply(execute(connection,DROPBEAR_FINGERPRINT_COMMAND,password),connection.fingerprint)
+
+    fun installManagementKey(connection:RelayConnection,password:ByteArray):Boolean =
+        when(execute(connection,managementKeyInstallCommand(authorizedKey()),password,installKey=true).trim()) {
+            "added" -> true
+            "present" -> false
+            else -> throw RelayKeyInstallFailed()
         }
+
+    private fun execute(connection:RelayConnection,command:String,password:ByteArray?=null,installKey:Boolean=false):String {
+        require(connection.valid)
+        val dropbear=command==DROPBEAR_FINGERPRINT_COMMAND
+        require(password==null || dropbear || installKey)
+        val repository=FingerprintRepository(connection.fingerprint)
+        val client=JSch().apply { hostKeyRepository=repository }
         fun addIdentity(name:String,key:ByteArray) {
             try { client.addIdentity(name,key,null,null) } finally { key.fill(0) }
         }
-        addIdentity("relay-admin",identity())
-        if(legacySecret.baseFile.exists()) {
-            addIdentity("relay-admin-legacy",readIdentity(legacySecret,wrappingKey()))
-        }
-        val session=client.getSession("root",connection.host,connection.port)
+        val session=client.getSession(connection.username,connection.host,connection.port)
         try {
             session.setConfig("StrictHostKeyChecking","yes")
-            session.setConfig("PreferredAuthentications","publickey")
+            if(dropbear || installKey) session.setConfig("server_host_key","ssh-ed25519")
+            if(password==null) {
+                addIdentity("relay-admin",identity())
+                if(legacySecret.baseFile.exists()) addIdentity("relay-admin-legacy",readIdentity(legacySecret,wrappingKey()))
+                session.setConfig("PreferredAuthentications","publickey")
+            } else {
+                session.setPassword(password)
+                session.setConfig("PreferredAuthentications","password")
+            }
             session.setConfig("PubkeyAcceptedAlgorithms","rsa-sha2-512,rsa-sha2-256,ecdsa-sha2-nistp256")
             try { session.connect(8_000) } catch(error:JSchException) {
-                if(hostMismatch) throw RelayHostKeyMismatch()
-                if(error.message.orEmpty().startsWith("Auth fail",ignoreCase=true)) throw RelayKeyNotAuthorized()
+                if(repository.seen?.let { it!=connection.fingerprint }==true) throw RelayHostKeyMismatch()
+                if(error.message.orEmpty().startsWith("Auth fail",ignoreCase=true)) {
+                    if(password!=null) throw RelayPasswordRejected()
+                    throw RelayKeyNotAuthorized()
+                }
                 throw RelayUnreachable()
             }
             val channel=session.openChannel("exec") as ChannelExec
@@ -240,13 +325,16 @@ internal class RelaySsh(context:Context) {
                     while(input.available()>0) {
                         val read=input.read(buffer)
                         if(read<0) break
-                        check(result.size()+read<=384*1024)
+                        check(result.size()+read<=if(dropbear || installKey) 4096 else 384*1024)
                         result.write(buffer,0,read)
                     }
                     if(channel.isClosed && input.available()==0) break
                     check(SystemClock.elapsedRealtime()<deadline)
                     Thread.sleep(25)
                 }
+                if(dropbear && channel.exitStatus!=0) throw RelayDropbearUnavailable()
+                if(installKey && channel.exitStatus==17) throw RelayKeyInstallConflict()
+                if(installKey && channel.exitStatus!=0) throw RelayKeyInstallFailed()
                 check(channel.exitStatus==0)
                 return result.toString("UTF-8")
             } finally { channel.disconnect() }

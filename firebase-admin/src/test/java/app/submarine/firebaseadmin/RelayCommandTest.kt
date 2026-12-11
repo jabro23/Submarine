@@ -37,8 +37,28 @@ class RelayCommandTest {
         assertFalse(connection.copy(fingerprint="").valid)
         assertFalse(connection.copy(host="router/example").valid)
         assertFalse(connection.copy(port=0).valid)
+        assertTrue(connection.copy(fingerprint="",username="operator-1").endpointValid)
+        assertFalse(connection.copy(username="root@router").endpointValid)
+        assertFalse(connection.copy(username="").valid)
     }
 
+    @Test fun dropbearOutputMustMatchThePinnedKeyFromSsh() {
+        val pin="SHA256:"+"a".repeat(43)
+        val output="Public key portion is:\nssh-ed25519 sample\nFingerprint: $pin"
+        assertEquals(DropbearReply(output,pin),checkedDropbearReply(output,pin))
+        assertThrows(RelayHostKeyMismatch::class.java) { checkedDropbearReply(output,"SHA256:"+"b".repeat(43)) }
+        assertThrows(RelayDropbearUnavailable::class.java) { checkedDropbearReply("Permission denied",pin) }
+    }
+
+    @Test fun automaticInstallationUsesOnlyTheRestrictedManagementKey() {
+        val line="no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty," +
+            "command=\"/usr/bin/python3 -B /root/submarine_push/relay-admin-ssh.py\" ssh-rsa AAAA submarine-firebase-admin"
+        val script=managementKeyInstallCommand(line)
+        assertTrue(script.contains("line='$line'"))
+        assertTrue(script.contains("file=/etc/dropbear/authorized_keys"))
+        assertThrows(IllegalArgumentException::class.java) { managementKeyInstallCommand("ssh-rsa AAAA unrestricted") }
+        assertThrows(IllegalArgumentException::class.java) { managementKeyInstallCommand(line+"\nssh-rsa BBBB extra") }
+    }
     @Test fun permissionsCanBeWithdrawnAndGrantedAgainForTheSameProfile() {
         val profile="a".repeat(64)
         assertEquals("deny-enrollment $profile",enrollmentPermission(profile,false))

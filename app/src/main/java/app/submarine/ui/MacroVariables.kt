@@ -55,19 +55,21 @@ import kotlinx.coroutines.delay
             enter=fadeIn(),exit=fadeOut()) {
             Box(Modifier.size(8.dp).background(Color(0xFFE43F50),CircleShape))
         }
-        FrostedDropdownMenu(expanded,{expanded=false},fadeScrollEdges=true,scrolledBackdrop=scrolledBackdrop) {
-            if(openTrains!=null) DropdownMenuItem(text={ Text(stringResource(Strings.train_macro_title)) },
-                leadingIcon={ Icon(Icons.Outlined.Train,null) },onClick={ expanded=false; openTrains() })
-            if(openWeather!=null) DropdownMenuItem(text={ Text(stringResource(Strings.weather_macro_title)) },
-                leadingIcon={ Icon(Icons.Outlined.WbSunny,null) },onClick={ expanded=false; openWeather() })
-            for(command in commands) DropdownMenuItem(
-                text={ Text("${command.command} · ${command.name}") },
-                onClick={ expanded=false; insert(command.command) }
-            )
-            for((name,value) in values.toSortedMap()) DropdownMenuItem(
-                text={ Text("${macroToken(name)} · ${value.render() ?: "—"}",maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
-                onClick={ expanded=false; insert(macroToken(name)) }
-            )
+        MacroPopupBackdrop(scrolledBackdrop) {
+            FrostedDropdownMenu(expanded,{expanded=false},fadeScrollEdges=true,scrolledBackdrop=scrolledBackdrop) {
+                if(openTrains!=null) DropdownMenuItem(text={ Text(stringResource(Strings.train_macro_title)) },
+                    leadingIcon={ Icon(Icons.Outlined.Train,null) },onClick={ expanded=false; openTrains() })
+                if(openWeather!=null) DropdownMenuItem(text={ Text(stringResource(Strings.weather_macro_title)) },
+                    leadingIcon={ Icon(Icons.Outlined.WbSunny,null) },onClick={ expanded=false; openWeather() })
+                for(command in commands) DropdownMenuItem(
+                    text={ Text("${command.command} · ${command.name}") },
+                    onClick={ expanded=false; insert(command.command) }
+                )
+                for((name,value) in values.toSortedMap()) DropdownMenuItem(
+                    text={ Text("${macroToken(name)} · ${value.render() ?: "—"}",maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+                    onClick={ expanded=false; insert(macroToken(name)) }
+                )
+            }
         }
     }
 }

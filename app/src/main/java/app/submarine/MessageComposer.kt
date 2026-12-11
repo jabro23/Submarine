@@ -115,11 +115,11 @@ import kotlinx.coroutines.*
         }
     }
     trainLaunch?.let { command -> if(repo!=null && recordingSettings!=null) {
-        TrainMacroDialog(repo,recordingSettings.trainMacro,command,close={trainLaunch=null},sendToChat={ text ->
+        TrainMacroDialog(repo,recordingSettings.trainMacro,command,close={trainLaunch=null},screenBackdrop=scrolledBackdrop,sendToChat={ text ->
             if(groupMacros) repo.sendGroup(chat,text,emptyList()) else repo.send(chat,text)
         })
     } }
-    if(weatherOpen && repo!=null) WeatherMacroDialog(repo.identity.id,close={weatherOpen=false})
+    if(weatherOpen && repo!=null) WeatherMacroDialog(repo.identity.id,close={weatherOpen=false},screenBackdrop=scrolledBackdrop)
     val floating=recordingSettings?.conversationChrome==ConversationChrome.FLOATING
     val navigationInPanel=if(!floating && keyboardSpace==0.dp) navigationInset else 0.dp
     BackHandler(emojiOpen || keyboardHandoff) { emojiOpen = false; keyboardHandoff = false; keyboard?.hide() }

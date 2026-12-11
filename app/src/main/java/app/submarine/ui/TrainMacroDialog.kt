@@ -13,6 +13,8 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyColumn
@@ -78,7 +80,7 @@ private val trainLightColors=lightColorScheme(
 
 @OptIn(ExperimentalMaterial3Api::class,ExperimentalLayoutApi::class)
 @Composable internal fun TrainMacroDialog(repo:Repository,options:TrainMacroOptions,command:TrainCommand,close:()->Unit,
-    sendToChat:(suspend (String)->Unit)?=null) {
+    screenBackdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current,sendToChat:(suspend (String)->Unit)?=null) = MacroPopupBackdrop(screenBackdrop) {
     val context=LocalContext.current
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     val scope=rememberCoroutineScope()
@@ -234,36 +236,41 @@ private val trainLightColors=lightColorScheme(
                 LazyColumn(Modifier.fillMaxSize().verticalEdgeFade(scheduleScroll),state=scheduleScroll,
                     contentPadding=PaddingValues(top=4.dp,bottom=12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                     item("train-options") {
-                        Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                                Row(Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                                    TrainFilterChip(!options.stationMode,{update(options.copy(stationMode=false))},"Маршрут")
-                                    TrainFilterChip(options.stationMode,{update(options.copy(stationMode=true))},"Станция")
+                        Column {
+                            Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                                    Row(Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                                        TrainFilterChip(!options.stationMode,{update(options.copy(stationMode=false))},"Маршрут")
+                                        TrainFilterChip(options.stationMode,{update(options.copy(stationMode=true))},"Станция")
+                                    }
+                                    if(!options.stationMode) FilledTonalIconButton(
+                                        enabled=from!=null && to!=null,onClick={update(options.copy(from=to,to=from))}
+                                    ) { Icon(Icons.Outlined.SwapVert,"Поменять станции местами") }
                                 }
-                                if(!options.stationMode) FilledTonalIconButton(
-                                    enabled=from!=null && to!=null,onClick={update(options.copy(from=to,to=from))}
-                                ) { Icon(Icons.Outlined.SwapVert,"Поменять станции местами") }
-                            }
-                            Text(if(options.stationMode) "Все отправления со станции" else "Электрички между двумя станциями",
-                                style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                            TrainStationField(if(options.stationMode) "Станция" else "Откуда",from) { picker=TrainPicker.FROM }
-                            if(!options.stationMode) TrainStationField("Куда",to) { picker=TrainPicker.TO }
-                            FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp),verticalArrangement=Arrangement.Center) {
-                                val today=LocalDate.now()
-                                TrainFilterChip(date==today,{date=today; nextOnly=false},"Сегодня")
-                                TrainFilterChip(date==today.plusDays(1),{date=today.plusDays(1); nextOnly=false},"Завтра")
-                                FilledTonalIconButton(onClick={calendar=true}) {
-                                    Icon(Icons.Outlined.CalendarToday,"Календарь")
+                                Text(if(options.stationMode) "Все отправления со станции" else "Электрички между двумя станциями",
+                                    style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                TrainStationField(if(options.stationMode) "Станция" else "Откуда",from) { picker=TrainPicker.FROM }
+                                if(!options.stationMode) TrainStationField("Куда",to) { picker=TrainPicker.TO }
+                                FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp),verticalArrangement=Arrangement.Center) {
+                                    val today=LocalDate.now()
+                                    TrainFilterChip(date==today,{date=today; nextOnly=false},"Сегодня")
+                                    TrainFilterChip(date==today.plusDays(1),{date=today.plusDays(1); nextOnly=false},"Завтра")
+                                    FilledTonalIconButton(onClick={calendar=true}) {
+                                        Icon(Icons.Outlined.CalendarToday,"Календарь")
+                                    }
+                                    TrainFilterChip(filtersOpen,{filtersOpen=!filtersOpen},"Фильтры",leadingIcon={
+                                        val colors=MaterialTheme.colorScheme
+                                        Icon(Icons.Outlined.Tune,null,Modifier.size(16.dp),
+                                            tint=if(filtersOpen) colors.onPrimaryContainer else colors.onSurfaceVariant)
+                                    })
                                 }
-                                FilterChip(selected=filtersOpen,onClick={filtersOpen=!filtersOpen},
-                                    label={Text("Фильтры")},leadingIcon={Icon(Icons.Outlined.Tune,null,Modifier.size(16.dp))})
+                                if(date!=LocalDate.now() && date!=LocalDate.now().plusDays(1)) {
+                                    Text("Дата: ${date.format(trainDateFormat)}",style=MaterialTheme.typography.labelMedium)
+                                }
                             }
-                            if(date!=LocalDate.now() && date!=LocalDate.now().plusDays(1)) {
-                                Text("Дата: ${date.format(trainDateFormat)}",style=MaterialTheme.typography.labelMedium)
-                            }
-                            AnimatedVisibility(filtersOpen,enter=fadeIn()+androidx.compose.animation.expandVertically(),
-                                exit=fadeOut()+androidx.compose.animation.shrinkVertically()) {
-                                FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                            AnimatedVisibility(filtersOpen,enter=fadeIn(tween(190))+expandVertically(tween(230),expandFrom=Alignment.Top),
+                                exit=fadeOut(tween(155))+shrinkVertically(tween(230),shrinkTowards=Alignment.Top)) {
+                                FlowRow(Modifier.padding(top=6.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                                     TrainFilterChip(options.upcoming || nextOnly,{
                                         val showUpcoming=!(options.upcoming || nextOnly)
                                         nextOnly=false
@@ -316,11 +323,13 @@ private val trainLightColors=lightColorScheme(
                     item("train-credit") { TrainCredit(attribution) }
                 }
             }
-            if(allRows.isNotEmpty()) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                FilledTonalButton(onClick={share=upcoming},enabled=upcoming.isNotEmpty(),modifier=Modifier.weight(1f),
-                    contentPadding=PaddingValues(horizontal=8.dp,vertical=6.dp)) { Text("Ближайшие 3") }
-                FilledTonalButton(onClick={share=allRows},modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=8.dp,vertical=6.dp)) {
-                    Text("Весь день")
+            if(allRows.isNotEmpty()) FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp,Alignment.End)) {
+                FilledTonalButton(onClick={share=upcoming},enabled=upcoming.isNotEmpty(),
+                    contentPadding=PaddingValues(horizontal=10.dp,vertical=6.dp)) {
+                    Text("Ближайшие 3",maxLines=1,softWrap=false,overflow=TextOverflow.Ellipsis)
+                }
+                FilledTonalButton(onClick={share=allRows},contentPadding=PaddingValues(horizontal=10.dp,vertical=6.dp)) {
+                    Text("Весь день",maxLines=1,softWrap=false,overflow=TextOverflow.Ellipsis)
                 }
             }
         }
@@ -393,9 +402,9 @@ private fun trackableTrain(trip:TrainTrip,profile:String,from:TrainStation?,to:T
     }
 }
 
-@Composable private fun TrainFilterChip(selected:Boolean,onClick:()->Unit,label:String) {
+@Composable private fun TrainFilterChip(selected:Boolean,onClick:()->Unit,label:String,leadingIcon:(@Composable ()->Unit)?=null) {
     val colors=MaterialTheme.colorScheme
-    FilterChip(selected,onClick,label={Text(label,maxLines=1)},border=null,
+    FilterChip(selected,onClick,label={Text(label,maxLines=1)},border=null,leadingIcon=leadingIcon,
         colors=FilterChipDefaults.filterChipColors(containerColor=colors.surfaceContainerHigh,
             selectedContainerColor=colors.primaryContainer,selectedLabelColor=colors.onPrimaryContainer))
 }

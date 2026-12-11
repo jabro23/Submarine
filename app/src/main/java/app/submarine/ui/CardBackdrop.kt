@@ -221,6 +221,12 @@ internal fun joinedWallpaperSampleOrigin(bounds:Rect,wallpaperOrigin:Offset):Off
 
 internal val LocalPopupGlassSource=staticCompositionLocalOf { app.submarine.core.PopupGlassSource.SCREEN }
 
+@Composable internal fun MacroPopupBackdrop(screen:ScrolledBackdrop?=LocalScrolledBackdrop.current,content:@Composable ()->Unit) {
+    if(LocalPopupGlassSource.current==app.submarine.core.PopupGlassSource.SCREEN) {
+        CompositionLocalProvider(LocalCardBackdrop provides null,LocalScrolledBackdrop provides screen,content=content)
+    } else content()
+}
+
 @Composable internal fun Modifier.popupBackdrop(shape:Shape,scroll:ScrolledBackdrop?=LocalScrolledBackdrop.current,
     minimumBlur:Dp=0.dp):Modifier = clip(shape).cardBackdrop(shape,
     scroll=scroll.takeIf { LocalPopupGlassSource.current==app.submarine.core.PopupGlassSource.SCREEN },minimumBlur=minimumBlur)
