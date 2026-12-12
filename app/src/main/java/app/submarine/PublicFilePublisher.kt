@@ -5,6 +5,7 @@ import app.submarine.core.codec
 import app.submarine.core.newId
 import app.submarine.data.EncryptedFiles
 import app.submarine.net.DiskApi
+import app.submarine.net.sharedName
 import app.submarine.net.YandexAccount
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -18,6 +19,9 @@ import kotlinx.serialization.encodeToString
 private data class PublicFileOperation(val profile:String,val folder:String,val key:String,val enqueuePossible:Boolean=false)
 
 internal class PublicFilePublisher(private val app:SubmarineApp) {
+    internal data class Pending(val record:String,val profile:String,val name:String)
+    private val unresolved=kotlinx.coroutines.flow.MutableStateFlow<List<Pending>>(emptyList())
+    val pending:kotlinx.coroutines.flow.StateFlow<List<Pending>> = unresolved
     private val mutex=Mutex()
     private val files by lazy { EncryptedFiles(app) }
 
@@ -40,7 +44,8 @@ internal class PublicFilePublisher(private val app:SubmarineApp) {
                 check(folderId(api)==folder) { "Аккаунт Диска изменился" }
             },progress=progress)
             checkOpenSharing()
-            check(repo.identity.id==profile)
+            check(app.repository===repo && repo.identity.id==profile)
+            check(folderId(api)==folder) { "Аккаунт Диска изменился" }
             save(record,checkNotNull(operation).copy(enqueuePossible=true))
             val message="Файл без шифрования · $name\n$url"
             if(repo.state.value.groups.any { it.id==recipient })
@@ -52,28 +57,51 @@ internal class PublicFilePublisher(private val app:SubmarineApp) {
 
     suspend fun reconcile() = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val records=files.recordNames(PREFIX).take(16)
+            val records=files.recordNames(PREFIX)
+            val review=mutableListOf<Pending>()
+            unresolved.value=emptyList()
             if(records.isEmpty()) return@withLock
             val repo=app.repository
             val account=YandexAccount(app)
             val api=DiskApi(account)
-            try {
-                for(record in records) {
+            for(record in records) {
+                try {
                     val operation=codec.decodeFromString<PublicFileOperation>(files.read(record).decodeToString())
                     if(operation.profile!=repo.identity.id) continue
                     val receipt=record.removePrefix(PREFIX)
                     if(receipt in repo.state.value.shareReceipts) {
                         files.delete(record)
-                    } else if(!operation.enqueuePossible && account.isSignedIn() && folderId(api)==operation.folder) {
+                    } else if(operation.enqueuePossible) {
+                        val title=sharedName.matchEntire(operation.key)?.groupValues?.get(1) ?: continue
+                        review.add(Pending(record,operation.profile,title))
+                    } else if(app.repository===repo && account.isSignedIn() && folderId(api)==operation.folder) {
                         api.removeSharedFile(operation.key)
                         files.delete(record)
                     }
+                } catch(e:CancellationException) {
+                    throw e
+                } catch(e:Exception) {
+                    Diagnostics.warning { "Public file reconciliation delayed: ${e.javaClass.simpleName}" }
                 }
-            } catch(e:CancellationException) {
-                throw e
-            } catch(e:Exception) {
-                Diagnostics.warning { "Public file reconciliation delayed: ${e.javaClass.simpleName}" }
             }
+            unresolved.value=review
+        }
+    }
+
+    suspend fun resolve(item:Pending,revoke:Boolean) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            require(item in unresolved.value)
+            val op=codec.decodeFromString<PublicFileOperation>(files.read(item.record).decodeToString())
+            val repo=app.repository
+            require(op.enqueuePossible && op.profile==repo.identity.id && item.profile==op.profile)
+            if(revoke) {
+                val api=DiskApi(YandexAccount(app))
+                check(folderId(api)==op.folder && app.repository===repo) { "Подключите исходный аккаунт Диска" }
+                check(item.record.removePrefix(PREFIX) !in repo.state.value.shareReceipts)
+                api.removeSharedFile(op.key)
+            }
+            files.delete(item.record)
+            unresolved.value=unresolved.value-item
         }
     }
 

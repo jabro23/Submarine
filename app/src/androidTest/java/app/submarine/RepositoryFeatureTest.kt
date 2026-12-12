@@ -54,6 +54,30 @@ class RepositoryFeatureTest {
         Unit
     }
 
+    @Test fun futureMeshLineWithoutRosterDoesNotBecomeADuplicate() = runBlocking {
+        val app=InstrumentationRegistry.getInstrumentation().targetContext
+        val directory=File(app.cacheDir,"early-mesh-${UUID.randomUUID()}").apply { mkdirs() }
+        val context=object:ContextWrapper(app) { override fun getFilesDir()=directory }
+        try {
+            val seed=Repository(context).also { it.load() }
+            val peer="a".repeat(64)
+            val admin="b".repeat(64)
+            seed.addPeer(Invitation(fingerprint=peer,name="Peer",hosts=listOf("127.0.0.1")),"127.0.0.1")
+            val group=SubGroup(newId(),admin,"Fixture",setOf(admin,seed.identity.id),version=1)
+            val store=HistoryStore(context,EncryptedFiles(context))
+            store.save(checkNotNull(store.load()).copy(groups=listOf(group)))
+            val row=GroupLine(newId(),peer,"Peer","Early",500)
+            val wire=GroupWire("meshLine",group.id,line=row,version=2)
+            val event=Event(chatId=peer,origin=peer,kind=Kind.GROUP,text=codec.encodeToString(GroupWire.serializer(),wire))
+            repeat(2) {
+                val repo=Repository(context).also { it.load() }
+                assertEquals(IncomingEventResult.RetryLater,repo.receive(peer,Packet(name="Peer",status="",event=event)))
+                assertFalse(repo.state.value.events.any { it.id==event.id })
+            }
+        } finally { directory.deleteRecursively() }
+        Unit
+    }
+
     @Test fun lateGroupLineSurvivesLargeHistoryAndRestart() = runBlocking {
         val app=InstrumentationRegistry.getInstrumentation().targetContext
         val directory=File(app.cacheDir,"late-group-${UUID.randomUUID()}").apply { mkdirs() }

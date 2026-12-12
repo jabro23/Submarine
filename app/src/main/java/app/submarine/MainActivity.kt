@@ -416,6 +416,8 @@ class MainActivity : ComponentActivity() {
         catch(e:app.submarine.data.AttachmentTooLarge) { if(chat==recipient) { publicChat=recipient; oversized=e } }
         finally { busy = false; preparing=false }
     } }
+    val unresolvedShares by submarineApp.publicFilePublisher.pending.collectAsStateWithLifecycle()
+    var deferShareReview by remember(profileId) { mutableStateOf(false) }
     var publicWarning by remember { mutableStateOf(false) }
     var uploadInfo by remember { mutableStateOf<String?>(null) }
     var uploadFraction by remember { mutableStateOf<Float?>(null) }
@@ -427,6 +429,11 @@ class MainActivity : ComponentActivity() {
                     uploadFraction=if(total>0 && sent<total) (sent.toFloat()/total).coerceIn(0f,1f) else null
                     uploadInfo=if(total>0 && sent==total) "Публикуем ссылку…" else if(total>0) "Загрузка на Диск · "+(100.0*sent/total).toInt()+"% · "+amount else "Загрузка на Диск · "+amount
                 }
+            } catch(e:CancellationException) {
+                throw e
+            } catch(e:Exception) {
+                scope.launch { submarineApp.publicFilePublisher.reconcile() }
+                throw e
             } finally {busy=false; uploadInfo=null}
         }
     }
@@ -972,6 +979,13 @@ class MainActivity : ComponentActivity() {
             AddConversationSheet({addChoice=false},{addChoice=false; invite=true},{addChoice=false; groupPage=""},addBackdrop)
         }
         if(!splitLayout && tab=="chats") groupPage?.let { groupPanel(it,false,true) }
+        if(!deferShareReview && !busy) unresolvedShares.firstOrNull { it.profile==profileId }?.let { item ->
+            FrostedAlertDialog(onDismissRequest={ deferShareReview=true },
+                title={ Text("Проверить публичный файл") },
+                text={ Text("Не удалось подтвердить отправку ссылки на «${item.name}». Файл может быть доступен по ссылке. Если переместить его в корзину Диска, ссылка перестанет работать и у получателя.") },
+                confirmButton={ Button(onClick={ action { submarineApp.publicFilePublisher.resolve(item,true) } }) { Text("В корзину Диска") } },
+                dismissButton={ TextButton(onClick={ action { submarineApp.publicFilePublisher.resolve(item,false) } }) { Text("Оставить файл") } })
+        }
         if(publicWarning) FrostedAlertDialog(onDismissRequest={publicWarning=false},title={Text(stringResource(LocalizedStrings.ui_download_it_without_encryption))},text={Text(stringResource(LocalizedStrings.ui_yandex_and_anyone_who_has_a_link))},icon={Icon(Icons.Outlined.CloudUpload,null)},confirmButton={Button(onClick={publicWarning=false; largePicker.launch(arrayOf("*/*"))}) { Text(stringResource(LocalizedStrings.ui_select_a_file)) }},dismissButton={FilledTonalButton(onClick={publicWarning=false}) { Text(stringResource(LocalizedStrings.ui_cancellation)) }})
         if(uploadInfo!=null) FrostedAlertDialog(onDismissRequest={},title={Text(stringResource(LocalizedStrings.ui_yandex_disk))},text={Column { Text(uploadInfo.orEmpty()); Spacer(Modifier.height(8.dp)); uploadFraction?.let { fraction -> LinearProgressIndicator(progress={fraction},modifier=Modifier.fillMaxWidth(),drawStopIndicator={}) } ?: LinearProgressIndicator(Modifier.fillMaxWidth()) }},confirmButton={})
         state.contactIntroductions.values.firstOrNull()?.let { request -> key(request.id) { ContactIntroductionNotice(repo,request) } }

@@ -397,6 +397,9 @@ class FcmDispatch:
             preferred=next((i for i,job in enumerate(ready) if (job["kind"]=="call")!=call_active),0)
             job=ready.pop(preferred)
             device=job["device"]
+            # Keep capacity for a call arriving after a slow wake has started.
+            if job["kind"] != "call" and any(active["kind"] != "call" for _,active,_ in self.pending.values()):
+                continue
             if device in self.pending:
                 continue
             token=prepare_push(db,job,now)

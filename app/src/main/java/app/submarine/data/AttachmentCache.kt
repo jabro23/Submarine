@@ -277,12 +277,13 @@ class AttachmentCache(private val context: Context) {
         original:suspend ()->ByteArray,emit:suspend (List<CirclePreviewFrame>)->Unit) {
         peekCircleFrames(hash)?.let { cached ->
             for(start in firstFrame until cached.size step CIRCLE_PREVIEW_PAGE_FRAMES) {
-                awaitIdle()
+                currentCoroutineContext().ensureActive()
                 emit(cached.subList(start,minOf(start+CIRCLE_PREVIEW_PAGE_FRAMES,cached.size)))
             }
             return
         }
-        awaitIdle()
+        // Cached pages can be replayed during a scroll. Only new decoding and writes wait for idle.
+        currentCoroutineContext().ensureActive()
         val prefix="preview-circle-stream-$CIRCLE_PREVIEW_FPS-$CIRCLE_PREVIEW_FRAME_SIZE-$hash"
         val countKey="$prefix-count"
         val generation=mutex.withLock { previewGeneration }
@@ -313,7 +314,6 @@ class AttachmentCache(private val context: Context) {
             var start=if(firstFrame==0) 0 else 1+(firstFrame-1)/CIRCLE_PREVIEW_PAGE_FRAMES*CIRCLE_PREVIEW_PAGE_FRAMES
             while(start<total) {
                 currentCoroutineContext().ensureActive()
-                awaitIdle()
                 val count=minOf(total-start,if(start==0) 1 else CIRCLE_PREVIEW_PAGE_FRAMES)
                 val pageKey="$prefix-$start"
                 val texture=circlePages.get(pageKey) ?: read(pageKey)?.let { bytes ->

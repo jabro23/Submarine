@@ -4,6 +4,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.*
 import app.submarine.data.customFontFile
 import app.submarine.data.Repository
+import app.submarine.data.IncomingEventResult
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -77,7 +78,7 @@ class SettingsPersistenceTest {
    repo.palette("violet"); repo.visualEffect("glass"); repo.removePeer(id,false)
    assertTrue(repo.state.value.outbox.isEmpty()); assertTrue(repo.state.value.peers.isEmpty())
    assertEquals(1,messages(repo.state.value,id,repo.identity.id).size)
-   assertTrue(runCatching { repo.receive(id,Packet(name = "Fixture",status = "",event = Event(chatId = id,origin = id,text = "late"))) }.isFailure)
+   assertEquals(IncomingEventResult.RetryLater,repo.receive(id,Packet(name = "Fixture",status = "",event = Event(chatId = id,origin = id,text = "late"))))
    val restored = Repository(ctx); restored.load(); assertEquals("glass",restored.state.value.visualEffect); assertEquals("violet",restored.state.value.themePalette)
    restored.addPeer(invitation,"127.0.0.1"); assertEquals(1,messages(restored.state.value,id,repo.identity.id).size)
    assertTrue(restored.state.value.outbox.isEmpty())

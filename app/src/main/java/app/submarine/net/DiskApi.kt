@@ -32,6 +32,29 @@ internal fun diskRetryDelayMillis(header: String?, nowMillis: Long): Long {
     return date?.let { (it.toEpochMilli() - nowMillis).coerceIn(1000, 3_600_000) } ?: 30_000
 }
 
+internal fun completeSmallPacket(names:Set<String>):ByteArray? {
+    val commits=names.filter { it.startsWith("done_") }
+    for(commit in commits) {
+        val fields=commit.split('_')
+        if(fields.size!=3 || fields[2].length!=64) continue
+        val count=fields[1].toIntOrNull()?.takeIf { it in 1..100 } ?: continue
+        val version="g"+fields[2].take(12)+"_"
+        val encoded=StringBuilder()
+        for(index in 0 until count) {
+            val part="p"+index.toString().padStart(3,'0')+"_"
+            val block=names.firstOrNull { it.startsWith(version+part) }?.removePrefix(version+part)
+                ?: names.firstOrNull { it.startsWith(part) }?.removePrefix(part)
+            if(block==null || block.length>220) break
+            encoded.append(block)
+            if(index==count-1) {
+                val bytes=runCatching { java.util.Base64.getUrlDecoder().decode(encoded.toString()) }.getOrNull()
+                if(bytes!=null && bytes.size<=16384 && digest(bytes)==fields[2]) return bytes
+            }
+        }
+    }
+    return null
+}
+
 internal interface DiskMailbox {
     suspend fun mkdir(path: String)
     suspend fun uploadSmall(path: String, bytes: ByteArray)
@@ -179,11 +202,19 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
             emptySet()
         } catch(e:DiskHttpException) {
             if(e.status!=409) throw e
-            val items=api("GET","/resources",mapOf("path" to root,"limit" to "200",
-                "fields" to "_embedded.items.name")).getJSONObject("_embedded").getJSONArray("items")
-            (0 until items.length()).mapTo(hashSetOf()) { items.getJSONObject(it).getString("name") }
+            val names=hashSetOf<String>()
+            var offset=0
+            while(true) {
+                val items=api("GET","/resources",mapOf("path" to root,"limit" to "200","offset" to offset.toString(),
+                    "fields" to "_embedded.items.name")).getJSONObject("_embedded").getJSONArray("items")
+                for(i in 0 until items.length()) names.add(items.getJSONObject(i).getString("name"))
+                if(items.length()<200) break
+                offset+=items.length()
+                check(offset<=100_000) { "Too many packet parts" }
+            }
+            names
         }
-        if(existing.any { it.startsWith("done_") }) return
+        if(completeSmallPacket(existing)!=null) return
         val parts = encoded.chunked(220)
         // Legacy interrupted attempts can contain different ciphertext: finish without deleting them.
         val generation = digest(bytes).take(12)
@@ -201,30 +232,13 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
         while(true) {
             val items = publicMetadata(url,path,offset).getJSONObject("_embedded").getJSONArray("items")
             for(i in 0 until items.length()) names.add(items.getJSONObject(i).getString("name"))
-            val commits=names.filter { it.startsWith("done_") }
-            for(commit in commits) {
-                val fields=commit.split('_')
-                if(fields.size!=3 || fields[2].length!=64) continue
-                val count=fields[1].toIntOrNull()?.takeIf { it in 1..100 } ?: continue
-                val version="g"+fields[2].take(12)+"_"
-                val encoded=StringBuilder()
-                for(index in 0 until count) {
-                    val part="p"+index.toString().padStart(3,'0')+"_"
-                    val block=names.firstOrNull { it.startsWith(version+part) }?.removePrefix(version+part)
-                        ?: names.firstOrNull { it.startsWith(part) }?.removePrefix(part)
-                    if(block==null || block.length>220) break
-                    encoded.append(block)
-                    if(index==count-1) {
-                        val bytes=runCatching { Base64.decode(encoded.toString(),Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING) }.getOrNull()
-                        if(bytes!=null && bytes.size<=16384 && digest(bytes)==fields[2]) return bytes
-                    }
-                }
-            }
+            completeSmallPacket(names)?.let { return it }
             if(items.length()<100) break
             offset+=items.length()
         }
         error("Диск: пакет ещё загружается")
     }
+
     override suspend fun upload(path: String,bytes: ByteArray) = upload(path,bytes) {}
 
     override suspend fun upload(path:String,bytes:ByteArray,onProgress:(Float)->Unit) {

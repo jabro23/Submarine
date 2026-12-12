@@ -64,5 +64,8 @@ jobs:
           python scripts/run_rtdb_rules_tests.py "$jar"
       - name: Run router and tooling unit tests
         run: |
-          python -m unittest discover -s scripts/macros/tests -p test_router_bot_replies.py
+          export TINK_ANDROID_JAR="$RUNNER_TEMP/tink-android-1.24.0.jar"
+          curl -fsSL https://repo.maven.apache.org/maven2/com/google/crypto/tink/tink-android/1.24.0/tink-android-1.24.0.jar -o "$TINK_ANDROID_JAR"
+          echo "86ff5d879d4ac5e827ae3974c90fce1a25e7c2698538af833ed824efbfe4c06e  $TINK_ANDROID_JAR" | sha256sum -c -
+          python -m unittest discover -s scripts/macros/tests
           python -m unittest discover -s scripts -p 'test_*.py'

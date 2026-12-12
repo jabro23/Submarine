@@ -137,7 +137,7 @@
     <string name="disk_sign_in_missing_notice">"You’re not signed in to Yandex Disk."</string>
     <string name="disk_sign_in_open_action">"Go to sign-in"</string>
     <string name="attachment_cache_plaintext">"Keep decrypted copies"</string>
-    <string name="attachment_cache_private_hint">"Opened attachments are cached in Submarine’s private storage for faster reopening. Cached copies are unencrypted and stay out of your gallery. Originals remain encrypted."</string>
+    <string name="attachment_cache_private_hint">"Originals are always encrypted. Keeping decrypted copies off is safer. After you restart Submarine, it decrypts each attachment the first time it is needed in a chat.\n\nTurn this on to reopen files faster. Unencrypted copies stay in the private cache until cleared and do not appear in your gallery. This option is unavailable when app lock is on."</string>
     <string name="attachment_cache_expiry">"Cache retention · %1$s"</string>
     <string name="attachment_cache_1hour">"1 hour"</string>
     <string name="attachment_cache_1day">"1 day"</string>

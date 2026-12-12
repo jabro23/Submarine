@@ -130,6 +130,36 @@ class RelayV2Tests(unittest.TestCase):
                 delivery.close(self.db)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM v2_push").fetchone()[0],0)
 
+    def test_late_call_keeps_capacity_with_two_queued_wakes(self):
+        sender=self.profile()
+        origin=self.ticket(sender)
+        self.register(origin)
+        targets=[self.ticket(self.profile()) for _ in range(3)]
+        for target in targets:
+            self.register(target,sender)
+        self.ingest(origin,"wake",self.signal(origin,"wake",[t.profile.uid for t in targets[:2]]))
+        started,release,called=threading.Event(),threading.Event(),threading.Event()
+        def send(token,data,ttl):
+            if data["kind"]=="call":
+                called.set()
+            else:
+                started.set()
+                release.wait(5)
+            return "accepted",0
+        with patch("relay_v2.Fcm",return_value=SimpleNamespace(client=Mock(),send_signal=send)):
+            delivery=FcmDispatch(self.config,Mock())
+            try:
+                delivery.poll(self.db,self.now+2000)
+                self.assertTrue(started.wait(2))
+                self.assertEqual(len(delivery.pending),1)
+                self.ingest(origin,"call",self.signal(origin,"call",[targets[2].profile.uid]))
+                delivery.poll(self.db,self.now+3000)
+                self.assertTrue(called.wait(2))
+            finally:
+                release.set()
+                delivery.close(self.db)
+        self.assertEqual(self.db.execute("SELECT kind FROM v2_push").fetchone()[0],"wake")
+
     def test_bad_signature_expired_request_and_revocation(self):
         sender, target=self.profile(),self.profile()
         a,b=self.ticket(sender),self.ticket(target)

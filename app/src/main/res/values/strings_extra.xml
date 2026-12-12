@@ -137,7 +137,7 @@
     <string name="disk_sign_in_missing_notice">"Вход в Яндекс Диск не выполнен."</string>
     <string name="disk_sign_in_open_action">"Перейти ко входу"</string>
     <string name="attachment_cache_plaintext">"Хранить расшифрованные копии"</string>
-    <string name="attachment_cache_private_hint">"Открытые вложения хранятся во внутреннем кэше Submarine и быстрее открываются повторно. Копии в кэше не шифруются и не появляются в галерее. Оригиналы остаются зашифрованными."</string>
+    <string name="attachment_cache_private_hint">"Оригиналы всегда зашифрованы. Без открытых копий безопаснее. После перезапуска приложения Submarine заново расшифрует нужные вложения при первом обращении к ним в чате.\n\nЕсли включить эту настройку, файлы будут открываться быстрее. Незашифрованные копии останутся во внутреннем кэше до очистки и не появятся в галерее. При включённой защите приложения эта настройка недоступна."</string>
     <string name="attachment_cache_expiry">"Срок хранения кэша · %1$s"</string>
     <string name="attachment_cache_1hour">"1 час"</string>
     <string name="attachment_cache_1day">"1 день"</string>

@@ -66,8 +66,10 @@ internal class CirclePreviewDecoder(bytes:ByteArray):AutoCloseable {
 internal suspend fun decodeCirclePreview(bytes:ByteArray,awaitIdle:suspend ()->Unit={},
     onFrames:suspend (List<Bitmap>)->Unit):List<Bitmap> = CirclePreviewDecoder(bytes).use { decoder ->
     val frames=ArrayList<Bitmap>()
-    while(frames.size<decoder.frameCount) {
-        val count=if(frames.isEmpty()) 1 else CIRCLE_PREVIEW_PAGE_FRAMES
+    // Bound the in-memory preview only. Streaming uses the full decoder length.
+    val limit=minOf(decoder.frameCount,CIRCLE_PREVIEW_MAX_SECONDS*CIRCLE_PREVIEW_FPS)
+    while(frames.size<limit) {
+        val count=if(frames.isEmpty()) 1 else minOf(CIRCLE_PREVIEW_PAGE_FRAMES,limit-frames.size)
         frames.addAll(decoder.read(frames.size,count,awaitIdle))
         onFrames(frames.toList())
     }

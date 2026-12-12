@@ -33,6 +33,34 @@ class RouterOutbox(unittest.TestCase):
             self.assertEqual(db.execute("SELECT name FROM outbox").fetchall(), [("bad.bin",)])
             self.assertEqual(db.execute("SELECT attempts FROM outbox_retry").fetchone(), (1,))
 
+    def test_restart_preserves_reply_order_and_independent_ack(self):
+        import tempfile
+        class Disk:
+            sent = []
+            def send(self, name, packet):
+                if name == "first.bin" and not self.sent:
+                    raise urllib.error.HTTPError("", 423, "", {}, None)
+                self.sent.append(name)
+        disk = Disk()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "legacy.sqlite"
+            db = sqlite3.connect(path)
+            db.execute("CREATE TABLE outbox(name TEXT PRIMARY KEY, packet BLOB)")
+            db.executemany("INSERT INTO outbox VALUES (?,?)",
+                           [(name, b"x") for name in ("first.bin","second.bin","ack-ok.bin")])
+            flush_outbox(disk, db)
+            db.close()
+            db = sqlite3.connect(path)
+            try:
+                flush_outbox(disk, db)
+                self.assertEqual(disk.sent, ["ack-ok.bin"])
+                db.execute("UPDATE outbox_retry SET retry_at=0")
+                flush_outbox(disk, db)
+                flush_outbox(disk, db)
+                self.assertEqual(disk.sent, ["ack-ok.bin","first.bin","second.bin"])
+            finally:
+                db.close()
+
     def test_429_pauses_the_whole_outbox(self):
         class Disk:
             attempted = []

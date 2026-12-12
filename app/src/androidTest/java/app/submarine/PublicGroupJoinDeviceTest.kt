@@ -136,7 +136,12 @@ class PublicGroupJoinDeviceTest {
             declinedClient.refresh()
             assertFalse(declined.state.value.outgoingGroupJoins.single().declined)
             online.set(true)
-            owner.refresh()
+            withTimeout(40_000) {
+                while(admin.state.value.invitationDecisions.isNotEmpty()) {
+                    owner.refresh()
+                    if(admin.state.value.invitationDecisions.isNotEmpty()) delay(500)
+                }
+            }
             assertTrue(admin.state.value.invitationDecisions.isEmpty())
             assertTrue(owner.pending.value[group].orEmpty().isEmpty())
             withTimeout(8_000) {
@@ -173,7 +178,7 @@ class PublicGroupJoinDeviceTest {
             val bytes=codec.encodeToString(Packet(name="Admin",status="",event=roster)).encodeToByteArray()
             val sealed=admin.cloudCrypto.encrypt(target,bytes)
             val packet=codec.decodeFromString<Packet>(guest.cloudCrypto.decrypt(sender,sealed).decodeToString())
-            assertEquals(roster.id,guest.receive(admin.identity.id,packet))
+            assertEquals(roster.id,guest.receive(admin.identity.id,packet).acknowledgment)
             applicant.refresh()
             assertTrue(guest.identity.id in guest.state.value.groups.single().members)
             assertFalse(guest.state.value.groups.single().invited)

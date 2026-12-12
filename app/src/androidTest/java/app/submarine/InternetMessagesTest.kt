@@ -133,7 +133,7 @@ class InternetMessagesTest {
             withTimeout(5_000) { bobLink.first { it==false } }
             assertTrue(one.dispatch(bob.identity.id,original))
             withTimeout(5_000) { alice.state.first { original.id in it.delivered } }
-            assertEquals(original.id,bob.receive(alice.identity.id,Packet(name="Alice",status="",event=original)))
+            assertEquals(original.id,bob.receive(alice.identity.id,Packet(name="Alice",status="",event=original)).acknowledgment)
             assertEquals(listOf("Direct message on both routes"),messages(bob.state.value,alice.identity.id,bob.identity.id).map { it.text })
             aliceNetwork.value=false
             one.tick(emptySet())

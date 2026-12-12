@@ -75,10 +75,14 @@ internal fun BooleanArray.minuteRanges():Array<IntRange?> {
     return ranges
 }
 fun chatTimeline(messages: List<Message>,calls: List<CallLog>,chat: String): List<ChatTimelineEntry> =
-    (messageGroups(messages).map { ChatTimelineEntry(messages = it) } + calls.filter { it.peer == chat }.distinctBy { it.id }.map { ChatTimelineEntry(call = it) })
+    if(messages is MessagePages) TimelinePages.create(messages,calls,chat) else (messageGroups(messages).map { ChatTimelineEntry(messages = it) } + calls.filter { it.peer == chat }.distinctBy { it.id }.map { ChatTimelineEntry(call = it) })
         .sortedWith(compareBy<ChatTimelineEntry> { it.orderTime }.thenBy { it.key })
 internal fun VaultState.nextMessageTime(chat: String, now: Long = System.currentTimeMillis()): Long {
     // Tolerate ordinary clock skew without letting a broken peer clock advance other chats.
+    if(events is EventLog && localTimelineTimes.isEmpty()) {
+        val max=events.maximum(chat)
+        if(max<=now+300_000) return maxOf(now,max+1)
+    }
     val latest = events.asSequence().filter { it.chatId == chat && it.kind == Kind.MESSAGE }
         .map { localTimelineTimes[it.id] ?: it.timestamp }
         .filter { it <= now + 300_000 }.maxOrNull() ?: 0L
@@ -92,11 +96,15 @@ internal fun VaultState.placeIncomingMessage(event:Event,receivedAt:Long):VaultS
 }
 
 /** Preserve local timeline slots while restoring the sender's order within a delivery burst. */
-internal fun orderDelayedIncoming(messages:List<Message>,chat:String,self:String,calls:List<CallLog>):List<Message> {
+internal fun orderDelayedIncoming(messages:List<Message>,chat:String,self:String,calls:List<CallLog>):List<Message> =
+    orderIncoming(messages,chat,self,calls,{ it.base },{ it.timelineTime }) { message,time -> message.copy(localTimelineTime=time) }
+
+internal fun <T> orderIncoming(messages:List<T>,chat:String,self:String,calls:List<CallLog>,
+    base:(T)->Event, time:(T)->Long, place:(T,Long)->T):List<T> {
     if(chat==self || messages.size<2) return messages
     val callTimes=calls.asSequence().filter { it.peer==chat }.map { it.timestamp }.sorted().toList()
-    fun delayed(message:Message)=message.base.origin==chat && message.timelineTime>message.base.timestamp
-    var changed:MutableList<Message>?=null
+    fun delayed(message:T)=base(message).origin==chat && time(message)>base(message).timestamp
+    var changed:MutableList<T>?=null
     var callIndex=0
     var start=0
     while(start<messages.lastIndex) {
@@ -105,23 +113,23 @@ internal fun orderDelayedIncoming(messages:List<Message>,chat:String,self:String
             start++
             continue
         }
-        while(callIndex<callTimes.size && callTimes[callIndex]<=first.timelineTime) callIndex++
+        while(callIndex<callTimes.size && callTimes[callIndex]<=time(first)) callIndex++
         val nextCall=callTimes.getOrElse(callIndex) { Long.MAX_VALUE }
         var end=start+1
         var needsReorder=false
         while(end<messages.size) {
             val previous=messages[end-1]
             val next=messages[end]
-            if(!delayed(next) || next.timelineTime>=nextCall || next.timelineTime-previous.timelineTime>120_000L) break
-            if(next.base.timestamp<previous.base.timestamp) needsReorder=true
+            if(!delayed(next) || time(next)>=nextCall || time(next)-time(previous)>120_000L) break
+            if(base(next).timestamp<base(previous).timestamp) needsReorder=true
             end++
         }
         if(needsReorder) {
             val result=changed ?: messages.toMutableList().also { changed=it }
-            val sorted=messages.subList(start,end).sortedBy { it.base.timestamp }
+            val sorted=messages.subList(start,end).sortedBy { base(it).timestamp }
             sorted.forEachIndexed { index,message ->
                 val slot=start+index
-                result[slot]=message.copy(localTimelineTime=messages[slot].timelineTime)
+                result[slot]=place(message,time(messages[slot]))
             }
         }
         start=end

@@ -18,6 +18,14 @@ val buildVersionOffset = when (buildVersionSeries) {
     else -> error("Unsupported Submarine version series.")
 }
 check(buildVersionCode >= buildVersionOffset + if (buildVersionSeries == "0.3") 0 else 1)
+val publishedCode = appVersion.getProperty("publishedVersionCode").toInt()
+gradle.taskGraph.whenReady {
+    if (allTasks.any { it.project.path == ":app" && it.name.contains("Release") }) {
+        check(buildVersionCode > publishedCode && !providers.gradleProperty("submarineVersionCode").isPresent) {
+            "Release requires a new committed versionCode above $publishedCode without overrides."
+        }
+    }
+}
 val releaseSigning = listOf(
     "SUBMARINE_RELEASE_KEYSTORE",
     "SUBMARINE_RELEASE_STORE_PASSWORD",

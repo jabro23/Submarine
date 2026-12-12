@@ -340,7 +340,12 @@ fun messages(state:VaultState,chatId:String,self:String):List<Message> =
     messages(state,chatId,self,state.events.filter { it.chatId==chatId })
 
 internal fun messages(state:VaultState,chatId:String,self:String,events:List<Event>):List<Message> {
-    val baseMessages=LinkedHashMap<Pair<String,String>,Event>()
+    val baseMessages=HashMap<String,MutableMap<String,Event>>()
+    val ordered=ArrayList<Event>(events.size)
+    val times=state.localTimelineTimes
+    var sorted=true
+    var lastTime=Long.MIN_VALUE
+    var lastId=""
     val edits=HashMap<Pair<String,String>,Event>()
     val attachments=HashMap<Pair<String,String>,Event>()
     val textChanges=HashSet<Pair<String,String>>()
@@ -351,7 +356,12 @@ internal fun messages(state:VaultState,chatId:String,self:String,events:List<Eve
         (event.revision==previous.revision && event.id>previous.id)
     for(event in events) {
         if(event.kind==Kind.MESSAGE && event.id !in state.hiddenMessages) {
-            baseMessages.putIfAbsent(event.origin to event.messageId,event)
+            if(baseMessages.getOrPut(event.origin) { HashMap() }.putIfAbsent(event.messageId,event)!=null) continue
+            val time=if(times.isEmpty()) event.timestamp else times[event.id] ?: event.timestamp
+            if(time<lastTime || time==lastTime && event.id<lastId) sorted=false
+            lastTime=time
+            lastId=event.id
+            ordered.add(event)
         }
     }
     for(event in events) {
@@ -362,7 +372,7 @@ internal fun messages(state:VaultState,chatId:String,self:String,events:List<Eve
                 val key=event.origin to event.messageId
                 if(newer(event,edits[key])) edits[key]=event
                 if(event.attachment!=null && newer(event,attachments[key])) attachments[key]=event
-                val base=baseMessages[key]
+                val base=baseMessages[event.origin]?.get(event.messageId)
                 if(base!=null && event.text!=base.text) textChanges+=key
             }
             Kind.DELETE -> deleted.add(event.origin to event.messageId)
@@ -374,15 +384,25 @@ internal fun messages(state:VaultState,chatId:String,self:String,events:List<Eve
             else -> Unit
         }
     }
-    val ordered=baseMessages.map { (key,base) ->
+    val delivered=state.delivered
+    fun project(base:Event,slot:Long?):Message {
+        val key=base.origin to base.messageId
         val edit=edits[key]
         val replacement=attachments[key]?.attachment
-        Message(if(replacement==null) base else base.copy(attachment=replacement),edit?.text ?: base.text,edit!=null,key in deleted,
-            base.id in state.delivered || chatId==self,base.origin==self && base.messageId in readIds,
-            marks[key]?.mapValues { it.value.reactionSelection() }?.filterValues { it.isNotEmpty() }.orEmpty(),state.localTimelineTimes[base.id],
+        return Message(if(replacement==null) base else base.copy(attachment=replacement),edit?.text ?: base.text,edit!=null,key in deleted,
+            base.id in delivered || chatId==self,base.origin==self && base.messageId in readIds,
+            marks[key]?.mapValues { it.value.reactionSelection() }?.filterValues { it.isNotEmpty() }.orEmpty(),slot,
             textEdited=key in textChanges,attachmentEdited=replacement!=null && replacement!=base.attachment)
-    }.sortedWith(compareBy<Message> { it.timelineTime }.thenBy { it.base.id })
-    return orderDelayedIncoming(ordered,chatId,self,state.callHistory)
+    }
+    if(!sorted) ordered.sortWith(compareBy<Event> { times[it.id] ?: it.timestamp }.thenBy { it.id })
+    if(ordered.size<=3200) return orderDelayedIncoming(ordered.map { project(it,times[it.id]) },chatId,self,state.callHistory)
+    val reassigned=mutableMapOf<String,Long>()
+    val bases=if(times.isEmpty()) ordered else orderIncoming(ordered,chatId,self,state.callHistory,
+        { it },{ times[it.id] ?: it.timestamp }) { event,time ->
+        reassigned[event.id]=time
+        event
+    }
+    return MessagePages(bases,if(reassigned.isEmpty()) times else times+reassigned,reassigned.isNotEmpty(),deleted,::project)
 }
 fun validateEvent(event: Event) {
     event.replyTo?.let { require(validId(it.messageId) && it.author.length <= 128 && it.excerpt.length <= 500 && it.attachmentName.length <= 180 && event.kind == Kind.MESSAGE) }

@@ -9,6 +9,8 @@ import androidx.compose.runtime.remember
 import app.submarine.core.ChatTimelineEntry
 import app.submarine.core.Event
 import app.submarine.core.Message
+import app.submarine.core.MessagePages
+import app.submarine.core.TimelinePages
 import app.submarine.core.VaultState
 import app.submarine.core.chatTimeline
 import app.submarine.core.messages
@@ -23,8 +25,16 @@ private val contactsWorker=Dispatchers.Default.limitedParallelism(1)
 
 internal data class ContactHistorySummary(val last:Message?,val unread:Int)
 internal data class PreparedChatHistory(val messages:List<Message>,val timeline:List<ChatTimelineEntry>) {
-    val keys=timeline.map { it.key }
-    val messageIds by lazy { messages.mapTo(hashSetOf()) { it.base.id } }
+    val keys=(timeline as? TimelinePages)?.keys ?: timeline.map { it.key }
+    val messageIds by lazy {
+        (messages as? MessagePages)?.bases?.mapTo(hashSetOf()) { it.id } ?: messages.mapTo(hashSetOf()) { it.base.id }
+    }
+    init {
+        if(messages is MessagePages) {
+            messageIds
+            timeline.lastOrNull()
+        }
+    }
 }
 
 internal class RecentChatHistories {
@@ -67,7 +77,7 @@ internal class RecentChatHistories {
                     if(prepared==null && id in likelyNext && history.size<=3200) {
                         recent.put(id,state,PreparedChatHistory(history,chatTimeline(history,state.callHistory,id)))
                     }
-                    ContactHistorySummary(history.lastOrNull(),history.count {
+                    ContactHistorySummary(history.lastOrNull(),if(history is MessagePages) history.indices.count { history.unread(it,id,state.seen) } else history.count {
                         it.base.origin==id && !it.deleted && it.base.id !in state.seen
                     })
                 }

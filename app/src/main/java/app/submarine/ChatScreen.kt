@@ -224,9 +224,9 @@ import java.util.Locale
         timeline.lastOrNull()?.key?.takeIf { followingLatest && it in circleIds },recordingCircle,circleScrollSelection)
     var autoScrolling by remember(chat) { mutableStateOf(false) }
     var pendingNew by remember(chat) { mutableStateOf<Set<String>>(emptySet()) }
-    var previousIds by remember(chat) { mutableStateOf(messages.map { it.base.id }.toSet()) }
+    val messageIds = preparedHistory?.messageIds ?: remember(messages) { messages.mapTo(hashSetOf()) { it.base.id } }
+    var previousIds by remember(chat) { mutableStateOf<Set<String>>(messageIds) }
     var scrollRequest by remember(chat) { mutableIntStateOf(0) }
-    val messageIds = remember(messages) { messages.map { it.base.id }.toSet() }
     var checkedOpeningUnread by remember(chat) { mutableStateOf(false) }
     LaunchedEffect(chat,list,readingVisible,windowFocused,attachmentJump) {
         if(checkedOpeningUnread || !readingVisible || !windowFocused || peer==null) return@LaunchedEffect
@@ -234,7 +234,7 @@ import java.util.Locale
             checkedOpeningUnread=true
             return@LaunchedEffect
         }
-        val index=fullTimeline.indexOfFirst { entry -> entry.messages.any {
+        val index=(fullTimeline as? TimelinePages)?.firstUnread(chat,currentSeen) ?: fullTimeline.indexOfFirst { entry -> entry.messages.any {
             !it.deleted && it.base.origin==chat && it.base.id !in currentSeen
         } }
         if(index<0) {
@@ -266,13 +266,15 @@ import java.util.Locale
         }
     }
     LaunchedEffect(messageIds) {
-        val added = messages.filter { it.base.id !in previousIds }
+        if(messageIds===previousIds) return@LaunchedEffect
+        val added = if(messages is MessagePages) messages.bases.filter { it.id !in previousIds }
+            else messages.mapNotNull { it.base.takeIf { event -> event.id !in previousIds } }
         previousIds = messageIds
         pendingNew = pendingNew.intersect(messageIds)
         if(added.isNotEmpty()) {
-            if(followingLatest || added.any { it.base.origin == repo.identity.id }) {
+            if(followingLatest || added.any { it.origin == repo.identity.id }) {
                 followingLatest = true; pendingNew = emptySet(); scrollRequest++
-            } else pendingNew = pendingNew + added.map { it.base.id }
+            } else pendingNew = pendingNew + added.map { it.id }
         }
     }
     // Status text and decoded previews can change item heights after the first scroll.

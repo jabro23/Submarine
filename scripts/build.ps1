@@ -107,6 +107,9 @@ if ($buildExit -eq 0 -and $releaseBuild) {
     [IO.Directory]::Move($stagingDir, $releaseDir)
     Write-Output "Release assets: $releaseDir"
 } elseif ($buildExit -eq 0 -and ($Tasks | Where-Object { $_ -match '(^|:)assembleDebug$' })) {
+    $debugMetadata = Get-Content -Raw (Join-Path $taskRoot 'app/build/outputs/apk/debug/output-metadata.json') | ConvertFrom-Json
+    $debugVersion = $debugMetadata.elements[0].versionName -replace '-debug$',''
+    if ($debugVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'Unexpected debug version.' }
     $artifactDir = Join-Path $taskRoot 'artifacts'
     New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
     $builtApk = Join-Path $taskRoot 'app/build/outputs/apk/debug/app-debug.apk'

@@ -333,7 +333,7 @@ class RadiogramDeviceTest {
             },Identity(alias)).also { it.load(); it.finishProfile(name,"",null) }
         }
         suspend fun deliver(from:Repository,to:Repository,event:Event) {
-            assertEquals(event.id,to.receive(from.identity.id,Packet(name=from.state.value.name,status="",event=event)))
+            assertEquals(event.id,to.receive(from.identity.id,Packet(name=from.state.value.name,status="",event=event)).acknowledgment)
         }
         try {
             val admin=client("Admin")

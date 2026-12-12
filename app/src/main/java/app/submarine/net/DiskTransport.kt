@@ -555,15 +555,28 @@ class DiskTransport internal constructor(
         profileJobs.values.toList().forEach { it.cancelAndJoin() }
         attachmentJobs.values.toList().forEach { it.cancelAndJoin() }
     }
+    // Keep cloud-progress readable by pre-retry clients. Write the attempt counter
+    // first so a crash can skip a name but cannot reuse a stale done marker.
+    private fun persistProgress(value:CloudProgress) {
+        if(value.retryAttempts!=progress?.retryAttempts || files.exists("cloud-retries").not() && value.retryAttempts.isNotEmpty())
+            files.write("cloud-retries",codec.encodeToString(value.retryAttempts).encodeToByteArray())
+        files.write("cloud-progress",codec.encodeToString(value.copy(retryAttempts=emptyMap())).encodeToByteArray())
+    }
+
     private fun loadProgress() = synchronized(progressLock) {
-        if(progress == null) progress = if(files.exists("cloud-progress")) codec.decodeFromString<CloudProgress>(files.read("cloud-progress").toString(Charsets.UTF_8)) else CloudProgress()
+        if(progress == null) {
+            val base=if(files.exists("cloud-progress")) codec.decodeFromString<CloudProgress>(files.read("cloud-progress").decodeToString()) else CloudProgress()
+            val counters=if(files.exists("cloud-retries")) codec.decodeFromString<Map<String,Int>>(files.read("cloud-retries").decodeToString()) else emptyMap()
+            if(base.retryAttempts.isNotEmpty()) persistProgress(base)
+            progress=if(base.retryAttempts.isEmpty()) base.copy(retryAttempts=counters) else base
+        }
         val saved=progress!!
         val path=repo.state.value.diskPath
         if(path.isNotEmpty()) {
             receipts.open(path,saved.received)
             if(saved.received.isNotEmpty()) {
                 val migrated=saved.copy(received=emptySet())
-                files.write("cloud-progress",codec.encodeToString(migrated).toByteArray())
+                persistProgress(migrated)
                 progress=migrated
             }
         }
@@ -573,7 +586,7 @@ class DiskTransport internal constructor(
         loadProgress()
         val next = change(progress!!)
         if(next==progress) return@synchronized
-        files.write("cloud-progress",codec.encodeToString(next).toByteArray()); progress = next; uploaded.value = next.uploaded
+        persistProgress(next); progress = next; uploaded.value = next.uploaded
     }
     suspend fun syncOnce() = coroutineScope {
         pushRelay?.scheduleMaintenance()

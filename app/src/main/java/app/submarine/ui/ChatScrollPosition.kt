@@ -71,7 +71,17 @@ internal suspend fun LazyListState.animateNearbyHistoryJump(index:Int) {
     LaunchedEffect(window,list) {
         snapshotFlow { window.first>0 && list.layoutInfo.totalItemsCount>0 &&
             list.firstVisibleItemIndex<=16 }.collect { atBeginning ->
-            if(atBeginning) window.prepend()
+            if(atBeginning) {
+                val previous=window.first
+                val index=list.firstVisibleItemIndex
+                val offset=list.firstVisibleItemScrollOffset
+                window.prepend()
+                // An explicit scroll request can clear Compose's key anchor for the next layout.
+                // Restore it by index when idle, without interrupting an active drag or fling.
+                if(!list.isScrollInProgress) {
+                    list.requestScrollToItem(index+(previous-window.first),offset)
+                }
+            }
         }
     }
 }

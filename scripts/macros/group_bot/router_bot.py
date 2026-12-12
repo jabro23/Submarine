@@ -474,7 +474,11 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
         file_id = name.rsplit(".", 1)[0]
         if db.execute("SELECT 1 FROM received WHERE name=?", (file_id,)).fetchone():
             continue
-        raw = disk.read_packet(name)
+        try:
+            raw = disk.read_packet(name)
+        except (ValueError, zlib.error):
+            # One malformed metadata object must not stall unrelated deliveries.
+            continue
         if raw is None:
             continue
         try:
@@ -551,6 +555,9 @@ def flush_outbox(disk, db):
     ready = db.execute("""SELECT outbox.name, packet, COALESCE(attempts, 0)
         FROM outbox LEFT JOIN outbox_retry USING (name)
         WHERE COALESCE(retry_at, 0) <= ? AND COALESCE(permanent, 0) = 0
+          AND (outbox.name LIKE 'ack-%' OR outbox.rowid = (
+              SELECT min(q.rowid) FROM outbox q LEFT JOIN outbox_retry r USING(name)
+              WHERE q.name NOT LIKE 'ack-%' AND COALESCE(r.permanent,0)=0))
         ORDER BY outbox.rowid LIMIT 20""", (now,)).fetchall()
     for name, packet, attempts in ready:
         try:
@@ -560,13 +567,17 @@ def flush_outbox(disk, db):
                 raise
             if error.code == 429:
                 header = (error.headers or {}).get("Retry-After", "")
-                delay = int(header) if header.isdecimal() else 60
+                delay = int(header) if header.isdecimal() and len(header) <= 10 else 60
                 with db:
                     db.execute("REPLACE INTO outbox_retry VALUES ('',1,?,0)", (millis()+max(1, delay)*1000,))
                 return
             permanent = error.code in (400, 413, 414, 422)
             save_outbox_failure(db, name, attempts, permanent)
             print(f"Исходящий объект: Диск HTTP {error.code}", file=sys.stderr)
+        except ValueError:
+            # A conflicting immutable object must not disable the entire outbox.
+            save_outbox_failure(db, name, attempts, True)
+            print("Исходящий объект: конфликт или ошибка формата", file=sys.stderr)
         except OSError as error:
             save_outbox_failure(db, name, attempts, False)
             print(f"Исходящий объект: {type(error).__name__}", file=sys.stderr)

@@ -42,7 +42,7 @@ class GroupInvitationModerationTest {
             val encoded=codec.encodeToString(Packet.serializer(),Packet(name=from.state.value.name,status="",event=event))
             val sealed=from.cloudCrypto.encrypt(target,encoded.encodeToByteArray())
             val packet=codec.decodeFromString(Packet.serializer(),to.cloudCrypto.decrypt(sender,sealed).decodeToString())
-            assertEquals(event.id,to.receive(from.identity.id,packet))
+            assertEquals(event.id,to.receive(from.identity.id,packet).acknowledgment)
         }
         try {
             val admin=client("Admin")
@@ -129,7 +129,7 @@ class GroupInvitationModerationTest {
             it.origin==from.identity.id && it.chatId==to.identity.id && it.isGroupWire(op)
         }
         suspend fun deliver(from:Repository,to:Repository,event:Event) {
-            assertEquals(event.id,to.receive(from.identity.id,Packet(name=from.state.value.name,status="",event=event)))
+            assertEquals(event.id,to.receive(from.identity.id,Packet(name=from.state.value.name,status="",event=event)).acknowledgment)
         }
         try {
             val admin=client("Admin")

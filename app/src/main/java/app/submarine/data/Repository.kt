@@ -27,6 +27,17 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import java.net.NetworkInterface
 
+internal fun decisionBatch(choices:List<InvitationDecision>,schedule:Map<String,Long>,now:Long):List<InvitationDecision> =
+    choices.filter { (schedule[it.review.request] ?: 0L)-now !in 1..60 }
+        .sortedBy { schedule[it.review.request] ?: 0L }.take(10)
+
+internal fun GroupWire.waitsForRoster(group:SubGroup?):Boolean {
+    if(op!="meshLine" && op!="meshReaction") return false
+    val epoch=if(op=="meshLine") version else members.singleOrNull()?.toLongOrNull() ?: return false
+    if(epoch !in 1 until Long.MAX_VALUE-1) return false
+    return group==null || !group.closed && (group.invited || epoch>(group.deliveryRoster?.version ?: group.version))
+}
+
 class AttachmentTooLarge(val uri:Uri,val filename:String):IllegalArgumentException("«$filename» превышает лимит $MAX_ATTACHMENT_MIB МБ")
 
 private val LIMITED_CONTROL_OPERATIONS=listOf("invite","inviteSuggest","inviteWithdraw","inviteGrant","inviteRelay",
@@ -447,7 +458,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             check(ids.add(event.id)) { "Конфликт идентификаторов" }
             event
         }
-        return state.copy(events=state.events+events,outbox=state.outbox+events.map { it.id })
+        return state.copy(events=state.events.withEvents(events),outbox=state.outbox+events.map { it.id })
     }
 
     private fun groupRoster(s:VaultState,g:SubGroup,version:Long):GroupWire {
@@ -879,8 +890,10 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     }
 
     internal suspend fun saveInvitationReviews(url:String,reviews:List<GroupJoinReview>)=change { state ->
-        val queued=state.invitationDecisions.map { it.review }.filter { it.url==url }
-        val visible=(queued+reviews).distinctBy { it.request }
+        val decisions=state.invitationDecisions.filter { it.review.url==url }
+        val terminal=decisions.filter { it.refused }.mapTo(hashSetOf()) { it.review.request }
+        val queued=decisions.filterNot { it.refused }.map { it.review }
+        val visible=(queued+reviews).filterNot { it.request in terminal }.distinctBy { it.request }
         val cache=if(visible.isEmpty()) state.invitationReviews-url else state.invitationReviews+(url to visible)
         state.copy(invitationReviews=cache)
     }
@@ -907,11 +920,31 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         }
     }
 
+    // Persist scheduling separately so older VaultState decoders still work.
+    private val decisionScheduleLock=Mutex()
+    internal suspend fun dueDecisions(choices:List<InvitationDecision>,now:Long):List<InvitationDecision> =
+        withContext(Dispatchers.IO) {
+            decisionScheduleLock.withLock {
+                if(choices.isEmpty()) return@withLock emptyList()
+                val name="decision-schedule-${identity.id}"
+                val previous=if(files.exists(name)) codec.decodeFromString<Map<String,Long>>(files.read(name).decodeToString()) else emptyMap()
+                val active=state.value.invitationDecisions.filterNot { it.refused }.mapTo(hashSetOf()) { it.review.request }
+                val schedule=previous.filterKeys(active::contains).toMutableMap()
+                val batch=decisionBatch(choices.filter { it.review.request in active },schedule,now)
+                for(choice in batch) schedule[choice.review.request]=now+30
+                if(schedule!=previous) files.write(name,codec.encodeToString(schedule).encodeToByteArray())
+                batch
+            }
+        }
+
     internal suspend fun refuseInvitationDecision(choice:InvitationDecision)=change { state ->
         val decisions=state.invitationDecisions
         if(choice !in decisions) return@change state
         val terminal=decisions.filter { it.refused && it!=choice }+choice.copy(refused=true)
-        state.copy(invitationDecisions=decisions.filterNot { it==choice || it.refused }+terminal.takeLast(100))
+        val url=choice.review.url
+        val left=state.invitationReviews[url].orEmpty().filterNot { it.request==choice.review.request }
+        state.copy(invitationDecisions=decisions.filterNot { it==choice || it.refused }+terminal.takeLast(100),
+            invitationReviews=if(left.isEmpty()) state.invitationReviews-url else state.invitationReviews+(url to left))
     }
 
     internal suspend fun finishInvitationDecision(choice:InvitationDecision)=change { state ->
@@ -1432,7 +1465,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         return putGroup(s,g.copy(directReactionVersions=g.directReactionVersions+(key to w.version),
             reactions=g.reactions+(w.author to if(w.value.isEmpty()) reactions-peer else reactions+(peer to w.value))))
     }
-    private fun receiveGroup(s:VaultState,peer:String,e:Event,historyTime:Long?=null):VaultState {
+    private fun receiveGroup(s:VaultState,peer:String,e:Event,historyTime:Long?=null,repair:Boolean=false):VaultState {
         val w=codec.decodeFromString(GroupWire.serializer(),e.text); require(validId(w.group))
         if(w.op=="directPin") {
             val active=w.value.toBooleanStrictOrNull() ?: return s
@@ -1547,7 +1580,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             "editLine","removeLine" -> putGroup(s,changeGroupLine(g,w.author,GroupLineChange(w.version,w.value.takeIf { w.op=="editLine" })))
             "line" -> w.line?.takeIf { validId(it.id) && it.attachment==e.attachment && it.text.length<=3000 && (it.id in g.pendingLineIds || g.lines.none { l->l.id==it.id }) }?.let {
                 val reference=if(validId(w.author) && w.value.isNotEmpty()) runCatching {codec.decodeFromString<ReplyReference>(w.value)}.getOrNull() else null
-                val pending=if(it.author!=identity.id) null else g.lines.firstOrNull { line -> line.id==it.id && line.id in g.pendingLineIds }
+                val pending=if(repair || it.author!=identity.id) null else g.lines.firstOrNull { line -> line.id==it.id && line.id in g.pendingLineIds }
                     ?: g.lines.firstOrNull { line -> line.id in g.pendingLineIds && line.text==it.text && line.attachment==it.attachment &&
                         (line.id in g.forwardedLines)==(w.author=="forwarded") && g.replies[line.id]?.messageId==reference?.messageId }
                 val oldId=pending?.id ?: it.id
@@ -1577,8 +1610,9 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     }
 
     internal suspend fun recoverTrimmedGroupHistory() = withContext(Dispatchers.IO) {
-        val marker="group-history-repair-v1-${identity.id}"
+        val marker="group-history-repair-v2-${identity.id}"
         if(files.exists(marker)) return@withContext
+        var missingFile=false
         change { original ->
             val candidates=original.groups.filter { !it.closed && !it.invited && identity.id in it.members && it.lines.size>=2000 }
                 .associateBy { it.id }
@@ -1595,12 +1629,15 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                 val seen=ids.getValue(initial.id)
                 if(!validId(row.id) || row.system || row.time<=0L || row.id in seen || row.id in initial.hiddenLines ||
                     initial.lineChanges[row.id]?.let { it.text==null }==true) continue
-                if(row.attachment!=event.attachment ||
-                    row.attachment?.let { !files.exists("file-${event.origin}-${it.id}") }==true) continue
+                if(row.attachment!=event.attachment || row.id in initial.pendingLineIds) continue
                 if(wire.op=="line" && (event.origin!=initial.admin || row.author !in initial.members)) continue
                 if(wire.op=="meshLine" && (wire.version!=(initial.deliveryRoster?.version ?: initial.version) ||
                     event.origin !in initial.members || !hasGroupLink(original,initial,event.origin))) continue
-                val next=receiveGroup(restored,event.origin,event,System.currentTimeMillis())
+                if(row.attachment?.let { !files.exists("file-${event.origin}-${it.id}") }==true) {
+                    missingFile=true
+                    continue
+                }
+                val next=receiveGroup(restored,event.origin,event,System.currentTimeMillis(),repair=true)
                 if(next!==restored && next.groups.any { group -> group.id==initial.id && group.lines.any { it.id==row.id } }) {
                     seen.add(row.id)
                     restored=next
@@ -1608,7 +1645,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             }
             restored
         }
-        files.write(marker,byteArrayOf(1))
+        if(!missingFile) files.write(marker,byteArrayOf(1))
     }
 
     private fun restoreGroupRequest(s:VaultState,group:SubGroup,peer:String,event:Event,wire:GroupWire,time:Long):VaultState {
@@ -2000,8 +2037,8 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     suspend fun updateHost(peer: Peer, host: String) = addPeer(Invitation(fingerprint = peer.id, name = peer.name, hosts = listOf(host), port = peer.port), host)
     private fun append(s: VaultState, e: Event): VaultState {
         validateEvent(e)
-        s.events.find { it.id == e.id }?.let { existing -> require(existing == e) { "Конфликт идентификаторов" }; return s }
-        return s.copy(events = s.events + e, outbox = if (e.chatId != identity.id && e.origin == identity.id) s.outbox + e.id else s.outbox)
+        s.events.eventById(e.id)?.let { existing -> require(existing == e) { "Конфликт идентификаторов" }; return s }
+        return s.copy(events = s.events.withEvents(listOf(e)), outbox = if (e.chatId != identity.id && e.origin == identity.id) s.outbox + e.id else s.outbox)
     }
     private suspend fun linkAttachment(text:String):Attachment? {
         if(text.startsWith("Файл без шифрования · ")) return null
@@ -2076,25 +2113,42 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         change { s -> val revision = (s.events.filter { it.chatId == message.base.chatId && it.messageId == message.base.messageId && it.origin == identity.id }.maxOfOrNull { it.revision } ?: 0) + 1
             append(s, Event(chatId = message.base.chatId, origin = identity.id, messageId = message.base.messageId, kind = kind, revision = revision, text = text,attachment=replacement)) }
     }
+    private fun markRead(state:VaultState,chat:String,incoming:List<Event>,manual:Boolean):VaultState {
+        if(incoming.isEmpty()) return state
+        val marked=state.copy(seen=state.seen+incoming.map { it.id })
+        if(!manual && !state.sendReadReceipts) return marked
+        val self=identity.id
+        val sent=state.events.asSequence().filter {
+            it.kind==Kind.READ && it.chatId==chat && it.origin==self && (!manual || it.targetAuthor==chat)
+        }.mapTo(hashSetOf()) { it.messageId }
+        val added=incoming.filter { sent.add(it.messageId) }.map {
+            Event(chatId=chat,origin=self,messageId=it.messageId,kind=Kind.READ,targetAuthor=chat)
+        }
+        if(added.isEmpty()) return marked
+        val ids=hashSetOf<String>()
+        for(e in added) {
+            validateEvent(e)
+            check(ids.add(e.id))
+        }
+        check(state.events.none { it.id in ids })
+        return marked.copy(events=state.events.withEvents(added),
+            outbox=if(chat==self) state.outbox else state.outbox+added.map { it.id })
+    }
+
     suspend fun reportRead(chat: String) = change { s ->
         require(s.peers.any { it.id == chat })
-        val incoming = s.events.filter { it.chatId == chat && it.origin == chat && it.kind == Kind.MESSAGE }
-        incoming.fold(s.copy(seen = s.seen + incoming.map { it.id })) { next,event ->
-            if(next.events.any { it.chatId == chat && it.origin == identity.id && it.kind == Kind.READ && it.messageId == event.messageId && it.targetAuthor == chat }) next
-            else append(next,Event(chatId = chat,origin = identity.id,messageId = event.messageId,kind = Kind.READ,targetAuthor = chat))
-        }
+        markRead(s,chat,s.events.filter { it.chatId==chat && it.origin==chat && it.kind==Kind.MESSAGE },true)
     }
+
     suspend fun read(chat: String, ids: Set<String>? = null) {
         if(chat == identity.id) return
         change { state ->
-            val unread=unreadMessages(state,chat,identity.id).map { it.base }.filter { ids==null || it.id in ids }
-            if(unread.isEmpty()) return@change state
-            unread.fold(state.copy(seen=state.seen+unread.map { it.id })) { next,event ->
-                if(!state.sendReadReceipts || next.events.any {
-                        it.chatId==chat && it.origin==identity.id && it.kind==Kind.READ && it.messageId==event.messageId
-                    }) next
-                else append(next,Event(chatId=chat,origin=identity.id,messageId=event.messageId,kind=Kind.READ,targetAuthor=chat))
-            }
+            val rows=messages(state,chat,identity.id)
+            val unread=if(rows is MessagePages) rows.bases.filterIndexed { i,e ->
+                (ids==null || e.id in ids) && rows.unread(i,chat,state.seen)
+            } else rows.filter { !it.deleted && it.base.origin==chat && it.base.id !in state.seen &&
+                (ids==null || it.base.id in ids) }.map { it.base }
+            markRead(state,chat,unread,false)
         }
     }
     suspend fun acknowledge(event: Event,route:MessageRoute?=null) = acknowledge(listOf(event),route)
@@ -2186,7 +2240,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         }
         val incoming = packet.event?.copy(chatId = peer, origin = peer)
         incoming?.let { validateEvent(it); if(it.kind == Kind.READ) require(it.targetAuthor == identity.id) }
-        val previous=incoming?.let { event -> state.value.events.find { it.id==event.id } }
+        val previous=incoming?.let { event -> state.value.events.eventById(event.id) }
         if(previous!=null && previous!=incoming) return@withLock IncomingEventResult.IdentityConflict
         val controlAttempt=if(incoming!=null && previous==null && historyPublishedAt==null && incoming.kind==Kind.GROUP) {
             LIMITED_CONTROL_OPERATIONS.firstOrNull(incoming::isGroupWire)?.let { operation ->
@@ -2203,7 +2257,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             app?.takeIf { it.repository===this }?.pendingIncoming?.expect(state.value,identity.id,peer,incoming.id,peer)
         }
         incoming?.attachment?.let { attachment ->
-            if(state.value.events.none { it.id == incoming.id }) {
+            if(state.value.events.eventById(incoming.id)==null) {
                 require(state.value.events.none { it.origin == peer && it.attachment?.id == attachment.id && it.attachment.sha256 != attachment.sha256 }) { "Конфликт вложений" }
                 val encoded = packet.data ?: error("Нет данных вложения")
                 require(encoded.length <= MAX_ATTACHMENT * 4 / 3 + 8)
@@ -2237,10 +2291,20 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             val updated=if(historyPublishedAt!=null) state else state.copy(nickTints=tints,statusActivity=activity,contactPresence=presence,
                 peers=state.peers.map { if(it.id==peer) it.copy(name=packet.name,status=if(acceptsStatus(state)) packet.status else it.status,avatar=packet.avatar ?: it.avatar) else it })
             if(incoming==null) return@change updated
-            val existing=state.events.find { it.id==incoming.id }
+            val existing=state.events.eventById(incoming.id)
             if(existing!=null) {
                 result=if(existing==incoming) IncomingEventResult.Duplicate(incoming.id) else IncomingEventResult.IdentityConflict
                 return@change if(existing==incoming) updated else state
+            }
+            // A contact can deliver mesh traffic before the admin's roster arrives.
+            // Leave no deduplication marker until that prerequisite is satisfied.
+            if(incoming.kind==Kind.GROUP && historyPublishedAt==null) {
+                val wire=codec.decodeFromString<GroupWire>(incoming.text)
+                if(wire.op=="meshLine" || wire.op=="meshReaction") {
+                    val group=state.groups.find { it.id==wire.group }
+                    if(wire.waitsForRoster(group) || (group!=null && !group.closed &&
+                        peer in group.members && !hasGroupLink(state,group,peer))) return@change state
+                }
             }
             result=IncomingEventResult.Applied(incoming.id)
             val positioned=if(incoming.kind!=Kind.MESSAGE) updated

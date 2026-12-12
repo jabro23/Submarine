@@ -197,7 +197,7 @@ class GroupExchangeTest {
             val bobRoute=alice.state.value.groupDiskPeers(alice.identity.id).single { it.id==bob.identity.id }
             val aliceRoute=bob.state.value.groupDiskPeers(bob.identity.id).single { it.id==alice.identity.id }
             val privateEvent=Event(origin=alice.identity.id,chatId=bob.identity.id,text="Personal message outside group")
-            assertNull(bob.receive(alice.identity.id,Packet(name="Alice",status="",event=privateEvent)))
+            assertNull(bob.receive(alice.identity.id,Packet(name="Alice",status="",event=privateEvent)).acknowledgment)
             assertFalse(bob.state.value.events.any { it.id==privateEvent.id })
             val encrypted=alice.cloudCrypto.encrypt(bobRoute,byteArrayOf(1,2,3))
             assertArrayEquals(byteArrayOf(1,2,3),bob.cloudCrypto.decrypt(aliceRoute,encrypted))

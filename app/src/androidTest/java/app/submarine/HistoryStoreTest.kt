@@ -132,6 +132,54 @@ class HistoryStoreTest {
         assertEquals(state, HistoryStore(context, files).load())
     }
 
+    @Test fun largeMetadataSurvivesRollbackAndShrink() = inVault { context,files ->
+        val events=List(4250) { i -> Event(chatId="peer",origin="peer",text="row $i") }
+        val state=VaultState(events=events,seen=events.mapTo(hashSetOf()) { it.id },
+            delivered=events.take(2000).mapTo(hashSetOf()) { it.id },localTimelineTimes=mapOf(events[0].id to 45L))
+        val store=HistoryStore(context,files)
+        store.save(state)
+        val path=File(context.filesDir,"history.sqlite").path
+        fun sql(statement:String) {
+            SQLiteDatabase.openDatabase(path,null,SQLiteDatabase.OPEN_READWRITE).use { it.execSQL(statement) }
+        }
+        fun prefix()=SQLiteDatabase.openDatabase(path,null,SQLiteDatabase.OPEN_READONLY).use { db ->
+            db.rawQuery("SELECT body FROM history_records WHERE name='meta' AND part=0",null).use {
+                assertTrue(it.moveToFirst())
+                it.getBlob(0)
+            }
+        }
+        val before=prefix()
+        val added=Event(chatId="peer",origin="self",text="next")
+        val next=state.copy(events=events+added,outbox=listOf(added.id))
+        sql("CREATE TRIGGER fail_append BEFORE INSERT ON history_records WHEN NEW.name LIKE 'events-%' BEGIN SELECT RAISE(ABORT,'rollback'); END")
+        assertTrue(runCatching { store.save(next) }.isFailure)
+        sql("DROP TRIGGER fail_append")
+        assertEquals(state,HistoryStore(context,files).load())
+        store.save(next)
+        assertArrayEquals(before,prefix())
+        assertEquals(next,HistoryStore(context,files).load())
+        val reduced=next.copy(events=events.take(80),seen=emptySet(),delivered=emptySet(),outbox=emptyList())
+        store.save(reduced)
+        assertEquals(reduced,HistoryStore(context,files).load())
+    }
+
+    @Test fun largeReadBatchIsIdempotentAfterReopen() = inVault { context,files ->
+        kotlinx.coroutines.runBlocking {
+            val peer="a".repeat(64)
+            val events=List(4000) { i -> Event(chatId=peer,origin=peer,text="message $i") }
+            HistoryStore(context,files).save(VaultState(events=events,peers=listOf(app.submarine.core.Peer(peer,"Peer",""))))
+            val repo=app.submarine.data.Repository(context).also { it.load() }
+            repo.read(peer,events.takeLast(20).mapTo(hashSetOf()) { it.id })
+            assertEquals(20,repo.state.value.outbox.size)
+            repo.read(peer)
+            repo.reportRead(peer)
+            val current=checkNotNull(HistoryStore(context,files).load())
+            assertEquals(4000,current.seen.size)
+            assertEquals(4000,current.outbox.distinct().size)
+            assertEquals(8000,current.events.size)
+        }
+    }
+
     private fun inVault(test: (Context, EncryptedFiles) -> Unit) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val root = java.nio.file.Files.createTempDirectory(app.cacheDir.toPath(), "history-store-").toFile()

@@ -1558,7 +1558,7 @@ internal fun selectedMessageText(messages:Sequence<String>):String = messages.fi
         SettingsHeading(stringResource(LocalizedStrings.ui_development_ai_models))
         Surface(shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.surfaceContainer) {
             Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                for(model in listOf("GPT-6.2 Astra","GPT-6.2 Sol","DeepSeek V4.1 Flash")) {
+                for(model in listOf("GPT-6.3 Astra","GPT-6.2 Astra","GPT-6.2 Sol","DeepSeek V4.1 Flash")) {
                     Text(model,style=MaterialTheme.typography.bodyMedium)
                 }
             }
