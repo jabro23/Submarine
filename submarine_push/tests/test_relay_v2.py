@@ -2,10 +2,11 @@ import json
 import os
 from pathlib import Path
 import secrets
+import threading
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, patch
 
 from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
@@ -19,7 +20,7 @@ from pairing_lab import (REQUEST_TTL, approve_request, approve_requests, decide_
                          prepare_enrollment, publish_enrollment, serve_operator, set_operator)
 from relay_state import connect
 from relay_transport import RemoteError, b64, json_bytes, session, unb64
-from relay_v2 import (DAILY_SLOTS, SCHEMA, EnrollmentPolicyChanged, admin_devices, admin_device_signal, admin_enrollment_permission,
+from relay_v2 import (DAILY_SLOTS, SCHEMA, EnrollmentPolicyChanged, FcmDispatch, admin_devices, admin_device_signal, admin_enrollment_permission,
                       admin_enrollment_profiles, admin_profile, dispatch, ingest_slot, reserve_tickets, signed)
 
 
@@ -97,6 +98,37 @@ class RelayV2Tests(unittest.TestCase):
         self.assertEqual((devices[a.device]["wake"],devices[b.device]["wake"],devices[c.device]["wake"]),(0,1,1))
         self.assertEqual(set(devices[b.device]),{"id","profile","status","until","wake","call"})
         self.assertEqual(devices[b.device]["profile"],recipient.uid)
+
+    def test_slow_wake_does_not_hold_call_for_another_device(self):
+        sender=self.profile()
+        a,b,c=self.ticket(sender),self.ticket(self.profile()),self.ticket(self.profile())
+        self.register(a)
+        wake_token=self.register(b,sender)
+        call_token=self.register(c,sender)
+        self.ingest(a,"wake",self.signal(a,"wake",[b.profile.uid]))
+        self.ingest(a,"call",self.signal(a,"call",[c.profile.uid]))
+        started,release,call_delivered=threading.Event(),threading.Event(),threading.Event()
+
+        def send(token,data,ttl):
+            if token==wake_token:
+                started.set()
+                if not release.wait(5):
+                    raise AssertionError("slow wake was not released")
+            elif token==call_token:
+                call_delivered.set()
+            return "accepted",0
+
+        fake=SimpleNamespace(client=Mock(),send_signal=send)
+        with patch("relay_v2.Fcm",return_value=fake):
+            delivery=FcmDispatch(self.config,Mock())
+            try:
+                delivery.poll(self.db,self.now+2000)
+                self.assertTrue(started.wait(2))
+                self.assertTrue(call_delivered.wait(2))
+            finally:
+                release.set()
+                delivery.close(self.db)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM v2_push").fetchone()[0],0)
 
     def test_bad_signature_expired_request_and_revocation(self):
         sender, target=self.profile(),self.profile()

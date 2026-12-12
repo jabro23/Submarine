@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import random
 import sqlite3
 import struct
 import sys
@@ -458,6 +459,9 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
     replies = replies if replies is not None else PingBotReplies()
     group = profile["group"]
     cutoff = max(profile["exportedAt"] - 30_000, millis() - 172_800_000)
+    with db:
+        db.execute("""CREATE TABLE IF NOT EXISTS received_events(
+            id TEXT PRIMARY KEY, digest TEXT NOT NULL, received_at INTEGER NOT NULL)""")
     candidates = []
     for row in disk.listing(disk.incoming):
         modified = int(datetime.fromisoformat(row["modified"].replace("Z", "+00:00")).timestamp() * 1000)
@@ -479,10 +483,25 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
         except (ValueError, InvalidSignature, InvalidTag, zlib.error):
             print("Пропущен пакет с неверной подписью или форматом", file=sys.stderr)
             continue
-        if not isinstance(event, dict) or event.get("id") != file_id:
+        event_id = event.get("id") if isinstance(event, dict) else None
+        if not isinstance(event_id, str) or not MESSAGE_ID.fullmatch(event_id):
             continue
-        event_id = event["id"]
+        # Android uses a name-based UUID for retries. The stable ID belongs to the authenticated event.
+        if event_id != file_id and uuid.UUID(file_id).version != 3:
+            continue
+        fingerprint = hashlib.sha256(json.dumps(event, sort_keys=True, separators=(",",":")).encode()).hexdigest()
+        ack_name = "ack-" + file_id + ".bin"
         with db:
+            original = db.execute("SELECT digest FROM received_events WHERE id=?", (event_id,)).fetchone()
+            if original:
+                db.execute("INSERT OR IGNORE INTO received VALUES (?,?)", (file_id, millis()))
+                if original[0] == fingerprint:
+                    db.execute("INSERT OR IGNORE INTO outbox VALUES (?,?)", (ack_name,envelope.encode({"ack":event_id})))
+                continue
+            if event_id != file_id and db.execute("SELECT 1 FROM received WHERE name=?", (event_id,)).fetchone():
+                # Legacy markers do not identify the original content.
+                continue
+            db.execute("INSERT INTO received_events VALUES (?,?,?)", (event_id,fingerprint,millis()))
             db.execute("INSERT INTO received VALUES (?,?)", (file_id, millis()))
             if event.get("kind") == "GROUP":
                 wire = json.loads(event["text"])
@@ -511,14 +530,57 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
                             reply_id = str(uuid.uuid5(uuid.UUID(row["id"]), profile["identity"]))
                             queue_response(db, envelope, profile, text, reply_id, reply_to=row["id"])
                             db.execute("REPLACE INTO cooldown VALUES (?,?)", (command, millis()))
-            ack_name = "ack-" + event_id + ".bin"
             db.execute("INSERT OR IGNORE INTO outbox VALUES (?,?)", (ack_name, envelope.encode({"ack": event_id})))
-    for name, packet in db.execute("SELECT name,packet FROM outbox ORDER BY rowid").fetchall():
-        disk.send(name, packet)
-        with db:
-            db.execute("DELETE FROM outbox WHERE name=?", (name,))
+    flush_outbox(disk, db)
     with db:
-        db.execute("DELETE FROM received WHERE at<?", (millis()-259_200_000,))
+        cutoff = millis()-259_200_000
+        db.execute("DELETE FROM received WHERE at<?", (cutoff,))
+        db.execute("DELETE FROM received_events WHERE received_at<?", (cutoff,))
+
+
+def flush_outbox(disk, db):
+    with db:
+        db.execute("""CREATE TABLE IF NOT EXISTS outbox_retry(
+            name TEXT PRIMARY KEY, attempts INTEGER NOT NULL, retry_at INTEGER NOT NULL,
+            permanent INTEGER NOT NULL DEFAULT 0)""")
+        db.execute("DELETE FROM outbox_retry WHERE name != '' AND name NOT IN (SELECT name FROM outbox)")
+    now = millis()
+    pause = db.execute("SELECT retry_at FROM outbox_retry WHERE name = ''").fetchone()
+    if pause and pause[0] > now:
+        return
+    ready = db.execute("""SELECT outbox.name, packet, COALESCE(attempts, 0)
+        FROM outbox LEFT JOIN outbox_retry USING (name)
+        WHERE COALESCE(retry_at, 0) <= ? AND COALESCE(permanent, 0) = 0
+        ORDER BY outbox.rowid LIMIT 20""", (now,)).fetchall()
+    for name, packet, attempts in ready:
+        try:
+            disk.send(name, packet)
+        except urllib.error.HTTPError as error:
+            if error.code == 401:
+                raise
+            if error.code == 429:
+                header = (error.headers or {}).get("Retry-After", "")
+                delay = int(header) if header.isdecimal() else 60
+                with db:
+                    db.execute("REPLACE INTO outbox_retry VALUES ('',1,?,0)", (millis()+max(1, delay)*1000,))
+                return
+            permanent = error.code in (400, 413, 414, 422)
+            save_outbox_failure(db, name, attempts, permanent)
+            print(f"Исходящий объект: Диск HTTP {error.code}", file=sys.stderr)
+        except OSError as error:
+            save_outbox_failure(db, name, attempts, False)
+            print(f"Исходящий объект: {type(error).__name__}", file=sys.stderr)
+        else:
+            with db:
+                db.execute("DELETE FROM outbox WHERE name=?", (name,))
+                db.execute("DELETE FROM outbox_retry WHERE name=?", (name,))
+
+
+def save_outbox_failure(db, name, attempts, permanent):
+    delay = min(900, 5 * 2 ** min(attempts, 8)) + random.uniform(0, 3)
+    with db:
+        db.execute("REPLACE INTO outbox_retry VALUES (?,?,?,?)",
+                   (name, attempts+1, millis()+int(delay*1000), int(permanent)))
 
 
 def read_definition(data_dir, name):

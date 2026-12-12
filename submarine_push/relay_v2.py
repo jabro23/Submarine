@@ -2,6 +2,7 @@
 """Outbound-only RTDB relay. Reuses the existing Firebase and ECDSA adapters."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import hashlib
 import json
@@ -288,43 +289,130 @@ def ingest_slot(db, relay, enc, device, kind, slot, now=None):
                                (dest["device"],kind,profile,secrets.token_hex(16),value["exp"],due))
 
 
-def dispatch(db, config, sender, now=None):
-    now = millis() if now is None else now
+def ready_pushes(db, now, active_devices=()):
     db.execute("DELETE FROM v2_push WHERE expires<=?", (now,))
     pause = db.execute("SELECT value FROM v2_meta WHERE key='fcm_pause'").fetchone()
     if pause and int(pause[0]) > now:
-        return False
-    job = db.execute("SELECT * FROM v2_push WHERE due<=? ORDER BY (kind='call') DESC,due LIMIT 1", (now,)).fetchone()
-    if not job:
-        return False
-    device, kind = job["device"], job["kind"]
-    lease = db.execute("SELECT * FROM v2_devices WHERE device=?", (device,)).fetchone()
-    key = (device, kind)
-    if not lease or not accepts(lease, job["origin"], kind, now):
-        db.execute("DELETE FROM v2_push WHERE device=? AND kind=?", key)
-        return False
-    data = {"spr_v": "2", "relay": config.relay_id, "device": device, "kind": kind,
+        return []
+    excluded = ""
+    if active_devices:
+        excluded = " AND device NOT IN (" + ",".join("?" for _ in active_devices) + ")"
+    rows = []
+    for condition in ("kind='call'","kind!='call'"):
+        rows.extend(db.execute("SELECT * FROM v2_push WHERE due<=? AND "+condition+excluded+
+                               " ORDER BY due LIMIT 8",(now,*active_devices)).fetchall())
+    return rows
+
+
+def prepare_push(db, job, now):
+    lease = db.execute("SELECT * FROM v2_devices WHERE device=?", (job["device"],)).fetchone()
+    if not lease or not accepts(lease, job["origin"], job["kind"], now):
+        db.execute("DELETE FROM v2_push WHERE device=? AND kind=? AND event=?",
+                   (job["device"],job["kind"],job["event"]))
+        return None
+    return lease["token"]
+
+
+def send_push(config, sender, job, token, now):
+    if job["expires"]<=now:
+        return "expired", 0
+    data = {"spr_v": "2", "relay": config.relay_id, "device": job["device"], "kind": job["kind"],
             "event_id": job["event"], "expires": str(job["expires"])}
     try:
-        result, delay = sender.send_signal(lease["token"], data, max(1, (job["expires"]-now)//1000))
+        return sender.send_signal(token, data, max(1, (job["expires"]-now)//1000))
     except REMOTE_FAILURE:
-        result, delay = "retry", 5
+        return "retry", 5
+
+
+def finish_push(db, job, token, outcome, now):
+    result, delay = outcome
+    key = (job["device"],job["kind"])
     if result == "quota":
-        db.execute("INSERT OR REPLACE INTO v2_meta VALUES ('fcm_pause',?)", (str(now+int(delay*1000)),))
-    if result in ("retry", "quota") and job["attempts"] < 4:
-        due = now + int(max(delay, backoff(job["attempts"], base=5))*1000)
-        if due < job["expires"]:
+        pause = db.execute("SELECT value FROM v2_meta WHERE key='fcm_pause'").fetchone()
+        until = max(int(pause[0]) if pause else 0,now+int(delay*1000))
+        db.execute("INSERT OR REPLACE INTO v2_meta VALUES ('fcm_pause',?)",(str(until),))
+    current = db.execute("SELECT * FROM v2_push WHERE device=? AND kind=?", key).fetchone()
+    if not current or current["event"]!=job["event"]:
+        return
+    lease = db.execute("SELECT token FROM v2_devices WHERE device=?", (key[0],)).fetchone()
+    if lease is None or lease[0]!=token:
+        return
+    if result in ("retry", "quota") and current["attempts"] < 4:
+        due = now + int(max(delay, backoff(current["attempts"], base=5))*1000)
+        if due < current["expires"]:
             db.execute("UPDATE v2_push SET due=?,attempts=attempts+1 WHERE device=? AND kind=?", (due,*key))
-            return True
+            return
     with transaction(db):
         if result == "unregistered":
-            db.execute("UPDATE v2_devices SET token=NULL WHERE device=? AND token=?", (device, lease["token"]))
+            db.execute("UPDATE v2_devices SET token=NULL WHERE device=? AND token=?", (key[0],token))
         if result == "accepted":
-            db.execute("INSERT OR REPLACE INTO v2_rate VALUES (?,?,?)", (device,kind,now+(4000 if kind=="call" else 12000)))
+            db.execute("INSERT OR REPLACE INTO v2_rate VALUES (?,?,?)", (*key,now+(4000 if key[1]=="call" else 12000)))
             db.execute("INSERT OR IGNORE INTO v2_delivery_totals VALUES (?,?,0)", key)
             db.execute("UPDATE v2_delivery_totals SET count=count+1 WHERE device=? AND kind=?", key)
         db.execute("DELETE FROM v2_push WHERE device=? AND kind=?", key)
+
+
+def dispatch(db, config, sender, now=None):
+    now = millis() if now is None else now
+    jobs = ready_pushes(db,now)
+    if not jobs:
+        return False
+    job = jobs[0]
+    token = prepare_push(db,job,now)
+    if not token:
+        return False
+    finish_push(db,job,token,send_push(config,sender,job,token,now),now)
     return True
+
+
+class FcmDispatch:
+    workers = 2
+
+    def __init__(self, config, oauth):
+        self.config = config
+        self.oauth = oauth
+        self.local = threading.local()
+        self.clients = []
+        self.pending = {}
+        self.next_admission = 0
+        self.executor = ThreadPoolExecutor(max_workers=self.workers, initializer=self.start_worker)
+
+    def start_worker(self):
+        self.local.fcm = Fcm(self.config,self.oauth)
+        self.clients.append(self.local.fcm.client)
+
+    def send(self, job, token):
+        return send_push(self.config,self.local.fcm,job,token,millis())
+
+    def poll(self, db, now):
+        for device,(future,job,token) in list(self.pending.items()):
+            if future.done():
+                finish_push(db,job,token,future.result(),now)
+                del self.pending[device]
+        if len(self.pending)>=self.workers or now<self.next_admission:
+            return
+        ready=ready_pushes(db,now,tuple(self.pending))
+        while ready and len(self.pending)<self.workers:
+            call_active=any(job["kind"]=="call" for _,job,_ in self.pending.values())
+            preferred=next((i for i,job in enumerate(ready) if (job["kind"]=="call")!=call_active),0)
+            job=ready.pop(preferred)
+            device=job["device"]
+            if device in self.pending:
+                continue
+            token=prepare_push(db,job,now)
+            if token:
+                self.pending[device]=(self.executor.submit(self.send,job,token),job,token)
+                self.next_admission=now+250
+
+    def close(self, db):
+        self.executor.shutdown(wait=True, cancel_futures=True)
+        try:
+            for future,job,token in self.pending.values():
+                if not future.cancelled():
+                    finish_push(db,job,token,future.result(),millis())
+        finally:
+            for client in self.clients:
+                client.close()
 
 
 def flush_slot(db, remote, signer, now):
@@ -403,7 +491,8 @@ def run(config, db, remote, fcm, enc, signer, info, account):
     worker.start()
     pairing_worker=threading.Thread(target=pair,daemon=True)
     pairing_worker.start()
-    next_heartbeat = next_maintenance = next_send = 0
+    next_heartbeat = next_maintenance = 0
+    delivery=FcmDispatch(config,fcm.oauth)
     heartbeat_failures = 0
     LOG.info("RTDB Relay v2 started")
     try:
@@ -417,8 +506,7 @@ def run(config, db, remote, fcm, enc, signer, info, account):
             if slot:
                 ingest_slot(db,config.relay_id,enc,*slot)
             now=millis()
-            if now>=next_send and dispatch(db,config,fcm,now):
-                next_send=now+250
+            delivery.poll(db,now)
             flush_slot(db,remote,signer,now)
             if now>=next_heartbeat:
                 try:
@@ -447,6 +535,7 @@ def run(config, db, remote, fcm, enc, signer, info, account):
         stop.set()
         worker.join(timeout=48)
         pairing_worker.join(timeout=10)
+        delivery.close(db)
     return 0
 
 

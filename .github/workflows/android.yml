@@ -41,3 +41,23 @@ jobs:
             app/build/reports/
             app/build/test-results/
           if-no-files-found: ignore
+
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r submarine_push/requirements.txt
+      - name: Run Relay and group broker tests
+        env:
+          PYTHONPATH: submarine_push
+        run: python -m unittest discover -s submarine_push/tests
+      - name: Run router and tooling unit tests
+        run: |
+          python -m unittest discover -s scripts/macros/tests -p test_router_bot_replies.py
+          python -m unittest discover -s scripts -p 'test_*.py'

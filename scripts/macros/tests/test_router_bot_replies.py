@@ -5,11 +5,89 @@ import sqlite3
 import sys
 import unittest
 import uuid
+import urllib.error
 
 BOT = Path(__file__).resolve().parents[1] / "group_bot"
 sys.path.insert(0, str(BOT))
 from meshcore_data import MSK, PingBotReplies
-from router_bot import HELP_TEXT, millis, process, response_for
+from router_bot import HELP_TEXT, flush_outbox, millis, process, response_for
+
+
+class RouterOutbox(unittest.TestCase):
+    def test_failed_object_does_not_block_independent_ack(self):
+        class Disk:
+            sent = []
+
+            def send(self, name, packet):
+                if name == "bad.bin":
+                    raise urllib.error.HTTPError("", 423, "", {}, None)
+                self.sent.append(name)
+
+        disk = Disk()
+        with sqlite3.connect(":memory:") as db:
+            db.execute("CREATE TABLE outbox (name TEXT PRIMARY KEY, packet BLOB)")
+            db.executemany("INSERT INTO outbox VALUES (?,?)", [("bad.bin", b"bad"), ("ack-good.bin", b"ack")])
+            flush_outbox(disk, db)
+            flush_outbox(disk, db)
+            self.assertEqual(disk.sent, ["ack-good.bin"])
+            self.assertEqual(db.execute("SELECT name FROM outbox").fetchall(), [("bad.bin",)])
+            self.assertEqual(db.execute("SELECT attempts FROM outbox_retry").fetchone(), (1,))
+
+    def test_429_pauses_the_whole_outbox(self):
+        class Disk:
+            attempted = []
+
+            def send(self, name, packet):
+                self.attempted.append(name)
+                raise urllib.error.HTTPError("", 429, "", {"Retry-After": "120"}, None)
+
+        disk = Disk()
+        with sqlite3.connect(":memory:") as db:
+            db.execute("CREATE TABLE outbox (name TEXT PRIMARY KEY, packet BLOB)")
+            db.executemany("INSERT INTO outbox VALUES (?,?)", [("one.bin", b"1"), ("two.bin", b"2")])
+            flush_outbox(disk, db)
+            flush_outbox(disk, db)
+            self.assertEqual(disk.attempted, ["one.bin"])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM outbox").fetchone(), (2,))
+            self.assertGreater(db.execute("SELECT retry_at FROM outbox_retry WHERE name=''").fetchone()[0], millis())
+
+
+    def test_retry_acknowledges_original_id_and_detects_conflicting_content(self):
+        event_id=str(uuid.uuid4())
+        retry_id=str(uuid.uuid3(uuid.NAMESPACE_URL,event_id))
+        conflict_id=str(uuid.uuid3(uuid.NAMESPACE_URL,retry_id))
+        modified=datetime.now(MSK).isoformat()
+        packet={"packet":{"event":{"id":event_id,"kind":"MESSAGE","text":"original"}}}
+
+        class Disk:
+            incoming="test"
+            packets={}
+            sent={}
+
+            def listing(self, mailbox):
+                return [{"name":name,"modified":modified} for name in self.packets]
+
+            def read_packet(self,name):
+                return json.dumps(self.packets[name]).encode()
+
+            def send(self,name,data):
+                self.sent[name]=json.loads(data)
+
+        disk=Disk()
+        envelope=type("Envelope",(),{"decode":staticmethod(json.loads),
+                                    "encode":staticmethod(lambda message:json.dumps(message).encode())})()
+        profile={"group":{},"exportedAt":millis()-1000}
+        with sqlite3.connect(":memory:") as db:
+            db.executescript("CREATE TABLE received(name TEXT PRIMARY KEY, at INTEGER);"
+                             "CREATE TABLE outbox(name TEXT PRIMARY KEY, packet BLOB);")
+            disk.packets={event_id+".bin":packet}
+            process(profile,disk,envelope,db,{},{})
+            conflict={"packet":{"event":dict(packet["packet"]["event"],text="changed")}}
+            disk.packets={retry_id+".bin":packet,conflict_id+".bin":conflict}
+            process(profile,disk,envelope,db,{},{})
+            self.assertEqual(disk.sent,{"ack-"+event_id+".bin":{"ack":event_id},
+                                        "ack-"+retry_id+".bin":{"ack":event_id}})
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM received_events").fetchone()[0],1)
 
 
 class RouterReplies(unittest.TestCase):
