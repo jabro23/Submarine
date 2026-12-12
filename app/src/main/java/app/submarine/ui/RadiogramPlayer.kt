@@ -298,6 +298,7 @@ internal object RadiogramPlayer {
 
 private const val RADIO_FADE_MS=12L
 private const val RADIO_COMPLETION_FADE_MS=32L
+private const val RADIO_TRAILING_MS=120
 private fun AudioManager.hasMediaVolume()=getStreamVolume(AudioManager.STREAM_MUSIC)>0 && !isStreamMute(AudioManager.STREAM_MUSIC)
 
 private fun MediaPlayer.radioFade(from:Float,to:Float):VolumeShaper =
@@ -332,7 +333,8 @@ internal class RadioAmbience(private val pcm:ShortArray) {
 internal class RadioWave(private val track:MorseTimeline,private val options:RadioOptions,
     private val ambience:RadioAmbience?=null):MediaDataSource() {
     private val rate=16_000
-    private val samples=track.duration*16
+    // Let the last Morse mark finish before fading the receiver ambience.
+    private val samples=(track.duration+RADIO_TRAILING_MS)*16
     private val header=ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
         put("RIFF".toByteArray()); putInt(samples*2+36); put("WAVEfmt ".toByteArray())
         putInt(16); putShort(1); putShort(1); putInt(rate); putInt(rate*2); putShort(2); putShort(16)

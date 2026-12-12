@@ -170,6 +170,7 @@ class RadiogramDeviceTest {
         val window=ins.startActivitySync(Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         val decoded=mutableStateOf(AnnotatedString("ПРИЁМ"))
         val cursor=mutableStateOf(false)
+        val revealed=mutableStateOf(decoded.value.length)
         val height=AtomicInteger(0)
         fun awaitHeight(predicate:(Int)->Boolean):Int {
             val deadline=SystemClock.elapsedRealtime()+5000
@@ -185,15 +186,19 @@ class RadiogramDeviceTest {
                 window.setContent {
                     MaterialTheme {
                         RadiogramTranscript(decoded.value,cursor.value,Color.White,Color.Green,true,
-                            Modifier.width(110.dp).onSizeChanged { height.set(it.height) })
+                            Modifier.width(110.dp).onSizeChanged { height.set(it.height) },revealedLength=revealed.value)
                     }
                 }
             }
             val singleLine=awaitHeight { it>0 }
             ins.runOnMainSync { decoded.value=AnnotatedString("ПРИЁМ. СВЯЗЬ УСТАНОВЛЕНА") }
             val wrapped=awaitHeight { it>singleLine }
-            repeat(4) { frame ->
-                ins.runOnMainSync { cursor.value=frame%2==0 }
+            val offsets=listOf(0,1,6,decoded.value.length/2,decoded.value.length)
+            for((frame,offset) in offsets.withIndex()) {
+                ins.runOnMainSync {
+                    revealed.value=offset
+                    cursor.value=frame%2==0
+                }
                 ins.waitForIdleSync()
                 Thread.sleep(100)
                 assertEquals(wrapped,height.get())
@@ -251,7 +256,7 @@ class RadiogramDeviceTest {
         try {
             player.setDataSource(source)
             player.prepare()
-            assertEquals(timeline.duration.toDouble(),player.duration.toDouble(),35.0)
+            assertEquals((timeline.duration+120).toDouble(),player.duration.toDouble(),35.0)
             player.start()
             val until=SystemClock.elapsedRealtime()+3000
             while(player.currentPosition<160 && SystemClock.elapsedRealtime()<until) Thread.sleep(25)
@@ -281,7 +286,7 @@ class RadiogramDeviceTest {
         assertEquals(ambience.sample(0),ambience.sample(ambience.period),0.0)
         val track=MorseTimeline.encode("👩‍🚀")
         val wave=RadioWave(track,RadioOptions(),ambience)
-        val pcm=ByteArray(track.duration*32)
+        val pcm=ByteArray((wave.getSize()-44).toInt())
         assertEquals(pcm.size,wave.readAt(44,pcm,0,pcm.size))
         assertArrayEquals(byteArrayOf(0,0),pcm.copyOfRange(0,2))
         assertArrayEquals(byteArrayOf(0,0),pcm.copyOfRange(pcm.size-2,pcm.size))
@@ -291,6 +296,17 @@ class RadiogramDeviceTest {
         val silent=RadioWave(track,RadioOptions(noise=false),ambience)
         silent.readAt(44,pcm,0,pcm.size)
         assertTrue(pcm.all { it==0.toByte() })
+
+        val finalDot=MorseTimeline.encode("Е")
+        val dryWave=RadioWave(finalDot,RadioOptions(noise=false))
+        val dryPcm=ByteArray((dryWave.getSize()-44).toInt())
+        assertEquals(dryPcm.size,dryWave.readAt(44,dryPcm,0,dryPcm.size))
+        val audio=ByteBuffer.wrap(dryPcm).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        val signalEnd=finalDot.duration*16
+        assertTrue("The final dot retains its level before its own release",
+            (signalEnd-15*16 until signalEnd-10*16).maxOf { abs(audio[it].toInt()) }>8000)
+        assertTrue("Completion fade has a separate sound tail",dryPcm.size/2-signalEnd>=100*16)
+        assertTrue((signalEnd until audio.limit()).all { audio[it].toInt()==0 })
     }
 
     @Test fun decodingPositionSurvivesReopeningLocalDatabase() {

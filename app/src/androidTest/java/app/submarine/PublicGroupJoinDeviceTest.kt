@@ -1,6 +1,8 @@
 package app.submarine
 
 import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
 import android.view.WindowManager
 import android.view.inspector.WindowInspector
 import androidx.activity.compose.setContent
@@ -70,14 +72,17 @@ class PublicGroupJoinDeviceTest {
             assertEquals(origin,owner.configureReceiver(group,origin))
             val link=owner.create(group,origin,GroupLinkDuration.DAY,provision)
             assertNotNull(link.expires)
-            val qr=invitationQrBitmap(link.url,false)
+            val qrUrl=groupJoinAppLink(link.url)
+            val qr=invitationQrBitmap(qrUrl,false)
             try {
                 val pixels=IntArray(qr.width*qr.height)
                 qr.getPixels(pixels,0,qr.width,0,0,qr.width,qr.height)
                 val image=BinaryBitmap(HybridBinarizer(RGBLuminanceSource(qr.width,qr.height,pixels)))
-                assertEquals(link.url,MultiFormatReader().decode(image).text)
+                assertEquals(qrUrl,MultiFormatReader().decode(image).text)
             } finally { qr.recycle() }
-            val qrUrl=GROUP_JOIN_SCHEME+groupJoinBase64(link.url.encodeToByteArray())
+            val cameraIntent=Intent(Intent.ACTION_VIEW,Uri.parse(qrUrl))
+                .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(context.packageName)
+            assertEquals(MainActivity::class.java.name,cameraIntent.resolveActivity(context.packageManager)?.className)
             val parsed=applicant.preview(qrUrl)
             assertEquals("Группа проверки",parsed.descriptor.title)
             assertEquals(admin.identity.id,parsed.descriptor.admin.fingerprint)

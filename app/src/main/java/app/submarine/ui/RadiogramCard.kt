@@ -34,18 +34,16 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -63,6 +61,7 @@ internal fun radioKey(profile:String,message:String,text:String)=digest("$profil
     val context=LocalContext.current
     val key=remember(profile,id,text) { radioKey(profile,id,text) }
     val track=remember(text) { MorseTimeline.encode(text) }
+    val transcript=remember(text) { AnnotatedString(text) }
     val owner=LocalLifecycleOwner.current
     val options=preview ?: updatedRadioOptions.value ?: remember(context) { radioOptions(context) }
     var historyReady by remember(key) { mutableStateOf(preview!=null || RadiogramPlayer.hasCachedProgress(key)) }
@@ -133,21 +132,12 @@ internal fun radioKey(profile:String,message:String,text:String)=digest("$profil
                 exit=shrinkVertically(tween(160),shrinkTowards=Alignment.Top)+fadeOut(tween(160))) {
                 val highlight=letter?.takeIf { it.textEnd<=shownEnd }
                 val shine=if(highlight==null) 0f else (1f-(progress.position-highlight.end).coerceAtLeast(0)/360f).coerceIn(0f,1f)
-                val decoded=buildAnnotatedString {
-                    if(highlight==null) append(text.substring(0,shownEnd)) else {
-                        append(text.substring(0,highlight.textStart))
-                        withStyle(SpanStyle(color=androidx.compose.ui.graphics.lerp(ink,accent,shine),background=accent.copy(alpha=shine*.22f))) {
-                            append(text.substring(highlight.textStart,highlight.textEnd))
-                        }
-                        append(text.substring(highlight.textEnd,shownEnd))
-                    }
-                    withStyle(SpanStyle(color=Color.Transparent)) { append(text.substring(shownEnd)) }
-                }
-                RadiogramTranscript(decoded,showCursor=!progress.complete &&
+                RadiogramTranscript(transcript,showCursor=!progress.complete &&
                     (options.style!=RadioStyle.TERMINAL || progress.position/420%2==0),ink=ink,accent=accent,
                     monospace=options.style!=RadioStyle.RECEIVER,
                     modifier=Modifier.padding(top=7.dp).fillMaxWidth().clip(display)
-                        .background(Color(0xFF0A1713)).padding(8.dp),revealedLength=shownEnd)
+                        .background(Color(0xFF0A1713)).padding(8.dp),revealedLength=shownEnd,
+                    highlightStart=highlight?.textStart ?: 0,highlightEnd=highlight?.textEnd ?: 0,highlightStrength=shine)
             }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal=3.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
@@ -188,13 +178,22 @@ internal fun radioKey(profile:String,message:String,text:String)=digest("$profil
 }
 
 @Composable internal fun RadiogramTranscript(text:AnnotatedString,showCursor:Boolean,ink:Color,accent:Color,
-    monospace:Boolean,modifier:Modifier=Modifier,revealedLength:Int=text.length) {
+    monospace:Boolean,modifier:Modifier=Modifier,revealedLength:Int=text.length,
+    highlightStart:Int=0,highlightEnd:Int=0,highlightStrength:Float=0f) {
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val visibleText=if(revealedLength<text.length) Modifier.clearAndSetSemantics { this.text=text.subSequence(0,revealedLength) } else Modifier
     Text(text,modifier.then(visibleText).drawWithContent {
-        drawContent()
-        if(showCursor) layout?.let { result ->
-            val caret=result.getCursorRect(revealedLength.coerceAtMost(result.layoutInput.text.length))
+        val result=layout
+        val revealed=revealedLength.coerceAtMost(result?.layoutInput?.text?.length ?: text.length)
+        if(result!=null && highlightStrength>0f && highlightStart<highlightEnd && highlightEnd<=revealed) {
+            drawPath(result.getPathForRange(highlightStart,highlightEnd),accent.copy(alpha=highlightStrength*.22f))
+        }
+        when {
+            revealedLength>=text.length -> drawContent()
+            result!=null && revealed>0 -> clipPath(result.getPathForRange(0,revealed)) { this@drawWithContent.drawContent() }
+        }
+        if(showCursor && result!=null) {
+            val caret=result.getCursorRect(revealed)
             val width=minOf(3.dp.toPx(),size.width)
             val left=caret.left.coerceIn(0f,(size.width-width).coerceAtLeast(0f))
             drawRect(accent,Offset(left,caret.top+caret.height*.18f),Size(width,caret.height*.64f))

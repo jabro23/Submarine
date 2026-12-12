@@ -38,6 +38,7 @@ internal data class GroupJoinAddress(val origin:String,val id:String) {
 }
 
 internal const val GROUP_JOIN_SCHEME="submarine://group-join/"
+internal fun groupJoinAppLink(url:String)=GROUP_JOIN_SCHEME+groupJoinBase64(url.encodeToByteArray())
 private val groupLinkId=Regex("[0-9a-f]{32}")
 internal fun groupJoinId(value:String)=groupLinkId.matches(value)
 internal fun compactGroupId(value:String)=value.replace("-","")

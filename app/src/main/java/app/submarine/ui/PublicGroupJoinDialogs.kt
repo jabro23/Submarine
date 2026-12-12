@@ -12,6 +12,8 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -37,6 +39,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -58,6 +61,9 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.security.SecureRandom
+
+private enum class ReceiverSetupMode { AUTOMATIC, MANUAL_HOSTING, OWN_SERVER }
+private enum class InvitationAction { PRIMARY, SECONDARY, DESTRUCTIVE }
 
 @Composable internal fun GroupLinkAdminDialog(
     group:SubGroup,links:List<PublicGroupLink>,client:PublicGroupJoinClient,close:()->Unit,
@@ -82,6 +88,7 @@ import java.security.SecureRandom
     var error by remember { mutableStateOf<String?>(null) }
     var askingToRevoke by remember { mutableStateOf(false) }
     var setup by remember(group.id) { mutableStateOf(false) }
+    var setupMode by remember(group.id) { mutableStateOf(ReceiverSetupMode.AUTOMATIC) }
     var setupOrigin by remember(group.id) { mutableStateOf("") }
     var setupKey by remember(group.id) { mutableStateOf("") }
     var setupCheckError by remember(setupOrigin) { mutableStateOf<GroupJoinHealthError?>(null) }
@@ -95,6 +102,8 @@ import java.security.SecureRandom
     }
     fun openSetup() {
         setupOrigin=receiverOrigin ?: origin
+        setupMode=if(setupOrigin.isNotBlank() && pythonAnywherePanel(setupOrigin)==null)
+            ReceiverSetupMode.OWN_SERVER else ReceiverSetupMode.AUTOMATIC
         setupCheckError=null
         error=null
         setup=true
@@ -104,7 +113,9 @@ import java.security.SecureRandom
         receiverRetry++
     }
     val qr by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null,active?.url) {
-        value=active?.url?.let { url -> withContext(Dispatchers.Default) { invitationQrBitmap(url,false).asImageBitmap() } }
+        value=active?.url?.let { url ->
+            withContext(Dispatchers.Default) { invitationQrBitmap(groupJoinAppLink(url),false).asImageBitmap() }
+        }
     }
     fun run(job:suspend ()->Unit) {
         if(busy) return
@@ -161,7 +172,8 @@ import java.security.SecureRandom
                 Column(Modifier.fillMaxWidth().heightIn(max=530.dp).verticalEdgeFade(scroll).verticalScroll(scroll),
                     verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     if(settings) {
-                        GroupReceiverSetup(group.title,setupOrigin,{setupOrigin=it;error=null},setupKey,{setupKey=it},busy,
+                        GroupReceiverSetup(group.title,setupMode,{setupMode=it},setupOrigin,{setupOrigin=it;error=null},
+                            setupKey,{setupKey=it},busy,
                             showError={error=it},installHosting=::installHosting) {
                             val server=runCatching { groupJoinOrigin(setupOrigin) }.getOrNull()
                             val panel=server?.let(::pythonAnywherePanel)
@@ -178,35 +190,45 @@ import java.security.SecureRandom
                             ReceiverHealthStatus(receiverCheck,::retryReceiver)
                         }
                         if(active!=null) {
-                            SettingsHint(groupLinkExpiry(active.expires))
-                            qr?.let { image ->
-                                Box(Modifier.align(Alignment.CenterHorizontally).size(174.dp).clip(RoundedCornerShape(18.dp))
-                                    .background(Color.White).padding(10.dp)) {
+                            Column(verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                                Text(if(active.expires==null) "Срок действия" else "Действует до:",
+                                    maxLines=1,softWrap=false,overflow=TextOverflow.Ellipsis,
+                                    style=MaterialTheme.typography.labelMedium)
+                                Text(groupLinkExpiryValue(active.expires),maxLines=1,softWrap=false,
+                                    overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium)
+                            }
+                            Box(Modifier.align(Alignment.CenterHorizontally).size(174.dp).clip(RoundedCornerShape(18.dp))
+                                .background(Color.White).padding(10.dp)) {
+                                qr?.let { image ->
                                     InvitationQrImage(image,"QR-код приглашения",Modifier.fillMaxSize())
                                 }
                             }
                             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                                FilledTonalButton(onClick={
+                                InvitationButton("Копировать",modifier=Modifier.weight(1f),enabled=!busy,onClick={
                                     context.getSystemService(ClipboardManager::class.java)
-                                        .setPrimaryClip(ClipData.newPlainText("Submarine",active.url))
-                                },modifier=Modifier.weight(1f),enabled=!busy) { Text("Копировать") }
-                                FilledTonalButton(onClick={
+                                        .setPrimaryClip(ClipData.newPlainText("Submarine",groupJoinAppLink(active.url)))
+                                })
+                                InvitationButton("Поделиться",modifier=Modifier.weight(1f),enabled=!busy,onClick={
                                     context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                                         type="text/plain"
-                                        putExtra(Intent.EXTRA_TEXT,active.url)
+                                        putExtra(Intent.EXTRA_TEXT,groupJoinAppLink(active.url))
                                     },null))
-                                },modifier=Modifier.weight(1f),enabled=!busy) { Text("Поделиться") }
+                                })
+                            }
+                            InvitationButton("Копировать ссылку для браузера",Modifier.fillMaxWidth(),enabled=!busy) {
+                                context.getSystemService(ClipboardManager::class.java)
+                                    .setPrimaryClip(ClipData.newPlainText("Submarine",active.url))
                             }
                             if(askingToRevoke) {
                                 Text("Отозвать ссылку? Новые заявки перестанут поступать.")
                                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                                    FilledTonalButton(onClick={askingToRevoke=false},enabled=!busy) { Text("Отмена") }
-                                    Button(onClick={run { client.revoke(active); askingToRevoke=false }},
-                                        enabled=!busy,colors=ButtonDefaults.buttonColors(containerColor=MaterialTheme.colorScheme.error)) {
-                                        Text("Отозвать")
+                                    InvitationButton("Отмена",enabled=!busy) { askingToRevoke=false }
+                                    InvitationButton("Отозвать",enabled=!busy,action=InvitationAction.DESTRUCTIVE) {
+                                        run { client.revoke(active); askingToRevoke=false }
                                     }
                                 }
-                            } else SettingsActionButton("Отозвать ссылку",useGlass=false) { if(!busy) askingToRevoke=true }
+                            } else InvitationButton("Отозвать ссылку",Modifier.fillMaxWidth(),enabled=!busy,
+                                action=InvitationAction.DESTRUCTIVE) { askingToRevoke=true }
                         } else {
                             if(origin.isBlank()) {
                                 SettingsHint("Сначала подключите сервер приглашений. Он будет принимать заявки, даже когда телефон офлайн.")
@@ -216,7 +238,7 @@ import java.security.SecureRandom
                                 InvitationOptionsRow {
                                     GroupLinkDuration.entries.forEach { period ->
                                         FilterChip(selected=duration==period,onClick={duration=period},enabled=draft==null && !busy,
-                                            label={Text(period.label())})
+                                            label={Text(period.label(),maxLines=1,softWrap=false)})
                                     }
                                 }
                                 if(savedProvision.isBlank()) {
@@ -224,22 +246,21 @@ import java.security.SecureRandom
                                         singleLine=true,visualTransformation=PasswordVisualTransformation(),
                                         shape=RoundedCornerShape(16.dp),modifier=Modifier.fillMaxWidth(),enabled=!busy)
                                 }
-                                Button(onClick={run {
+                                InvitationButton(if(draft==null) "Создать ссылку" else "Повторить создание",
+                                    modifier=Modifier.fillMaxWidth(),action=InvitationAction.PRIMARY,onClick={run {
                                     client.create(group.id,origin,duration,provision.trim().ifBlank { savedProvision })
                                     provision=""
-                                }},modifier=Modifier.fillMaxWidth(),
-                                    enabled=!busy && origin.isNotBlank() && (provision.isNotBlank() || savedProvision.isNotBlank())) {
-                                    Text(if(draft==null) "Создать ссылку" else "Повторить создание")
-                                }
+                                }},enabled=!busy && (provision.isNotBlank() || savedProvision.isNotBlank()))
                             }
                         }
                         if(draft==null) {
-                            SettingsActionButton("Настроить сервер приглашений",useGlass=false) { if(!busy) openSetup() }
+                            InvitationButton("Настроить сервер приглашений",Modifier.fillMaxWidth(),enabled=!busy,
+                                action=if(origin.isBlank()) InvitationAction.PRIMARY else InvitationAction.SECONDARY,onClick=::openSetup)
                         }
                         if(links.any { !it.creating }) {
                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
-                                Text("Заявки",style=MaterialTheme.typography.titleMedium)
-                                TextButton(onClick={run { client.refresh(group.id) }},enabled=!busy) { Text("Обновить") }
+                                    Text("Заявки",modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
+                                    InvitationButton("Обновить",enabled=!busy) { run { client.refresh(group.id) } }
                             }
                             val awaiting=requests[group.id].orEmpty()
                             if(awaiting.isEmpty()) SettingsHint("Ожидающих заявок нет")
@@ -266,31 +287,44 @@ import java.security.SecureRandom
                 }
             }
         },confirmButton={
-            if(setup) Button(enabled=setupOrigin.isNotBlank() && !busy,onClick={
-                run {
-                    setupCheckError=null
-                    try {
-                        origin=client.configureReceiver(group.id,setupOrigin)
-                    } catch(e:GroupJoinHealthError) {
-                        setupCheckError=e
-                        return@run
+            if(setup) {
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp,Alignment.End)) {
+                    InvitationButton("Назад",enabled=!busy,onClick=::leaveSetup)
+                    if(setupMode!=ReceiverSetupMode.AUTOMATIC) {
+                        InvitationButton("Проверить и сохранить",Modifier.weight(1f),
+                            enabled=setupOrigin.isNotBlank() && !busy,action=InvitationAction.PRIMARY) {
+                            run {
+                                setupCheckError=null
+                                try {
+                                    origin=client.configureReceiver(group.id,setupOrigin)
+                                } catch(e:GroupJoinHealthError) {
+                                    setupCheckError=e
+                                    return@run
+                                }
+                                if(setupKey.isNotEmpty()) provision=setupKey
+                                leaveSetup()
+                            }
+                        }
                     }
-                    if(setupKey.isNotEmpty()) provision=setupKey
-                    leaveSetup()
                 }
-            },colors=invitationFooterColors()) { Text("Проверить и сохранить") }
-            else Button(onClick=close,enabled=!busy,colors=invitationFooterColors()) { Text("Готово") }
-        },dismissButton={
-            if(setup) Button(onClick=::leaveSetup,enabled=!busy,colors=invitationFooterColors(secondary=true)) { Text("Назад") }
+            } else InvitationButton("Готово",enabled=!busy,action=InvitationAction.PRIMARY,onClick=close)
         })
 }
 
-@Composable private fun invitationFooterColors(secondary:Boolean=false):ButtonColors {
+@Composable private fun InvitationButton(label:String,modifier:Modifier=Modifier,enabled:Boolean=true,
+    action:InvitationAction=InvitationAction.SECONDARY,onClick:()->Unit) {
     val scheme=MaterialTheme.colorScheme
-    val background=if(secondary) scheme.secondaryContainer else scheme.primary
-    val foreground=if(secondary) scheme.onSecondaryContainer else scheme.onPrimary
-    return ButtonDefaults.buttonColors(containerColor=background,contentColor=foreground,
-        disabledContainerColor=background.copy(alpha=.36f),disabledContentColor=foreground.copy(alpha=.72f))
+    val (background,foreground)=when(action) {
+        InvitationAction.PRIMARY -> scheme.primary to scheme.onPrimary
+        InvitationAction.SECONDARY -> androidx.compose.ui.graphics.lerp(scheme.surface,scheme.primary,.23f) to scheme.onSurface
+        InvitationAction.DESTRUCTIVE -> scheme.error to scheme.onError
+    }
+    Button(onClick,modifier,enabled,shape=RoundedCornerShape(16.dp),
+        colors=ButtonDefaults.buttonColors(containerColor=background,contentColor=foreground,
+            disabledContainerColor=background.copy(alpha=.44f),disabledContentColor=foreground.copy(alpha=.72f)),
+        contentPadding=PaddingValues(horizontal=10.dp,vertical=8.dp)) {
+        Text(label,maxLines=1,softWrap=false,overflow=TextOverflow.Ellipsis)
+    }
 }
 
 @Composable private fun InvitationOptionsRow(content:@Composable RowScope.()->Unit) {
@@ -301,13 +335,14 @@ import java.security.SecureRandom
 
 @Composable private fun ReceiverHealthStatus(check:Result<String>?,retry:()->Unit) {
     val failure=check?.exceptionOrNull()
-    when {
-        check==null -> SettingsHint("Проверяем сервер приглашений…")
-        failure!=null -> ReceiverHealthProblem(failure,retry)
-        else -> {
-            SettingsHint("Сервер приглашений доступен")
-            TextButton(onClick=retry) { Text("Проверить ещё раз") }
-        }
+    Column {
+        Text(when {
+            check==null -> "Проверяем сервер…"
+            failure!=null -> "Сервер недоступен"
+            else -> "Сервер доступен"
+        },maxLines=1,softWrap=false,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium)
+        InvitationButton("Проверить ещё раз",enabled=check!=null,onClick=retry)
+        if(failure!=null) ReceiverHealthProblem(failure)
     }
 }
 
@@ -333,16 +368,15 @@ import java.security.SecureRandom
                 Text(date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.LONG)),style=MaterialTheme.typography.bodyMedium)
                 SettingsHint("После продления обновите дату из панели Web.")
             }
-            SettingsActionButton("Открыть панель Web",useGlass=false) {
+            InvitationButton("Открыть панель Web",Modifier.fillMaxWidth()) {
                 try { uriHandler.openUri(panel) }
                 catch(_:IllegalArgumentException) { browserFailed=true }
             }
             if(browserFailed) SettingsHint("Откройте в браузере $panel")
-            InvitationOptionsRow {
-                FilledTonalButton(onClick={pickerOpen=true},enabled=!busy) {
-                    Text(if(date==null) "Указать дату" else "Изменить дату")
-                }
-                if(date!=null) TextButton(onClick={save(null)},enabled=!busy) { Text("Убрать") }
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                InvitationButton(if(date==null) "Указать дату" else "Изменить дату",Modifier.weight(1.55f),
+                    enabled=!busy) { pickerOpen=true }
+                if(date!=null) InvitationButton("Убрать",Modifier.weight(1f),enabled=!busy) { save(null) }
             }
         }
     }
@@ -360,7 +394,7 @@ import java.security.SecureRandom
     }
 }
 
-@Composable private fun ReceiverHealthProblem(failure:Throwable,retry:(()->Unit)?=null) {
+@Composable private fun ReceiverHealthProblem(failure:Throwable) {
     val uriHandler=LocalUriHandler.current
     val panel=(failure as? GroupJoinHealthError)?.hostingPanel
     var browserFailed by remember(panel) { mutableStateOf(false) }
@@ -369,31 +403,29 @@ import java.security.SecureRandom
             Text(groupJoinError(failure),color=MaterialTheme.colorScheme.onSurface)
             if(panel!=null) {
                 SettingsHint("В разделе Web выберите свой сайт и нажмите Run until…. Если сайт только создан, завершите установку.")
-                SettingsActionButton("Открыть Web для продления",useGlass=false) {
+                InvitationButton("Открыть Web для продления",Modifier.fillMaxWidth()) {
                     try { uriHandler.openUri(panel) }
                     catch(_:IllegalArgumentException) { browserFailed=true }
                 }
                 if(browserFailed) SettingsHint("Откройте в браузере $panel")
             }
-            if(retry!=null) FilledTonalButton(onClick=retry) { Text("Проверить ещё раз") }
         }
     }
 }
 
 @Composable private fun GroupReceiverSetup(
-    groupTitle:String,origin:String,editOrigin:(String)->Unit,key:String,editKey:(String)->Unit,busy:Boolean,
+    groupTitle:String,mode:ReceiverSetupMode,selectMode:(ReceiverSetupMode)->Unit,
+    origin:String,editOrigin:(String)->Unit,key:String,editKey:(String)->Unit,busy:Boolean,
     showError:(String)->Unit,installHosting:(String,String,Boolean)->Unit,receiverStatus:@Composable ()->Unit
 ) {
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     val focus=LocalFocusManager.current
     var guide by remember { mutableStateOf(origin.isBlank() || origin.startsWith("http://")) }
-    var ownServer by remember { mutableStateOf(false) }
     var newAccount by remember { mutableStateOf(false) }
     var europe by remember { mutableStateOf(origin.contains(".eu.pythonanywhere.com",ignoreCase=true)) }
     var accountName by remember { mutableStateOf("") }
     var apiToken by remember { mutableStateOf("") }
-    var manualHosting by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
     LaunchedEffect(status) { if(status.isNotEmpty()) { delay(1600); status="" } }
     val clipboard=context.getSystemService(ClipboardManager::class.java)
@@ -415,84 +447,95 @@ import java.security.SecureRandom
     }
     Text("Сервер приглашений",style=MaterialTheme.typography.titleMedium)
     SettingsHint(groupTitle)
-    Text("Сервер хранит зашифрованные заявки, пока телефон администратора офлайн.")
-    OutlinedTextField(origin,editOrigin,label={Text("HTTPS-адрес сервера")},
-        placeholder={Text(if(ownServer) "https://адрес-сервера" else "https://имя.pythonanywhere.com")},singleLine=true,
-        keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri,imeAction=ImeAction.Done),
-        keyboardActions=KeyboardActions(onDone={focus.clearFocus()}),
-        enabled=!busy,shape=RoundedCornerShape(16.dp),modifier=Modifier.fillMaxWidth())
     receiverStatus()
-    SettingsActionButton(if(guide) "Свернуть инструкцию" else "Показать инструкцию",useGlass=false) { guide=!guide }
-    AnimatedVisibility(guide) {
-        Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.surfaceContainerHighest) {
-            Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                InvitationOptionsRow {
-                    FilterChip(selected=!ownServer,onClick={ownServer=false},label={Text("PythonAnywhere")})
-                    FilterChip(selected=ownServer,onClick={ownServer=true},label={Text("Свой сервер")})
-                }
-                if(ownServer) {
-                    Text("Установите серверный комплект Submarine на OpenWrt или другой сервер. Для приглашений из интернета нужен доступный HTTPS-адрес. Если роутер за NAT, используйте внешний HTTPS-прокси с исходящим туннелем.")
-                    Text("Скопируйте ключ в закрытые настройки сервера. Затем укажите публичный HTTPS-адрес ниже.")
-                } else {
-                    InvitationOptionsRow {
-                        FilterChip(selected=!newAccount,onClick={newAccount=false},label={Text("Уже есть аккаунт")})
-                        FilterChip(selected=newAccount,onClick={newAccount=true},label={Text("Создать аккаунт")})
-                    }
-                    Text(if(newAccount) "1. В PythonAnywhere выберите Start running Python online, затем Create a Beginner account. Подтвердите почту и войдите в аккаунт."
-                        else "1. Откройте настройки своего аккаунта PythonAnywhere. Если сессия завершилась, сайт предложит войти.")
-                    SettingsActionButton(if(newAccount) "Открыть регистрацию" else "Войти в PythonAnywhere",useGlass=false) {
-                        val address=if(newAccount) "https://www.pythonanywhere.com/"
-                            else if(europe) "https://eu.pythonanywhere.com/account/"
-                            else "https://www.pythonanywhere.com/account/"
-                        try {
-                            context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(address)))
-                        } catch(_:android.content.ActivityNotFoundException) {
-                            showError("Откройте pythonanywhere.com в браузере")
+    InvitationOptionsRow {
+        FilterChip(selected=mode!=ReceiverSetupMode.OWN_SERVER,enabled=!busy,
+            onClick={selectMode(ReceiverSetupMode.AUTOMATIC)},label={Text("PythonAnywhere")})
+        FilterChip(selected=mode==ReceiverSetupMode.OWN_SERVER,enabled=!busy,
+            onClick={selectMode(ReceiverSetupMode.OWN_SERVER)},label={Text("Свой сервер")})
+    }
+    Column(Modifier.fillMaxWidth()) {
+        InvitationButton(if(guide) "Свернуть инструкцию" else "Показать инструкцию",
+            Modifier.fillMaxWidth()) { guide=!guide }
+        AnimatedVisibility(guide,
+            enter=expandVertically(tween(220),expandFrom=Alignment.Top)+fadeIn(tween(180)),
+            exit=shrinkVertically(tween(220),shrinkTowards=Alignment.Top)+fadeOut(tween(180))) {
+            Surface(Modifier.padding(top=6.dp).fillMaxWidth(),shape=RoundedCornerShape(20.dp),
+                color=MaterialTheme.colorScheme.surfaceContainerHighest) {
+                Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    when(mode) {
+                        ReceiverSetupMode.AUTOMATIC -> {
+                            Text(if(newAccount) "Выберите Start running Python online, затем Create a Beginner account. Подтвердите почту и войдите."
+                                else "В Account → API token скопируйте токен. Если его ещё нет, нажмите Create a new API token.")
+                            SettingsHint("Сервер принимает зашифрованные заявки, пока телефон офлайн. Бесплатный сайт продлевается в разделе Web.")
                         }
-                    }
-                    Text("2. В Account → API token скопируйте токен. Если его ещё нет, нажмите Create a new API token.")
-                    OutlinedTextField(accountName,{accountName=it},label={Text("Имя аккаунта")},singleLine=true,
-                        shape=RoundedCornerShape(16.dp),modifier=Modifier.fillMaxWidth(),enabled=!busy)
-                    OutlinedTextField(apiToken,{apiToken=it},label={Text("API-токен")},singleLine=true,
-                        visualTransformation=PasswordVisualTransformation(),shape=RoundedCornerShape(16.dp),
-                        modifier=Modifier.fillMaxWidth(),enabled=!busy)
-                    FilterChip(selected=europe,onClick={europe=!europe},enabled=!busy,label={Text("Европейский аккаунт (EU)")})
-                    Button(enabled=!busy && accountName.isNotBlank() && apiToken.isNotBlank(),onClick={
-                        installHosting(accountName,apiToken,europe)
-                        apiToken=""
-                    }) { Text("Установить автоматически") }
-                    TextButton(onClick={manualHosting=!manualHosting},enabled=!busy) {
-                        Text(if(manualHosting) "Свернуть ручную установку" else "Ручная установка")
-                    }
-                    AnimatedVisibility(manualHosting) {
-                        Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                            Text("Сохраните файл, загрузите его в домашнюю папку PythonAnywhere через Files и запустите команду в Consoles → Bash.")
-                            SettingsActionButton("Сохранить файл установки",useGlass=false) { saveInstaller.launch("submarine-invites.pyz") }
-                            SettingsActionButton("Скопировать команду",useGlass=false) {
-                                clipboard.setPrimaryClip(ClipData.newPlainText("Установка Submarine","python3.13 ~/submarine-invites.pyz"))
-                                status="Команда скопирована"
-                            }
-                            Text("Следуйте подсказкам в консоли. Когда потребуется ключ Submarine, сгенерируйте его в этой настройке.")
-                        }
-                    }
-                    SettingsHint("Если единственный бесплатный сайт уже занят, выберите другой аккаунт хостинга или «Свой сервер». Бесплатный сайт продлевается в разделе Web раз в месяц.")
-                }
-                if(ownServer || manualHosting) {
-                    SettingsActionButton(if(key.isEmpty()) "Сгенерировать ключ" else "Скопировать ключ",useGlass=false) {
-                        val secret=key.ifEmpty {
-                            groupJoinBase64(ByteArray(32).also { SecureRandom().nextBytes(it) }).also(editKey)
-                        }
-                        clipboard.setPrimaryClip(ClipData.newPlainText("Ключ сервера приглашений",secret).apply {
-                            description.extras=android.os.PersistableBundle().apply {
-                                putBoolean("android.content.extra.IS_SENSITIVE",true)
-                            }
-                        })
-                        status="Ключ скопирован"
+                        ReceiverSetupMode.MANUAL_HOSTING ->
+                            Text("Загрузите файл установки в домашнюю папку через Files. В Consoles → Bash выполните скопированную команду и следуйте подсказкам.")
+                        ReceiverSetupMode.OWN_SERVER ->
+                            Text("Установите серверный комплект Submarine на OpenWrt или другой сервер. Для приглашений из интернета нужен HTTPS-адрес. Скопируйте ключ в закрытые настройки сервера.")
                     }
                 }
-                AnimatedVisibility(status.isNotEmpty()) { SettingsHint(status) }
             }
         }
+    }
+    if(mode==ReceiverSetupMode.AUTOMATIC) {
+        InvitationOptionsRow {
+            FilterChip(selected=!newAccount,onClick={newAccount=false},label={Text("Уже есть аккаунт")})
+            FilterChip(selected=newAccount,onClick={newAccount=true},label={Text("Создать аккаунт")})
+        }
+        InvitationButton(if(newAccount) "Открыть регистрацию" else "Войти в PythonAnywhere",
+            Modifier.fillMaxWidth(),enabled=!busy) {
+            val address=if(newAccount) "https://www.pythonanywhere.com/"
+                else if(europe) "https://eu.pythonanywhere.com/account/#api_token"
+                else "https://www.pythonanywhere.com/account/#api_token"
+            try {
+                context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(address)))
+            } catch(_:android.content.ActivityNotFoundException) {
+                showError("Откройте pythonanywhere.com в браузере")
+            }
+        }
+        OutlinedTextField(accountName,{accountName=it},label={Text("Имя аккаунта")},singleLine=true,
+            shape=RoundedCornerShape(16.dp),modifier=Modifier.fillMaxWidth(),enabled=!busy)
+        OutlinedTextField(apiToken,{apiToken=it},label={Text("API-токен")},singleLine=true,
+            visualTransformation=PasswordVisualTransformation(),shape=RoundedCornerShape(16.dp),
+            modifier=Modifier.fillMaxWidth(),enabled=!busy)
+        FilterChip(selected=europe,onClick={europe=!europe},enabled=!busy,label={Text("Европейский аккаунт (EU)")})
+        InvitationButton("Установить автоматически",Modifier.fillMaxWidth(),
+            enabled=!busy && accountName.isNotBlank() && apiToken.isNotBlank(),action=InvitationAction.PRIMARY) {
+            installHosting(accountName,apiToken,europe)
+            apiToken=""
+        }
+        InvitationButton("Ручная установка",Modifier.fillMaxWidth(),enabled=!busy) {
+            selectMode(ReceiverSetupMode.MANUAL_HOSTING)
+        }
+    } else {
+        if(mode==ReceiverSetupMode.MANUAL_HOSTING) {
+            InvitationButton("Сохранить файл установки",Modifier.fillMaxWidth(),enabled=!busy) {
+                saveInstaller.launch("submarine-invites.pyz")
+            }
+            InvitationButton("Скопировать команду",Modifier.fillMaxWidth(),enabled=!busy) {
+                clipboard.setPrimaryClip(ClipData.newPlainText("Установка Submarine","python3.13 ~/submarine-invites.pyz"))
+                status="Команда скопирована"
+            }
+        }
+        InvitationButton(if(key.isEmpty()) "Сгенерировать ключ" else "Скопировать ключ",
+            Modifier.fillMaxWidth(),enabled=!busy) {
+            val secret=key.ifEmpty {
+                groupJoinBase64(ByteArray(32).also { SecureRandom().nextBytes(it) }).also(editKey)
+            }
+            clipboard.setPrimaryClip(ClipData.newPlainText("Ключ сервера приглашений",secret).apply {
+                description.extras=android.os.PersistableBundle().apply {
+                    putBoolean("android.content.extra.IS_SENSITIVE",true)
+                }
+            })
+            status="Ключ скопирован"
+        }
+        AnimatedVisibility(status.isNotEmpty()) { SettingsHint(status) }
+        OutlinedTextField(origin,editOrigin,label={Text("HTTPS-адрес сервера")},
+            placeholder={Text("https://адрес-сервера")},singleLine=true,
+            keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri,imeAction=ImeAction.Done),
+            keyboardActions=KeyboardActions(onDone={focus.clearFocus()}),
+            enabled=!busy,shape=RoundedCornerShape(16.dp),modifier=Modifier.fillMaxWidth())
     }
 }
 
@@ -546,10 +589,10 @@ import java.security.SecureRandom
     AnimatedVisibility(error!=null) { Text(error.orEmpty(),color=MaterialTheme.colorScheme.error) }
 }
 
-private fun groupLinkExpiry(expires:Long?):String {
-    if(expires==null) return "Действует до отзыва"
+private fun groupLinkExpiryValue(expires:Long?):String {
+    if(expires==null) return "До отзыва"
     val format=DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM,FormatStyle.SHORT)
-    return "Действует до "+format.format(Instant.ofEpochSecond(expires).atZone(ZoneId.systemDefault()))
+    return format.format(Instant.ofEpochSecond(expires).atZone(ZoneId.systemDefault()))
 }
 
 private fun GroupLinkDuration.label()=when(this) {
