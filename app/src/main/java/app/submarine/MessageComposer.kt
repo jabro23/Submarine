@@ -94,7 +94,8 @@ import kotlinx.coroutines.*
     val trainCountdownActive=trainReminders.any { it.profile==repo?.identity?.id }
     var trainLaunch by remember(chat) { mutableStateOf<TrainCommand?>(null) }
     var sendRadio by remember(chat) { mutableStateOf(false) }
-    val radioAvailable=repo!=null && !editing && files.isEmpty()
+    val radioEnabled=radioSendingEnabled()
+    val radioAvailable=radioEnabled && repo!=null && !editing && files.isEmpty()
     val radioMacroAvailable=radioMacroEnabled() && radioAvailable
     LaunchedEffect(radioAvailable) { if(!radioAvailable) sendRadio=false }
     var weatherOpen by remember(chat) { mutableStateOf(false) }

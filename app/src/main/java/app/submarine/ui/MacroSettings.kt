@@ -91,7 +91,9 @@ import kotlinx.coroutines.launch
         Toggle(stringResource(Strings.weather_macro_title),state.weatherMacroEnabled) { enabled ->
             scope.launch { repo.enableWeatherMacro(enabled) }
         }
-        Toggle("Радиограммы в меню макросов",radioMacroEnabled()) { enabled -> setRadioMacroEnabled(context,enabled) }
+        Toggle("Радиограммы в меню макросов",radioMacroEnabled(),enabled=radioSendingEnabled()) { enabled ->
+            setRadioMacroEnabled(context,enabled)
+        }
         app.submarine.widget.MacroWidgetEntry(state)
         Toggle(stringResource(Strings.macro_auto_emoji),state.autoMacroEmoji) { enabled ->
             scope.launch { repo.autoMacroEmoji(enabled) }

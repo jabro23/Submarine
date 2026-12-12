@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -476,12 +477,30 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                 SettingsHint(stringResource(LocalizedStrings.ui_volume_controls_the_size_and_number_of))
             }
         }
-        FilledTonalButton(onClick=openRadiograms) {
-            Icon(Icons.Outlined.Sensors,null)
-            Spacer(Modifier.width(8.dp))
-            Text("Радиограммы")
+        val radiogramShape=RoundedCornerShape(20.dp)
+        Surface(modifier=Modifier.fillMaxWidth().padding(top=6.dp).cardBackdrop(radiogramShape),
+            shape=radiogramShape,color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+            Column {
+                ListItem(
+                    modifier=Modifier.clickable(role=Role.Button,onClick=openRadiograms),
+                    headlineContent={ Text(stringResource(LocalizedStrings.radiogram_settings_title)) },
+                    supportingContent={ Text(stringResource(LocalizedStrings.radiogram_settings_summary)) },
+                    leadingContent={
+                        Box(Modifier.size(40.dp).background(MaterialTheme.colorScheme.secondaryContainer,
+                            androidx.compose.foundation.shape.CircleShape),contentAlignment=Alignment.Center) {
+                            Icon(Icons.Outlined.Sensors,null,tint=MaterialTheme.colorScheme.onSecondaryContainer)
+                        }
+                    },
+                    trailingContent={ Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight,null) },
+                    colors=ListItemDefaults.colors(containerColor=Color.Transparent)
+                )
+                HorizontalDivider(Modifier.padding(horizontal=16.dp))
+                Toggle(stringResource(LocalizedStrings.radiogram_settings_send),radioSendingEnabled()) { enabled ->
+                    setRadioSendingEnabled(context,enabled)
+                }
+            }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(16.dp))
         SettingsHeading(stringResource(LocalizedStrings.ui_cards_on_the_chat_list))
         }
         Toggle(stringResource(LocalizedStrings.compact_chat_list),state.compactChatList) { enabled -> action { repo.compactChatList(enabled) } }
