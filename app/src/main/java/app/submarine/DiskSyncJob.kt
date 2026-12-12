@@ -31,11 +31,13 @@ class DiskSyncJob : JobService() {
                     withTimeout(20000) { app.repository.ready.first { it } }
                     app.pushRelay.scheduleMaintenance()
                     if(!BackgroundConnection.active.value) coroutineScope {
-                        launch { withTimeoutOrNull(60_000) { app.publicGroupJoin.refresh() } }
-                        launch { withTimeoutOrNull(60_000) { app.publicGroupJoin.refreshContacts() } }
+                        launch {
+                            if(economy.value==null || !BackgroundConnection.visible)
+                                withTimeout(120_000) { app.disk.syncOnce() }
+                        }
+                        launch { refreshInvitations { app.publicGroupJoin.refresh() } }
+                        launch { refreshInvitations { app.publicGroupJoin.refreshContacts() } }
                     }
-                    if(!BackgroundConnection.active.value &&
-                        (economy.value==null || !BackgroundConnection.visible)) withTimeout(120000) { app.disk.syncOnce() }
                     val policy=app.repository.state.value
                     if(policy.sharedFileDays>0 && YandexAccount(app).isSignedIn()) {
                         val api=DiskApi(YandexAccount(app))
@@ -71,6 +73,16 @@ class DiskSyncJob : JobService() {
         }
         return true
     }
+    private suspend fun refreshInvitations(refresh:suspend ()->Unit) {
+        try {
+            withTimeoutOrNull(60_000) { refresh() }
+        } catch(e:CancellationException) {
+            throw e
+        } catch(e:Exception) {
+            Diagnostics.warning { "Background invitation refresh failed: ${e.javaClass.simpleName}" }
+        }
+    }
+
     override fun onStopJob(params: JobParameters): Boolean { work.remove(params.jobId)?.cancel(); return true }
     override fun onDestroy() { scope.cancel(); super.onDestroy() }
 

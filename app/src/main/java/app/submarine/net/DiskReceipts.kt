@@ -4,11 +4,12 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.util.LruCache
 
 /** Durable deduplication index. Only digests of mailbox and packet identifiers are stored. */
 internal class DiskReceipts(context:Context,name:String="disk-receipts.db") : SQLiteOpenHelper(context,name,null,1) {
     private var mailbox=""
-    private val receipts=hashSetOf<String>()
+    private val known=LruCache<String,Boolean>(2048)
     @Volatile var revision=0L
         private set
 
@@ -21,54 +22,75 @@ internal class DiskReceipts(context:Context,name:String="disk-receipts.db") : SQ
     @Synchronized fun open(path:String,legacy:Set<String>) {
         val scope=digest(path.toByteArray())
         if(mailbox!=scope) {
-            val loaded=hashSetOf<String>()
-            readableDatabase.query("receipts",arrayOf("packet"),"mailbox=?",arrayOf(scope),null,null,null).use { rows ->
-                while(rows.moveToNext()) loaded+=rows.getString(0)
-            }
-            receipts.clear()
-            receipts.addAll(loaded)
+            known.evictAll()
             mailbox=scope
         }
-        if(legacy.isEmpty()) return
         recordAll(legacy)
     }
 
     @Synchronized fun recordAll(markers:Collection<String>) {
-        val hashes=markers.map(::packetKey).filterNot(receipts::contains)
-        if(hashes.isEmpty()) return
+        if(markers.isEmpty()) return
         val db=writableDatabase
+        var changed=false
         db.beginTransaction()
         try {
-            hashes.forEach(::insert)
+            for(marker in markers) changed=insert(db,packetKey(marker)) || changed
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
-        receipts.addAll(hashes)
-        revision++
+        if(changed) revision++
     }
 
-    @Synchronized operator fun contains(marker:String)=packetKey(marker) in receipts
+    @Synchronized fun recordedNames(peer:String,names:Collection<String>):Set<String> {
+        val recorded=hashSetOf<String>()
+        for(namesBatch in names.chunked(400)) {
+            val unknown=linkedMapOf<String,String>()
+            for(name in namesBatch) {
+                val key=packetKey("$peer:$name")
+                if(known.get(key)==true) recorded+=name else unknown[key]=name
+            }
+            if(unknown.isEmpty()) continue
+            val placeholders=unknown.keys.joinToString(",") { "?" }
+            readableDatabase.query("receipts",arrayOf("packet"),"mailbox=? AND packet IN ($placeholders)",
+                (listOf(mailbox)+unknown.keys).toTypedArray(),null,null,null).use { rows ->
+                while(rows.moveToNext()) {
+                    val key=rows.getString(0)
+                    known.put(key,true)
+                    recorded+=unknown.getValue(key)
+                }
+            }
+        }
+        return recorded
+    }
+
+    @Synchronized operator fun contains(marker:String):Boolean {
+        val key=packetKey(marker)
+        if(known.get(key)==true) return true
+        val exists=readableDatabase.query("receipts",arrayOf("packet"),"mailbox=? AND packet=?",
+            arrayOf(mailbox,key),null,null,null).use { it.moveToFirst() }
+        if(exists) known.put(key,true)
+        return exists
+    }
 
     @Synchronized fun record(marker:String) {
         val key=packetKey(marker)
-        if(key in receipts) return
-        insert(key)
-        receipts+=key
-        revision++
+        if(known.get(key)==true) return
+        if(insert(writableDatabase,key)) revision++
+        known.put(key,true)
     }
 
     @Synchronized fun clear() {
         if(mailbox.isEmpty()) return
         writableDatabase.delete("receipts","mailbox=?",arrayOf(mailbox))
-        receipts.clear()
+        known.evictAll()
         revision++
     }
 
     private fun packetKey(marker:String)=digest("$mailbox\n$marker".toByteArray())
 
-    private fun insert(packet:String) {
-        writableDatabase.insertWithOnConflict("receipts",null,ContentValues().apply {
-            put("mailbox",mailbox)
-            put("packet",packet)
-        },SQLiteDatabase.CONFLICT_IGNORE)
-    }
+    private fun insert(db:SQLiteDatabase,packet:String):Boolean =
+        db.compileStatement("INSERT OR IGNORE INTO receipts(mailbox,packet) VALUES (?,?)").use { insert ->
+            insert.bindString(1,mailbox)
+            insert.bindString(2,packet)
+            insert.executeUpdateDelete()>0
+        }
 }

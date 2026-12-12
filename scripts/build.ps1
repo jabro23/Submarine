@@ -51,14 +51,6 @@ $env:ANDROID_HOME = Join-Path $toolsDir 'android-sdk'
 $env:GRADLE_USER_HOME = Join-Path $toolsDir 'gradle-home'
 New-Item -ItemType Directory -Force -Path "$toolsDir/sockets" | Out-Null
 $env:JAVA_TOOL_OPTIONS = '-Djava.net.preferIPv4Stack=true -Djdk.net.unixdomain.tmpdir="{0}"' -f "$toolsDir/sockets"
-if (!$releaseBuild -and ($Tasks | Where-Object { $_ -match '(?i)assemble|bundle|build|install' })) {
-    $versionPath = Join-Path $taskRoot 'version.properties'
-    $versionContents = [System.IO.File]::ReadAllText($versionPath)
-    $versionData = ConvertFrom-StringData $versionContents
-    $debugVersionCode = [int]$versionData.versionCode + 1
-    $debugVersion = Get-SubmarineVersionName $versionData $debugVersionCode
-    [System.IO.File]::WriteAllText($versionPath, ($versionContents -replace '(?m)^versionCode=\d+', "versionCode=$debugVersionCode"))
-}
 & "$toolsDir/gradle-8.11.1/bin/gradle.bat" -p $taskRoot @Tasks --console=plain --stacktrace
 $buildExit = $LASTEXITCODE
 if ($buildExit -eq 0 -and $releaseBuild) {

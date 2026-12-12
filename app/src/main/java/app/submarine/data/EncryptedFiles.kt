@@ -32,6 +32,12 @@ class EncryptedFiles(context: Context) {
         require(name.matches(Regex("[a-zA-Z0-9-]+")))
         return AtomicFile(File(directory, "$name.enc"))
     }
+    internal fun recordNames(prefix:String):List<String> =
+        directory.list().orEmpty().asSequence().filter { it.startsWith(prefix) }
+            .map { it.removeSuffix(".bak") }.filter { it.endsWith(".enc") }
+            .map { it.removeSuffix(".enc") }.filter { it.matches(Regex("[a-zA-Z0-9-]+")) }
+            .distinct().toList()
+
     fun delete(name: String) { file(name).delete() }
     fun exists(name: String) = file(name).baseFile.exists() || File(file(name).baseFile.path + ".bak").exists()
     internal fun lastModified(name:String):Long = file(name).baseFile.lastModified()

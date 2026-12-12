@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -18,7 +19,7 @@ import kotlinx.coroutines.delay
 
 @Composable internal fun contactPresenceLabel(pulse:Long?):String {
     if(pulse==null || pulse<=0L) return ""
-    val context=LocalContext.current
+    val locale=LocalConfiguration.current.locales[0]
     val now by produceState(System.currentTimeMillis(),pulse) {
         while(true) {
             value=System.currentTimeMillis()
@@ -31,13 +32,13 @@ import kotlinx.coroutines.delay
     val zone=ZoneId.systemDefault()
     val day=Instant.ofEpochMilli(pulse).atZone(zone).toLocalDate()
     val today=Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
-    val time=android.text.format.DateFormat.getTimeFormat(context).format(Date(rounded))
+    val time=android.text.format.DateFormat.getTimeFormat(LocalContext.current).format(Date(rounded))
     return when(day) {
         today -> stringResource(R.string.contact_presence_today,time)
         today.minusDays(1) -> stringResource(R.string.contact_presence_yesterday,time)
         else -> {
             val date=DateTimeFormatter.ofPattern(if(day.year==today.year) "d MMMM" else "d MMMM yyyy",
-                context.resources.configuration.locales[0]).format(day)
+                locale).format(day)
             stringResource(R.string.contact_presence_date,date,time)
         }
     }

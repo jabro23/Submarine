@@ -85,8 +85,11 @@ import java.util.Locale
     val first=window.first.coerceAtMost((fullTimeline.size-1).coerceAtLeast(0))
     val timeline=remember(fullTimeline,first) { fullTimeline.subList(first,fullTimeline.size) }
     val incomingHints=rememberIncomingHints(chat)
-    val waitingRows=remember(incomingHints,fullTimeline) {
-        incomingHints.filter { hint -> fullTimeline.none { row -> row.messages.any { it.base.id==hint.id } } }
+    val waitingRows=if(incomingHints.isEmpty()) emptyList() else {
+        val messageIds=preparedHistory?.messageIds ?: remember(fullTimeline) {
+            fullTimeline.flatMapTo(hashSetOf()) { row -> row.messages.map { it.base.id } }
+        }
+        remember(incomingHints,messageIds) { incomingHints.filterNot { it.id in messageIds } }
     }
     val measurements=rememberChatMeasurements(repo.identity.id,chat,deliveryState.deliveryMode,deliveryState.showEachMessageTime)
     val displayedWidths=measurements.displayed

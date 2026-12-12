@@ -277,11 +277,12 @@ class PublicGroupJoinDeviceTest {
     }
 
     private fun assertWaitingPage(repo:Repository,group:String) {
+        val initialState=repo.state.value
         val presented=CountDownLatch(1)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity -> activity.setContent {
                 SubmarineTheme {
-                    GroupPage(repo,repo.state.value,group,open={},save={},forward={},
+                    GroupPage(repo,initialState,group,open={},save={},forward={},
                         onInvitationPresented={presented.countDown()},close={})
                 }
             } }

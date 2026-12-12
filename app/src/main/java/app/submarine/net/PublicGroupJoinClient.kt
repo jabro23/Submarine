@@ -36,6 +36,8 @@ internal class PublicGroupJoinClient(
     private val polling=Mutex()
     private var cursor=0
     private var applicantCursor=0
+    private var groupDecisionCursor=0
+    private var contactDecisionCursor=0
     private val reviews=MutableStateFlow<Map<String,List<GroupJoinReview>>>(emptyMap())
     val pending=reviews.asStateFlow()
     private val contactPolling=Mutex()
@@ -182,6 +184,7 @@ internal class PublicGroupJoinClient(
     }
 
     private suspend fun sendDecision(choice:InvitationDecision) {
+        if(!repo.canSubmitGroupDecision(choice)) return
         val (url,request,guest)=choice.review
         val address=checkNotNull(groupJoinAddress(url,contact=choice.group==null))
         try {
@@ -203,6 +206,9 @@ internal class PublicGroupJoinClient(
             throw e
         }
     }
+
+    private fun decisionBatch(decisions:List<InvitationDecision>,cursor:Int):List<InvitationDecision> =
+        List(minOf(10,decisions.size)) { decisions[(cursor+it)%decisions.size] }
 
     internal fun restoreReviews() {
         publishGroupReviews()
@@ -230,7 +236,10 @@ internal class PublicGroupJoinClient(
     suspend fun refreshContacts(reportErrors:Boolean=false) = contactPolling.withLock {
         publishContactReviews()
         val state=repo.state.value
-        for(choice in state.invitationDecisions.filter { it.group==null && !it.refused }.take(10)) attempt { sendDecision(choice) }
+        val decisions=state.invitationDecisions.filter { it.group==null && !it.refused }
+        val due=decisionBatch(decisions,contactDecisionCursor)
+        if(decisions.isNotEmpty()) contactDecisionCursor=(contactDecisionCursor+due.size)%decisions.size
+        for(choice in due) attempt { sendDecision(choice) }
         val joins=state.outgoingContactJoins.filterNot { it.declined }
         val scheduled=if(joins.size<=4) joins else List(4) { joins[(contactApplicantCursor+it)%joins.size] }
         contactApplicantCursor=if(joins.isEmpty()) 0 else (contactApplicantCursor+scheduled.size)%joins.size
@@ -261,8 +270,11 @@ internal class PublicGroupJoinClient(
     suspend fun refresh(group:String?=null) = polling.withLock {
         publishGroupReviews()
         val state=repo.state.value
-        for(choice in state.invitationDecisions.filter { it.group!=null && !it.refused &&
-            (group==null || group==it.group) }.take(10)) attempt { mutation.withLock { sendDecision(choice) } }
+        val decisions=state.invitationDecisions.filter { it.group!=null && !it.refused &&
+            (group==null || group==it.group) }
+        val due=decisionBatch(decisions,if(group==null) groupDecisionCursor else 0)
+        if(group==null && decisions.isNotEmpty()) groupDecisionCursor=(groupDecisionCursor+due.size)%decisions.size
+        for(choice in due) attempt { mutation.withLock { sendDecision(choice) } }
         val joins=state.outgoingGroupJoins.filterNot { it.declined }
         val scheduled=if(group!=null) emptyList() else if(joins.size<=4) joins else
             List(4) { joins[(applicantCursor+it)%joins.size] }

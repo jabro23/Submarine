@@ -533,7 +533,7 @@ internal class InternetMessages(
                 }
                 frame.callReceipt?.let { waitingCalls[it]?.complete(true) }
                 frame.event?.takeIf { it.canUseInternetMessages() && it.origin==peer }?.let { event ->
-                    val receipt=repo.receive(peer,Packet(name=recipient.name,status=recipient.status,event=event))
+                    val receipt=repo.receive(peer,Packet(name=recipient.name,status=recipient.status,event=event)).acknowledgment
                     if(live && receipt!=null) send(InternetFrame(id,receipt=receipt))
                 }
                 frame.receipt?.takeIf { waiting.containsKey(it) }?.let { receipt ->

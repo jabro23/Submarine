@@ -177,10 +177,11 @@ class MainActivity : ComponentActivity() {
         requestedChat.value = notificationChat(intent)
         requestedCall.value = app.incomingCalls.takeAnswer(intent) ?: savedInstanceState?.getString("verifiedPendingAnswer")
         acceptRequestedCallIfUnlocked()
+        val initialOrientation=app.repository.state.value.requestedScreenOrientation
         setContent {
             val signedOut by app.profileSession.signedOut.collectAsStateWithLifecycle()
             val rotationPreference=remember(app) { app.repository.state.map { it.requestedScreenOrientation }.distinctUntilChanged() }
-            val orientation by rotationPreference.collectAsStateWithLifecycle(app.repository.state.value.requestedScreenOrientation)
+            val orientation by rotationPreference.collectAsStateWithLifecycle(initialOrientation)
             val ready by app.repository.ready.collectAsStateWithLifecycle()
             LaunchedEffect(orientation,ready) {
                 if(ready) applyRotationPreference(orientation)
@@ -421,14 +422,11 @@ class MainActivity : ComponentActivity() {
     fun shareLarge(uri:Uri,recipient:String) { action {
             busy=true; uploadFraction=null; uploadInfo="Подготовка загрузки…"
             try {
-                val api=app.submarine.net.DiskApi(app.submarine.net.YandexAccount(context))
-                val (name,url)=api.shareLarge(context.contentResolver,uri) { sent,total ->
+                submarineApp.publicFilePublisher.send(uri,recipient) { sent,total ->
                     val amount=android.text.format.Formatter.formatFileSize(context,sent)
                     uploadFraction=if(total>0 && sent<total) (sent.toFloat()/total).coerceIn(0f,1f) else null
                     uploadInfo=if(total>0 && sent==total) "Публикуем ссылку…" else if(total>0) "Загрузка на Диск · "+(100.0*sent/total).toInt()+"% · "+amount else "Загрузка на Диск · "+amount
                 }
-                val text="Файл без шифрования · "+name+"\n"+url
-                if(repo.state.value.groups.any { it.id==recipient }) repo.sendGroup(recipient,text,emptyList()) else repo.send(recipient,text)
             } finally {busy=false; uploadInfo=null}
         }
     }

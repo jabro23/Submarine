@@ -175,16 +175,20 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
         val root = path.removeSuffix(".bin")+".meta"
         // A packet is immutable. Retry completes missing parts; it never deletes an active subtree.
         val existing = try {
-            val items = api("GET","/resources",mapOf("path" to root,"limit" to "200")).getJSONObject("_embedded").getJSONArray("items")
-            (0 until items.length()).map { items.getJSONObject(it).getString("name") }.toSet()
-        } catch(e: DiskHttpException) { if(e.status == 404) null else throw e }
-        if(existing?.any { it.startsWith("done_") } == true) return
-        if(existing == null) mkdir(root)
+            api("PUT","/resources",mapOf("path" to root))
+            emptySet()
+        } catch(e:DiskHttpException) {
+            if(e.status!=409) throw e
+            val items=api("GET","/resources",mapOf("path" to root,"limit" to "200",
+                "fields" to "_embedded.items.name")).getJSONObject("_embedded").getJSONArray("items")
+            (0 until items.length()).mapTo(hashSetOf()) { items.getJSONObject(it).getString("name") }
+        }
+        if(existing.any { it.startsWith("done_") }) return
         val parts = encoded.chunked(220)
         // Legacy interrupted attempts can contain different ciphertext: finish without deleting them.
         val generation = digest(bytes).take(12)
         val expected = parts.mapIndexed { index,part -> "g${generation}_p${index.toString().padStart(3,'0')}_$part" }
-        for(batch in expected.filter { existing == null || it !in existing }.chunked(4)) coroutineScope {
+        for(batch in expected.filterNot(existing::contains).chunked(4)) coroutineScope {
             batch.map { name -> async { partRequests.withPermit {
                 api("PUT","/resources",mapOf("path" to "$root/$name"),allowConflict = true)
             } } }.awaitAll()
@@ -234,12 +238,14 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
             if(remote.optLong("size")!=bytes.size.toLong() || remote.optString("sha256")!=digest(bytes)) throw timeout
         }
     }
-    suspend fun shareLarge(resolver: android.content.ContentResolver, uri:android.net.Uri, progress:(Long,Long)->Unit):Pair<String,String> = withContext(Dispatchers.IO) {
+    suspend fun shareLarge(resolver:android.content.ContentResolver,uri:android.net.Uri,
+        prepare:(String)->Unit,beforePublish:suspend ()->Unit,progress:(Long,Long)->Unit):Pair<String,String> = withContext(Dispatchers.IO) {
         var name="Файл"; var size=-1L
         resolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME,android.provider.OpenableColumns.SIZE),null,null,null)?.use {
             if(it.moveToFirst()) { name=it.getString(0)?.take(120)?:"Файл"; if(!it.isNull(1)) size=it.getLong(1) }
         }
         val path="app:/submarine-share-"+java.util.UUID.randomUUID()+"-"+name.replace(Regex("""[^\p{L}\p{N}._-]"""),"_")
+        prepare(path.removePrefix("app:/"))
         val url=URL(api("GET","/resources/upload",mapOf("path" to path,"overwrite" to "false")).getString("href"))
         require(url.protocol=="https" && url.userInfo==null && url.port in listOf(-1,443) && listOf("yandex.net","yandex.ru","yandex.com","yandexcloud.net").any { url.host==it || url.host.endsWith("."+it) })
         val conn=url.openConnection() as HttpsURLConnection
@@ -260,6 +266,7 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
             } }
             check(conn.responseCode in 200..299) { "Диск не принял файл: HTTP "+conn.responseCode }
             progress(sent,size)
+            beforePublish()
             name to publish(path,file=true)
         } finally { conn.disconnect() }
     }

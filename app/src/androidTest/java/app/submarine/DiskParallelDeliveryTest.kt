@@ -187,11 +187,83 @@ class DiskParallelDeliveryTest {
         }
     }
 
+    @Test fun lostSinglePublicationAndLostAckRecoverAcrossRestart() = runBlocking {
+        val app=InstrumentationRegistry.getInstrumentation().targetContext
+        val root=File(app.cacheDir,"disk-retry-${newId()}").apply { mkdir() }
+        val aliases=List(2) { "disk-retry-${newId()}" }
+        val contexts=aliases.mapIndexed { index,_ ->
+            val directory=File(root,index.toString()).apply { mkdir() }
+            object:ContextWrapper(app) {
+                override fun getFilesDir()=directory
+                override fun getDatabasePath(name:String)=File(directory,name)
+            }
+        }
+        val now=java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+        val transports=mutableListOf<DiskTransport>()
+        try {
+            suspend fun load(index:Int)=Repository(contexts[index],Identity(aliases[index])).also { it.load() }
+            var a=load(0)
+            var b=load(1)
+            listOf(a,b).forEachIndexed { index,repo ->
+                repo.configureDisk("app:/submarine-retry-$index","https://disk.yandex.ru/d/disk-retry-$index")
+                repo.internetMessages(false)
+                repo.keepOnline(false)
+            }
+            a.addPeer(a.parseInvitation(b.invitation()),"")
+            b.addPeer(b.parseInvitation(a.invitation()),"")
+            val mailbox=MemoryMailbox(listOf(a,b).associate { it.state.value.diskUrl to it.state.value.diskPath })
+            fun transport(index:Int,repo:Repository)=
+                DiskTransport(contexts[index],repo,DirectTransport(repo),mailbox,now::get).also { transports+=it }
+            var sender=transport(0,a)
+            var receiver=transport(1,b)
+            val sendPrefix="${a.state.value.diskPath}/${folder(a,b)}/"
+            val receivePrefix="${b.state.value.diskPath}/${folder(b,a)}/"
+            a.send(b.identity.id,"Retry fixture")
+            val eventId=a.state.value.outbox.single()
+            sender.syncOnce()
+            assertTrue(eventId in sender.uploaded.value)
+            assertTrue(mailbox.drop("$sendPrefix$eventId.bin"))
+            receiver.syncOnce()
+            assertTrue(b.state.value.events.none { it.id==eventId })
+            now.addAndGet(160_000L)
+            sender.syncOnce()
+            receiver.syncOnce()
+            receiver.syncOnce()
+            assertEquals(1,b.state.value.events.count { it.id==eventId })
+            val firstAck=mailbox.ackPaths(receivePrefix).single()
+            assertTrue(mailbox.drop(firstAck))
+            sender.stopAndJoin()
+            receiver.stopAndJoin()
+            a=load(0)
+            b=load(1)
+            sender=transport(0,a)
+            receiver=transport(1,b)
+            now.addAndGet(300_000L)
+            sender.syncOnce()
+            receiver.syncOnce()
+            receiver.syncOnce()
+            sender.syncOnce()
+            assertTrue(mailbox.ackPaths(receivePrefix).single()!=firstAck)
+            assertEquals(1,b.state.value.events.count { it.id==eventId })
+            assertTrue(eventId !in a.state.value.outbox)
+        } finally {
+            transports.forEach { it.stopAndJoin() }
+            root.deleteRecursively()
+            val keys=KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            aliases.forEach(keys::deleteEntry)
+        }
+        Unit
+    }
+
     private fun folder(sender: Repository, recipient: Repository): String =
         "c-" + digest("${sender.identity.id}:${recipient.identity.id}".toByteArray()).take(32)
 
     internal class MemoryMailbox(private val roots: Map<String, String>) : DiskMailbox {
         private val files = ConcurrentHashMap<String, ByteArray>()
+        fun drop(path:String):Boolean = files.remove(path)!=null
+        fun ackPaths(prefix:String):Set<String> = files.keys.filter {
+            it.startsWith(prefix) && it.substringAfterLast('/').startsWith("ack-")
+        }.toSet()
         fun textPaths(prefix:String):Set<String> = files.keys.filter { path ->
             val name=path.substringAfterLast('/')
             path.startsWith(prefix) && !name.startsWith("00000000-") &&

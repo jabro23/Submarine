@@ -222,7 +222,7 @@ internal fun parseNickTint(data:String?):NickTint? {
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val internetMessages:Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val directProbeOnOpen:Boolean = false,
-    val cacheDecryptedAttachments:Boolean = true,
+    val cacheDecryptedAttachments:Boolean = false,
     val attachmentCacheRetentionHours:Int = 168,
     val cleanDiskCopiesAtQuota:Boolean = true,
     val chatMacros:List<InstalledChatMacro> = emptyList(),

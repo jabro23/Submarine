@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -163,23 +164,23 @@ internal fun Modifier.viewerPagingFallback(swipe:((Int)->Unit)?):Modifier {
                                     if(pendingBookmark==(id to stored)) pendingBookmark=null
                                 }
                                 val label=stringResource(if(marked) R.string.image_remove_bookmark else R.string.image_add_bookmark)
-                                    IconButton(onClick={
-                                        savingBookmark=true
-                                        pendingBookmark=id to !marked
-                                        scope.launch {
-                                            try {
-                                                toggleBookmark(page,!marked)
-                                                feedback(if(marked) removed else added,true)
-                                            } catch(e:CancellationException) { throw e }
-                                            catch(_:Exception) {
-                                                pendingBookmark=null
-                                                feedback(saveFailed,false)
-                                            }
-                                            finally { savingBookmark=false }
+                                IconButton(onClick={
+                                    savingBookmark=true
+                                    pendingBookmark=id to !marked
+                                    scope.launch {
+                                        try {
+                                            toggleBookmark(page,!marked)
+                                            feedback(if(marked) removed else added,true)
+                                        } catch(e:CancellationException) { throw e }
+                                        catch(_:Exception) {
+                                            pendingBookmark=null
+                                            feedback(saveFailed,false)
                                         }
-                                    },enabled=active && !savingBookmark,modifier=Modifier.size(42.dp).semantics {
-                                        contentDescription=label
-                                    }) {
+                                        finally { savingBookmark=false }
+                                    }
+                                },enabled=active && !savingBookmark,modifier=Modifier.size(42.dp).semantics {
+                                    contentDescription=label
+                                }) {
                                     ViewerBookmarkIcon(marked)
                                 }
                             }
@@ -238,7 +239,7 @@ internal fun Modifier.viewerPagingFallback(swipe:((Int)->Unit)?):Modifier {
 
 @Composable internal fun attachmentDate(timestamp:Long):String {
     val context=LocalContext.current
-    val locale=context.resources.configuration.locales[0] ?: Locale.getDefault()
+    val locale=LocalConfiguration.current.locales[0] ?: Locale.getDefault()
     val zone=ZoneId.systemDefault()
     val today=LocalDate.now(zone)
     val date=Instant.ofEpochMilli(timestamp).atZone(zone)

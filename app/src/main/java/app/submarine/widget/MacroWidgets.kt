@@ -409,7 +409,8 @@ internal object MacroWidgetState {
                 .putExtra(EXTRA_MACRO_WIDGET_OPEN,kind.name)
             views.setOnClickPendingIntent(R.id.widget_root,PendingIntent.getActivity(context,id,open,flags))
             views.setPendingIntentTemplate(R.id.macro_widget_list,PendingIntent.getActivity(context,id,
-                Intent(open).setAction("app.submarine.widget.OPEN_ROW"),PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                Intent(open).setClass(context,if(enabled) MacroWidgetLaunch::class.java else MacroWidgetSettings::class.java)
+                    .setAction("app.submarine.widget.OPEN_ROW"),PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
         }
         views.addView(actionHost,actions)
         return views

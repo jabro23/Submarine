@@ -32,7 +32,8 @@ class AttachmentTooLarge(val uri:Uri,val filename:String):IllegalArgumentExcepti
 private val LIMITED_CONTROL_OPERATIONS=listOf("invite","inviteSuggest","inviteWithdraw","inviteGrant","inviteRelay",
     "inviteRelayAnswer","inviteGrantAnswer","contactAsk","contactIntro")
 
-class Repository(private val context: Context, identity: Identity = Identity()) {
+class Repository(private val context: Context, identity: Identity = Identity(),
+    private val incomingClock:()->Long = android.os.SystemClock::elapsedRealtime) {
     val attachmentCache by lazy { AttachmentCache(context) }
     @Volatile var identity:Identity=identity
         private set
@@ -429,11 +430,26 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         if(w.op=="leave") return putGroup(queued,group.copy(closed=true,members=group.members-identity.id))
         val line=GroupLine(groupLineId(event),identity.id,s.name,w.value,event.timestamp,file,album=w.albumPart(file))
         val quoted=group.lines.firstOrNull { it.id==w.author }
-        val lines=(group.lines+line).takeLast(2000)
+        val lines=(group.lines+line)
         return putGroup(queued,group.copy(lines=lines,pendingLineIds=(group.pendingLineIds+line.id).intersect(lines.map { it.id }.toSet()),
             forwardedLines=if(w.author=="forwarded") group.forwardedLines+line.id else group.forwardedLines,
             replies=if(quoted==null) group.replies else group.replies+(line.id to ReplyReference(quoted.id,quoted.author,radiogramPreview(quoted.text).take(500),quoted.attachment?.name.orEmpty()))))
     }
+    private fun broadcastGroupEvent(state:VaultState,recipients:Collection<String>,wire:GroupWire,file:Attachment?=null):VaultState {
+        if(recipients.isEmpty()) return state
+        val text=codec.encodeToString(GroupWire.serializer(),wire.forTransport())
+        val peers=state.peers.mapTo(hashSetOf()) { it.id }
+        val ids=state.events.mapTo(hashSetOf()) { it.id }
+        val events=recipients.map { peer ->
+            val event=Event(chatId=peer,origin=identity.id,kind=Kind.GROUP,attachment=file,text=text)
+            require(peer in peers || state.allowsScopedGroupEvent(identity.id,peer,event))
+            validateEvent(event)
+            check(ids.add(event.id)) { "Конфликт идентификаторов" }
+            event
+        }
+        return state.copy(events=state.events+events,outbox=state.outbox+events.map { it.id })
+    }
+
     private fun groupRoster(s:VaultState,g:SubGroup,version:Long):GroupWire {
         val names=g.members.associateWith { member ->
             if(member==identity.id) s.name else s.peers.firstOrNull { it.id==member }?.name
@@ -576,12 +592,12 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         val packet=GroupWire("meshLine",g.id,value=ref?.let { codec.encodeToString(it) }.orEmpty(),line=row,
             version=requireNotNull(g.deliveryRoster).version,author=wire.author)
         val local=addDirectGroupLine(s,g,row,ref,wire.author=="forwarded")
-        return (g.members-identity.id).fold(local) { current,to -> groupSend(current,to,packet,file) }
+        return broadcastGroupEvent(local,g.members-identity.id,packet,file)
     }
 
     private fun addDirectGroupLine(s:VaultState,g:SubGroup,row:GroupLine,reply:ReplyReference?,forwarded:Boolean):VaultState {
         if(g.lines.any { it.id==row.id }) return s
-        val rows=(g.lines+row).sortedWith(compareBy<GroupLine> { it.time }.thenBy { it.id }).takeLast(2000)
+        val rows=(g.lines+row).sortedWith(compareBy<GroupLine> { it.time }.thenBy { it.id })
         return putGroup(s,g.copy(lines=rows,directLines=(g.directLines+row.id).intersect(rows.map { it.id }.toSet()),
             replies=if(reply==null) g.replies else g.replies+(row.id to reply),
             forwardedLines=if(forwarded) g.forwardedLines+row.id else g.forwardedLines))
@@ -760,7 +776,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         require(group.admin==identity.id && !group.closed && !group.invited)
         val new=targets-group.members-group.pending
         require(new.all { id -> state.peers.any { it.id==id } })
-        require(group.members.size+group.pending.size+new.size<=GROUP_SIZE_LIMIT) {
+        require((group.members+group.pending+reservedApprovalGuests(state,id)+new).size<=GROUP_SIZE_LIMIT) {
             context.getString(app.submarine.R.string.ui_the_group_will_reach_the_limit_of)
         }
         if(new.isEmpty()) return@change state
@@ -885,13 +901,17 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         val existing=state.invitationDecisions.firstOrNull { it.review==choice.review }
         require(existing==null || existing.approved==choice.approved) { "Решение по заявке уже отправляется" }
         if(existing!=null) state else {
-            require(state.invitationDecisions.size<100)
-            state.copy(invitationDecisions=state.invitationDecisions+choice)
+            val active=state.invitationDecisions.filterNot { it.refused }
+            require(active.size<100)
+            state.copy(invitationDecisions=active+state.invitationDecisions.filter { it.refused }.takeLast(100)+choice)
         }
     }
 
     internal suspend fun refuseInvitationDecision(choice:InvitationDecision)=change { state ->
-        state.copy(invitationDecisions=state.invitationDecisions.map { if(it==choice) it.copy(refused=true) else it })
+        val decisions=state.invitationDecisions
+        if(choice !in decisions) return@change state
+        val terminal=decisions.filter { it.refused && it!=choice }+choice.copy(refused=true)
+        state.copy(invitationDecisions=decisions.filterNot { it==choice || it.refused }+terminal.takeLast(100))
     }
 
     internal suspend fun finishInvitationDecision(choice:InvitationDecision)=change { state ->
@@ -945,15 +965,34 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         return group
     }
 
+    private fun reservedApprovalGuests(state:VaultState,group:String):Set<String> =
+        state.invitationDecisions.asSequence().filter { it.group==group && it.approved && !it.refused }
+            .map { it.review.guest.fingerprint }.toSet()
+
     private fun validateGroupApproval(state:VaultState,group:SubGroup,guest:Invitation) {
         require(state.diskUrl.isNotEmpty()) { "Подключите Яндекс Диск для обмена с новым участником" }
-        require(guest.fingerprint in group.members || group.members.size<GROUP_SIZE_LIMIT) { "В группе больше нет свободных мест" }
+        val seats=group.members+group.pending+reservedApprovalGuests(state,group.id)
+        require(guest.fingerprint in group.members || (seats+guest.fingerprint).size<=GROUP_SIZE_LIMIT) {
+            "В группе больше нет свободных мест"
+        }
+    }
+
+    internal fun canSubmitGroupDecision(choice:InvitationDecision):Boolean {
+        val groupId=choice.group ?: return true
+        if(!choice.approved) return true
+        val state=state.value
+        val group=state.groups.find { it.id==groupId } ?: return false
+        if(group.closed || group.invited || group.admin!=identity.id || state.diskUrl.isEmpty()) return false
+        val occupied=group.members+group.pending
+        val permitted=reservedApprovalGuests(state,groupId).filterNot(occupied::contains)
+            .take((GROUP_SIZE_LIMIT-occupied.size).coerceAtLeast(0))
+        return choice.review.guest.fingerprint in occupied || choice.review.guest.fingerprint in permitted
     }
 
     private fun approvePublicGroupJoin(state:VaultState,id:String,guest:Invitation):VaultState {
         val group=publicGroupForDecision(state,id)
         if(guest.fingerprint in group.members) return state
-        validateGroupApproval(state,group,guest)
+        require(group.members.size<GROUP_SIZE_LIMIT) { "В группе больше нет свободных мест" }
         val scoped=group.copy(pending=group.pending+guest.fingerprint,
             scopedInvitationKeys=group.scopedInvitationKeys+(guest.fingerprint to guest))
         return adminAction(putGroup(state,scoped),scoped,guest.fingerprint,
@@ -996,7 +1035,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             request.status==GroupProposalStatus.WAITING)
         if(!approve) return@change publishGroupProposal(state,group,request,GroupProposalStatus.REJECTED)
         require(request.target !in group.members && request.target !in group.pending)
-        require(group.members.size+group.pending.size<GROUP_SIZE_LIMIT)
+        require((group.members+group.pending+reservedApprovalGuests(state,id)+request.target).size<=GROUP_SIZE_LIMIT)
         if(state.peers.none { it.id==request.target }) {
             require(request.relayAvailable) { context.getString(app.submarine.R.string.group_relay_needs_disk) }
             val relayVersion=group.version+1
@@ -1317,7 +1356,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                 val line=GroupLine(lineId ?: newId(),actor,speaker,w.value,System.currentTimeMillis(),file,album=w.albumPart(file))
                 val original=g.lines.find {it.id==w.author && !it.system}
                 val reference=original?.let {ReplyReference(it.id,it.author,radiogramPreview(it.text).take(500),it.attachment?.name.orEmpty())}
-                event=GroupWire("line",g.id,value=reference?.let {codec.encodeToString(it)}.orEmpty(),line=line,version=v,author=w.author); next=g.copy(replies=if(reference==null) g.replies else g.replies+(line.id to reference),lines=(g.lines+line).takeLast(2000),forwardedLines=if(w.author=="forwarded") g.forwardedLines+line.id else g.forwardedLines); g.members
+                event=GroupWire("line",g.id,value=reference?.let {codec.encodeToString(it)}.orEmpty(),line=line,version=v,author=w.author); next=g.copy(replies=if(reference==null) g.replies else g.replies+(line.id to reference),lines=(g.lines+line),forwardedLines=if(w.author=="forwarded") g.forwardedLines+line.id else g.forwardedLines); g.members
             }
             "pin" -> {
                 val active=w.value.toBooleanStrictOrNull() ?: return s
@@ -1348,21 +1387,19 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             val person=if(w.op=="kick") w.value else actor
             val name=s.peers.firstOrNull { it.id==person }?.name ?: g.memberNames[person] ?: person.take(8)
             val row=GroupLine(newId(),person,name,"",maxOf(System.currentTimeMillis(),(next.lines.lastOrNull()?.time ?: 0L)+1))
-            row.memberEvent(w.op)?.let { next=next.copy(lines=(next.lines+it).takeLast(2000)) }
+            row.memberEvent(w.op)?.let { next=next.copy(lines=(next.lines+it)) }
             GroupWire("memberEvent",g.id,value=w.op,line=row,version=v)
         } else null
         if(next.members!=g.members) next=next.copy(deliveryRoster=null,
             transportInvitations=next.transportInvitations.filterKeys { it in next.members },
             transportRelays=emptyMap(),transportAdvertisement="")
-        var result=(recipients-identity.id).filter { id -> s.peers.any { it.id==id } || next.scopedInvitationPeer(identity.id,id)!=null }
-            .fold(putGroup(discardQueuedMeshForRemoved(s,g,next.members),next.copy(version=v))) { acc,id ->
-                groupSend(acc,id,event,if(event.op in setOf("line","wallpaper","avatar")) file else null)
-            }
-        if(notice!=null) {
-            for(id in next.members-identity.id) {
-                if(s.peers.any { it.id==id } || next.scopedInvitationPeer(identity.id,id)!=null) result=groupSend(result,id,notice)
-            }
+        fun reachable(ids:Set<String>)=(ids-identity.id).filter { id ->
+            s.peers.any { it.id==id } || next.scopedInvitationPeer(identity.id,id)!=null
         }
+        val updated=putGroup(discardQueuedMeshForRemoved(s,g,next.members),next.copy(version=v))
+        var result=broadcastGroupEvent(updated,reachable(recipients),event,
+            if(event.op in setOf("line","wallpaper","avatar")) file else null)
+        if(notice!=null) result=broadcastGroupEvent(result,reachable(next.members),notice)
         if(next.members!=g.members) result=prepareGroupDelivery(result,result.groups.first { it.id==g.id })
         if(w.op!="join") return result
         result=updateSentGroupProposals(result,g.id,actor,GroupProposalStatus.ACCEPTED)
@@ -1459,7 +1496,10 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                 it.time>0L && !it.system } ?: return s
             val ref=if(validId(w.author)) runCatching { codec.decodeFromString<ReplyReference>(w.value) }.getOrNull()
                 ?.takeIf { it.messageId==w.author && it.excerpt.length<=500 && it.attachmentName.length<=180 } else null
-            val local=row.copy(time=minOf(row.time,historyTime ?: System.currentTimeMillis()),album=w.albumPart(row.attachment))
+            val change=g.lineChanges[row.id]
+            if(change!=null && change.text==null) return s
+            val local=row.copy(text=change?.text ?: row.text,
+                time=minOf(row.time,historyTime ?: System.currentTimeMillis()),album=w.albumPart(row.attachment))
             return addDirectGroupLine(s,g,local,ref,w.author=="forwarded")
         }
         if(g.admin==identity.id) {
@@ -1487,7 +1527,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             "memberEvent" -> {
                 val line=w.line?.memberEvent(w.value)
                 if(line==null || e.attachment!=null || g.lines.any { it.id==line.id }) s
-                else putGroup(s,g.copy(lines=(g.lines+line).sortedBy { it.time }.takeLast(2000)))
+                else putGroup(s,g.copy(lines=(g.lines+line).sortedBy { it.time }))
             }
             "avatar" -> if(w.version>g.avatarVersion && (e.attachment==null || e.attachment.mime=="image/jpeg"))
                 putGroup(s,g.copy(avatar=e.attachment,avatarVersion=w.version)) else s
@@ -1516,7 +1556,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
                     listOf(it.copy(text=change?.text ?: it.text,album=w.albumPart(it.attachment) ?: pending?.album))
                 putGroup(s,g.copy(pendingLineIds=g.pendingLineIds-oldId,replies=(g.replies-oldId)+(reference?.let { ref -> mapOf(it.id to ref) } ?: emptyMap()),
                     forwardedLines=(g.forwardedLines-oldId)+if(w.author=="forwarded") setOf(it.id) else emptySet(),
-                    hiddenLines=if(oldId in g.hiddenLines) g.hiddenLines-oldId+it.id else g.hiddenLines,lines=lines.sortedBy { l->l.time }.takeLast(2000)))
+                    hiddenLines=if(oldId in g.hiddenLines) g.hiddenLines-oldId+it.id else g.hiddenLines,lines=lines.sortedBy { l->l.time }))
             }?:s
             "pinState" -> {
                 val active=w.value.toBooleanStrictOrNull() ?: return s
@@ -1536,6 +1576,41 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         }
     }
 
+    internal suspend fun recoverTrimmedGroupHistory() = withContext(Dispatchers.IO) {
+        val marker="group-history-repair-v1-${identity.id}"
+        if(files.exists(marker)) return@withContext
+        change { original ->
+            val candidates=original.groups.filter { !it.closed && !it.invited && identity.id in it.members && it.lines.size>=2000 }
+                .associateBy { it.id }
+            if(candidates.isEmpty()) return@change original
+            val ids=candidates.mapValues { (_,group) -> group.lines.mapTo(hashSetOf()) { it.id } }
+            var restored=original
+            for(event in original.events) {
+                if(event.kind!=Kind.GROUP || event.origin==identity.id || event.origin!=event.chatId) continue
+                val wire=try { codec.decodeFromString<GroupWire>(event.text) }
+                    catch(_:kotlinx.serialization.SerializationException) { continue }
+                if(wire.op!="line" && wire.op!="meshLine") continue
+                val initial=candidates[wire.group] ?: continue
+                val row=wire.line ?: continue
+                val seen=ids.getValue(initial.id)
+                if(!validId(row.id) || row.system || row.time<=0L || row.id in seen || row.id in initial.hiddenLines ||
+                    initial.lineChanges[row.id]?.let { it.text==null }==true) continue
+                if(row.attachment!=event.attachment ||
+                    row.attachment?.let { !files.exists("file-${event.origin}-${it.id}") }==true) continue
+                if(wire.op=="line" && (event.origin!=initial.admin || row.author !in initial.members)) continue
+                if(wire.op=="meshLine" && (wire.version!=(initial.deliveryRoster?.version ?: initial.version) ||
+                    event.origin !in initial.members || !hasGroupLink(original,initial,event.origin))) continue
+                val next=receiveGroup(restored,event.origin,event,System.currentTimeMillis())
+                if(next!==restored && next.groups.any { group -> group.id==initial.id && group.lines.any { it.id==row.id } }) {
+                    seen.add(row.id)
+                    restored=next
+                }
+            }
+            restored
+        }
+        files.write(marker,byteArrayOf(1))
+    }
+
     private fun restoreGroupRequest(s:VaultState,group:SubGroup,peer:String,event:Event,wire:GroupWire,time:Long):VaultState {
         if(peer !in group.members) return s
         if(wire.op=="say") {
@@ -1545,7 +1620,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             val name=group.memberNames[peer] ?: s.peers.firstOrNull { it.id==peer }?.displayName ?: peer.take(8)
             val line=GroupLine(id,peer,name,group.lineChanges[id]?.text ?: wire.value,minOf(event.timestamp,time),
                 event.attachment,album=wire.albumPart(event.attachment))
-            val lines=(group.lines+line).sortedBy { it.time }.takeLast(2000)
+            val lines=(group.lines+line).sortedBy { it.time }
             val reply=group.lines.firstOrNull { it.id==wire.author && !it.system }?.let {
                 ReplyReference(it.id,it.author,radiogramPreview(it.text).take(500),it.attachment?.name.orEmpty())
             }
@@ -2099,32 +2174,33 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         restored
     }
 
-    suspend fun receive(peer: String, packet: Packet, historyPublishedAt:Long?=null,presencePulse:Boolean=false): String? = receiveMutex.withLock {
+    suspend fun receive(peer: String, packet: Packet, historyPublishedAt:Long?=null,presencePulse:Boolean=false): IncomingEventResult = receiveMutex.withLock {
         val contact=state.value.peers.any { it.id==peer }
-        if(!contact && !state.value.allowsScopedGroupEvent(identity.id,peer,packet.event)) return@withLock null
+        if(!contact && !state.value.allowsScopedGroupEvent(identity.id,peer,packet.event)) {
+            return@withLock if(packet.event==null) IncomingEventResult.ProfileOnly else IncomingEventResult.RetryLater
+        }
         require(packet.version == 1 && packet.name.length in 1..32 && packet.status.length <= 80)
         if(contact && historyPublishedAt==null && packet.macros!=null) {
             receiveMacroPublication(peer,packet.macros)
-            if(packet.event==null && packet.call==null && packet.data==MACRO_PUBLICATION_PACKET) return@withLock null
+            if(packet.event==null && packet.call==null && packet.data==MACRO_PUBLICATION_PACKET) return@withLock IncomingEventResult.ProfileOnly
         }
         val incoming = packet.event?.copy(chatId = peer, origin = peer)
         incoming?.let { validateEvent(it); if(it.kind == Kind.READ) require(it.targetAuthor == identity.id) }
-        if(incoming != null && state.value.events.any { it.id == incoming.id && it.origin != peer }) error("Конфликт идентификаторов")
+        val previous=incoming?.let { event -> state.value.events.find { it.id==event.id } }
+        if(previous!=null && previous!=incoming) return@withLock IncomingEventResult.IdentityConflict
+        val controlAttempt=if(incoming!=null && previous==null && historyPublishedAt==null && incoming.kind==Kind.GROUP) {
+            LIMITED_CONTROL_OPERATIONS.firstOrNull(incoming::isGroupWire)?.let { operation ->
+                val key="$peer/$operation"
+                val now=incomingClock()
+                val times=incomingControlTimes.get(key) ?: ArrayDeque<Long>().also { incomingControlTimes.put(key,it) }
+                while(times.firstOrNull()?.let { now-it>=60_000L }==true) times.removeFirst()
+                if(times.size>=40) return@withLock IncomingEventResult.RetryLater
+                times to now
+            }
+        } else null
         if(incoming?.kind==Kind.MESSAGE && contact && historyPublishedAt==null) {
             val app=context.applicationContext as? app.submarine.SubmarineApp
             app?.takeIf { it.repository===this }?.pendingIncoming?.expect(state.value,identity.id,peer,incoming.id,peer)
-        }
-        if(incoming!=null && historyPublishedAt==null && incoming.kind==Kind.GROUP &&
-            state.value.events.none { it.id==incoming.id }) {
-            val limited=LIMITED_CONTROL_OPERATIONS.firstOrNull(incoming::isGroupWire)
-            if(limited!=null) {
-                val key="$peer/$limited"
-                val now=android.os.SystemClock.elapsedRealtime()
-                val times=incomingControlTimes.get(key) ?: ArrayDeque<Long>().also { incomingControlTimes.put(key,it) }
-                while(times.firstOrNull()?.let { now-it>=60_000L }==true) times.removeFirst()
-                if(times.size>=40) return@withLock incoming.id
-                times.addLast(now)
-            }
         }
         incoming?.attachment?.let { attachment ->
             if(state.value.events.none { it.id == incoming.id }) {
@@ -2151,6 +2227,7 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         fun acceptsStatus(state:VaultState)=statusTime >= (state.statusActivity[peer] ?: 0L)
         val snapshot=state.value
         val profileChanged = snapshot.peers.any { it.id == peer && (it.name != packet.name || (acceptsStatus(snapshot) && it.status != packet.status) || (packet.avatar != null && it.avatar != packet.avatar)) }
+        var result: IncomingEventResult = if(incoming==null) IncomingEventResult.ProfileOnly else IncomingEventResult.RetryLater
         if(incoming != null || profileChanged || statusTime>(snapshot.statusActivity[peer] ?: 0L) ||
             presenceTime>(snapshot.contactPresence[peer] ?: 0L) || (tint?.revision ?: 0)>(snapshot.nickTints[peer]?.revision ?: 0)) change { state ->
             if(state.peers.none { it.id==peer } && !state.allowsScopedGroupEvent(identity.id,peer,incoming)) return@change state
@@ -2160,7 +2237,13 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             val updated=if(historyPublishedAt!=null) state else state.copy(nickTints=tints,statusActivity=activity,contactPresence=presence,
                 peers=state.peers.map { if(it.id==peer) it.copy(name=packet.name,status=if(acceptsStatus(state)) packet.status else it.status,avatar=packet.avatar ?: it.avatar) else it })
             if(incoming==null) return@change updated
-            val positioned=if(incoming.kind!=Kind.MESSAGE || state.events.any { it.id==incoming.id }) updated
+            val existing=state.events.find { it.id==incoming.id }
+            if(existing!=null) {
+                result=if(existing==incoming) IncomingEventResult.Duplicate(incoming.id) else IncomingEventResult.IdentityConflict
+                return@change if(existing==incoming) updated else state
+            }
+            result=IncomingEventResult.Applied(incoming.id)
+            val positioned=if(incoming.kind!=Kind.MESSAGE) updated
                 else if(historyPublishedAt!=null) updated.copy(
                     seen=updated.seen+incoming.id,
                     localTimelineTimes=updated.localTimelineTimes+(incoming.id to minOf(incoming.timestamp,historyPublishedAt))
@@ -2212,7 +2295,8 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             val text=managed.lines.firstOrNull { it.id==lineId && it.author==peer }?.text ?: return@change applied
             queueMacroReply(applied,managed.id,text,incoming.timestamp,managed)
         }
-        incoming?.id
+        if(result is IncomingEventResult.Applied) controlAttempt?.let { (times, now) -> times.addLast(now) }
+        result
     }
 
     private fun receivedDirectReaction(before:VaultState,after:VaultState,event:Event):VaultState {
@@ -2298,6 +2382,14 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             }
         }
     }
+    internal fun persistentOriginalsAllowed():Boolean {
+        if(!state.value.cacheDecryptedAttachments) return false
+        val app=context.applicationContext as? app.submarine.SubmarineApp ?: return true
+        if(app.repository!==this) return true
+        val lock=app.appLock.state.value
+        return lock.ready && !lock.enabled
+    }
+
     suspend fun attachmentBytes(author: String, attachment: Attachment): ByteArray = withContext(Dispatchers.IO) {
         val key = "file-${author}-${attachment.id}"
         fun decrypt(): ByteArray {
@@ -2305,9 +2397,9 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
             require(bytes.size == attachment.size && digest(bytes) == attachment.sha256)
             return bytes
         }
-        if(!state.value.cacheDecryptedAttachments || !files.exists(key)) return@withContext decrypt()
+        if(!persistentOriginalsAllowed() || !files.exists(key)) return@withContext decrypt()
         attachmentCache.original(author,attachment,{ state.value.attachmentCacheRetentionHours },
-            { state.value.cacheDecryptedAttachments },::decrypt)
+            ::persistentOriginalsAllowed,::decrypt)
     }
     internal suspend fun hasIntactVaultAttachment(author:String,attachment:Attachment):Boolean = withContext(Dispatchers.IO) {
         runCatching {

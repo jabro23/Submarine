@@ -24,6 +24,7 @@ private val contactsWorker=Dispatchers.Default.limitedParallelism(1)
 internal data class ContactHistorySummary(val last:Message?,val unread:Int)
 internal data class PreparedChatHistory(val messages:List<Message>,val timeline:List<ChatTimelineEntry>) {
     val keys=timeline.map { it.key }
+    val messageIds by lazy { messages.mapTo(hashSetOf()) { it.base.id } }
 }
 
 internal class RecentChatHistories {

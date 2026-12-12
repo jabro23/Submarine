@@ -248,7 +248,7 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
                                     repo.receiveMacroPublication(peer,codec.decodeFromString<MacroPublication>(encoded))
                                 }
                                 null
-                            } else repo.receive(peer,packet)
+                            } else repo.receive(peer,packet).acknowledgment
                             val callAck = packet.callWithInvitation()?.let { signal -> receiveSignal(peer,signal) }
                             val state = repo.state.value
                             val directOnly = state.peers.any { p -> p.id == peer && p.diskUrl.isEmpty() }

@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.collectLatest
 import java.io.File
 
 class SubmarineApp : Application() {
+    internal val publicFilePublisher by lazy { PublicFilePublisher(this) }
     val appLock by lazy { app.submarine.data.AppLock(this) }
     val repository by lazy { Repository(this) }
     val transport by lazy { DirectTransport(repository) }
@@ -86,6 +87,18 @@ class SubmarineApp : Application() {
         Diagnostics.load(this)
         BackgroundConnection.monitorReachability(this, incomingScope)
         appLock.start()
+        incomingScope.launch {
+            repository.ready.first { it }
+            publicFilePublisher.reconcile()
+        }
+        incomingScope.launch {
+            repository.ready.first { it }
+            try { repository.recoverTrimmedGroupHistory() }
+            catch(e:CancellationException) { throw e }
+            catch(e:Exception) {
+                Diagnostics.warning { "Group history repair delayed: ${e.javaClass.simpleName}" }
+            }
+        }
         pushRelay.start()
         pushPairing.start()
         incomingScope.launch {
@@ -144,9 +157,18 @@ class SubmarineApp : Application() {
         }
         CoroutineScope(SupervisorJob()+Dispatchers.IO).launch {
             repository.ready.first { it }
-            if(repository.state.value.cacheDecryptedAttachments) delay(5_000)
+            appLock.state.first { it.ready }
+            launch {
+                appLock.state.map { it.enabled }.distinctUntilChanged().collect { protected ->
+                    if(protected) {
+                        try { repository.attachmentCache.clearOriginals() }
+                        catch(e:CancellationException) { throw e }
+                        catch(_:Exception) { Diagnostics.warning { "Protected attachment cache cleanup failed" } }
+                    }
+                }
+            }
             val policy=repository.state.value
-            try { repository.attachmentCache.prune(policy.attachmentCacheRetentionHours,policy.cacheDecryptedAttachments) }
+            try { repository.attachmentCache.prune(policy.attachmentCacheRetentionHours,repository.persistentOriginalsAllowed()) }
             catch(e: CancellationException) { throw e }
             catch(_: Exception) { Diagnostics.warning { "attachment cache cleanup failed" } }
             repository.state.map { it.attachmentCacheRetentionHours }.distinctUntilChanged().collect { hours ->

@@ -21,7 +21,7 @@ class AttachmentCacheJob : JobService() {
                     return@launch
                 }
                 val policy=repo.state.value
-                repo.attachmentCache.prune(policy.attachmentCacheRetentionHours,policy.cacheDecryptedAttachments)
+                repo.attachmentCache.prune(policy.attachmentCacheRetentionHours,repo.persistentOriginalsAllowed())
                 jobFinished(params,false)
             } catch(e: CancellationException) {
                 throw e

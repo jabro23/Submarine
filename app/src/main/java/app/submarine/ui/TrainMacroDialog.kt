@@ -302,17 +302,20 @@ private val trainLightColors=lightColorScheme(
                             }
                         }
                     }
-                    item("train-updated") { Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
+                    item("train-updated") {
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
                             horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-                        val angle=if(loading) rememberInfiniteTransition(label="Schedule refresh").animateFloat(0f,360f,
-                            infiniteRepeatable(tween(1000,easing=LinearEasing)),label="Refresh icon").value else 0f
+                            val angle=if(loading) {
+                                rememberInfiniteTransition(label="Schedule refresh").animateFloat(0f,360f,
+                                    infiniteRepeatable(tween(1000,easing=LinearEasing)),label="Refresh icon").value
+                            } else 0f
                             Column(Modifier.weight(1f)) {
                                 Text("Расписание",style=MaterialTheme.typography.titleMedium)
                                 Text(if(loading) "Обновление…" else trainUpdated(cache?.updated,now),maxLines=1,
                                     softWrap=false,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelMedium)
                             }
                             FilledTonalIconButton(enabled=query!=null && key.isNotBlank() && !loading,onClick=::refreshSchedule) {
-                            Icon(Icons.Outlined.Refresh,"Обновить расписание",Modifier.rotate(angle))
+                                Icon(Icons.Outlined.Refresh,"Обновить расписание",Modifier.rotate(angle))
                             }
                             if(from!=null) {
                                 val route=to?.takeUnless { options.stationMode }?.let { TrainRoute(from,it) }
@@ -322,7 +325,8 @@ private val trainLightColors=lightColorScheme(
                                     Icon(if(favorite) Icons.Outlined.Star else Icons.Outlined.StarOutline,"Избранное")
                                 }
                             }
-                    } }
+                        }
+                    }
                     if(requestError!=null) item { Text(requestError.orEmpty()+if(cache!=null) " · Показаны сохранённые данные" else "",color=MaterialTheme.colorScheme.error,
                         style=MaterialTheme.typography.bodySmall) }
                     shownError?.let { note -> item { Text(note,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.labelSmall) } }

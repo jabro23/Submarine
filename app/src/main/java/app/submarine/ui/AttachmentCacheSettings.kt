@@ -21,6 +21,9 @@ import kotlinx.coroutines.launch
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state by repo.state.collectAsState()
+    val app=context.applicationContext as? app.submarine.SubmarineApp
+    val protection=app?.appLock?.state?.collectAsState()?.value
+    val allowed=protection==null || protection.ready && !protection.enabled
     var sizes by remember { mutableStateOf<Pair<Long,Long>?>(null) }
     var clearing by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
@@ -52,7 +55,7 @@ import kotlinx.coroutines.launch
         Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(stringResource(LocalizedStrings.ui_cash_of_investment),Modifier.padding(horizontal=settingsTextInset),style = MaterialTheme.typography.titleMedium)
             Text(sizes?.let { "На устройстве: ${Formatter.formatShortFileSize(context,it.first)}\nВ памяти: ${Formatter.formatShortFileSize(context,it.second)}" } ?: "Подсчитываем размер…")
-            Toggle(stringResource(LocalizedStrings.attachment_cache_plaintext),state.cacheDecryptedAttachments,enabled=!clearing) { enabled ->
+            Toggle(stringResource(LocalizedStrings.attachment_cache_plaintext),state.cacheDecryptedAttachments && allowed,enabled=!clearing && allowed) { enabled ->
                 changeCache(LocalizedStrings.attachment_cache_clear_failed) {
                     repo.cacheDecryptedAttachments(enabled)
                     if(!enabled) feedback(context.getString(LocalizedStrings.attachment_cache_plaintext_cleared),true)
@@ -70,7 +73,7 @@ import kotlinx.coroutines.launch
                             intervalsOpen=false
                             changeCache(LocalizedStrings.attachment_cache_clear_failed) {
                                 repo.attachmentCacheRetentionHours(hours)
-                                repo.attachmentCache.prune(hours,repo.state.value.cacheDecryptedAttachments)
+                                repo.attachmentCache.prune(hours,repo.persistentOriginalsAllowed())
                             }
                         })
                     }

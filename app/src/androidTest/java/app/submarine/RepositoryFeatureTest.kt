@@ -6,6 +6,9 @@ import androidx.core.content.FileProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.*
+import app.submarine.data.EncryptedFiles
+import app.submarine.data.HistoryStore
+import app.submarine.data.IncomingEventResult
 import app.submarine.data.Repository
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -16,6 +19,71 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class RepositoryFeatureTest {
+    @Test fun controlQuotaDefersWithoutAcknowledgingAndRestartRecognizesExactDuplicate() = runBlocking {
+        val app=InstrumentationRegistry.getInstrumentation().targetContext
+        val directory=File(app.cacheDir,"control-quota-${UUID.randomUUID()}").apply { mkdirs() }
+        val context=object:ContextWrapper(app) { override fun getFilesDir()=directory }
+        try {
+            var now=100L
+            val repo=Repository(context,incomingClock={ now }).also { it.load() }
+            val peer="a".repeat(64)
+            repo.addPeer(Invitation(fingerprint=peer,name="Fixture",hosts=listOf("127.0.0.1")),"127.0.0.1")
+            val packets=List(41) {
+                val text=codec.encodeToString(GroupWire.serializer(),GroupWire("invite",newId(),value="Fixture"))
+                Packet(name="Fixture",status="",event=Event(chatId=peer,origin=peer,kind=Kind.GROUP,text=text))
+            }
+            for(packet in packets.take(40)) {
+                val id=checkNotNull(packet.event).id
+                assertEquals(IncomingEventResult.Applied(id),repo.receive(peer,packet))
+            }
+            val last=packets.last()
+            val event=checkNotNull(last.event)
+            assertEquals(IncomingEventResult.RetryLater,repo.receive(peer,last))
+            assertTrue(repo.state.value.events.none { it.id==event.id })
+            now+=60_000
+            assertEquals(IncomingEventResult.Applied(event.id),repo.receive(peer,last))
+            val restarted=Repository(context).also { it.load() }
+            assertEquals(IncomingEventResult.Duplicate(event.id),restarted.receive(peer,last))
+            val changed=event.copy(text=codec.encodeToString(GroupWire.serializer(),
+                GroupWire("invite",newId(),value="Different")))
+            assertEquals(IncomingEventResult.IdentityConflict,restarted.receive(peer,last.copy(event=changed)))
+            assertEquals(1,restarted.state.value.events.count { it.id==event.id })
+        } finally {
+            directory.deleteRecursively()
+        }
+        Unit
+    }
+
+    @Test fun lateGroupLineSurvivesLargeHistoryAndRestart() = runBlocking {
+        val app=InstrumentationRegistry.getInstrumentation().targetContext
+        val directory=File(app.cacheDir,"late-group-${UUID.randomUUID()}").apply { mkdirs() }
+        val context=object:ContextWrapper(app) { override fun getFilesDir()=directory }
+        try {
+            val seed=Repository(context).also { it.load() }
+            val admin="a".repeat(64)
+            seed.addPeer(Invitation(fingerprint=admin,name="Admin",hosts=listOf("127.0.0.1")),"127.0.0.1")
+            val groupId=newId()
+            val rows=List(2000) { GroupLine(newId(),admin,"Admin","Newer",1000L+it) }
+            val group=SubGroup(groupId,admin,"Fixture",setOf(admin,seed.identity.id),lines=rows)
+            val store=HistoryStore(context,EncryptedFiles(context))
+            store.save(checkNotNull(store.load()).copy(groups=listOf(group)))
+            val repo=Repository(context).also { it.load() }
+            val late=GroupLine(newId(),admin,"Admin","Late",500)
+            val wire=codec.encodeToString(GroupWire.serializer(),GroupWire("line",groupId,line=late))
+            val event=Event(chatId=admin,origin=admin,kind=Kind.GROUP,text=wire)
+            val packet=Packet(name="Admin",status="",event=event)
+            assertEquals(IncomingEventResult.Applied(event.id),repo.receive(admin,packet))
+            val reloaded=Repository(context).also { it.load() }
+            assertEquals(late,reloaded.state.value.groups.single().lines.first())
+            assertEquals(2001,reloaded.state.value.groups.single().lines.size)
+            assertTrue(late.id in reloaded.state.value.groupUnread[groupId].orEmpty())
+            assertEquals(IncomingEventResult.Duplicate(event.id),reloaded.receive(admin,packet))
+        } finally {
+            directory.deleteRecursively()
+        }
+        Unit
+    }
+
     @Test fun visibleReadIsPersistedAndLeavesOffscreenUnreadMessages() = runBlocking {
         val app=InstrumentationRegistry.getInstrumentation().targetContext
         val directory=File(app.cacheDir,"visible-read-${UUID.randomUUID()}").apply { mkdirs() }

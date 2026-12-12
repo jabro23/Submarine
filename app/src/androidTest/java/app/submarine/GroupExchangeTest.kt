@@ -97,7 +97,7 @@ class GroupExchangeTest {
         suspend fun deliver(from:Repository,to:Repository,op:String):String? {
             val event=outgoing(from,to,op)
             val data=event.attachment?.let { Base64.encodeToString(from.attachmentBytes(from.identity.id,it),Base64.NO_WRAP) }
-            return to.receive(from.identity.id,Packet(name=from.state.value.name,status="",event=event,data=data))
+            return to.receive(from.identity.id,Packet(name=from.state.value.name,status="",event=event,data=data)).acknowledgment
         }
         try {
             val admin=client("Admin")

@@ -37,7 +37,7 @@ private const val DISK_BATCH_EVENTS=24
 private const val DISK_BATCH_ACKS=48
 private const val DISK_BATCH_TEXT_BYTES=13_000
 private const val DISK_BATCH_LEASE_MS=30*60_000L
-private const val DISK_BATCH_RETRY_MS=120_000L
+private const val DISK_ACK_RETRY_MS=120_000L
 internal const val DISK_CAPABILITIES_PREFIX="capabilities-"
 private const val PUSH_CAPABILITY_DATA="submarine-push-v2/"
 
@@ -77,13 +77,16 @@ internal fun currentCloudProfileFiles(names:List<String>,modified:Map<String,Str
     @EncodeDefault(EncodeDefault.Mode.NEVER) val batchHelloAt:Long=0L,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val packets:List<Packet> = emptyList(),
     @EncodeDefault(EncodeDefault.Mode.NEVER) val acks:List<String> = emptyList())
-@Serializable private data class GroupBlobUpload(val key:GroupBlobKey,val uploaded:Boolean=false)
+@Serializable private data class GroupBlobUpload(val key:GroupBlobKey,val uploaded:Boolean=false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val ciphertextHash:String="", @EncodeDefault(EncodeDefault.Mode.NEVER) val checkedAt:Long=0)
 @Serializable private data class CloudProgress(val uploaded: Set<String> = emptySet(),val received: Set<String> = emptySet(),val pendingAcks: Map<String,String> = emptyMap(),val purgedAttachments:Set<String> = emptySet(),
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val batchFallback:Map<String,Long> = emptyMap())
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val batchFallback:Map<String,Long> = emptyMap(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val retryAttempts:Map<String,Int> = emptyMap())
 
 /** Each account writes only app:/submarine-*; readers receive ciphertext through public links. */
 class DiskTransport internal constructor(
-    private val context: Context,private val repo: Repository,private val direct: DirectTransport,mailbox: DiskMailbox?
+    private val context: Context,private val repo: Repository,private val direct: DirectTransport,mailbox: DiskMailbox?,
+    private val ackClock:()->Long = System::currentTimeMillis
 ) {
     constructor(context: Context,repo: Repository,direct: DirectTransport) : this(context,repo,direct,null)
 
@@ -192,8 +195,9 @@ class DiskTransport internal constructor(
                     try {
                         val cutoff=repo.state.value.diskHistoryContacts.getValue(peer.id)
                         val files=listIncoming(peer)
+                        val recorded=receipts.recordedNames(peer.id,files.keys)
                         inventory[peer]=files.filter { (name,time) ->
-                            peer.id+":"+name !in receipts && historyPacketTime(name,time,cutoff)!=null
+                            name !in recorded && historyPacketTime(name,time,cutoff)!=null
                         }
                     } catch(e: CancellationException) {
                         throw e
@@ -241,7 +245,7 @@ class DiskTransport internal constructor(
                     }
                     val remaining=receiveMutex.withLock {
                         inventory.entries.sumOf { (peer,files) ->
-                            files.keys.count { peer.id+":"+it !in receipts }
+                            files.size-receipts.recordedNames(peer.id,files.keys).size
                         }
                     }
                     historyRestore.value=historyRestore.value?.let { report ->
@@ -568,6 +572,7 @@ class DiskTransport internal constructor(
     private fun updateProgress(change: (CloudProgress) -> CloudProgress) = synchronized(progressLock) {
         loadProgress()
         val next = change(progress!!)
+        if(next==progress) return@synchronized
         files.write("cloud-progress",codec.encodeToString(next).toByteArray()); progress = next; uploaded.value = next.uploaded
     }
     suspend fun syncOnce() = coroutineScope {
@@ -752,14 +757,19 @@ class DiskTransport internal constructor(
         if(!repo.ready.value || repo.state.value.diskUrl.isEmpty() || api.rateLimitRemainingMillis() > 0) return@withContext
         try {
             loadProgress()
-            val fallback=progress!!.batchFallback
-            if(fallback.isNotEmpty()) {
-                val outbox=repo.state.value.outbox
-                val expired=fallback.filter { (id,time) -> id in outbox && time>0L && time<=System.currentTimeMillis() }.keys
-                if(expired.isNotEmpty() || fallback.keys.any { it !in outbox }) updateProgress { saved ->
-                    val retained=saved.batchFallback.filterKeys(outbox::contains)
-                    saved.copy(uploaded=saved.uploaded-expired,batchFallback=retained+expired.associateWith { 0L })
-                }
+            val outbox=repo.state.value.outbox
+            val now=ackClock()
+            val progressBefore=progress!!
+            if(progressBefore.uploaded.isNotEmpty() || progressBefore.retryAttempts.isNotEmpty()) updateProgress { saved ->
+                val uploaded=saved.uploaded.intersect(outbox)
+                val deadlines=saved.batchFallback.filterKeys(outbox::contains).toMutableMap()
+                // Older progress stored no deadline for single-file uploads.
+                for(id in uploaded) if((deadlines[id] ?: 0L)<=0L) deadlines[id]=nextDiskAckCheck(now,0)
+                val due=uploaded.asSequence().filter { (deadlines[it] ?: Long.MAX_VALUE)<=now }
+                    .sortedBy { deadlines[it] }.take(DISK_BATCH_EVENTS).toList()
+                val attempts=saved.retryAttempts.filterKeys(outbox::contains).toMutableMap()
+                for(id in due) attempts[id]=((attempts[id] ?: 0)+1).coerceAtMost(Int.MAX_VALUE-1)
+                saved.copy(uploaded=uploaded-due.toSet(),batchFallback=deadlines,retryAttempts=attempts)
             }
             val callingPeers=signalQueue.mapTo(hashSetOf()) { it.first }
             val peers=repo.state.value.groupDiskPeers(repo.identity.id)
@@ -797,11 +807,30 @@ class DiskTransport internal constructor(
         is IllegalStateException -> e.message?.takeIf { it.startsWith("Диск:") || it.startsWith("Сначала") || it.startsWith("Срок входа") } ?: "Обмен приостановлен; очередь сохранена"
         else -> "Не удалось подтвердить или получить данные; очередь сохранена"
     }
-    private suspend fun upload(peer: Peer,name: String,payload: CloudPayload,onProgress:((Float)->Unit)?=null) {
+    private suspend fun upload(peer:Peer,name:String,payload:CloudPayload,onProgress:((Float)->Unit)?=null,
+        attachmentBytes:ByteArray?=null) {
         val root = repo.state.value.diskPath+"/"+pair(repo.identity.id,peer.id)
-        val compressed = java.io.ByteArrayOutputStream().also { output -> java.util.zip.DeflaterOutputStream(output).use {
-            it.write(codec.encodeToString(payload.copy(batchCap=true)).toByteArray())
-        } }.toByteArray()
+        val compressed=java.io.ByteArrayOutputStream().also { output ->
+            java.util.zip.DeflaterOutputStream(output).use { stream ->
+                val packet=payload.packet
+                if(attachmentBytes!=null) {
+                    check(packet?.event?.attachment!=null && packet.data==null)
+                    val marker="~submarine-attachment-${packet.event.id}~"
+                    val json=codec.encodeToString(payload.copy(batchCap=true,packet=packet.copy(data=marker)))
+                    val field="\"data\":\"$marker\""
+                    val index=json.indexOf(field)
+                    check(index>=0 && index==json.lastIndexOf(field))
+                    val start=index+"\"data\":\"".length
+                    stream.write(json.substring(0,start).encodeToByteArray())
+                    val sink=object:java.io.FilterOutputStream(stream) {
+                        override fun write(bytes:ByteArray,offset:Int,length:Int) = stream.write(bytes,offset,length)
+                        override fun close() = Unit
+                    }
+                    java.util.Base64.getEncoder().wrap(sink).use { it.write(attachmentBytes) }
+                    stream.write(json.substring(start+marker.length).encodeToByteArray())
+                } else stream.write(codec.encodeToString(payload.copy(batchCap=true)).encodeToByteArray())
+            }
+        }.toByteArray()
         if(name==LIVE_PROFILE || isPairingFile(name) || name==MACRO_VALUES_FILE || name==INTERNET_SIGNAL_FILE ||
             name==INTERNET_PROBE_FILE || name==INTERNET_PROOF_FILE) {
             mailbox.upload("$root/$name",repo.cloudCrypto.encrypt(peer,compressed))
@@ -852,7 +881,19 @@ class DiskTransport internal constructor(
             val record=groupBlobRecord(root,line.id,file.sha256)
             val saved=if(files.exists(record)) codec.decodeFromString<GroupBlobUpload>(files.read(record).decodeToString())
                 else GroupBlobUpload(GroupBlobKey.create()).also { files.write(record,codec.encodeToString(it).encodeToByteArray()) }
-            if(!saved.uploaded) {
+            val path="$root/${line.id}.bin"
+            val now=System.currentTimeMillis()
+            val retry=progress?.retryAttempts?.containsKey(event.id)==true
+            val checkRemote=saved.uploaded && retry && now-saved.checkedAt !in 0L..60_000L
+            val intact=if(checkRemote && saved.ciphertextHash.isNotEmpty()) {
+                try {
+                    val remote=api.api("GET","/resources",mapOf("path" to path,"fields" to "sha256,size"))
+                    remote.optLong("size")==file.size+16L && remote.optString("sha256")==saved.ciphertextHash
+                } catch(e:DiskHttpException) {
+                    if(e.status==404) false else throw e
+                }
+            } else false
+            if(!saved.uploaded || checkRemote && !intact) {
                 groupBlobRootMutex.withLock {
                     if(groupBlobRoot!=root) {
                         api.mkdir(root)
@@ -860,10 +901,13 @@ class DiskTransport internal constructor(
                     }
                 }
                 val bytes=repo.attachmentBytes(repo.identity.id,file)
-                api.upload("$root/${line.id}.bin",saved.key.encrypt(wire.group,line.id,repo.identity.id,file,bytes)) {
+                val encrypted=saved.key.encrypt(wire.group,line.id,repo.identity.id,file,bytes)
+                api.upload(path,encrypted) {
                     transferProgress.update { progress -> progress+(event.id to it) }
                 }
-                files.write(record,codec.encodeToString(saved.copy(uploaded=true)).encodeToByteArray())
+                files.write(record,codec.encodeToString(saved.copy(uploaded=true,ciphertextHash=digest(encrypted),checkedAt=now)).encodeToByteArray())
+            } else if(checkRemote) {
+                files.write(record,codec.encodeToString(saved.copy(checkedAt=now)).encodeToByteArray())
             }
             check(root==repo.state.value.diskPath+"/group-media")
             saved.key
@@ -935,9 +979,9 @@ class DiskTransport internal constructor(
 
         val currentProfiles=currentCloudProfileFiles(names,timestamps)
         val modified=timestamps[LIVE_PROFILE].orEmpty()
+        val recorded=receipts.recordedNames(peer.id,names)
         val historic=names.mapNotNull { name ->
-            val marker=peer.id+":"+name
-            if(marker in receipts) null else
+            if(name in recorded) null else
                 historyPacketTime(name,timestamps[name].orEmpty(),cutoff)?.let { name to it }
         }.toMap()
         val historicalBatch=historic.entries.takeIf {
@@ -961,7 +1005,7 @@ class DiskTransport internal constructor(
             }
             it !in historic && (!it.startsWith("00000000-") || it in currentProfiles) &&
             (it!=LIVE_PROFILE || modified.isEmpty() || liveProfileModified[peer.id]!=modified) &&
-            (it.startsWith("00000000-0000-0000-0000-000000000000.") || marker !in receipts) &&
+            (it.startsWith("00000000-0000-0000-0000-000000000000.") || it !in recorded) &&
                 (packetRetryAfter[marker] ?: 0L) <= android.os.SystemClock.elapsedRealtime()
         }.sortedBy { when {
             it.startsWith("call-0-") -> 0
@@ -1048,7 +1092,7 @@ class DiskTransport internal constructor(
                         repo.acknowledge(accepted,MessageRoute.DISK)
                         // Keep ciphertext until explicit cleanup; deleting subtrees can lock active writes.
                         val delivered=accepted.mapTo(hashSetOf()) { it.id }
-                        updateProgress { it.copy(uploaded=it.uploaded-delivered,batchFallback=it.batchFallback-delivered) }
+                        updateProgress { it.copy(uploaded=it.uploaded-delivered,batchFallback=it.batchFallback-delivered,retryAttempts=it.retryAttempts-delivered) }
                     }
                 }
                 var deferredPacket:Exception?=null
@@ -1056,7 +1100,10 @@ class DiskTransport internal constructor(
                     try {
                     val latest=repo.state.value
                     val personal=latest.peers.any { it.id==peer.id }
-                    if(!personal && !latest.allowsScopedGroupEvent(repo.identity.id,peer.id,rawPacket.event)) continue
+                    if(!personal && !latest.allowsScopedGroupEvent(repo.identity.id,peer.id,rawPacket.event)) {
+                        if(rawPacket.event!=null) deferredPacket=IllegalStateException("Packet admission deferred")
+                        continue
+                    }
                     val packet=readGroupBlob(peer,rawPacket,payload.groupBlob)
                     val tint=if(personal && !profile && packet.event==null && packet.call==null) parseNickTint(packet.data) else null
                     val publishedAt=historic[name]
@@ -1073,8 +1120,12 @@ class DiskTransport internal constructor(
                         id?.takeIf { id -> before.groups.find { group -> group.id==wire.group }?.lines.orEmpty().none { line -> line.id==id } }
                             ?.let { id -> wire.group to id }
                     }
-                    val ack = if(tint==null) repo.receive(peer.id,packet,publishedAt,presencePulse=name==LIVE_PROFILE && !historyOnly)
+                    val received = if(tint==null) repo.receive(peer.id,packet,publishedAt,presencePulse=name==LIVE_PROFILE && !historyOnly)
                         else { if(publishedAt==null) repo.receiveNickTint(peer.id,tint); null }
+                    if(received==app.submarine.data.IncomingEventResult.RetryLater) {
+                        deferredPacket=IllegalStateException("Packet admission deferred")
+                    }
+                    val ack=received?.acknowledgment
                     if(ack!=null) restoredMessage=restoredMessage || newHistoryMessage || groupLine?.let { (group,id) ->
                         repo.state.value.groups.find { it.id==group }?.lines?.any { it.id==id }==true
                     }==true
@@ -1112,7 +1163,7 @@ class DiskTransport internal constructor(
                 val key=peer.id+":"+name
                 val attempt=((packetFailures[key] ?: 0)+1).coerceAtMost(6)
                 packetFailures[key]=attempt
-                packetRetryAfter[key]=android.os.SystemClock.elapsedRealtime()+(1000L shl attempt)
+                packetRetryAfter[key]=android.os.SystemClock.elapsedRealtime()+(1000L shl attempt)+Random.nextLong(0L,1000L)
                 status.value="Один из пакетов ещё не подтверждён; остальные сообщения продолжают обрабатываться"
             }
         }
@@ -1197,7 +1248,11 @@ class DiskTransport internal constructor(
             if(signalQueue.any { it.first == peer.id }) { wake.trySend(Unit); break }
             val markers=receipts.map { it.key }.toSet()
             val ids=receipts.map { it.value }.distinct().sorted()
-            val name=if(ids.size==1) "ack-${ids.single()}.bin" else "ack-${diskBatchId("acks",ids)}.bin"
+            // Bind the receipt object to the packet attempt. Older peers still read the same ACK payload.
+            val eventId=ids.singleOrNull()
+            val initialSingle=eventId!=null && listOf("bin","meta").any { markers.singleOrNull()=="${peer.id}:$eventId.$it:$eventId" }
+            val ackId=if(initialSingle) ids.single() else diskBatchId("acks",markers.sorted())
+            val name="ack-$ackId.bin"
             val payload=if(ids.size==1) CloudPayload(ack=ids.single()) else CloudPayload(acks=ids)
             try { upload(peer,name,payload) }
             catch(e:CancellationException){throw e}
@@ -1269,9 +1324,9 @@ class DiskTransport internal constructor(
                     attachmentUploads.withPermit {
                         if(event.id !in repo.state.value.outbox) return@withPermit
                         val blob=if(event.isGroupWire("meshLine")) groupBlobFor(event) else null
-                        val data=if(blob==null) Base64.encodeToString(repo.attachmentBytes(repo.identity.id,event.attachment!!),Base64.NO_WRAP) else null
+                        val bytes=if(blob==null) repo.attachmentBytes(repo.identity.id,requireNotNull(event.attachment)) else null
                         if(event.id !in repo.state.value.outbox) return@withPermit
-                        uploadEvent(peer,event.id,CloudPayload(packet=Packet(name=own.name,status=publishedStatus,event=event,data=data),groupBlob=blob))
+                        uploadEvent(peer,event.id,CloudPayload(packet=Packet(name=own.name,status=publishedStatus,event=event),groupBlob=blob),bytes)
                         sendErrors.remove(event.id)
                         attachmentRetry.remove(event.id)
                     }
@@ -1332,34 +1387,39 @@ class DiskTransport internal constructor(
         status.value = "Диск доступен · ${peer.displayName} · очередь: ${repo.state.value.outbox.size}"
     }
 
-    private suspend fun uploadEvent(peer:Peer,id:String,payload:CloudPayload) {
+    private suspend fun uploadEvent(peer:Peer,id:String,payload:CloudPayload,attachmentBytes:ByteArray?=null) {
         sendingToDisk.update { it+id }
         try {
             val report:((Float)->Unit)?=if(payload.packet?.event?.attachment!=null) ({ fraction ->
                 transferProgress.update { progress -> progress+(id to maxOf(fraction,progress[id] ?: 0f)) }
             }) else null
-            upload(peer,"$id.bin",payload,report)
-            updateProgress { if(id in repo.state.value.outbox) it.copy(uploaded=it.uploaded+id) else it }
+            upload(peer,"${diskAttemptName(id)}.bin",payload,report,attachmentBytes)
+            updateProgress { markUploaded(it,setOf(id)) }
             receiveWake.trySend(Unit)
         } finally {
             sendingToDisk.update { it-id }
         }
     }
 
+    private fun diskAttemptName(id:String):String =
+        progress?.retryAttempts?.get(id)?.let { diskBatchId("retry",listOf(id,it.toString())) } ?: id
+
+    private fun markUploaded(saved:CloudProgress,ids:Set<String>):CloudProgress {
+        val pending=ids.intersect(repo.state.value.outbox)
+        val now=ackClock()
+        val deadlines=pending.associateWith { nextDiskAckCheck(now,saved.retryAttempts[it] ?: 0) }
+        return saved.copy(uploaded=saved.uploaded+pending,batchFallback=saved.batchFallback+deadlines)
+    }
+
     private suspend fun uploadTextBatch(peer:Peer,packets:List<Packet>) {
         val orderedIds=packets.map { requireNotNull(it.event).id }
         val ids=orderedIds.toSet()
-        val name=if(packets.size==1) orderedIds.single() else diskBatchId("texts",orderedIds)
+        val name=if(packets.size==1) diskAttemptName(orderedIds.single()) else diskBatchId("texts",orderedIds)
         val payload=if(packets.size==1) CloudPayload(packet=packets.single()) else CloudPayload(packets=packets)
         sendingToDisk.update { it+ids }
         try {
             upload(peer,"$name.bin",payload)
-            updateProgress { saved ->
-                val pending=ids.intersect(repo.state.value.outbox)
-                val fallback=if(packets.size==1) saved.batchFallback else
-                    saved.batchFallback+pending.associateWith { System.currentTimeMillis()+DISK_BATCH_RETRY_MS }
-                saved.copy(uploaded=saved.uploaded+pending,batchFallback=fallback)
-            }
+            updateProgress { markUploaded(it,ids) }
             app.submarine.Diagnostics.info { "Disk text publication messages=${packets.size}" }
             receiveWake.trySend(Unit)
         } catch(e:CancellationException) { throw e }
@@ -1372,6 +1432,9 @@ class DiskTransport internal constructor(
         } finally { sendingToDisk.update { it-ids } }
     }
 }
+
+private fun nextDiskAckCheck(now:Long,attempt:Int):Long =
+    now+(DISK_ACK_RETRY_MS shl attempt.coerceIn(0,4))+Random.nextLong(0L,30_000L)
 
 private fun diskBatchId(kind:String,ids:List<String>):String =
     java.util.UUID.nameUUIDFromBytes(("$kind/"+ids.joinToString("/")).encodeToByteArray()).toString()
