@@ -477,12 +477,12 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                 SettingsHint(stringResource(LocalizedStrings.ui_volume_controls_the_size_and_number_of))
             }
         }
-        val radiogramShape=RoundedCornerShape(20.dp)
-        Surface(modifier=Modifier.fillMaxWidth().padding(top=6.dp).cardBackdrop(radiogramShape),
-            shape=radiogramShape,color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
-            Column {
+        AnimatedVisibility(radioSendingEnabled(),enter=expandVertically(tween(225))+fadeIn(tween(180)),
+            exit=shrinkVertically(tween(210))+fadeOut(tween(160))) {
+            val radiogramShape=RoundedCornerShape(20.dp)
+            Surface(onClick=openRadiograms,modifier=Modifier.fillMaxWidth().padding(top=6.dp).cardBackdrop(radiogramShape),
+                shape=radiogramShape,color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
                 ListItem(
-                    modifier=Modifier.clickable(role=Role.Button,onClick=openRadiograms),
                     headlineContent={ Text(stringResource(LocalizedStrings.radiogram_settings_title)) },
                     supportingContent={ Text(stringResource(LocalizedStrings.radiogram_settings_summary)) },
                     leadingContent={
@@ -494,10 +494,6 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                     trailingContent={ Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight,null) },
                     colors=ListItemDefaults.colors(containerColor=Color.Transparent)
                 )
-                HorizontalDivider(Modifier.padding(horizontal=16.dp))
-                Toggle(stringResource(LocalizedStrings.radiogram_settings_send),radioSendingEnabled()) { enabled ->
-                    setRadioSendingEnabled(context,enabled)
-                }
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -851,6 +847,9 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             Toggle(stringResource(LocalizedStrings.ui_voice_communications),state.voiceMessages) { action {repo.voiceMessages(it)} }
             Toggle(stringResource(LocalizedStrings.audio_playhead_toggle),state.showAudioPlayhead) { action {repo.showAudioPlayhead(it)} }
             Toggle(stringResource(LocalizedStrings.ui_video_messages),state.videoCircles) { action { repo.videoCircles(it) } }
+            Toggle(stringResource(LocalizedStrings.radiogram_settings_send),radioSendingEnabled()) { enabled ->
+                setRadioSendingEnabled(context,enabled)
+            }
         }) {
             val showSwitch=if(recordingEnabled) canSwitch else previousSwitch
             Column {
