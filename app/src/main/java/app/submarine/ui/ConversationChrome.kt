@@ -4,9 +4,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -17,6 +20,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.Flow
 
 internal fun Modifier.conversationControlShadow(shape:Shape):Modifier =
     shadow(4.dp,shape,clip=false,ambientColor=Color.Black.copy(alpha=.42f),spotColor=Color.Black.copy(alpha=.48f))
@@ -25,12 +29,20 @@ internal fun Modifier.conversationControlShadow(shape:Shape):Modifier =
     shape:Shape=CircleShape,backdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current
 ):Modifier = conversationControlShadow(shape).draftChipBackdrop(shape,backdrop)
 
-@Composable internal fun Modifier.floatingConversationPanel(shape:Shape,backdrop:ScrolledBackdrop?,opacity:Float):Modifier =
-    clip(shape).cardBackdrop(shape,scroll=backdrop).background(conversationPanelColor(opacity),shape)
+@Composable internal fun Modifier.floatingConversationPanel(shape:Shape,backdrop:ScrolledBackdrop?,opacity:Float,
+    presses:Flow<Unit>?=null):Modifier =
+    clip(shape).cardBackdrop(shape,scroll=backdrop,panelTint=conversationPanelColor(opacity,floating=true))
+        .composerActionFlash(enabled=true,ink=MaterialTheme.colorScheme.onSurface,fillPanel=true,presses=presses)
 
-@Composable internal fun conversationPanelColor(opacity:Float):androidx.compose.ui.graphics.Color {
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable internal fun ConversationPanelIndication(floating:Boolean,content:@Composable ()->Unit) {
+    if(floating) CompositionLocalProvider(LocalRippleConfiguration provides null,content=content)
+    else content()
+}
+
+@Composable internal fun conversationPanelColor(opacity:Float,floating:Boolean=false):androidx.compose.ui.graphics.Color {
     val colors=MaterialTheme.colorScheme
-    val tint=if(opacity<1f && LocalBlurRadius.current>0f && colors.surface.luminance()<.5f) colors.floatingSurface else colors.surface
+    val tint=if((floating || opacity<1f) && LocalBlurRadius.current>0f && colors.surface.luminance()<.5f) colors.floatingSurface else colors.surface
     return tint.copy(alpha=opacity)
 }
 
@@ -40,7 +52,9 @@ internal fun Modifier.conversationControlShadow(shape:Shape):Modifier =
     val surface=if(!floating) Modifier else Modifier.fillMaxHeight()
         .conversationControlShadow(shape).floatingConversationPanel(shape,backdrop,opacity)
     Row(modifier.then(surface),verticalAlignment=Alignment.CenterVertically,
-        horizontalArrangement=Arrangement.spacedBy(spacing),content=content)
+        horizontalArrangement=Arrangement.spacedBy(spacing)) {
+        ConversationPanelIndication(floating) { content() }
+    }
 }
 
 internal fun TextStyle.withHeaderLineHeight(compact:Boolean):TextStyle =

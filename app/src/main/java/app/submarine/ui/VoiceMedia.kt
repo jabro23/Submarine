@@ -56,6 +56,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.submarine.core.Attachment
 import app.submarine.data.Repository
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
 import java.io.File
 
 @Composable internal fun AudioAttachment(repo:Repository,author:String,file:Attachment,onDiscard:(()->Unit)?=null,modifier:Modifier=Modifier,prepareWaveform:Boolean=true)=key(author,file.id) {
@@ -150,26 +152,33 @@ import java.io.File
 
 private enum class RecordGesture { Tap, Switch, Cancel }
 
-@Composable internal fun Modifier.composerActionFlash(enabled:Boolean,ink:Color):Modifier {
+@Composable internal fun Modifier.composerActionFlash(enabled:Boolean,ink:Color,fillPanel:Boolean=false,
+    presses:Flow<Unit>?=null):Modifier {
     val scope=rememberCoroutineScope()
     val flash=remember { Animatable(1f) }
-    return pointerInput(enabled) {
-        if(!enabled) return@pointerInput
-        awaitEachGesture {
+    suspend fun replay() {
+        flash.snapTo(0f)
+        flash.animateTo(1f,tween(320,easing=androidx.compose.animation.core.LinearEasing))
+    }
+    if(presses!=null) LaunchedEffect(presses,enabled) {
+        if(enabled) presses.collectLatest { replay() }
+    }
+    val input=if(presses!=null) Modifier else Modifier.pointerInput(enabled) {
+        if(enabled) awaitEachGesture {
             awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
-            scope.launch {
-                flash.snapTo(0f)
-                flash.animateTo(1f,tween(320,easing=androidx.compose.animation.core.LinearEasing))
-            }
+            scope.launch { replay() }
         }
-    }.drawWithContent {
+    }
+    return then(input).drawWithContent {
         drawContent()
         val phase=flash.value
         val strength=minOf(phase/.22f,(1f-phase)/.78f)
         if(enabled && strength>0f) {
-            val radius=size.minDimension*(.20f+.26f*phase)
-            drawCircle(Brush.radialGradient(listOf(ink.copy(alpha=.28f*strength),ink.copy(alpha=.13f*strength),Color.Transparent),
-                center=center,radius=radius),radius)
+            if(fillPanel) drawRect(ink,alpha=.16f*strength) else {
+                val radius=size.minDimension*(.20f+.26f*phase)
+                drawCircle(Brush.radialGradient(listOf(ink.copy(alpha=.28f*strength),ink.copy(alpha=.13f*strength),Color.Transparent),
+                    center=center,radius=radius),radius)
+            }
         }
     }
 }

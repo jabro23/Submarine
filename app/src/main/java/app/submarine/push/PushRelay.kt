@@ -154,7 +154,7 @@ internal class PushRelay(private val app:SubmarineApp) {
             scheduleMaintenance()
             for(force in refresh) maintain(force)
         }
-        scope.launch { sendLane(wakes,"wake",1600) }
+        scope.launch { sendLane(wakes,"wake",250) }
         scope.launch { sendLane(calls,"call",0) }
         scope.launch {
             repo.ready.first { it }

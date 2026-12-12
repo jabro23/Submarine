@@ -31,19 +31,22 @@ object MessageNotifications {
 
     private fun contactTag(group:String,actor:String)="contact-request/$group/$actor"
 
-    internal fun protected(context: Context): Boolean {
+    private fun appProtected(context:Context):Boolean {
         val app=context.applicationContext as SubmarineApp
         if(app.profileSession.signedOut.value) return true
-        val lock=app.appLock.state.value
-        val deviceLocked=context.getSystemService(KeyguardManager::class.java).isDeviceLocked
-        return lock.hideNotificationContent(deviceLocked,BackgroundConnection.visible)
+        return app.appLock.state.value.hideNotificationContent(BackgroundConnection.visible)
     }
+
+    internal fun protected(context:Context):Boolean =
+        context.getSystemService(KeyguardManager::class.java).isDeviceLocked || appProtected(context)
 
     @Synchronized fun update(context: Context, repo: Repository,refresh: Boolean = false) {
         if((context.applicationContext as? SubmarineApp)?.profileSession?.signedOut?.value==true) return
         val manager = context.getSystemService(NotificationManager::class.java)
         if(Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context,Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
-        val protected=protected(context)
+        // Android selects the public version on the secure lock screen. Keep the private preview
+        // available so SystemUI can reveal the same notification as soon as the device is unlocked.
+        val protected=appProtected(context)
         val preview = !protected && AlertSettings.showMessageContent(context)
         val quiet=BackgroundConnection.visible && !protected
         val state = repo.state.value

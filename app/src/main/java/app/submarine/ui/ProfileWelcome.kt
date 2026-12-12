@@ -29,8 +29,11 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.submarine.Avatar
 import app.submarine.data.Repository
@@ -52,7 +55,7 @@ import kotlinx.coroutines.launch
         try {value=repo.avatarImage(photo)} catch(e:CancellationException){throw e} catch(e:Exception){error=e.localizedMessage.orEmpty();photo=null}
     }
     BackHandler(creating && !busy) {creating=false}
-    Surface(Modifier.fillMaxSize()) {
+    Surface(Modifier.fillMaxSize(),color=Color.Transparent,contentColor=MaterialTheme.colorScheme.onSurface) {
         AnimatedContent(creating,Modifier.fillMaxSize(),transitionSpec={
             val direction=if(targetState) 1 else -1
             (fadeIn(tween(230))+slideInHorizontally(tween(300)) { direction*it/10 }) togetherWith
@@ -61,63 +64,114 @@ import kotlinx.coroutines.launch
         if(!showProfile) {
             BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding(),contentAlignment=Alignment.Center) {
                 val available=maxHeight
-                Column(Modifier.widthIn(max=480.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+                val scroll=rememberScrollState()
+                Column(Modifier.widthIn(max=480.dp).fillMaxWidth().scrollDecoration(scroll,transparentEdges=true).verticalScroll(scroll)
                     .heightIn(min=available).padding(horizontal=24.dp,vertical=24.dp),
                     verticalArrangement=Arrangement.Center) {
                     WelcomeOcean()
-                    Spacer(Modifier.height(26.dp))
-                    Text(stringResource(LocalizedStrings.ui_welcome_aboard),style=MaterialTheme.typography.headlineLarge,fontWeight=FontWeight.SemiBold)
-                    Spacer(Modifier.height(8.dp))
-                    Text(stringResource(LocalizedStrings.ui_create_a_profile_or_transfer_yours_from),style=MaterialTheme.typography.bodyLarge,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(26.dp))
-                    Button(modifier=Modifier.fillMaxWidth().heightIn(min=58.dp),shape=RoundedCornerShape(19.dp),onClick={creating=true}) {
-                        Icon(Icons.Outlined.PersonAdd,null); Spacer(Modifier.width(12.dp))
-                        Text(stringResource(LocalizedStrings.ui_create_profile),Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
-                        Icon(Icons.AutoMirrored.Outlined.ArrowForward,null)
+                    Spacer(Modifier.height(16.dp))
+                    ProfileSetupCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                            Text(stringResource(LocalizedStrings.ui_welcome_aboard),style=MaterialTheme.typography.headlineLarge,fontWeight=FontWeight.SemiBold)
+                            Text(stringResource(LocalizedStrings.ui_create_a_profile_or_transfer_yours_from),style=MaterialTheme.typography.bodyLarge,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            Button(modifier=Modifier.fillMaxWidth().heightIn(min=58.dp),shape=RoundedCornerShape(19.dp),onClick={creating=true}) {
+                                Icon(Icons.Outlined.PersonAdd,null); Spacer(Modifier.width(12.dp))
+                                Text(stringResource(LocalizedStrings.ui_create_profile),Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
+                                Icon(Icons.AutoMirrored.Outlined.ArrowForward,null)
+                            }
+                            ProfileTransferButton(repo,importing=true,onImportBusyChanged=onImportBusyChanged,onRestored={
+                                if(repo.state.value.diskPath.isNotEmpty()) openRestoredConnection()
+                            })
+                        }
                     }
-                    Spacer(Modifier.height(10.dp))
-                    ProfileTransferButton(repo,importing=true,onImportBusyChanged=onImportBusyChanged,onRestored={
-                        if(repo.state.value.diskPath.isNotEmpty()) openRestoredConnection()
-                    })
                 }
             }
-        } else
-        Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(28.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
-            Spacer(Modifier.height(16.dp))
-            Text(stringResource(LocalizedStrings.ui_your_profile),style=MaterialTheme.typography.headlineLarge)
-                Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally) {
-                    Avatar(name,photo=avatar,size=84.dp)
-                    TextButton(onClick={picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))},enabled=!busy) {Text(if(photo==null) stringResource(LocalizedStrings.ui_add_a_photo) else stringResource(LocalizedStrings.ui_change_the_photo))}
+        } else {
+            BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding().imePadding(),contentAlignment=Alignment.Center) {
+                val available=maxHeight
+                val scroll=rememberScrollState()
+                Column(Modifier.widthIn(max=480.dp).fillMaxWidth().scrollDecoration(scroll,transparentEdges=true).verticalScroll(scroll)
+                    .heightIn(min=available).padding(horizontal=24.dp,vertical=20.dp),verticalArrangement=Arrangement.Center) {
+                    ProfileSetupCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+                            Text(stringResource(LocalizedStrings.ui_your_profile),Modifier.fillMaxWidth(),
+                                style=MaterialTheme.typography.headlineLarge,textAlign=TextAlign.Center)
+                            Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally,
+                                verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                                Avatar(name,photo=avatar,size=84.dp)
+                                FilledTonalButton(onClick={picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))},enabled=!busy) {
+                                    Text(stringResource(if(photo==null) LocalizedStrings.ui_add_a_photo else LocalizedStrings.ui_change_the_photo))
+                                }
+                            }
+                            val fieldShape=RoundedCornerShape(16.dp)
+                            val fieldColors=OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor=MaterialTheme.colorScheme.surface,
+                                unfocusedContainerColor=MaterialTheme.colorScheme.surface)
+                            OutlinedTextField(name,{name=it.take(32)},Modifier.fillMaxWidth(),singleLine=true,
+                                label={Text(stringResource(LocalizedStrings.ui_name))},shape=fieldShape,colors=fieldColors)
+                            OutlinedTextField(status,{status=it.take(80)},Modifier.fillMaxWidth(),singleLine=true,
+                                label={Text(stringResource(LocalizedStrings.ui_status_not_necessarily))},shape=fieldShape,colors=fieldColors)
+                            Button(modifier=Modifier.fillMaxWidth().heightIn(min=54.dp),enabled=name.isNotBlank() && !busy,onClick={
+                                if(busy) return@Button
+                                busy=true
+                                scope.launch {
+                                    try {offerSetup(true);repo.finishProfile(name,status,photo)}
+                                    catch(e:CancellationException){throw e}
+                                    catch(e:Exception){busy=false;offerSetup(false);error=e.localizedMessage.orEmpty()}
+                                }
+                            }) {Text(stringResource(LocalizedStrings.ui_start_communicating))}
+                            TextButton(enabled=!busy,onClick={creating=false},modifier=Modifier.align(Alignment.CenterHorizontally)) {
+                                Text(stringResource(LocalizedStrings.ui_get_back))
+                            }
+                            if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
+                        }
+                    }
                 }
-                OutlinedTextField(name,{name=it.take(32)},Modifier.fillMaxWidth(),singleLine=true,label={Text(stringResource(LocalizedStrings.ui_name))})
-                OutlinedTextField(status,{status=it.take(80)},Modifier.fillMaxWidth(),singleLine=true,label={Text(stringResource(LocalizedStrings.ui_status_not_necessarily))})
-                Button(modifier=Modifier.fillMaxWidth(),enabled=name.isNotBlank(),onClick={if(busy) return@Button; busy=true;scope.launch {
-                    try {offerSetup(true);repo.finishProfile(name,status,photo)} catch(e:CancellationException){throw e} catch(e:Exception){busy=false;offerSetup(false);error=e.localizedMessage.orEmpty()}
-                }}) {Text(stringResource(LocalizedStrings.ui_start_communicating))}
-                TextButton(enabled=!busy,onClick={creating=false}) {Text(stringResource(LocalizedStrings.ui_get_back))}
-            if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
+            }
         }
         }
     }
 }
 
+@Composable private fun ProfileSetupCard(modifier:Modifier,color:Color=MaterialTheme.colorScheme.surfaceContainer,content:@Composable ()->Unit) {
+    val shape=RoundedCornerShape(26.dp)
+    val glass=LocalCardBackdrop.current!=null
+    val rim=if(glass && LocalGlassOutline.current) {
+        val light=MaterialTheme.colorScheme.onSurface
+        BorderStroke(1.dp,Brush.linearGradient(listOf(light.copy(alpha=.36f),light.copy(alpha=.07f),light.copy(alpha=.20f))))
+    } else null
+    Surface(modifier.cardBackdrop(shape,minimumBlur=10.dp),shape=shape,border=rim,
+        color=if(glass) paletteGlassColor(color).copy(alpha=.66f) else color,
+        contentColor=MaterialTheme.colorScheme.onSurface,content=content)
+}
+
 @Composable internal fun ProfileSetupOffer(open:()->Unit,skip:()->Unit) {
     BackHandler(onBack=skip)
     Box(Modifier.fillMaxSize().systemBarsPadding().padding(24.dp),contentAlignment=Alignment.Center) {
-        Surface(Modifier.widthIn(max=460.dp).fillMaxWidth(),shape=RoundedCornerShape(28.dp),
-            color=MaterialTheme.colorScheme.surfaceContainer) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(24.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
-                PixelSubmarine(Modifier.size(104.dp,68.dp))
-                Text(stringResource(LocalizedStrings.ui_profile_ready),style=MaterialTheme.typography.headlineMedium)
-                Text(stringResource(LocalizedStrings.ui_in_quick_settings_you_can_turn_on),
-                    color=MaterialTheme.colorScheme.onSurfaceVariant)
-                EconomyReceptionSettings(showHintWhenOff=true)
-                app.submarine.push.PushRelaySettings(compact=true)
-                Button(onClick=open,modifier=Modifier.fillMaxWidth().heightIn(min=56.dp),shape=RoundedCornerShape(18.dp)) {
-                    Text(stringResource(LocalizedStrings.ui_open_quick_setup_2),Modifier.weight(1f))
-                    Icon(Icons.AutoMirrored.Outlined.ArrowForward,null)
+        ProfileSetupCard(Modifier.widthIn(max=460.dp).fillMaxWidth()) {
+            Column(Modifier.padding(horizontal=20.dp,vertical=16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                val scroll=rememberScrollState()
+                Column(Modifier.weight(1f,fill=false).fillMaxWidth()
+                    .scrollDecoration(scroll,transparentEdges=true).verticalScroll(scroll)
+                    .padding(horizontal=4.dp,vertical=4.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                        Image(rememberLauncherIcon(56.dp),contentDescription=null,modifier=Modifier.size(56.dp))
+                        Text(stringResource(LocalizedStrings.ui_profile_ready),style=MaterialTheme.typography.headlineMedium)
+                    }
+                    Text(stringResource(LocalizedStrings.ui_in_quick_settings_you_can_turn_on),
+                        color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    EconomyReceptionSettings(showHintWhenOff=true)
+                    app.submarine.push.PushRelaySettings(compact=true)
                 }
-                TextButton(onClick=skip,modifier=Modifier.align(Alignment.CenterHorizontally)) { Text(stringResource(LocalizedStrings.ui_set_up_later)) }
+                Column(Modifier.fillMaxWidth().padding(horizontal=4.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    Button(onClick=open,modifier=Modifier.fillMaxWidth().heightIn(min=52.dp),shape=RoundedCornerShape(18.dp)) {
+                        Text(stringResource(LocalizedStrings.ui_open_quick_setup_2),Modifier.weight(1f))
+                        Icon(Icons.AutoMirrored.Outlined.ArrowForward,null)
+                    }
+                    FilledTonalButton(onClick=skip,modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp)) {
+                        Text(stringResource(LocalizedStrings.ui_set_up_later))
+                    }
+                }
             }
         }
     }
@@ -126,10 +180,11 @@ import kotlinx.coroutines.launch
 @Composable internal fun RestoredConnectionOffer(onClose:(Boolean)->Unit) {
     BackHandler { onClose(false) }
     Box(Modifier.fillMaxSize().systemBarsPadding().padding(24.dp),contentAlignment=Alignment.Center) {
-        Surface(Modifier.widthIn(max=460.dp).fillMaxWidth(),shape=RoundedCornerShape(28.dp),
+        ProfileSetupCard(Modifier.widthIn(max=460.dp).fillMaxWidth(),
             color=MaterialTheme.colorScheme.surfaceContainerHigh) {
+            val scroll=rememberScrollState()
             Column(
-                Modifier.verticalScroll(rememberScrollState()).padding(24.dp),
+                Modifier.scrollDecoration(scroll,transparentEdges=true).verticalScroll(scroll).padding(24.dp),
                 verticalArrangement=Arrangement.spacedBy(14.dp)
             ) {
                 Surface(shape=RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.primaryContainer) {
@@ -164,7 +219,10 @@ import kotlinx.coroutines.launch
     var error by remember {mutableStateOf("")}
     val open=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {uri=it;error=""}
     val create=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {uri=it;error=""}
-    OutlinedButton(modifier=Modifier.fillMaxWidth().then(if(importing) Modifier.heightIn(min=58.dp) else Modifier),shape=if(importing) RoundedCornerShape(19.dp) else ButtonDefaults.outlinedShape,enabled=!busy,onClick={
+    OutlinedButton(modifier=Modifier.fillMaxWidth().then(if(importing) Modifier.heightIn(min=58.dp) else Modifier),
+        shape=if(importing) RoundedCornerShape(19.dp) else ButtonDefaults.outlinedShape,
+        colors=ButtonDefaults.outlinedButtonColors(containerColor=if(importing) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent),
+        enabled=!busy,onClick={
         if(importing) open.launch(arrayOf("*/*")) else create.launch("Submarine-profile.submarine")
     }) {
         if(importing) {

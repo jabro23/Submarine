@@ -93,7 +93,8 @@ import kotlinx.coroutines.launch
     val running=progress?.running==true
     var dialog by rememberSaveable { mutableStateOf(false) }
     FloatingControlVisibility(visible=enabled && (running || state.diskHistoryPending.isNotEmpty()),modifier=modifier) {
-        FloatingActionButton(onClick={ dialog=true },modifier=Modifier.size(56.dp).cardBackdrop(CircleShape),
+        FloatingActionButton(onClick={ dialog=true },modifier=Modifier.size(56.dp).floatingExtraGlassShadow(CircleShape)
+            .cardBackdrop(CircleShape),
             shape=CircleShape,containerColor=frostedTint(MaterialTheme.colorScheme.secondaryContainer),
             contentColor=MaterialTheme.colorScheme.onSecondaryContainer) {
             val label=stringResource(if(running) R.string.restore_disk_view_progress else R.string.restore_disk_resume)

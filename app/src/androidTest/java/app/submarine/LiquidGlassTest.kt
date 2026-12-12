@@ -984,7 +984,13 @@ class LiquidGlassTest {
         } finally { bitmap.recycle() }
     }
 
-    @Test fun volumeReflectsTheSceneAndKeepsASoftBevelOnDarkWallpaper() {
+    @Test fun volumeReflectsTheSceneAndKeepsASoftBevelOnDarkWallpaper() =
+        volumeReflectsTheScene(GlassStyle.STRONG)
+
+    @Test fun extraVolumeReflectsTheSceneAndKeepsASoftBevelOnDarkWallpaper() =
+        volumeReflectsTheScene(GlassStyle.EXTRA)
+
+    private fun volumeReflectsTheScene(style:GlassStyle) {
         assumeTrue(Build.VERSION.SDK_INT>=33)
         val ins=InstrumentationRegistry.getInstrumentation()
         val uniform=Bitmap.createBitmap(32,32,Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(53,56,59)) }
@@ -994,6 +1000,7 @@ class LiquidGlassTest {
         val pattern=Bitmap.createBitmap(pixels,256,256,Bitmap.Config.ARGB_8888)
         val patterned=mutableStateOf(true)
         val outline=mutableStateOf(false)
+        val tintOpacity=mutableStateOf(.70f)
         val bounds=java.util.concurrent.atomic.AtomicReference<android.graphics.Rect>()
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -1003,7 +1010,7 @@ class LiquidGlassTest {
                         val backdrop=remember { WallpaperBackdrop() }
                         CompositionLocalProvider(
                             LocalBlurRadius provides 8f,LocalCardBackdrop provides backdrop,
-                            LocalGlassStyle provides GlassStyle.STRONG,LocalGlassOutline provides outline.value,
+                            LocalGlassStyle provides style,LocalGlassOutline provides outline.value,
                             LocalGlassHighlight provides GlassHighlight.VOLUME
                         ) {
                             Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
@@ -1012,8 +1019,8 @@ class LiquidGlassTest {
                                     val origin=it.localToScreen(Offset.Zero)
                                     bounds.set(android.graphics.Rect(origin.x.toInt(),origin.y.toInt(),
                                         origin.x.toInt()+it.size.width,origin.y.toInt()+it.size.height))
-                                }.cardBackdrop(RoundedCornerShape(22.dp))
-                                    .background(androidx.compose.ui.graphics.Color(0xB3172832),RoundedCornerShape(22.dp)))
+                                }.cardBackdrop(RoundedCornerShape(22.dp),
+                                    panelTint=androidx.compose.ui.graphics.Color(0xFF172832).copy(alpha=tintOpacity.value)))
                             }
                         }
                     }
@@ -1039,7 +1046,17 @@ class LiquidGlassTest {
                 scenario.onActivity { patterned.value=false }
                 SystemClock.sleep(650)
                 val darkEdge=band()
+                if(style==GlassStyle.EXTRA) {
+                    assertTrue("The glossy contour stays distinct through the tint",darkEdge.average()>band(7).average()+4.0)
+                }
                 val darkCenter=band(32)
+                if(style==GlassStyle.EXTRA) {
+                    scenario.onActivity { tintOpacity.value=1f }
+                    SystemClock.sleep(350)
+                    assertTrue("The contour stays visible over a fully opaque panel",band().average()>band(7).average()+4.0)
+                    assertTrue("Opacity changes the panel fill",kotlin.math.abs(darkCenter.average()-band(32).average())>4.0)
+                    scenario.onActivity { tintOpacity.value=.70f }
+                }
                 scenario.onActivity { outline.value=false }
                 SystemClock.sleep(350)
                 assertTrue("The glass bevel should stay visible on a dark wallpaper",changed(darkEdge,band())>20)

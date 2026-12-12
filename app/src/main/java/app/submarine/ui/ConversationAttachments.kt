@@ -1,7 +1,10 @@
 package app.submarine.ui
 
 import android.graphics.drawable.BitmapDrawable
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -23,12 +26,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.constrainHeight
 import app.submarine.R
+import app.submarine.core.GlassStyle
 import app.submarine.core.Message
 import app.submarine.data.Repository
 import kotlinx.coroutines.CancellationException
@@ -59,58 +68,97 @@ private enum class AttachmentTab(val label: Int) {
         }
     }
     var tab by remember { mutableStateOf(AttachmentTab.Photos) }
-    MediaDialogWithAction(close,allowDismiss=!viewerOpen,blurBehind=false) { interactive, dismiss ->
+    var displayedTab by remember { mutableStateOf(tab) }
+    val listOpacity=remember { Animatable(1f) }
+    LaunchedEffect(tab) {
+        if(displayedTab!=tab) {
+            listOpacity.animateTo(0f,tween(75))
+            displayedTab=tab
+        }
+        listOpacity.animateTo(1f,tween(175))
+    }
+    MediaDialogWithAction(close,allowDismiss=!viewerOpen,blurBehind=false,fixedWindowSize=true) { interactive, dismiss ->
         val shape = RoundedCornerShape(28.dp)
-        Surface(Modifier.padding(20.dp).widthIn(max = 480.dp).fillMaxWidth()
-            .popupBackdrop(shape, scrolledBackdrop, 10.dp), shape = shape,
-            color = frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh, .88f)) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(stringResource(R.string.conversation_attachments), style = MaterialTheme.typography.titleLarge)
-                val categoryScroll=rememberScrollState()
-                Row(Modifier.fillMaxWidth().horizontalEdgeFade(categoryScroll).horizontalScroll(categoryScroll),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AttachmentTab.entries.forEach { category ->
-                        val count = categories?.get(category)?.size ?: 0
-                        FilterChip(selected = tab == category, enabled = interactive, onClick = { tab = category },border=null,
-                            colors=FilterChipDefaults.filterChipColors(containerColor=MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha=.65f)),
-                            label = { Text(stringResource(R.string.attachments_category_count, stringResource(category.label), count)) })
+        val colors=MaterialTheme.colorScheme
+        val rowTextStyle=MaterialTheme.typography.bodyLarge
+        val rowHeight=maxOf(62.dp,with(LocalDensity.current) { rowTextStyle.lineHeight.toDp()*2+20.dp })
+        val rows=categories?.get(displayedTab).orEmpty()
+        val visibleRows=rows.size.coerceAtMost(6)
+        val targetHeight=(rowHeight*visibleRows+6.dp*(visibleRows-1).coerceAtLeast(0)).coerceIn(124.dp,330.dp)
+        val animatedHeight=animateDpAsState(targetHeight,tween(260),label="Attachment viewport height")
+        val latestTarget by rememberUpdatedState(targetHeight)
+        val resizing by remember { derivedStateOf { animatedHeight.value!=latestTarget } }
+        val glassStyle=LocalGlassStyle.current
+        // The lens depends on the panel's dimensions. Reuse plain blur while the height is in motion.
+        CompositionLocalProvider(LocalGlassStyle provides if(resizing) GlassStyle.CLASSIC else glassStyle) {
+            Surface(Modifier.padding(20.dp).widthIn(max = 480.dp).fillMaxWidth()
+                .popupBackdrop(shape, scrolledBackdrop, 10.dp), shape = shape,
+                color = frostedTint(colors.surfaceContainerHigh, .88f)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(stringResource(R.string.conversation_attachments), style = MaterialTheme.typography.titleLarge)
+                    val categoryScroll=rememberScrollState()
+                    Row(Modifier.fillMaxWidth().horizontalEdgeFade(categoryScroll).horizontalScroll(categoryScroll),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AttachmentTab.entries.forEach { category ->
+                            val count = categories?.get(category)?.size ?: 0
+                            val selected=tab==category
+                            val fill by animateColorAsState(if(selected) colors.primary else colors.surfaceContainerLow,
+                                tween(180),label="Attachment tab background")
+                            val ink by animateColorAsState(if(selected) colors.onPrimary else colors.onSurface,
+                                tween(180),label="Attachment tab label")
+                            FilterChip(selected=selected,enabled=interactive,onClick={ tab=category },shape=RoundedCornerShape(16.dp),
+                                border=FilterChipDefaults.filterChipBorder(enabled=interactive,selected=selected,
+                                    borderColor=colors.outlineVariant,selectedBorderColor=colors.primary),
+                                colors=FilterChipDefaults.filterChipColors(containerColor=fill,selectedContainerColor=fill,
+                                    labelColor=ink,selectedLabelColor=ink),
+                                label = { Text(stringResource(R.string.attachments_category_count, stringResource(category.label), count)) })
+                        }
                     }
-                }
-                Crossfade(tab, label = "Attachment category") { category ->
-                    val rows = categories?.get(category).orEmpty()
-                    val list = rememberLazyListState()
-                    Box(Modifier.fillMaxWidth().heightIn(min = 124.dp, max = 330.dp), contentAlignment = Alignment.Center) {
-                        if (categories == null) CircularProgressIndicator(Modifier.size(24.dp))
-                        else if (rows.isEmpty()) Text(stringResource(R.string.attachments_empty),
-                            modifier=Modifier.fillMaxWidth().padding(horizontal=12.dp),textAlign=TextAlign.Center,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        else LazyColumn(Modifier.fillMaxWidth().verticalEdgeFade(list), state = list,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(rows, key = { it.base.id }) { message ->
-                                Surface(shape = RoundedCornerShape(16.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .8f)) {
-                                    Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Row(Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
-                                            .clickable(enabled=interactive && !viewerOpen) {
-                                                if(category==AttachmentTab.Photos) openPhoto(message,rows)
-                                                else dismiss { open(message) }
-                                            }.padding(6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            AttachmentLibraryIcon(repo, message, category)
-                                            Text(message.base.attachment!!.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                        }
-                                        FilledTonalIconButton(enabled = interactive, onClick = { dismiss { jump(message) } }) {
-                                            Icon(Icons.AutoMirrored.Outlined.ArrowForward, stringResource(R.string.attachments_jump))
+                    Box(Modifier.weight(1f,fill=false).fillMaxWidth().clipToBounds().layout { measurable,constraints ->
+                        // Measure the list at its final height. Only its visible viewport changes during the transition.
+                        val contentHeight=constraints.constrainHeight(targetHeight.roundToPx())
+                        val content=measurable.measure(constraints.copy(minHeight=contentHeight,maxHeight=contentHeight))
+                        val height=constraints.constrainHeight(animatedHeight.value.roundToPx())
+                        layout(content.width,height) { content.placeRelative(0,0) }
+                    }) {
+                        key(displayedTab) {
+                            val category=displayedTab
+                            val list = rememberLazyListState()
+                            Box(Modifier.fillMaxSize().graphicsLayer { alpha=listOpacity.value }, contentAlignment = Alignment.Center) {
+                                if (categories == null) CircularProgressIndicator(Modifier.size(24.dp))
+                                else if (rows.isEmpty()) Text(stringResource(R.string.attachments_empty),
+                                    modifier=Modifier.fillMaxWidth().padding(horizontal=12.dp),textAlign=TextAlign.Center,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                else LazyColumn(Modifier.fillMaxWidth().verticalEdgeFade(list), state = list,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(rows, key = { it.base.id }) { message ->
+                                        Surface(shape = RoundedCornerShape(16.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .8f)) {
+                                            Row(Modifier.fillMaxWidth().height(rowHeight).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Row(Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                                                    .clickable(enabled=interactive && category==tab && !viewerOpen) {
+                                                        if(category==AttachmentTab.Photos) openPhoto(message,rows)
+                                                        else dismiss { open(message) }
+                                                    }.padding(6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    AttachmentLibraryIcon(repo, message, category)
+                                                    Text(message.base.attachment!!.name,style=rowTextStyle,maxLines=2,overflow=TextOverflow.Ellipsis)
+                                                }
+                                                FilledTonalIconButton(enabled=interactive && category==tab,onClick={ dismiss { jump(message) } }) {
+                                                    Icon(Icons.AutoMirrored.Outlined.ArrowForward, stringResource(R.string.attachments_jump))
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                     }
+                    Button(onClick = { dismiss(null) }, enabled = interactive,
+                        colors=ButtonDefaults.buttonColors(containerColor=colors.secondary,contentColor=colors.onSecondary),
+                        modifier = Modifier.align(Alignment.End)) { Text(stringResource(R.string.ui_close)) }
                 }
-                FilledTonalButton(onClick = { dismiss(null) }, enabled = interactive,
-                    modifier = Modifier.align(Alignment.End)) { Text(stringResource(R.string.ui_close)) }
             }
         }
     }

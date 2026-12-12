@@ -29,8 +29,8 @@ internal fun passwordKey(password: String,salt: ByteArray): ByteArray {
 
 data class LockStatus(val ready: Boolean = false,val enabled: Boolean = false,val locked: Boolean = true,val covered: Boolean = false,val biometric: Boolean = false,val autoBiometric: Boolean = false,val timeout: Long = 0,val error: String? = null,val pinLength:Int=0)
 
-internal fun LockStatus.hideNotificationContent(deviceLocked:Boolean,appVisible:Boolean):Boolean =
-    !ready || locked || covered || deviceLocked || (enabled && !appVisible)
+internal fun LockStatus.hideNotificationContent(appVisible:Boolean):Boolean =
+    !ready || locked || covered || (enabled && !appVisible)
 
 /** UI access lock; background encrypted delivery continues independently. */
 class AppLock(private val context: Context,private val record: String = "app-lock") {

@@ -16,6 +16,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.OCEAN_WALLPAPER
 import app.submarine.core.VaultState
+import app.submarine.core.codec
 import app.submarine.core.conversationWallpaper
 import app.submarine.core.effectiveListWallpaper
 import app.submarine.ui.renderOceanWallpaper
@@ -47,7 +48,11 @@ class DisplayPreferencesTest {
         assertEquals("wallpaper-custom",state.copy(listWallpaper="wallpaper-custom").effectiveListWallpaper)
         assertEquals("$OCEAN_WALLPAPER/rose",state.copy(themePalette="rose").effectiveListWallpaper)
         assertFalse(state.autoRotateScreen)
-        assertFalse(state.showRotationShortcut)
+    }
+
+    @Test fun retiredRotationPreferenceKeepsExistingScreenRotationSetting() {
+        val saved=codec.decodeFromString<VaultState>("""{"showRotationShortcut":true,"autoRotateScreen":true}""")
+        assertTrue(saved.autoRotateScreen)
     }
 
     @Test fun wallpaperStrokesFollowEachLightPaletteAndKeepTheDarkBase() {

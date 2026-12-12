@@ -28,14 +28,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
@@ -52,12 +55,14 @@ import app.submarine.core.MorseTimeline
 import app.submarine.net.digest
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 internal const val RADIOGRAM_TITLE="Радиограмма"
 internal fun radioKey(profile:String,message:String,text:String)=digest("$profile/$message/$text".encodeToByteArray())
 
-@Composable internal fun RadiogramCard(profile:String,id:String,text:String,preview:RadioOptions?=null,modifier:Modifier=Modifier) {
+@Composable internal fun RadiogramCard(profile:String,id:String,text:String,preview:RadioOptions?=null,modifier:Modifier=Modifier,
+    backdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current) {
     val context=LocalContext.current
     val key=remember(profile,id,text) { radioKey(profile,id,text) }
     val track=remember(text) { MorseTimeline.encode(text) }
@@ -82,10 +87,7 @@ internal fun radioKey(profile:String,message:String,text:String)=digest("$profil
     val progress by remember(key) { derivedStateOf { RadiogramPlayer.state(key) } }
     val speed=progress.playbackSpeed ?: progress.speed ?: options.speed
     var settings by remember(key) { mutableStateOf(false) }
-    if(settings) FrostedAlertDialog(onDismissRequest={settings=false},
-        title={Text("Радиограммы")},text={
-            Column(Modifier.heightIn(max=530.dp).verticalScroll(rememberScrollState())) { RadiogramSettings(showHeading=false) }
-        },confirmButton={TextButton(onClick={settings=false}) {Text("Готово")}})
+    if(settings) RadiogramSettingsDialog(backdrop,close={settings=false})
     val pulse=progress.playing && track.pulseAt(progress.position)!=null
     val gain by animateFloatAsState(if(pulse) 1f else 0f,tween(if(pulse) 40 else 160),label="radio signal")
     val accent=if(options.style==RadioStyle.RECEIVER) Color(0xFFFFCE76) else Color(0xFFA3FAAA)
@@ -127,9 +129,7 @@ internal fun radioKey(profile:String,message:String,text:String)=digest("$profil
                     style=MaterialTheme.typography.labelSmall)
             }
             val shownEnd=if(progress.complete) text.length else progress.revealed.coerceIn(0,text.length)
-            AnimatedVisibility(progress.playing || progress.complete || progress.position>0 || shownEnd>0,
-                enter=expandVertically(tween(240),expandFrom=Alignment.Top)+fadeIn(tween(200)),
-                exit=shrinkVertically(tween(160),shrinkTowards=Alignment.Top)+fadeOut(tween(160))) {
+            RadioTranscriptReveal(progress.playing || progress.complete || progress.position>0 || shownEnd>0) {
                 val highlight=letter?.takeIf { it.textEnd<=shownEnd }
                 val shine=if(highlight==null) 0f else (1f-(progress.position-highlight.end).coerceAtLeast(0)/360f).coerceIn(0f,1f)
                 RadiogramTranscript(transcript,showCursor=!progress.complete &&
@@ -173,6 +173,18 @@ internal fun radioKey(profile:String,message:String,text:String)=digest("$profil
                     Text("Включите звук, чтобы прослушать",style=MaterialTheme.typography.labelLarge)
                 }
             }
+        }
+    }
+}
+
+@Composable private fun RadioTranscriptReveal(visible:Boolean,content:@Composable ()->Unit) {
+    val expansion=animateFloatAsState(if(visible) 1f else 0f,tween(if(visible) 260 else 160),label="radio transcript reveal")
+    // Measure the transcript while it is collapsed so playback only animates the visible height.
+    Layout(content=content,modifier=Modifier.clipToBounds().graphicsLayer { alpha=expansion.value }) { children,constraints ->
+        val child=children.single().measure(constraints.copy(minHeight=0))
+        val height=(child.height*expansion.value).roundToInt().coerceAtLeast(constraints.minHeight)
+        layout(child.width,height) {
+            if(height>0) child.placeRelative(0,0)
         }
     }
 }
@@ -249,6 +261,28 @@ private fun radioTime(ms:Int):String {
     }
 }
 
+@Composable private fun RadiogramSettingsDialog(backdrop:ScrolledBackdrop?,close:()->Unit) {
+    val screen=backdrop.takeIf { LocalPopupGlassSource.current==app.submarine.core.PopupGlassSource.SCREEN }
+    MediaDialogWithAction(close,blurBehind=screen==null) { interactive,dismiss ->
+        val shape=RoundedCornerShape(28.dp)
+        val colors=MaterialTheme.colorScheme
+        val scroll=rememberScrollState()
+        Surface(Modifier.padding(20.dp).widthIn(max=440.dp).fillMaxWidth()
+            .popupBackdrop(shape,screen,minimumBlur=10.dp),shape=shape,
+            color=frostedTint(colors.surfaceContainerHigh,.88f)) {
+            Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                Text("Радиограммы",style=MaterialTheme.typography.titleLarge)
+                Column(Modifier.weight(1f,fill=false).heightIn(max=530.dp).verticalEdgeFade(scroll).verticalScroll(scroll)) {
+                    RadiogramSettings(showHeading=false)
+                }
+                Button(onClick={dismiss(null)},enabled=interactive,modifier=Modifier.align(Alignment.End)) {
+                    Text("Готово")
+                }
+            }
+        }
+    }
+}
+
 @Composable internal fun RadiogramSettings(showHeading:Boolean=true) {
     val context=LocalContext.current
     var options by remember { mutableStateOf(radioOptions(context)) }
@@ -271,7 +305,6 @@ private fun radioTime(ms:Int):String {
         Toggle("Шум радиоэфира",options.noise) { update(options.copy(noise=it)) }
         Text("Громкость шума · ${options.volume*100/30}%")
         Slider(options.volume.toFloat(),{update(options.copy(volume=it.toInt()))},enabled=options.noise,valueRange=0f..30f)
-        Toggle("Аналоговые звуковые эффекты",options.analog) { update(options.copy(analog=it)) }
         Toggle("Свечение индикаторов",options.glow) { update(options.copy(glow=it)) }
         Toggle("Прослушивать только со звуком",options.requireSound) { update(options.copy(requireSound=it)) }
     }

@@ -16,7 +16,9 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
 import android.os.SystemClock
+import android.view.OrientationEventListener
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -47,6 +49,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -69,11 +72,15 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.asImageBitmap
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -105,12 +112,18 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private const val CONTACT_APPLICATIONS="submarine://contact-applications"
+
 class MainActivity : ComponentActivity() {
     private val requestedInvitation = mutableStateOf<String?>(null)
     private fun invitationFrom(intent: Intent): String? =
-        intent.dataString?.takeIf { intent.action == Intent.ACTION_VIEW &&
-            (it.startsWith(INVITATION_LINK_PREFIX) && it.length<MAX_INVITATION_LINK_LENGTH ||
-                !BuildConfig.GROUP_BOT && it.startsWith(GROUP_JOIN_SCHEME) && groupJoinAddress(it)!=null) }
+        if(!BuildConfig.GROUP_BOT && intent.getBooleanExtra("contact-applications",false)) CONTACT_APPLICATIONS else
+            intent.dataString?.takeIf { intent.action == Intent.ACTION_VIEW &&
+                (it.startsWith(INVITATION_LINK_PREFIX) && it.length<MAX_INVITATION_LINK_LENGTH ||
+                    !BuildConfig.GROUP_BOT && (
+                        it.startsWith(GROUP_JOIN_SCHEME) && groupJoinAddress(it)!=null ||
+                        it.startsWith(CONTACT_JOIN_SCHEME) && contactJoinAddress(it)!=null
+                    )) }
     private val requestedChat = mutableStateOf<String?>(null)
     private val requestedCall = mutableStateOf<String?>(null)
     private fun acceptRequestedCallIfUnlocked() {
@@ -166,13 +179,11 @@ class MainActivity : ComponentActivity() {
         acceptRequestedCallIfUnlocked()
         setContent {
             val signedOut by app.profileSession.signedOut.collectAsStateWithLifecycle()
-            val rotationPreference=remember(app) { app.repository.state.map { it.autoRotateScreen }.distinctUntilChanged() }
-            val rotationEnabled by rotationPreference.collectAsStateWithLifecycle(false)
+            val rotationPreference=remember(app) { app.repository.state.map { it.requestedScreenOrientation }.distinctUntilChanged() }
+            val orientation by rotationPreference.collectAsStateWithLifecycle(app.repository.state.value.requestedScreenOrientation)
             val ready by app.repository.ready.collectAsStateWithLifecycle()
-            LaunchedEffect(rotationEnabled,ready) {
-                if(!ready) return@LaunchedEffect
-                val mode=if(rotationEnabled) ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                if(requestedOrientation!=mode) requestedOrientation=mode
+            LaunchedEffect(orientation,ready) {
+                if(ready) applyRotationPreference(orientation)
             }
             if(signedOut) SubmarineTheme { SignedOutProfileScreen(app::resumeProfile) }
             else AppLockGate(app.appLock) {
@@ -180,7 +191,7 @@ class MainActivity : ComponentActivity() {
             // After unlocking, consume the answer before composing the old INCOMING screen.
             if(requestedCall.value == null) {
                 Submarine(app.repository,app.transport,requestedChat.value,requestedInvitation.value,
-                    invitationHandled={ requestedInvitation.value=null; intent.data=null },handledChat={
+                    invitationHandled={ requestedInvitation.value=null; intent.data=null; intent.removeExtra("contact-applications") },handledChat={
                         requestedChat.value=null
                         this@MainActivity.intent.removeExtra("chat")
                         this@MainActivity.intent.removeExtra("group-applications")
@@ -192,12 +203,39 @@ class MainActivity : ComponentActivity() {
 
     }
 
+    private suspend fun applyRotationPreference(orientation:Int) {
+        fun request(target:Int) {
+            if(requestedOrientation!=target) requestedOrientation=target
+        }
+        if(orientation!=ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR) {
+            request(orientation)
+            return
+        }
+        @Suppress("DEPRECATION")
+        val mode=(if(Build.VERSION.SDK_INT>=30) display else windowManager.defaultDisplay)?.mode
+        val naturalLandscape=mode!=null && mode.physicalWidth>mode.physicalHeight
+        val listener=object:OrientationEventListener(this) {
+            override fun onOrientationChanged(degrees:Int) {
+                forcedOrientationForAngle(degrees,naturalLandscape)?.let(::request)
+            }
+        }
+        if(!listener.canDetectOrientation()) {
+            request(orientation)
+            return
+        }
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            listener.enable()
+            try { awaitCancellation() } finally { listener.disable() }
+        }
+    }
+
     private fun notificationChat(intent:Intent):String? =
         intent.getStringExtra("chat")
 }
 
 @OptIn(ExperimentalMaterial3Api::class,ExperimentalLayoutApi::class)
-@Composable internal fun Submarine(repo: Repository, transport: DirectTransport,requestedChat: String?,requestedInvitation:String?,invitationHandled:()->Unit,handledChat: () -> Unit,requestedGroupApplications:Boolean=false) {
+@Composable internal fun Submarine(repo: Repository, transport: DirectTransport,requestedChat: String?,requestedInvitation:String?,invitationHandled:()->Unit,handledChat: () -> Unit,requestedGroupApplications:Boolean=false,
+    sidebarWallpaperInPanel:Boolean=true,sidebarScrollState:LazyListState?=null) {
     val state by repo.state.collectAsStateWithLifecycle()
     var updateRequest by remember { mutableIntStateOf(0) }
     val ready by repo.ready.collectAsStateWithLifecycle()
@@ -205,6 +243,8 @@ class MainActivity : ComponentActivity() {
     val links by transport.links.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val context = LocalContext.current
+    val configuration=androidx.compose.ui.platform.LocalConfiguration.current
+    val wideLandscape=useLandscapeConversations(configuration.orientation,configuration.screenWidthDp)
     val calls = remember { (context.applicationContext as SubmarineApp).calls }
     val callState by calls.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -223,14 +263,30 @@ class MainActivity : ComponentActivity() {
     var addingToFolder by rememberSaveable { mutableStateOf<String?>(null) }
     var groupPage by rememberSaveable { mutableStateOf<String?>(null) }
     var groupInvite by rememberSaveable { mutableStateOf<String?>(null) }
+    var awaitingInvitationPage by rememberSaveable { mutableStateOf<String?>(null) }
     var groupApplications by rememberSaveable { mutableStateOf<String?>(null) }
     var dive by rememberSaveable { mutableStateOf(true) }
     var invite by rememberSaveable { mutableStateOf(false) }
     var invitationInput by rememberSaveable { mutableStateOf<String?>(null) }
+    val invitationGroupReady=state.groups.any { it.id==awaitingInvitationPage }
+    LaunchedEffect(awaitingInvitationPage,invitationGroupReady) {
+        val destination=awaitingInvitationPage
+        if(destination!=null && invitationGroupReady) {
+            chat=null
+            groupPage=destination
+            tab="chats"
+            dive=false
+        }
+    }
+    var reviewContactApplications by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(requestedInvitation,ready,state.profileComplete) {
         if(requestedInvitation!=null && ready && state.profileComplete) {
             dive=false
-            if(groupJoinAddress(requestedInvitation)!=null) groupInvite=requestedInvitation else {
+            if(requestedInvitation==CONTACT_APPLICATIONS) reviewContactApplications=true
+            else if(groupJoinAddress(requestedInvitation)!=null || contactJoinAddress(requestedInvitation)!=null) {
+                awaitingInvitationPage=null
+                groupInvite=requestedInvitation
+            } else {
                 invitationInput=requestedInvitation
                 invite=true
                 addingToFolder=null
@@ -281,7 +337,14 @@ class MainActivity : ComponentActivity() {
     var deletingPeer by remember { mutableStateOf<Peer?>(null) }
     var clearChat by remember { mutableStateOf<String?>(null) }
     fun action(block: suspend () -> Unit) { scope.launch { try { block() } catch(e: CancellationException) { throw e } catch(e: Exception) { snack.showSnackbar(e.message ?: "Не удалось выполнить действие") } } }
-    fun openChat(id: String) { chat = id }
+    fun openChat(id:String) {
+        if(wideLandscape) groupPage=null
+        chat=id
+    }
+    fun openGroup(id:String) {
+        if(wideLandscape) chat=null
+        groupPage=id
+    }
     fun openChatList() { chat = null }
     val internetDisk=transport.disk
     LaunchedEffect(chat,state.internetMessages,state.directProbeOnOpen,internetDisk) {
@@ -433,7 +496,14 @@ class MainActivity : ComponentActivity() {
         "appearance-radiograms" -> "appearance"
         else -> "settings"
     }
-    BackHandler(chat != null || dive || forwarding != null || tab != "chats") { if(forwarding != null) cancelForward() else if(dive) dive = false else if(chat != null) chat = null else tab = parentSettings(tab) }
+    BackHandler(chat != null || dive || forwarding != null || tab != "chats") {
+        when {
+            forwarding!=null -> cancelForward()
+            dive -> dive=false
+            tab!="chats" -> tab=parentSettings(tab)
+            else -> chat=null
+        }
+    }
     val dark = resolvedDark(state)
     val contactHistories=rememberContactHistorySummaries(state,if(ready) repo.identity.id else "",ready,recentChatHistories)
     val activity by produceState<Map<String,Long>?>(null,state.showActivity,state.events,state.callHistory,state.groups,state.statusActivity) {
@@ -464,7 +534,7 @@ class MainActivity : ComponentActivity() {
     val listWallpaperKey=state.effectiveListWallpaper
     val hasCustomWallpaper=if(chat!=null) conversationWallpaper.isNotEmpty() else tab=="chats" && listWallpaperKey.isNotEmpty()
     val blurRadius=if(hasCustomWallpaper) blurStrength else 0f
-    val listBackdrop=remember { WallpaperBackdrop() }
+    val listBackdrop=remember(wideLandscape) { WallpaperBackdrop() }
     val chatBackdrop=remember { WallpaperBackdrop() }
     val activeBackdrop=(if(chat!=null) chatBackdrop else listBackdrop).takeIf {blurRadius>0f}
     CompositionLocalProvider(LocalPlayerObstacles provides playerObstacles,LocalAudioMiniPlayerTravel provides audioPlayerTravel,LocalAudioMiniPlayerOverlay provides audioPlayerOverlay,
@@ -495,10 +565,12 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(callState?.id) { if(callState!=null) { SharedAudio.close(); if(media?.base?.attachment?.mime?.startsWith("video/")==true) media=null } }
         val menuHistoryBackdrop=if(chat!=null) key(chat) { rememberScrolledBackdrop() } else null
         val addBackdrop=rememberScrolledBackdrop(addChoice && state.popupGlassSource==PopupGlassSource.SCREEN && blurStrength>0f)
-        val listWallpaper=rememberLoadedWallpaper(repo,if(ready) listWallpaperKey else "")
+        val listWallpaper=rememberLoadedWallpaper(repo,if(ready || listWallpaperKey.isOceanWallpaper) listWallpaperKey else "",
+            eagerPreview=true)
         var warmConversationWallpaper by remember(repo,profileId) { mutableStateOf(false) }
         val chatWallpaper=if(conversationWallpaper==listWallpaperKey) listWallpaper else
-            rememberLoadedWallpaper(repo,if(ready && (chat!=null || groupPage!=null || warmConversationWallpaper)) conversationWallpaper else "")
+            rememberLoadedWallpaper(repo,if(ready && (chat!=null || groupPage!=null || warmConversationWallpaper)) conversationWallpaper else "",
+                eagerPreview=true)
         val requestedHistory=chat?.let { rememberPreparedChatHistory(state,it,repo.identity.id,recentChatHistories) }
         val canEnterApp=ready && state.profileComplete && !offerQuickSetup && !dive && failure==null
         val firstWallpaperReady=if(chat!=null) chatWallpaper!=null && requestedHistory!=null
@@ -528,11 +600,44 @@ class MainActivity : ComponentActivity() {
             conversationWallpaper.isNotEmpty() }==true
         val updateBlur=blurStrength.takeIf { hasCustomWallpaper || groupNeedsBlur } ?: 0f
         val updateBackdrop=rememberScrolledBackdrop(updateVisible && updateBlur>0f)
+        val splitLayout=wideLandscape && forwarding==null && groupPage!=""
+        val groupPanel:@Composable (String,Boolean,Boolean)->Unit={ groupId,embedded,active ->
+            GroupPage(repo,state,groupId.ifEmpty { null },open={media=it},save=::requestSave,forward=::beginForward,
+                shareLarge=::shareLarge,chooseLarge={ publicChat=it; publicWarning=true },videoOverlay=chatVideo,
+                openDiskSignIn=::openDiskSignIn,sharedWallpaper={chatWallpaper},composer=groupComposers.getOrPut(groupId,::GroupComposeState),
+                openLibraryPhoto=::openLibraryPhoto,libraryViewerOpen=mediaLibraryPhotos.isNotEmpty(),
+                attachmentJump=attachmentJump?.takeIf { it.first==groupId }?.second,onAttachmentJump={attachmentJump=null},
+                openApplications=active && groupApplications==groupId,onApplicationsOpened={groupApplications=null},
+                onInvitationPresented=if(active && awaitingInvitationPage==groupId) ({
+                    if(awaitingInvitationPage==groupId) {
+                        groupInvite=null
+                        awaitingInvitationPage=null
+                    }
+                }) else null,
+                updateBackdrop=updateBackdrop.takeIf { active },embedded=embedded,active=active,openPeer={ peerId ->
+                    groupPage=null
+                    tab="chats"
+                    openChat(peerId)
+                }) { if(groupPage==groupId) groupPage=null }
+        }
         if(ready) UpdatePrompt(state.checkUpdatesOnLaunch,updateRequest,
             presentationReady=entryTransition.currentState=="app" && entryTransition.targetState=="app" &&
                 !entryTransition.isRunning,sceneBackdrop=updateBackdrop,sceneBlur=updateBlur,
             onVisibilityChanged={ updateVisible=it })
         Box(Modifier.fillMaxSize().captureScrolledBackdrop(updateBackdrop.takeIf { groupPage==null })) {
+        val setupScreens=remember { setOf("profile","setupOffer","restoredOffer") }
+        val setupBackdrop=remember { WallpaperBackdrop() }
+        val showEntryWallpaper=wideLandscape || listWallpaperKey.isNotEmpty()
+        if(entryScreen in setupScreens || entryTransition.currentState in setupScreens ||
+            showEntryWallpaper && (entryTransition.currentState!="app" || entryTransition.targetState!="app")) {
+            val colors=MaterialTheme.colorScheme
+            Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(colors.surfaceContainerHigh,colors.background)))) {
+                if(listWallpaperKey.isNotEmpty()) {
+                    SceneWallpaper(listWallpaper,brightness=state.conversationWallpaperBrightness("list",listWallpaperKey.isOceanWallpaper),
+                        regions=setupBackdrop,oceanBase=listWallpaperKey.isOceanWallpaper)
+                }
+            }
+        }
         entryTransition.AnimatedContent(transitionSpec={
             (fadeIn(tween(240))+slideInHorizontally(tween(300)) { it/10 }) togetherWith
                 (fadeOut(tween(180))+slideOutHorizontally(tween(300)) { -it/12 })
@@ -540,29 +645,29 @@ class MainActivity : ComponentActivity() {
         val entrySettled=transition.currentState==androidx.compose.animation.EnterExitState.Visible &&
             transition.targetState==androidx.compose.animation.EnterExitState.Visible
         when(screen) {
-            "intro" -> { DiveScreen(state.roundedSubmarine) { dive = false }; return@entry }
+            "intro" -> { DiveScreen(state.roundedSubmarine,showEntryWallpaper) { dive = false }; return@entry }
             "loading" -> {
-                Surface(Modifier.fillMaxSize()) { Column(Modifier.fillMaxSize().padding(30.dp),
+                Surface(Modifier.fillMaxSize(),color=if(showEntryWallpaper) Color.Transparent else MaterialTheme.colorScheme.surface, contentColor=MaterialTheme.colorScheme.onSurface) { Column(Modifier.fillMaxSize().padding(30.dp),
                     horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
                     PixelSubmarine(Modifier.size(180.dp,120.dp)); Text(failure ?: "Открываем защищённую историю…",style=MaterialTheme.typography.bodyLarge)
                     if(failure == null) LinearProgressIndicator(Modifier.padding(top=24.dp))
                 } }
                 return@entry
             }
-            "profile" -> {
-                ProfileWelcome(repo,openRestoredConnection={ offerRestoredConnection=true },
-                    onImportBusyChanged={ importingProfile=it }) { offerQuickSetup=it }
-                return@entry
-            }
-            "restoredOffer" -> {
-                RestoredConnectionOffer { openSetup ->
-                    if(openSetup) tab="quick"
-                    offerRestoredConnection=false
+            "profile","restoredOffer","setupOffer" -> {
+                CompositionLocalProvider(LocalCardBackdrop provides setupBackdrop.takeIf { listWallpaperKey.isNotEmpty() },
+                    LocalBlurRadius provides maxOf(16f,blurStrength)) {
+                    when(screen) {
+                        "profile" -> ProfileWelcome(repo,openRestoredConnection={ offerRestoredConnection=true },
+                            onImportBusyChanged={ importingProfile=it }) { offerQuickSetup=it }
+                        "restoredOffer" -> RestoredConnectionOffer { openSetup ->
+                            if(openSetup) tab="quick"
+                            offerRestoredConnection=false
+                        }
+                        "setupOffer" -> ProfileSetupOffer(open={ tab="quick"; offerQuickSetup=false },skip={ offerQuickSetup=false })
+                        else -> Unit
+                    }
                 }
-                return@entry
-            }
-            "setupOffer" -> {
-                ProfileSetupOffer(open={ tab="quick"; offerQuickSetup=false },skip={ offerQuickSetup=false })
                 return@entry
             }
         }
@@ -578,38 +683,48 @@ class MainActivity : ComponentActivity() {
             tab="network"
         }
         val remindDiskSignIn=rememberDiskSignInReminder(::openDiskSignIn)
+        val helmAngle=rememberHelmAngle(tab=="chats" && forwarding==null && shownChat==null && groupPage==null)
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        val listContentBackdrop=rememberScrolledBackdrop(listWallpaperKey.isNotEmpty() && blurStrength>0f)
-        AnimatedContent(targetState = shownChat, modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.TopStart,
-            transitionSpec = {
-                val forward = targetState != null
-                val direction = if(forward) 1 else -1
-                ((fadeIn(tween(170)) + slideInHorizontally(tween(180)) { direction * it / 10 }) togetherWith
-                    (fadeOut(tween(1,delayMillis=179)) + slideOutHorizontally(tween(180)) { -direction * it / 12 }))
-                    .apply { targetContentZIndex=1f }.using(null)
-            }, label = "dialogTransition") { screenId ->
-        val dialogSettled=entrySettled && transition.currentState==androidx.compose.animation.EnterExitState.Visible &&
-            transition.targetState==androidx.compose.animation.EnterExitState.Visible
+        val listWallpaperBackdrop=listBackdrop.takeIf { listWallpaperKey.isNotEmpty() && blurStrength>0f }
+        val listContentBackdrop=rememberScrolledBackdrop(listWallpaperBackdrop!=null)
+        val conversationScene:@Composable (String?,Boolean)->Unit={ screenId,dialogSettled ->
+        val contactsPane=splitLayout && screenId==null
         val screenHasWallpaper=if(screenId!=null) conversationWallpaper.isNotEmpty() else tab=="chats" && listWallpaperKey.isNotEmpty()
         val screenRadius=if(screenHasWallpaper) blurStrength else 0f
-        val sceneBackdrop=(if(screenId!=null) chatBackdrop else listBackdrop).takeIf {screenRadius>0f}
+        val sceneBackdrop=(if(screenId!=null) chatBackdrop else listWallpaperBackdrop).takeIf {screenRadius>0f}
+        val colors=MaterialTheme.colorScheme
+        val sceneColor=if(contactsPane) lerp(colors.background,colors.surfaceContainerHigh,.25f) else colors.background
         CompositionLocalProvider(LocalCardBackdrop provides sceneBackdrop,LocalBlurRadius provides screenRadius,LocalHistoryMediaReady provides dialogSettled) {
         Box(Modifier.fillMaxSize().captureScrolledBackdrop(addBackdrop.takeIf { screenId==null })
-            .background(MaterialTheme.colorScheme.background)) {
+            .background(sceneColor)) {
+        if(screenId==null && listWallpaperKey.isNotEmpty()) {
+            val ocean=listWallpaperKey.isOceanWallpaper
+            val brightness=state.conversationWallpaperBrightness("list",ocean)
+            if(!contactsPane) {
+                SceneWallpaper(listWallpaper,brightness,regions=listWallpaperBackdrop,
+                    blurRadius=blurStrength,oceanBase=ocean)
+            } else if(sidebarWallpaperInPanel) {
+                ContactPaneWallpaper(listWallpaper,brightness,ocean,listWallpaperBackdrop,blurStrength)
+            }
+        }
         if(screenId!=null && conversationWallpaper.isNotEmpty()) {
             SceneWallpaper(chatWallpaper,brightness=state.conversationWallpaperBrightness("chat",conversationWallpaper.isOceanWallpaper),
-                regions=sceneBackdrop,oceanBase=conversationWallpaper.isOceanWallpaper)
+                regions=sceneBackdrop,oceanBase=conversationWallpaper.isOceanWallpaper,revealOnEnter=true)
             if(state.conversationChrome==ConversationChrome.FLOATING) WallpaperTopFade()
         }
+        if(screenId==null) {
+            val settingsCover=animateFloatAsState(if(tab=="chats") 0f else 1f,tween(300),label="Settings background")
+            Box(Modifier.matchParentSize().drawBehind { drawRect(colors.background,alpha=settingsCover.value) })
+        }
         val screenInsets=if(screenId!=null) WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
-            else ScaffoldDefaults.contentWindowInsets
+            else ScaffoldDefaults.contentWindowInsets.union(WindowInsets.displayCutout)
         Scaffold(modifier = Modifier.fillMaxSize(),containerColor = Color.Transparent,contentColor = MaterialTheme.colorScheme.onBackground,
-            contentWindowInsets=screenInsets, snackbarHost = { SnackbarHost(snack) { data -> Snackbar(snackbarData=data,modifier=Modifier.padding(horizontal=16.dp,vertical=8.dp),shape=RoundedCornerShape(20.dp),containerColor=MaterialTheme.colorScheme.secondaryContainer,contentColor=MaterialTheme.colorScheme.onSecondaryContainer) } },floatingActionButton = {
+            contentWindowInsets=screenInsets, snackbarHost = { if(!splitLayout || screenId==null) SnackbarHost(snack) { data -> Snackbar(snackbarData=data,modifier=Modifier.padding(horizontal=16.dp,vertical=8.dp),shape=RoundedCornerShape(20.dp),containerColor=MaterialTheme.colorScheme.secondaryContainer,contentColor=MaterialTheme.colorScheme.onSecondaryContainer) } },floatingActionButton = {
             val showHelm = screenId == null && tab == "chats" && forwarding == null
             val submarine=context.applicationContext as SubmarineApp
             val pairing by submarine.pushPairing.state.collectAsStateWithLifecycle()
             val pairingCount=maxOf(pairing.queued,pairing.relayQueued)
+            val contactApplications by submarine.publicGroupJoin.pendingContacts.collectAsStateWithLifecycle()
             val disk=submarine.disk
             val restoreProgress by disk.historyRestoreProgress.collectAsStateWithLifecycle()
             val showHistory = screenId==null && groupPage==null && forwarding==null
@@ -628,63 +743,67 @@ class MainActivity : ComponentActivity() {
                         if(showHelm) 64.dp else 0.dp,tween(220),label="History button position")
                     FloatingDiskHistoryRestore(enabled=showHistory,modifier=Modifier.padding(end=restoreOffset))
                     FloatingControlVisibility(visible=showHelm) {
-                        HomeFloatingButton(listBackdrop,listContentBackdrop,homeBlur,onClick={ tab="settings" }) {
-                            HelmIcon(homeVisible=showHelm && shownChat==null && groupPage==null)
+                        HomeFloatingButton(listWallpaperBackdrop,listContentBackdrop,homeBlur,onClick={ tab="settings" }) {
+                            HelmIcon(helmAngle)
                         }
                     }
                 }
-                if(screenId==null && shownChat==null) {
+                if(screenId==null && (splitLayout || shownChat==null)) {
                     CompositionLocalProvider(LocalScrolledBackdrop provides listContentBackdrop.takeIf { screenRadius>0f }) {
                         Column(Modifier.padding(bottom=playerInset),horizontalAlignment=Alignment.End) {
-                            FloatingControlVisibility(showHelm && groupPage==null && pairingCount>0) {
-                                Box(Modifier.padding(top=6.dp,bottom=8.dp)) {
-                                    HomeFloatingButton(listBackdrop,listContentBackdrop,homeBlur,onClick={ tab="push-requests" }) {
+                            FloatingControlVisibility(showHelm && (splitLayout || groupPage==null) && contactApplications.isNotEmpty(),
+                                modifier=Modifier.offset(x=5.dp)) {
+                                HomeFloatingBadge(contactApplications.size,red=false) {
+                                    HomeFloatingButton(listWallpaperBackdrop,listContentBackdrop,homeBlur,
+                                        onClick={ reviewContactApplications=true }) {
+                                        Icon(Icons.Outlined.PersonAdd,"Заявки в контакты")
+                                    }
+                                }
+                            }
+                            FloatingControlVisibility(showHelm && (splitLayout || groupPage==null) && pairingCount>0,
+                                modifier=Modifier.offset(x=5.dp)) {
+                                HomeFloatingBadge(pairingCount,red=false) {
+                                    HomeFloatingButton(listWallpaperBackdrop,listContentBackdrop,homeBlur,onClick={ tab="push-requests" }) {
                                         Icon(Icons.Outlined.Notifications,stringResource(LocalizedStrings.push_pair_review))
                                     }
-                                    if(pairingCount>0) UnreadBadge(pairingCount,red=false,
-                                        modifier=Modifier.align(Alignment.TopEnd).offset(x=5.dp,y=(-5).dp))
                                 }
                             }
-                            FloatingControlVisibility(showHelm && groupPage==null && unreadJump.count>0) {
-                                Box(Modifier.padding(top=6.dp,bottom=8.dp)) {
-                                    HomeFloatingButton(listBackdrop,listContentBackdrop,homeBlur,onClick={ unreadJump.next?.invoke() }) {
+                            FloatingControlVisibility(showHelm && (splitLayout || groupPage==null) && unreadJump.count>0,
+                                modifier=Modifier.offset(x=5.dp)) {
+                                HomeFloatingBadge(unreadJump.count,red=true) {
+                                    HomeFloatingButton(listWallpaperBackdrop,listContentBackdrop,homeBlur,onClick={ unreadJump.next?.invoke() }) {
                                         Icon(Icons.Outlined.MarkChatUnread,stringResource(LocalizedStrings.next_unread_chat))
                                     }
-                                    val count=unreadJump.count
-                                    if(count>0) UnreadBadge(count,red=true,
-                                        modifier=Modifier.align(Alignment.TopEnd).offset(x=5.dp,y=(-5).dp))
                                 }
                             }
-                            AudioMiniPlayerHomeAnchor(audioPlayerOverlay,settled=dialogSettled)
+                            if(groupPage==null && shownChat==null) AudioMiniPlayerHomeAnchor(audioPlayerOverlay,settled=dialogSettled)
                         }
                     }
                 }
             }
         }) { padding ->
-            // The outgoing conversation stays composed while settings opens. Only the list host animates sections.
+            // Settings pages share the same background while their content crossfades.
             AnimatedContent(targetState = if(screenId==null) tab else "chats", modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.TopStart,
                 transitionSpec = {
                     if(screenId==null && (initialState=="chats" || targetState=="chats")) {
-                        (fadeIn(tween(300)) togetherWith fadeOut(tween(1,delayMillis=299))).apply {
-                            targetContentZIndex=1f
-                        }.using(null)
+                        (fadeIn(tween(300)) togetherWith fadeOut(tween(300))).using(null)
                     } else (fadeIn(tween(220)) togetherWith fadeOut(tween(160))).using(null)
                 },
                 label = "sectionTransition") { section ->
               val sectionHasWallpaper=if(screenId!=null) conversationWallpaper.isNotEmpty() else section=="chats" && listWallpaperKey.isNotEmpty()
               val sectionRadius=if(sectionHasWallpaper) blurStrength else 0f
-              val sectionBackdrop=(if(screenId!=null) chatBackdrop else listBackdrop).takeIf {sectionRadius>0f}
+              val sectionBackdrop=(if(screenId!=null) chatBackdrop else listWallpaperBackdrop).takeIf {sectionRadius>0f}
               CompositionLocalProvider(LocalCardBackdrop provides sectionBackdrop,LocalBlurRadius provides sectionRadius) {
               val destination = section to screenId
               screenStates.SaveableStateProvider(destination.second ?: destination.first) {
                 val screenChat = destination.second
-                Box(Modifier.fillMaxSize().then(if(screenChat==null) Modifier.background(MaterialTheme.colorScheme.background) else Modifier)) {
-                if(screenChat==null && section=="chats" && listWallpaperKey.isNotEmpty()) {
-                    SceneWallpaper(listWallpaper,brightness=state.conversationWallpaperBrightness("list",listWallpaperKey.isOceanWallpaper),
-                        regions=sectionBackdrop,oceanBase=listWallpaperKey.isOceanWallpaper)
-                }
                 val contactsScreen=screenChat==null && section=="chats"
+                Box(Modifier.fillMaxSize()) {
+                if(contactsScreen && contactsPane && !sidebarWallpaperInPanel && listWallpaperKey.isNotEmpty()) {
+                    ContactPaneWallpaper(listWallpaper,state.conversationWallpaperBrightness("list",listWallpaperKey.isOceanWallpaper),
+                        listWallpaperKey.isOceanWallpaper,listWallpaperBackdrop,blurStrength)
+                }
                 val layoutDirection=androidx.compose.ui.platform.LocalLayoutDirection.current
                 val sectionPadding=if(contactsScreen || screenChat!=null) PaddingValues(
                     start=padding.calculateStartPadding(layoutDirection),
@@ -698,7 +817,7 @@ class MainActivity : ComponentActivity() {
                 }
                 Box(Modifier.weight(1f)) {
                 if(screenChat != null) {
-                    val isCurrentChat=screenChat==chat
+                    val isCurrentChat=screenChat==chat && tab=="chats"
                     val chat = screenChat
                     val peer = state.peers.find { it.id == chat }
                     var displayedHistory by remember(screenChat) { mutableStateOf<PreparedChatHistory?>(null) }
@@ -761,13 +880,14 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         },
-                        videoCall={chat?.let {calls.start(it,true)}},call = { chat?.let {calls.start(it)} }, exportHistory = { exportChat = chat; historySaver.launch("Submarine-${java.time.LocalDate.now()}.txt") }, clearHistory = { clearChat = chat }, replySelection = { items.singleOrNull { it.base.id in selectedMessages }?.let { message -> composer.startReply(message); selectedMessages = emptySet() } }, forwardSelection = { items.filter { it.base.id in selectedMessages }.takeIf { it.size in 1..20 && it.none { m->m.deleted } }?.let(::beginForward) }, selected = selectedMessages, toggle = { message -> selectedMessages = if(message.base.id in selectedMessages) selectedMessages - message.base.id else selectedMessages + message.base.id }, clearSelection = { selectedMessages = emptySet() }, deleteSelection = { confirmDelete = items.filter { it.base.id in selectedMessages } }, editSelection = { items.singleOrNull { it.base.id in selectedMessages }?.let { composer.startEdit(it); selectedMessages = emptySet() } }, menu = { if(!it.deleted || state.extraQuickActions) messageMenu = it }, open = { media = it }, save = ::requestSave, info = { if(peer != null) editHost = peer },openGroup={groupPage=it},removeContact = { deletingPeer = peer },manualRead = peer != null && !state.sendReadReceipts,reportRead = { action { repo.reportRead(chat); snack.showSnackbar("Подтверждения прочтения добавлены в очередь") } })
+                        videoCall={chat?.let {calls.start(it,true)}},call = { chat?.let {calls.start(it)} }, exportHistory = { exportChat = chat; historySaver.launch("Submarine-${java.time.LocalDate.now()}.txt") }, clearHistory = { clearChat = chat }, replySelection = { items.singleOrNull { it.base.id in selectedMessages }?.let { message -> composer.startReply(message); selectedMessages = emptySet() } }, forwardSelection = { items.filter { it.base.id in selectedMessages }.takeIf { it.size in 1..20 && it.none { m->m.deleted } }?.let(::beginForward) }, selected = selectedMessages, toggle = { message -> selectedMessages = if(message.base.id in selectedMessages) selectedMessages - message.base.id else selectedMessages + message.base.id }, clearSelection = { selectedMessages = emptySet() }, deleteSelection = { confirmDelete = items.filter { it.base.id in selectedMessages } }, editSelection = { items.singleOrNull { it.base.id in selectedMessages }?.let { composer.startEdit(it); selectedMessages = emptySet() } }, menu = { if(!it.deleted || state.extraQuickActions) messageMenu = it }, open = { media = it }, save = ::requestSave, info = { if(peer != null) editHost = peer },openGroup=::openGroup,removeContact = { deletingPeer = peer },manualRead = peer != null && !state.sendReadReceipts,reportRead = { action { repo.reportRead(chat); snack.showSnackbar("Подтверждения прочтения добавлены в очередь") } })
                     }
                 } else when(destination.first) {
                     "chats" -> {
-                        ChatsScreen(repo,state,links,serviceAccess,networkStatus,onChat = ::chooseRecipient,forwarding = forwarding,forwardingBusy = forwardingBusy,cancelForward = ::cancelForward,add = { folder -> addingToFolder=folder; if(folder==null) addChoice=true else invite=true },openGroup={groupPage=it},dive = { dive = true },network = { tab = "network" },listContentBackdrop=listContentBackdrop,contactHistories=contactHistories,navigationInset=padding.calculateBottomPadding(),unreadJump=unreadJump,
-                            audioHeaderActive=tab=="chats" && groupPage==null && shownChat==null,
-                            onPortholeBounds={ portholeBounds=it })
+                        ChatsScreen(repo,state,links,serviceAccess,networkStatus,onChat = ::chooseRecipient,forwarding = forwarding,forwardingBusy = forwardingBusy,cancelForward = ::cancelForward,add = { folder -> addingToFolder=folder; if(folder==null) addChoice=true else invite=true },openGroup=::openGroup,dive = { dive = true },network = { tab = "network" },listContentBackdrop=listContentBackdrop,contactHistories=contactHistories,navigationInset=padding.calculateBottomPadding(),unreadJump=unreadJump,
+                            openPublicApplications={ id -> openGroup(id); groupApplications=id },
+                            audioHeaderActive=tab=="chats" && (splitLayout || (groupPage==null && shownChat==null)),
+                            onPortholeBounds={ portholeBounds=it },scrollState=sidebarScrollState)
                     }
                     "network" -> NetworkScreen(repo,transport,state,links,add = { invite = true },edit = { editHost = it },dive = { dive = true })
                     "settings" -> SettingsHome { tab = it }
@@ -777,7 +897,12 @@ class MainActivity : ComponentActivity() {
                     "push-requests" -> app.submarine.push.PushPairingScreen()
                     "calls" -> SettingsFeedbackHost { CallSettings(repo,state) }
                     "general" -> SettingsFeedbackHost { GeneralSettings(repo,state,openMacros={tab="macros"}) }
-                    "appearance-radiograms" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp)) { RadiogramSettings() }
+                    "appearance-radiograms" -> {
+                        val scroll=rememberScrollState()
+                        Column(Modifier.fillMaxSize().verticalEdgeFade(scroll).verticalScroll(scroll).padding(24.dp)) {
+                            RadiogramSettings()
+                        }
+                    }
                     "macros" -> SettingsFeedbackHost { MacroSettings(repo) }
                     "about" -> SettingsFeedbackHost(lowerNotice=true) { AboutScreen(repo, checkUpdate = { updateRequest++ },details = { tab = "details" },security = { tab = "security" }) }
                     "security" -> SettingsFeedbackHost { SecurityScreen(repo) }
@@ -793,6 +918,26 @@ class MainActivity : ComponentActivity() {
         }
         }
         }
+        }
+        if(splitLayout) {
+            val selected=groupPage?.let { LandscapeConversation(it,true) }
+                ?: shownChat?.let { LandscapeConversation(it,false) }
+            LandscapeConversations(selected,showConversation=tab=="chats",contacts={ conversationScene(null,entrySettled) }) { route,active,settled ->
+                if(route.group) groupPanel(route.id,true,active)
+                else conversationScene(route.id,entrySettled && settled)
+            }
+        } else {
+            AnimatedContent(targetState=shownChat.takeIf { tab=="chats" },modifier=Modifier.fillMaxSize(),contentAlignment=Alignment.TopStart,
+                transitionSpec={
+                    val direction=if(targetState!=null) 1 else -1
+                    ((fadeIn(tween(170))+slideInHorizontally(tween(180)) { direction*it/10 }) togetherWith
+                        (fadeOut(tween(1,delayMillis=179))+slideOutHorizontally(tween(180)) { -direction*it/12 }))
+                        .apply { targetContentZIndex=1f }.using(null)
+                },label="dialogTransition") { screenId ->
+                val settled=entrySettled && transition.currentState==androidx.compose.animation.EnterExitState.Visible &&
+                    transition.targetState==androidx.compose.animation.EnterExitState.Visible
+                conversationScene(screenId,settled)
+            }
         }
         }
         AudioMiniPlayerLayer(audioPlayerOverlay,positionEnabled=groupPage==null)
@@ -824,42 +969,33 @@ class MainActivity : ComponentActivity() {
             oversized=null; publicChat?.let { shareLarge(file.uri,it) }
         })
         if(attachmentSheet) RecentPhotoSheet(busy = busy,onLarge={publicChat=chat; attachmentSheet=false; publicWarning=true},onDismiss = { attachmentSheet = false },onSelect = { pickingChat = chat; importSelection(it) },onDocuments = { pickingChat = chat; picker.launch(arrayOf("*/*")) },onSystemPicker = { pickingChat = chat; photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },scrolledBackdrop=menuHistoryBackdrop)
-        if(addChoice) CompositionLocalProvider(LocalCardBackdrop provides listBackdrop.takeIf { addBackdrop==null && blurStrength>0f },
+        if(addChoice) CompositionLocalProvider(LocalCardBackdrop provides listBackdrop.takeIf { !splitLayout && addBackdrop==null && blurStrength>0f },
             LocalScrolledBackdrop provides null,LocalBlurRadius provides blurStrength) {
             AddConversationSheet({addChoice=false},{addChoice=false; invite=true},{addChoice=false; groupPage=""},addBackdrop)
         }
-        groupPage?.let { groupId ->
-            GroupPage(repo,state,groupId.ifEmpty { null },open={media=it},save=::requestSave,forward=::beginForward,
-                shareLarge=::shareLarge,chooseLarge={ publicChat=it; publicWarning=true },videoOverlay=chatVideo,
-                openDiskSignIn=::openDiskSignIn,sharedWallpaper={chatWallpaper},composer=groupComposers.getOrPut(groupId,::GroupComposeState),
-                openLibraryPhoto=::openLibraryPhoto,libraryViewerOpen=mediaLibraryPhotos.isNotEmpty(),
-                attachmentJump=attachmentJump?.takeIf { it.first==groupId }?.second,onAttachmentJump={attachmentJump=null},
-                openApplications=groupApplications==groupId,onApplicationsOpened={groupApplications=null},
-                updateBackdrop=updateBackdrop,openPeer={ peerId ->
-                    groupPage=null
-                    tab="chats"
-                    openChat(peerId)
-                }) { groupPage=null }
-        }
-        Box(Modifier.fillMaxSize().safeDrawingPadding().padding(end=8.dp),contentAlignment=Alignment.CenterEnd) {
-            FloatingControlVisibility(state.showRotationShortcut && groupPage!="") {
-                RotationShortcut(state.autoRotateScreen) { action { repo.autoRotateScreen(!state.autoRotateScreen) } }
-            }
-        }
+        if(!splitLayout && tab=="chats") groupPage?.let { groupPanel(it,false,true) }
         if(publicWarning) FrostedAlertDialog(onDismissRequest={publicWarning=false},title={Text(stringResource(LocalizedStrings.ui_download_it_without_encryption))},text={Text(stringResource(LocalizedStrings.ui_yandex_and_anyone_who_has_a_link))},icon={Icon(Icons.Outlined.CloudUpload,null)},confirmButton={Button(onClick={publicWarning=false; largePicker.launch(arrayOf("*/*"))}) { Text(stringResource(LocalizedStrings.ui_select_a_file)) }},dismissButton={FilledTonalButton(onClick={publicWarning=false}) { Text(stringResource(LocalizedStrings.ui_cancellation)) }})
         if(uploadInfo!=null) FrostedAlertDialog(onDismissRequest={},title={Text(stringResource(LocalizedStrings.ui_yandex_disk))},text={Column { Text(uploadInfo.orEmpty()); Spacer(Modifier.height(8.dp)); uploadFraction?.let { fraction -> LinearProgressIndicator(progress={fraction},modifier=Modifier.fillMaxWidth(),drawStopIndicator={}) } ?: LinearProgressIndicator(Modifier.fillMaxWidth()) }},confirmButton={})
         state.contactIntroductions.values.firstOrNull()?.let { request -> key(request.id) { ContactIntroductionNotice(repo,request) } }
+        if(reviewContactApplications) ContactInvitationsDialog(state,submarineApp.publicGroupJoin,
+            close={reviewContactApplications=false},reviewFirst=true)
         groupInvite?.let { url ->
             GroupLinkGuestDialog(url,state.diskUrl.isNotEmpty(),submarineApp.publicGroupJoin,close={groupInvite=null},
                 openDisk={groupInvite=null; openDiskSignIn()},submitted={
-                    groupInvite=null; chat=null; groupPage=it; tab="chats"; dive=false
+                    if(contactJoinAddress(url)!=null) {
+                        groupInvite=null
+                        action { snack.showSnackbar("Заявка в контакты отправлена") }
+                    } else awaitingInvitationPage=it
                 })
         }
         if(invite) key(invitationInput,addingToFolder) { InviteDialog(repo,invitationInput,addingToFolder==null,onClose = { invite = false; invitationInput=null; addingToFolder=null },copy = ::copy,share = {
             context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT,repo.invitation()) },"Пригласить в Submarine"))
         },add={value,host -> repo.addPeer(value,host,addingToFolder)},requestViaGroup={group,target,accept ->
             repo.groupContact(group,target,accept)
-        },openGroupLink={url -> invite=false; invitationInput=null; addingToFolder=null; groupInvite=url}) }
+        },openGroupLink={url ->
+            invite=false; invitationInput=null; addingToFolder=null
+            awaitingInvitationPage=null; groupInvite=url
+        }) }
         editHost?.let { peer ->
             MediaDialogWithAction({ editHost=null },blurBehind=false) { _,dismiss ->
                 val shape=RoundedCornerShape(28.dp)
@@ -1077,19 +1213,36 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
         ConversationAlertIcon(alert,Modifier.align(if(hasActivityDot) Alignment.BottomStart else Alignment.BottomEnd),badge=true)
     }
 }
-@Composable private fun HomeFloatingButton(wallpaper:WallpaperBackdrop,scroll:ScrolledBackdrop?,blur:Float,
+@Composable private fun ContactPaneWallpaper(wallpaper:LoadedWallpaper?,brightness:Float,oceanBase:Boolean,
+    backdrop:WallpaperBackdrop?,blurRadius:Float) {
+    SceneWallpaper(wallpaper,brightness=brightness,regions=backdrop,blurRadius=blurRadius,oceanBase=oceanBase,
+        wallpaperBlur=5.dp,wallpaperTint=MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha=.12f))
+}
+
+@Composable private fun HomeFloatingButton(wallpaper:WallpaperBackdrop?,scroll:ScrolledBackdrop?,blur:Float,
     onClick:()->Unit,content:@Composable ()->Unit) {
     val colors=MaterialTheme.colorScheme
     val glass=blur>0f
     val glassTint=androidx.compose.ui.graphics.lerp(colors.surfaceContainerHigh,colors.primary,.22f)
     CompositionLocalProvider(LocalCardBackdrop provides wallpaper.takeIf { glass },
         LocalBlurRadius provides blur,LocalScrolledBackdrop provides scroll) {
-        FloatingActionButton(onClick=onClick,modifier=Modifier.size(56.dp).cardBackdrop(CircleShape),
+        FloatingActionButton(onClick=onClick,modifier=Modifier.size(56.dp).floatingExtraGlassShadow(CircleShape)
+            .cardBackdrop(CircleShape),
             shape=CircleShape,
             containerColor=if(glass) frostedTint(glassTint,.38f) else colors.primary,
             contentColor=if(glass) colors.onSurface else colors.onPrimary,
             elevation=if(glass) FloatingActionButtonDefaults.elevation(0.dp,0.dp,0.dp,0.dp) else FloatingActionButtonDefaults.elevation(),
             content=content)
+    }
+}
+
+@Composable private fun HomeFloatingBadge(count:Int,red:Boolean,content:@Composable ()->Unit) {
+    var lastCount by remember { mutableIntStateOf(count) }
+    SideEffect { if(count>0) lastCount=count }
+    Box(Modifier.padding(top=1.dp,bottom=8.dp)) {
+        Box(Modifier.padding(top=5.dp,end=5.dp)) { content() }
+        val displayed=count.takeIf { it>0 } ?: lastCount
+        if(displayed>0) UnreadBadge(displayed,red,modifier=Modifier.align(Alignment.TopEnd))
     }
 }
 
@@ -1102,7 +1255,7 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable private fun ChatsScreen(repo: Repository,state: VaultState,links: Map<String,LinkState>,serviceAccess: ServiceAccess,networkStatus: app.submarine.net.NetworkStatus,onChat: (String)->Unit,forwarding: List<Message>?,forwardingBusy: Boolean,cancelForward: ()->Unit,add: (String?)->Unit,openGroup:(String)->Unit,dive: ()->Unit,network: ()->Unit,listContentBackdrop:ScrolledBackdrop?,contactHistories:androidx.compose.runtime.State<Map<String,ContactHistorySummary>?>,navigationInset:androidx.compose.ui.unit.Dp,unreadJump:UnreadChatJump,
-    audioHeaderActive:Boolean,onPortholeBounds:(Rect?)->Unit) {
+    openPublicApplications:(String)->Unit,audioHeaderActive:Boolean,onPortholeBounds:(Rect?)->Unit,scrollState:LazyListState?=null) {
     val orderScope=rememberCoroutineScope()
     var ordering by remember { mutableStateOf(false) }
     var ordered by remember { mutableStateOf(emptyList<String>()) }
@@ -1139,9 +1292,13 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
     val keys=remember(visibleChats,baseOrder,ordered,ordering) { orderedChatKeys(visibleChats,if(ordering) ordered else baseOrder) }
     val histories=contactHistories.value
     val groupRequests=remember(groups) { groups.mapValues { (_,group) -> group.pendingContactApplicants() } }
-    val unreadCounts=remember(available,histories,groups,state.groupUnread,groupRequests) {
+    val publicApplications by (bannerContextForFolders.applicationContext as SubmarineApp)
+        .publicGroupJoin.pending.collectAsStateWithLifecycle()
+    val unreadCounts=remember(available,histories,groups,state.groupUnread,groupRequests,publicApplications) {
         available.associateWith { key ->
-            groups[key]?.let { state.unreadGroupLines(it).size+groupRequests.getValue(key).size } ?: (histories?.get(key)?.unread ?: 0)
+            groups[key]?.let {
+                state.unreadGroupLines(it).size+groupRequests.getValue(key).size+publicApplications[it.id].orEmpty().size
+            } ?: (histories?.get(key)?.unread ?: 0)
         }
     }
     val folderUnread=remember(state.contactFolders,unreadCounts,assigned) {
@@ -1155,7 +1312,7 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
         unreadChatNavigationOrder(available,state.chatOrder,if(showFolders) state.contactFolders else emptyList())
     }
     val folderPage=currentFolder?.id.takeIf { showFolders }
-    val chatsScroll=rememberLazyListState()
+    val chatsScroll=scrollState ?: rememberLazyListState()
     val categoryOpacity=remember { Animatable(1f) }
     val cardReveal=remember { Animatable(1f) }
     var swipeProgress by remember { mutableFloatStateOf(0f) }
@@ -1429,6 +1586,7 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
     val forwardingGlass=listContentBackdrop.takeIf { forwardingReveal.targetState || forwardingReveal.currentState }
     val overscroll=rememberBackdropOverscroll(listContentBackdrop)
     fun LazyListScope.categoryItems(displayFolder:ContactFolder?,pageKeys:List<String>,pageSaved:Boolean,isPreview:Boolean) {
+        val placement=if(isPreview) null else androidx.compose.animation.core.spring<IntOffset>()
         val fadeCategory=if(isPreview) Modifier else Modifier.graphicsLayer {
             translationX=chatsScroll.layoutInfo.viewportSize.width*swipeProgress
             alpha=categoryOpacity.value
@@ -1479,7 +1637,9 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
             }
             }
         }
-        if(pageSaved) item("contact-list-saved") { Box(fadeCategory) {
+        if(pageSaved) item("contact-list-saved") { Box(
+            Modifier.animateItem(fadeInSpec=null,placementSpec=placement,fadeOutSpec=null).then(fadeCategory)
+        ) {
             val last=contactHistories.value?.get(repo.identity.id)?.last
             val preview=last?.let { if(it.deleted) "Сообщение удалено" else chatPreview(it.text,it.base.attachment) }
                 ?: stringResource(LocalizedStrings.chat_list_saved_preview)
@@ -1497,7 +1657,7 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
             val peer=contacts[key]
             val dragging=draggedChat==key
             Row(Modifier.fillMaxWidth().animateItem(fadeInSpec=null,
-                placementSpec=if(dragging || isPreview) null else androidx.compose.animation.core.spring(),fadeOutSpec=null).then(rowMotion(rowIndex))
+                placementSpec=placement.takeUnless { dragging },fadeOutSpec=null).then(rowMotion(rowIndex))
                 .zIndex(if(dragging) 1f else 0f).graphicsLayer {
                     if(dragging) chatsScroll.layoutInfo.visibleItemsInfo.firstOrNull { it.key==key }?.let {
                         translationY=draggedTop-it.offset
@@ -1505,19 +1665,27 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
                 },verticalAlignment=Alignment.CenterVertically) { Box(Modifier.weight(1f)) {
                 if(group!=null) {
                     val requests=groupRequests.getValue(key)
+                    val linkRequests=publicApplications[group.id].orEmpty().size
                     val last=group.lines.lastOrNull { it.id !in group.hiddenLines }
                     val preview=when {
                         group.invited -> "Приглашение в группу · "+group.title
+                        linkRequests>0 -> "Заявки по ссылке · $linkRequests"
                         requests.size==1 -> stringResource(LocalizedStrings.group_contact_request_from,group.contactApplicantName(requests.single()))
                         requests.isNotEmpty() -> stringResource(LocalizedStrings.group_contact_requests_count,requests.size)
                         else -> last?.let { chatPreview(it.text,it.attachment,incoming=it.author!=repo.identity.id) } ?: "Групповой чат"
                     }
                     ChatRow(group.title,preview,false,false,photo=rememberGroupAvatar(repo,group),unread=unreadCounts[key] ?: 0,
-                        opacity=state.chatCardOpacity,eventPreview=group.invited || requests.isNotEmpty() ||
+                        opacity=state.chatCardOpacity,eventPreview=group.invited || linkRequests>0 || requests.isNotEmpty() ||
                             last?.text?.let(::groupInvitationPreview)!=null,compact=compactContactRow,redBadge=state.redUnreadBadges,
                         alert=state.conversationAlerts[group.id],showBackground=showContactBackground,
                         water=water.takeIf { waterEnabled },waterPending=key in waitingForWater) {
-                        if(!isPreview && !ordering && !forwardingBusy) { if(forwarding!=null) onChat(group.id) else openGroup(group.id) }
+                        if(!isPreview && !ordering && !forwardingBusy) {
+                            when {
+                                forwarding!=null -> onChat(group.id)
+                                linkRequests>0 -> openPublicApplications(group.id)
+                                else -> openGroup(group.id)
+                            }
+                        }
                     }
                 } else if(peer!=null) {
                     val history=contactHistories.value?.get(peer.id)
@@ -1585,9 +1753,10 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
         }
         }
     Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-    LazyColumn(Modifier.fillMaxSize().then(categorySwipe).underlapScrollPanels(forwardingGlass,bottom=false)
+    Box(Modifier.matchParentSize().underlapScrollPanels(forwardingGlass,bottom=false)
+        .captureScrolledBackdrop(listContentBackdrop)) {
+    LazyColumn(Modifier.fillMaxSize().then(categorySwipe)
         .onGloballyPositioned { listBounds=Rect(it.positionInRoot(),Size(it.size.width.toFloat(),it.size.height.toFloat())) }
-        .captureScrolledBackdrop(listContentBackdrop)
         .scrollDecoration(chatsScroll,transparentEdges=state.effectiveListWallpaper.isNotEmpty(),bottomFade=10.dp,bottomStrength=.28f,
             topFade=48.dp,topFadePlateau=.06f,topFadeRamp=48.dp)
         .placeBackdropOverscroll(overscroll),
@@ -1655,6 +1824,7 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
                 categoryItems(folder,previewKeys,state.showSavedChat && folder==null,isPreview=true)
             }
         }
+    }
     }
     if(forwarding==null) ContactsGarland(state.holiday,chatsScroll,Modifier.align(Alignment.TopCenter))
     }
@@ -1886,7 +2056,7 @@ private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val
     val switchingInvitation=generatingSecure || !qrReady
     suspend fun readInvitation(value:String,scanned:Boolean=false) {
         if(checkingInvitation) return
-        if(openGroupLink!=null && groupJoinAddress(value)!=null) {
+        if(openGroupLink!=null && (groupJoinAddress(value)!=null || contactJoinAddress(value)!=null)) {
             openGroupLink(value)
             return
         }
@@ -2069,9 +2239,9 @@ private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val
     }
 }
 
-@Composable private fun DiveScreen(rounded:Boolean,close:()->Unit) {
+@Composable private fun DiveScreen(rounded:Boolean,showEntryBackdrop:Boolean,close:()->Unit) {
     LaunchedEffect(Unit) { delay(2400); close() }
-    Surface(Modifier.fillMaxSize()) {
+    Surface(Modifier.fillMaxSize(),color=if(showEntryBackdrop) Color.Transparent else MaterialTheme.colorScheme.surface, contentColor=MaterialTheme.colorScheme.onSurface) {
             Column(Modifier.fillMaxSize().systemBarsPadding().padding(28.dp),horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.Center) {
                 Caption("SUBMARINE")
                 Spacer(Modifier.height(12.dp))

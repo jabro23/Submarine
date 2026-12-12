@@ -18,10 +18,12 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -89,7 +91,8 @@ internal object SystemEmojiCache {
     val currentPick by rememberUpdatedState(onPick)
     val grid = rememberScrollState()
     LaunchedEffect(category) { grid.scrollTo(0) }
-    val shape=if(sharedPanel) androidx.compose.ui.graphics.RectangleShape else androidx.compose.foundation.shape.RoundedCornerShape(topStart=22.dp,topEnd=22.dp)
+    val shape=if(sharedPanel) androidx.compose.ui.graphics.RectangleShape else RoundedCornerShape(topStart=22.dp,topEnd=22.dp)
+    val emojiShape=RoundedCornerShape(14.dp)
     Surface(modifier=if(sharedPanel) modifier else modifier.cardBackdrop(22.dp),
         color=if(sharedPanel) Color.Transparent else frostedTint(MaterialTheme.colorScheme.surfaceContainer),shape=shape) {
         Column(Modifier.fillMaxSize()) {
@@ -111,7 +114,9 @@ internal object SystemEmojiCache {
                         rows.forEach { row ->
                             Row(Modifier.fillMaxWidth()) {
                                 row.forEach { emoji ->
-                                    Box(Modifier.weight(1f).height(42.dp).clickable { if(currentPick(emoji)) { history.used(emoji); revision++ } },contentAlignment = Alignment.Center) {
+                                    Box(Modifier.weight(1f).height(42.dp).clip(emojiShape)
+                                        .clickable { if(currentPick(emoji)) { history.used(emoji); revision++ } },
+                                        contentAlignment = Alignment.Center) {
                                         val bitmap = rendered[emoji]
                                         if(bitmap != null) Image(bitmap.asImageBitmap(),emoji,Modifier.size(glyphSize)) else EmojiGlyph(emoji)
                                     }

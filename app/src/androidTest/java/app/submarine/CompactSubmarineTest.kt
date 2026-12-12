@@ -50,6 +50,32 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicReference
 
 class CompactSubmarineTest {
+    @Test fun fullSizeBezelCoversTheOutsideOfThePorthole() {
+        val instrumentation=InstrumentationRegistry.getInstrumentation()
+        val area=AtomicReference<Rect>()
+        val uptime=ConnectionUptime(SystemClock.elapsedRealtime()-60_000L)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                MaterialTheme(colorScheme=androidx.compose.material3.darkColorScheme(surfaceContainerHighest=Color.Green)) {
+                    Box(Modifier.fillMaxSize(),contentAlignment=androidx.compose.ui.Alignment.Center) {
+                        ConnectionSubmarine(ServiceAccess.GOOGLE,Modifier.size(200.dp).onGloballyPositioned {
+                            area.set(Rect(it.positionOnScreen(),Size(it.size.width.toFloat(),it.size.height.toFloat())))
+                        },bezelUptime=uptime,relief=true)
+                    }
+                }
+            } }
+            instrumentation.waitForIdleSync()
+            Thread.sleep(520)
+            val bounds=checkNotNull(area.get())
+            val bitmap=instrumentation.uiAutomation.takeScreenshot()
+            try {
+                val color=bitmap.getPixel(bounds.center.x.toInt(),bounds.bottom.toInt()-2)
+                assertTrue("The bezel track should reach the bottom edge",
+                    android.graphics.Color.green(color)>180 && android.graphics.Color.blue(color)<90)
+            } finally { bitmap.recycle() }
+        }
+    }
+
     @Test fun portholeReliefShadesTheInnerBezelWithoutCoveringItsOuterEdge() {
         val instrumentation=InstrumentationRegistry.getInstrumentation()
         val flat=AtomicReference<Rect>()

@@ -105,11 +105,23 @@ internal fun parseNickTint(data:String?):NickTint? {
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     internal val outgoingGroupJoins:List<OutgoingGroupJoin> = emptyList(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    internal val outgoingContactJoins:List<OutgoingGroupJoin> = emptyList(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    internal val publicContactLinks:List<PublicGroupLink> = emptyList(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    internal val publicContactOrigin:String?=null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    internal val invitationDecisions:List<InvitationDecision> = emptyList(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    internal val invitationReviews:Map<String,List<GroupJoinReview>> = emptyMap(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     internal val publicGroupReceiverOrigins:Map<String,String> = emptyMap(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     internal val publicGroupReceiverRenewalDays:Map<String,Long> = emptyMap(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     internal val publicGroupReceiverProvisionKeys:Map<String,String> = emptyMap(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    internal val publicGroupHostingSignedOut:Set<String> = emptySet(),
     val showDirectDeliveryIndicator:Boolean=true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val showContactFolders:Boolean=true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val showChatsCategoryLabel:Boolean=true,
@@ -234,7 +246,7 @@ internal fun parseNickTint(data:String?):NickTint? {
     val macroDefinitionsChangedAt:Long = 0,
     val lastMacroReplyAt:Long = 0,
     val lastMacroStatusAt:Long = 0,
-    val showAudioPlayhead:Boolean = true,
+    val showAudioPlayhead:Boolean = false,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val showHeaderEqualizer:Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
@@ -252,8 +264,12 @@ internal fun parseNickTint(data:String?):NickTint? {
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     @kotlinx.serialization.SerialName("telemostEnabled")
     private val retiredMeetingOption:Boolean = true,
-    val autoRotateScreen:Boolean = false,
-    val showRotationShortcut:Boolean = false,
+    val autoRotateScreen:Boolean = true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val forceAutoRotateScreen:Boolean = false,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    @kotlinx.serialization.SerialName("showRotationShortcut")
+    private val retiredRotationPreference:Boolean = false,
     val oceanWallpaperEnabled:Boolean = true,
     val listOceanWallpaperEnabled:Boolean = true,
     val invertLightOceanWallpaper:Boolean = false,
@@ -304,7 +320,7 @@ internal const val CONVERSATION_PANEL_OPACITY="conversation-panels"
 internal val VaultState.conversationPanelOpacity:Float
     get() = (wallpaperPanelOpacity[CONVERSATION_PANEL_OPACITY] ?: wallpaperPanelOpacity["chat-top"]
         ?: wallpaperPanelOpacity["group-top"] ?: wallpaperPanelOpacity["chat-bottom"]
-        ?: wallpaperPanelOpacity["group-bottom"] ?: .86f).coerceIn(0f,1f)
+        ?: wallpaperPanelOpacity["group-bottom"] ?: .62f).coerceIn(0f,1f)
 
 @Serializable data class Invitation(val version: Int = 1, val fingerprint: String, val name: String, val hosts: List<String>, val port: Int = DEFAULT_PORT, val diskUrl: String = "", val signingKey: String = "", val encryptionKey: String = "", val signature: String = "")
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)

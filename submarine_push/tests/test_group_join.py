@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from group_join import GroupJoinBroker, LocalHandler, signed_bytes
+from group_join import GroupJoinBroker, LocalHandler, invitation_broker, signed_bytes
 from group_join_wsgi import create_application
 from relay_transport import b64, unb64
 
@@ -47,14 +47,36 @@ class GroupJoinTests(unittest.TestCase):
         data = b"".join(self.broker(env, lambda status, _headers: code.append(int(status.split()[0]))))
         return code[0], json.loads(data)
 
-    def command(self, actor, action, payload=None, *, link=None, token=None, tamper=None):
+    def command(self, actor, action, payload=None, *, link=None, token=None, tamper=None, contact=False, wrong_namespace=False):
         link = link or self.link
         payload = {} if payload is None else payload
         spki = actor.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
-        proof = actor.sign(signed_bytes(action, link, self.now, payload), ec.ECDSA(hashes.SHA256()))
+        domain = not contact if wrong_namespace else contact
+        proof = actor.sign(signed_bytes(action, link, self.now, payload, domain), ec.ECDSA(hashes.SHA256()))
         command = {"action": action, "time": self.now, "key": b64(spki), "sig": b64(proof),
                    "data": payload if tamper is None else tamper}
-        return self.http("POST", "/v1/group-joins/" + link, json.dumps(command).encode(), token)
+        endpoint = "/v1/contact-joins/" if contact else "/v1/group-joins/"
+        return self.http("POST", endpoint + link, json.dumps(command).encode(), token)
+
+    def test_one_host_isolates_contact_and_group_requests(self):
+        self.assertEqual(self.create()[0], 200)
+        self.assertEqual(self.apply()[0], 200)
+        self.broker = invitation_broker(self.database, self.key, "https://example.com", lambda: self.now)
+        self.assertEqual(self.http("GET", "/contact-health")[0], 200)
+        self.assertEqual(self.http("GET", "/c/" + self.link)[0], 404)
+        body = {"group": self.group, "duration": "week", "descriptor": self.descriptor}
+        self.assertEqual(self.command(self.admin, "create", body, token=self.key, contact=True)[0], 200)
+        self.assertEqual(self.command(self.guest, "status", contact=True, wrong_namespace=True)[0], 403)
+        self.assertEqual(self.command(self.guest, "status", contact=True)[0], 404)
+        other_request = token_hex(16)
+        self.assertEqual(self.command(self.guest, "apply", {"request": other_request, "envelope": self.envelope}, contact=True)[0], 200)
+        self.assertEqual(self.command(self.stranger, "list", contact=True)[0], 403)
+        proof = b64(b"signed contact receipt")
+        self.assertEqual(self.command(self.admin, "decide",
+                                      {"request": other_request, "decision": "approved", "receipt": proof}, contact=True)[0], 200)
+        self.assertEqual(self.command(self.guest, "status", contact=True)[1],
+                         {"request": other_request, "state": "approved", "receipt": proof})
+        self.assertEqual(self.command(self.guest, "status")[1], {"request": self.request, "state": "pending"})
 
     def create(self, duration="week", *, link=None, group=None, token=True):
         return self.command(self.admin, "create", {

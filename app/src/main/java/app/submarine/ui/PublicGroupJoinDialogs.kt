@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material3.*
@@ -36,13 +37,18 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import app.submarine.R.string as LocalizedStrings
 import app.submarine.core.*
 import app.submarine.net.GroupJoinPreview
 import app.submarine.net.GroupJoinHealthError
@@ -61,14 +67,20 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.security.SecureRandom
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 
 private enum class ReceiverSetupMode { AUTOMATIC, MANUAL_HOSTING, OWN_SERVER }
 private enum class InvitationAction { PRIMARY, SECONDARY, DESTRUCTIVE }
+private const val GROUP_LINK_NETWORK_HINT="Подача и рассмотрение заявок по ссылке доступны, когда открывается сайт приглашений. В режиме «Только Яндекс» сайт PythonAnywhere может быть недоступен."
 
 @Composable internal fun GroupLinkAdminDialog(
     group:SubGroup,links:List<PublicGroupLink>,client:PublicGroupJoinClient,close:()->Unit,
     receiverOrigin:String?=null,renewalDays:Map<String,Long> = emptyMap(),
-    provisionKeys:Map<String,String> = emptyMap()
+    provisionKeys:Map<String,String> = emptyMap(),
+    signedOutHosting:Set<String> = emptySet(),
+    decisions:List<InvitationDecision> = emptyList()
 ) {
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
@@ -134,7 +146,8 @@ private enum class InvitationAction { PRIMARY, SECONDARY, DESTRUCTIVE }
         repeat(4) { attempt ->
             try {
                 origin=client.configureReceiver(group.id,installed.origin,installed.provision,installed.renewalDay)
-                leaveSetup()
+                setupKey=""
+                setupCheckError=null
                 return@run
             } catch(e:CancellationException) {
                 throw e
@@ -159,10 +172,11 @@ private enum class InvitationAction { PRIMARY, SECONDARY, DESTRUCTIVE }
         onPauseOrDispose { check?.cancel() }
     }
     FrostedAlertDialog(onDismissRequest={ if(!busy) { if(setup) leaveSetup() else close() } },
-        title={Text("Ссылка на вступление")},
+        title={FittedInvitationText("Ссылка на группу")},
         icon={Icon(Icons.Outlined.Link,null)},
         modifier=Modifier.systemBarsPadding().imePadding(),
         properties=DialogProperties(decorFitsSystemWindows=false),
+        minimumContainerOpacity=.60f,
         text={
             AnimatedContent(setup,label="Настройки приглашений",modifier=Modifier.fillMaxWidth(),transitionSpec={
                 (fadeIn(tween(220)) togetherWith fadeOut(tween(180))).using(
@@ -172,9 +186,15 @@ private enum class InvitationAction { PRIMARY, SECONDARY, DESTRUCTIVE }
                 Column(Modifier.fillMaxWidth().heightIn(max=530.dp).verticalEdgeFade(scroll).verticalScroll(scroll),
                     verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     if(settings) {
+                        val connectedAccount=Uri.parse(setupOrigin).host?.takeIf {
+                            pythonAnywherePanel(setupOrigin)!=null && !provisionKeys[setupOrigin].isNullOrBlank() &&
+                                setupOrigin !in signedOutHosting
+                        }
                         GroupReceiverSetup(group.title,setupMode,{setupMode=it},setupOrigin,{setupOrigin=it;error=null},
-                            setupKey,{setupKey=it},busy,
+                            setupKey,{setupKey=it},busy,connectedAccount=connectedAccount,
+                            signOutHosting={run { client.signOutHosting(group.id,setupOrigin) }},
                             showError={error=it},installHosting=::installHosting) {
+                            SettingsHint(GROUP_LINK_NETWORK_HINT)
                             val server=runCatching { groupJoinOrigin(setupOrigin) }.getOrNull()
                             val panel=server?.let(::pythonAnywherePanel)
                             if(server!=null && panel!=null) {
@@ -203,21 +223,24 @@ private enum class InvitationAction { PRIMARY, SECONDARY, DESTRUCTIVE }
                                     InvitationQrImage(image,"QR-код приглашения",Modifier.fillMaxSize())
                                 }
                             }
-                            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                                InvitationButton("Копировать",modifier=Modifier.weight(1f),enabled=!busy,onClick={
-                                    context.getSystemService(ClipboardManager::class.java)
-                                        .setPrimaryClip(ClipData.newPlainText("Submarine",groupJoinAppLink(active.url)))
-                                })
-                                InvitationButton("Поделиться",modifier=Modifier.weight(1f),enabled=!busy,onClick={
-                                    context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                                        type="text/plain"
-                                        putExtra(Intent.EXTRA_TEXT,groupJoinAppLink(active.url))
-                                    },null))
-                                })
+                            Column(verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                                Text("Копировать ссылку",style=MaterialTheme.typography.labelMedium)
+                                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                    InvitationButton("Для Submarine",Modifier.weight(1f),enabled=!busy,fitLabel=true) {
+                                        context.getSystemService(ClipboardManager::class.java)
+                                            .setPrimaryClip(ClipData.newPlainText("Submarine",groupJoinAppLink(active.url)))
+                                    }
+                                    InvitationButton("URL",enabled=!busy) {
+                                        context.getSystemService(ClipboardManager::class.java)
+                                            .setPrimaryClip(ClipData.newPlainText("Submarine",active.url))
+                                    }
+                                }
                             }
-                            InvitationButton("Копировать ссылку для браузера",Modifier.fillMaxWidth(),enabled=!busy) {
-                                context.getSystemService(ClipboardManager::class.java)
-                                    .setPrimaryClip(ClipData.newPlainText("Submarine",active.url))
+                            InvitationButton("Поделиться",Modifier.fillMaxWidth(),enabled=!busy) {
+                                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                                    type="text/plain"
+                                    putExtra(Intent.EXTRA_TEXT,groupJoinAppLink(active.url))
+                                },null))
                             }
                             if(askingToRevoke) {
                                 Text("Отозвать ссылку? Новые заявки перестанут поступать.")
@@ -254,10 +277,11 @@ private enum class InvitationAction { PRIMARY, SECONDARY, DESTRUCTIVE }
                             }
                         }
                         if(draft==null) {
-                            InvitationButton("Настроить сервер приглашений",Modifier.fillMaxWidth(),enabled=!busy,
+                            InvitationButton("Настроить сервер",Modifier.fillMaxWidth(),enabled=!busy,fitLabel=true,
                                 action=if(origin.isBlank()) InvitationAction.PRIMARY else InvitationAction.SECONDARY,onClick=::openSetup)
                         }
                         if(links.any { !it.creating }) {
+                            SettingsHint(GROUP_LINK_NETWORK_HINT)
                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
                                     Text("Заявки",modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
                                     InvitationButton("Обновить",enabled=!busy) { run { client.refresh(group.id) } }
@@ -272,11 +296,8 @@ private enum class InvitationAction { PRIMARY, SECONDARY, DESTRUCTIVE }
                                         Text(request.guest.name,style=MaterialTheme.typography.titleSmall)
                                         Text(request.guest.fingerprint.take(12),style=MaterialTheme.typography.labelSmall,
                                             color=MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                                            FilledTonalButton(onClick={run { client.decide(group.id,request,false) }},
-                                                enabled=!busy,modifier=Modifier.weight(1f)) { Text("Отклонить") }
-                                            Button(onClick={run { client.decide(group.id,request,true) }},
-                                                enabled=!busy,modifier=Modifier.weight(1f)) { Text("Одобрить") }
+                                        GroupJoinDecisionButtons(enabled=!busy,pending=decisions.firstOrNull { it.review==request }) { approve ->
+                                            run { client.decide(group.id,request,approve) }
                                         }
                                     }
                                 }
@@ -311,8 +332,21 @@ private enum class InvitationAction { PRIMARY, SECONDARY, DESTRUCTIVE }
         })
 }
 
+@Composable private fun FittedInvitationText(label:String) {
+    val inheritedStyle=LocalTextStyle.current
+    val fontSize=if(inheritedStyle.fontSize.isSp) inheritedStyle.fontSize else 22.sp
+    val style=inheritedStyle.copy(fontSize=fontSize)
+    val measurer=rememberTextMeasurer()
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val naturalWidth=measurer.measure(label,style=style,maxLines=1,softWrap=false).size.width.coerceAtLeast(1)
+        val scale=((constraints.maxWidth-1).toFloat()/naturalWidth).coerceIn(.65f,1f)
+        Text(label,Modifier.fillMaxWidth(),style=style,fontSize=(fontSize.value*scale).sp,
+            textAlign=TextAlign.Center,maxLines=1,softWrap=false,overflow=TextOverflow.Ellipsis)
+    }
+}
+
 @Composable private fun InvitationButton(label:String,modifier:Modifier=Modifier,enabled:Boolean=true,
-    action:InvitationAction=InvitationAction.SECONDARY,onClick:()->Unit) {
+    action:InvitationAction=InvitationAction.SECONDARY,fitLabel:Boolean=false,waiting:Boolean=false,onClick:()->Unit) {
     val scheme=MaterialTheme.colorScheme
     val (background,foreground)=when(action) {
         InvitationAction.PRIMARY -> scheme.primary to scheme.onPrimary
@@ -323,7 +357,33 @@ private enum class InvitationAction { PRIMARY, SECONDARY, DESTRUCTIVE }
         colors=ButtonDefaults.buttonColors(containerColor=background,contentColor=foreground,
             disabledContainerColor=background.copy(alpha=.44f),disabledContentColor=foreground.copy(alpha=.72f)),
         contentPadding=PaddingValues(horizontal=10.dp,vertical=8.dp)) {
-        Text(label,maxLines=1,softWrap=false,overflow=TextOverflow.Ellipsis)
+        if(waiting) {
+            CircularProgressIndicator(Modifier.size(14.dp),strokeWidth=2.dp,color=LocalContentColor.current)
+            Spacer(Modifier.width(6.dp))
+            Box(Modifier.weight(1f)) { FittedInvitationText(label) }
+        } else if(fitLabel) FittedInvitationText(label)
+        else Text(label,maxLines=1,softWrap=false,overflow=TextOverflow.Ellipsis)
+    }
+}
+
+@Composable internal fun GroupJoinDecisionButtons(enabled:Boolean,contact:Boolean=false,
+    pending:InvitationDecision?=null,decide:(Boolean)->Unit) {
+    Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            val canChoose=enabled && pending==null
+            InvitationButton(stringResource(LocalizedStrings.ui_reject),Modifier.weight(1f),enabled=canChoose,fitLabel=true,
+                waiting=pending?.let { !it.approved && !it.refused }==true) {
+                decide(false)
+            }
+            InvitationButton(if(contact) "Принять" else stringResource(LocalizedStrings.group_proposal_approve),
+                Modifier.weight(1f),enabled=canChoose,fitLabel=true,action=InvitationAction.PRIMARY,
+                waiting=pending?.let { it.approved && !it.refused }==true) {
+                decide(true)
+            }
+        }
+        if(pending!=null) {
+            SettingsHint(if(pending.refused) "Сервер отклонил ответ" else "Ответ ожидает связи с сервером")
+        }
     }
 }
 
@@ -336,13 +396,25 @@ private enum class InvitationAction { PRIMARY, SECONDARY, DESTRUCTIVE }
 @Composable private fun ReceiverHealthStatus(check:Result<String>?,retry:()->Unit) {
     val failure=check?.exceptionOrNull()
     Column {
-        Text(when {
-            check==null -> "Проверяем сервер…"
-            failure!=null -> "Сервер недоступен"
-            else -> "Сервер доступен"
-        },maxLines=1,softWrap=false,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium)
-        InvitationButton("Проверить ещё раз",enabled=check!=null,onClick=retry)
-        if(failure!=null) ReceiverHealthProblem(failure)
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+            Text(when {
+                check==null -> "Проверяем сервер…"
+                failure!=null -> "Сервер недоступен"
+                else -> "Сервер доступен"
+            },maxLines=1,softWrap=false,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium)
+            AnimatedVisibility(check?.isSuccess==true,enter=fadeIn(tween(160)),exit=fadeOut(tween(120))) {
+                Icon(Icons.Outlined.CheckCircle,null,Modifier.size(17.dp),tint=MaterialTheme.colorScheme.primary)
+            }
+        }
+        AnimatedContent(failure,label="Ошибка проверки сервера",contentKey={it!=null},transitionSpec={
+            (fadeIn(tween(190)) togetherWith fadeOut(tween(140))).using(SizeTransform(clip=true) { _,_ -> tween(220) })
+        }) { problem ->
+            if(problem==null) Spacer(Modifier.height(0.dp))
+            else Column(Modifier.padding(top=6.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                ReceiverHealthProblem(problem)
+                InvitationButton("Проверить ещё раз",onClick=retry)
+            }
+        }
     }
 }
 
@@ -374,9 +446,8 @@ private enum class InvitationAction { PRIMARY, SECONDARY, DESTRUCTIVE }
             }
             if(browserFailed) SettingsHint("Откройте в браузере $panel")
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                InvitationButton(if(date==null) "Указать дату" else "Изменить дату",Modifier.weight(1.55f),
-                    enabled=!busy) { pickerOpen=true }
-                if(date!=null) InvitationButton("Убрать",Modifier.weight(1f),enabled=!busy) { save(null) }
+                InvitationButton("Дата продления",Modifier.weight(1f),enabled=!busy,fitLabel=true) { pickerOpen=true }
+                if(date!=null) InvitationButton("Убрать",enabled=!busy) { save(null) }
             }
         }
     }
@@ -416,7 +487,9 @@ private enum class InvitationAction { PRIMARY, SECONDARY, DESTRUCTIVE }
 @Composable private fun GroupReceiverSetup(
     groupTitle:String,mode:ReceiverSetupMode,selectMode:(ReceiverSetupMode)->Unit,
     origin:String,editOrigin:(String)->Unit,key:String,editKey:(String)->Unit,busy:Boolean,
-    showError:(String)->Unit,installHosting:(String,String,Boolean)->Unit,receiverStatus:@Composable ()->Unit
+    connectedAccount:String?,signOutHosting:()->Unit,
+    showError:(String)->Unit,installHosting:(String,String,Boolean)->Unit,allowOwnServer:Boolean=true,
+    receiverStatus:@Composable ()->Unit
 ) {
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
@@ -424,7 +497,8 @@ private enum class InvitationAction { PRIMARY, SECONDARY, DESTRUCTIVE }
     var guide by remember { mutableStateOf(origin.isBlank() || origin.startsWith("http://")) }
     var newAccount by remember { mutableStateOf(false) }
     var europe by remember { mutableStateOf(origin.contains(".eu.pythonanywhere.com",ignoreCase=true)) }
-    var accountName by remember { mutableStateOf("") }
+    var accountName by remember { mutableStateOf(Uri.parse(origin).host?.takeIf { pythonAnywherePanel(origin)!=null }
+        ?.substringBefore('.').orEmpty()) }
     var apiToken by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
     LaunchedEffect(status) { if(status.isNotEmpty()) { delay(1600); status="" } }
@@ -451,7 +525,7 @@ private enum class InvitationAction { PRIMARY, SECONDARY, DESTRUCTIVE }
     InvitationOptionsRow {
         FilterChip(selected=mode!=ReceiverSetupMode.OWN_SERVER,enabled=!busy,
             onClick={selectMode(ReceiverSetupMode.AUTOMATIC)},label={Text("PythonAnywhere")})
-        FilterChip(selected=mode==ReceiverSetupMode.OWN_SERVER,enabled=!busy,
+        if(allowOwnServer) FilterChip(selected=mode==ReceiverSetupMode.OWN_SERVER,enabled=!busy,
             onClick={selectMode(ReceiverSetupMode.OWN_SERVER)},label={Text("Свой сервер")})
     }
     Column(Modifier.fillMaxWidth()) {
@@ -465,7 +539,7 @@ private enum class InvitationAction { PRIMARY, SECONDARY, DESTRUCTIVE }
                 Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                     when(mode) {
                         ReceiverSetupMode.AUTOMATIC -> {
-                            Text(if(newAccount) "Выберите Start running Python online, затем Create a Beginner account. Подтвердите почту и войдите."
+                            if(connectedAccount==null) Text(if(newAccount) "Выберите Start running Python online, затем Create a Beginner account. Подтвердите почту и войдите."
                                 else "В Account → API token скопируйте токен. Если его ещё нет, нажмите Create a new API token.")
                             SettingsHint("Сервер принимает зашифрованные заявки, пока телефон офлайн. Бесплатный сайт продлевается в разделе Web.")
                         }
@@ -479,6 +553,20 @@ private enum class InvitationAction { PRIMARY, SECONDARY, DESTRUCTIVE }
         }
     }
     if(mode==ReceiverSetupMode.AUTOMATIC) {
+        AnimatedContent(connectedAccount,Modifier.fillMaxWidth(),label="Аккаунт PythonAnywhere",transitionSpec={
+            (fadeIn(tween(190)) togetherWith fadeOut(tween(140))).using(SizeTransform(clip=true) { _,_ -> tween(220) })
+        }) { account ->
+        Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        if(account!=null) {
+            Text("Аккаунт подключён",style=MaterialTheme.typography.titleSmall)
+            SettingsHint(account)
+            InvitationButton("Выйти",Modifier.fillMaxWidth(),enabled=!busy,action=InvitationAction.DESTRUCTIVE) {
+                focus.clearFocus()
+                accountName=""
+                apiToken=""
+                signOutHosting()
+            }
+        } else {
         InvitationOptionsRow {
             FilterChip(selected=!newAccount,onClick={newAccount=false},label={Text("Уже есть аккаунт")})
             FilterChip(selected=newAccount,onClick={newAccount=true},label={Text("Создать аккаунт")})
@@ -507,6 +595,9 @@ private enum class InvitationAction { PRIMARY, SECONDARY, DESTRUCTIVE }
         }
         InvitationButton("Ручная установка",Modifier.fillMaxWidth(),enabled=!busy) {
             selectMode(ReceiverSetupMode.MANUAL_HOSTING)
+        }
+        }
+        }
         }
     } else {
         if(mode==ReceiverSetupMode.MANUAL_HOSTING) {
@@ -539,11 +630,145 @@ private enum class InvitationAction { PRIMARY, SECONDARY, DESTRUCTIVE }
     }
 }
 
+@Composable internal fun ContactInvitationsDialog(state:VaultState,client:PublicGroupJoinClient,close:()->Unit,
+    reviewFirst:Boolean=false) {
+    val context=LocalContext.current
+    val scope=rememberCoroutineScope()
+    val reviews by client.pendingContacts.collectAsState()
+    val savedOrigin=state.publicContactOrigin ?: state.publicGroupReceiverOrigins.values.lastOrNull { pythonAnywherePanel(it)!=null }.orEmpty()
+    var origin by remember(savedOrigin) { mutableStateOf(savedOrigin) }
+    var setup by remember { mutableStateOf(!reviewFirst && savedOrigin.isBlank()) }
+    var mode by remember { mutableStateOf(ReceiverSetupMode.AUTOMATIC) }
+    var keyInput by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var checked by remember(origin) { mutableStateOf<Result<String>?>(null) }
+    val now=System.currentTimeMillis()/1000
+    val active=state.publicContactLinks.lastOrNull { it.active(now) }
+    val provision=state.publicGroupReceiverProvisionKeys[origin].orEmpty()
+    val scroll=rememberScrollState()
+    fun perform(block:suspend ()->Unit) {
+        if(busy) return
+        busy=true
+        error=null
+        scope.launch {
+            try { block() }
+            catch(e:CancellationException) { throw e }
+            catch(e:Exception) { error=groupJoinError(e) }
+            finally { busy=false }
+        }
+    }
+    suspend fun configure(server:String,key:String,renewalDay:Long?=null) {
+        repeat(4) { attempt ->
+            try {
+                client.configureContactReceiver(server,key.ifBlank { null },renewalDay)
+                checked=Result.success(server)
+                setup=false
+                return
+            } catch(e:CancellationException) { throw e }
+            catch(e:Exception) {
+                if(attempt==3) throw e
+                delay(1800)
+            }
+        }
+    }
+    LaunchedEffect(origin) {
+        if(origin.isNotBlank()) checked=try {
+            Result.success(client.checkContactReceiver(origin))
+        } catch(e:CancellationException) { throw e }
+        catch(e:Exception) { Result.failure(e) }
+    }
+    LaunchedEffect(reviewFirst) { if(reviewFirst) client.refreshContacts() }
+    FrostedAlertDialog(onDismissRequest={if(!busy) close()},title={FittedInvitationText("Быстрый обмен контактами")},
+        icon={Icon(Icons.Outlined.Link,null)},modifier=Modifier.systemBarsPadding().imePadding(),
+        properties=DialogProperties(decorFitsSystemWindows=false),minimumContainerOpacity=.60f,text={
+            Column(Modifier.fillMaxWidth().heightIn(max=530.dp).verticalEdgeFade(scroll).verticalScroll(scroll),
+                verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                if(reviews.isNotEmpty()) {
+                    SettingsHeading("Заявки в контакты")
+                    for(request in reviews) key(request.url,request.request) {
+                            GroupJoinRequestCard(request,enabled=!busy,contact=true,
+                                pendingDecision=state.invitationDecisions.firstOrNull { it.review==request }) { approve ->
+                            perform { client.decideContact(request,approve) }
+                        }
+                    }
+                }
+                SettingsHint("Поделитесь одной ссылкой. Получатель отправит заявку, а после вашего подтверждения контакт появится у вас обоих. Сервер хранит зашифрованные заявки, пока телефон офлайн.")
+                SettingsHint("Для заявок в контакты и приглашений в группы можно использовать один аккаунт PythonAnywhere. Обычная ссылка и QR для обмена контактами доступны всегда.")
+                SettingsHint("Быстрый обмен доступен вне режима ограниченного интернета, когда открывается сайт PythonAnywhere. В режиме «Только Яндекс» используйте обычную ссылку или QR.")
+                if(setup) {
+                    val connected=Uri.parse(origin).host?.takeIf {
+                        checked?.isSuccess==true && origin !in state.publicGroupHostingSignedOut && provision.isNotBlank()
+                    }
+                    GroupReceiverSetup("Обмен контактами и приглашения в группы",mode,{mode=it},origin,{origin=it},
+                        keyInput,{keyInput=it},busy,connectedAccount=connected,
+                        signOutHosting={perform { client.signOutContactHosting(origin) }},
+                        showError={error=it},installHosting={ name,token,europe -> perform {
+                            val account=PythonAnywhereGroupInstaller(context.assets).install(name,token,europe,upgrade=true)
+                            origin=account.origin
+                            configure(account.origin,account.provision,account.renewalDay)
+                        } },allowOwnServer=false) {
+                        if(checked?.isSuccess==true) ReceiverHealthStatus(checked) {}
+                        if(state.publicContactOrigin==origin) pythonAnywherePanel(origin)?.let { panel ->
+                            PythonAnywhereRenewal(panel,LocalDate.now(),state.publicGroupReceiverRenewalDays[origin],busy) { day ->
+                                perform { client.saveContactHostingRenewal(origin,day) }
+                            }
+                        }
+                        if(origin.isNotBlank() && checked?.isFailure==true && provision.isNotBlank()) {
+                            SettingsHint("Чтобы добавить заявки в контакты на уже настроенный сервер групп, обновите его через PythonAnywhere. Существующие ссылки сохранятся.")
+                        }
+                    }
+                    if(origin.isNotBlank() && (mode!=ReceiverSetupMode.AUTOMATIC || provision.isNotBlank())) {
+                        InvitationButton("Проверить и сохранить",Modifier.fillMaxWidth(),enabled=!busy,fitLabel=true) {
+                            perform { configure(origin,keyInput.trim().ifBlank { provision }) }
+                        }
+                    }
+                } else {
+                    if(state.publicContactOrigin!=null) ReceiverHealthStatus(checked) {
+                        perform { checked=runCatching { client.checkContactReceiver(origin) } }
+                    }
+                    if(active!=null) {
+                        Text("Действует до: ${groupLinkExpiryValue(active.expires)}",style=MaterialTheme.typography.labelLarge)
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            InvitationButton("Копировать",Modifier.weight(1f),fitLabel=true) {
+                                context.getSystemService(ClipboardManager::class.java).setPrimaryClip(
+                                    ClipData.newPlainText("Submarine",active.url))
+                            }
+                            InvitationButton("Поделиться",Modifier.weight(1f),fitLabel=true,action=InvitationAction.PRIMARY) {
+                                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                                    type="text/plain"
+                                    putExtra(Intent.EXTRA_TEXT,active.url)
+                                },"Приглашение в контакты Submarine"))
+                            }
+                        }
+                        InvitationButton("Отозвать ссылку",Modifier.fillMaxWidth(),enabled=!busy,action=InvitationAction.DESTRUCTIVE) {
+                            perform { client.revoke(active) }
+                        }
+                    } else if(state.publicContactOrigin!=null && checked?.isSuccess==true && provision.isNotBlank()) {
+                        InvitationButton("Создать ссылку на неделю",Modifier.fillMaxWidth(),enabled=!busy,fitLabel=true,
+                            action=InvitationAction.PRIMARY) {
+                            perform { client.createContactLink(origin,GroupLinkDuration.WEEK,provision) }
+                        }
+                    } else if(state.publicContactOrigin==null && checked?.isSuccess==true && provision.isNotBlank()) {
+                        InvitationButton("Использовать сервер групп",Modifier.fillMaxWidth(),enabled=!busy,fitLabel=true,
+                            action=InvitationAction.PRIMARY) {
+                            perform { configure(origin,provision) }
+                        }
+                    }
+                    InvitationButton("Настроить сервер",Modifier.fillMaxWidth(),enabled=!busy) { setup=true }
+                }
+                GroupJoinFeedback(busy,error)
+            }
+        },confirmButton={InvitationButton("Закрыть",enabled=!busy,onClick=close)})
+}
+
 @Composable internal fun GroupLinkGuestDialog(url:String,diskReady:Boolean,client:PublicGroupJoinClient,close:()->Unit,
     openDisk:()->Unit,submitted:(String)->Unit) {
     val scope=rememberCoroutineScope()
+    val contact=contactJoinAddress(url)!=null
     var preview by remember(url) { mutableStateOf<GroupJoinPreview?>(null) }
     var busy by remember(url) { mutableStateOf(false) }
+    var handingOff by remember(url) { mutableStateOf(false) }
     var error by remember(url) { mutableStateOf<String?>(null) }
     fun run(action:suspend ()->Unit) {
         if(busy) return
@@ -556,37 +781,69 @@ private enum class InvitationAction { PRIMARY, SECONDARY, DESTRUCTIVE }
             finally { busy=false }
         }
     }
-    FrostedAlertDialog(onDismissRequest={if(!busy) close()},title={Text("Приглашение в группу")},
+    val blocked=busy || handingOff
+    FrostedAlertDialog(onDismissRequest={if(!blocked) close()},title={FittedInvitationText(
+        if(contact) "Приглашение в контакты" else "Приглашение в группу")},
         icon={Icon(Icons.Outlined.GroupAdd,null)},
+        minimumContainerOpacity=.60f,
         text={
-            Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                AnimatedContent(preview,label="Групповое приглашение") { current ->
+            Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                AnimatedContent(preview,Modifier.fillMaxWidth(),label="Групповое приглашение",transitionSpec={
+                    (fadeIn(tween(220)) togetherWith fadeOut(tween(160))).using(
+                        SizeTransform(clip=true) { _,_ -> tween(240) })
+                }) { current ->
                     if(current==null) {
-                        val origin=groupJoinAddress(url)?.origin.orEmpty()
-                        Text("Проверить ссылку на приёмнике $origin?")
-                    } else Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                        Text(current.descriptor.title,style=MaterialTheme.typography.titleLarge)
-                        Text("Администратор: ${current.descriptor.admin.name}")
-                        SettingsHint("Заявку рассмотрит администратор. Группа откроется после подтверждения вступления.")
-                        if(!diskReady) SettingsHint("Для обмена с группой подключите Яндекс Диск.")
+                        val origin=(groupJoinAddress(url) ?: contactJoinAddress(url))?.origin.orEmpty()
+                        Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                            Text("Проверить ссылку?",Modifier.fillMaxWidth())
+                            if(origin.isNotBlank()) Text("Сервер приглашений: ${Uri.parse(origin).host ?: origin}",
+                                Modifier.fillMaxWidth(),style=MaterialTheme.typography.bodySmall,
+                                color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            SettingsHint(if(contact) "Для подачи заявки нужен доступ к PythonAnywhere. В режиме «Только Яндекс» попросите обычную ссылку или QR."
+                                else GROUP_LINK_NETWORK_HINT)
+                        }
+                    } else Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp),
+                        horizontalAlignment=Alignment.CenterHorizontally) {
+                        Text(current.descriptor.title,Modifier.fillMaxWidth(),style=MaterialTheme.typography.titleLarge,
+                            textAlign=TextAlign.Center)
+                        if(!contact) Text("Администратор: ${current.descriptor.admin.name}",Modifier.fillMaxWidth(),textAlign=TextAlign.Center)
+                        Text(if(contact) "Контакт появится у вас обоих после подтверждения заявки."
+                            else "Заявку рассмотрит администратор. Группа откроется после подтверждения вступления.",
+                            Modifier.fillMaxWidth(),textAlign=TextAlign.Center,style=MaterialTheme.typography.bodySmall,
+                            color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        if(!diskReady) Text("Для обмена сообщениями подключите Яндекс Диск.",Modifier.fillMaxWidth(),
+                            textAlign=TextAlign.Center,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                GroupJoinFeedback(busy,error)
+                GroupJoinFeedback(blocked,error)
             }
         },
         confirmButton={
             val current=preview
-            Button(enabled=!busy,onClick={
-                if(current==null) run { preview=client.preview(url) }
-                else if(!diskReady) openDisk()
-                else run { client.apply(current); submitted(current.descriptor.group) }
-            }) { Text(if(current==null) "Проверить ссылку" else if(diskReady) "Подать заявку" else "Подключить Диск") }
-        },dismissButton={TextButton(onClick=close,enabled=!busy) {Text("Закрыть")}})
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                InvitationButton("Закрыть",Modifier.weight(1f),enabled=!blocked,onClick=close)
+                val action=if(current==null) "Проверить ссылку" else if(diskReady) "Подать заявку" else "Подключить Диск"
+                InvitationButton(action,Modifier.weight(1.50f),enabled=!blocked,action=InvitationAction.PRIMARY) {
+                    if(current==null) run { preview=client.preview(url) }
+                    else if(!diskReady) openDisk()
+                    else run {
+                        client.apply(current)
+                        handingOff=true
+                        submitted(current.descriptor.group)
+                    }
+                }
+            }
+        })
 }
 
 @Composable private fun GroupJoinFeedback(busy:Boolean,error:String?) {
-    AnimatedVisibility(busy) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-    AnimatedVisibility(error!=null) { Text(error.orEmpty(),color=MaterialTheme.colorScheme.error) }
+    Column(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().height(4.dp)) { if(busy) LinearProgressIndicator(Modifier.fillMaxSize()) }
+        AnimatedVisibility(error!=null,enter=expandVertically(tween(210),expandFrom=Alignment.Top)+fadeIn(tween(160)),
+            exit=shrinkVertically(tween(210),shrinkTowards=Alignment.Top)+fadeOut(tween(160))) {
+            Text(error.orEmpty(),Modifier.padding(top=6.dp),color=MaterialTheme.colorScheme.error)
+        }
+    }
 }
 
 private fun groupLinkExpiryValue(expires:Long?):String {
@@ -603,6 +860,9 @@ private fun GroupLinkDuration.label()=when(this) {
 }
 
 private fun groupJoinError(error:Throwable)=when(error) {
-    is java.io.IOException -> "Не удалось связаться с приёмником. Попробуйте ещё раз."
+    is UnknownHostException -> "Телефон не может найти сервер приглашений. Проверьте подключение к интернету."
+    is SocketTimeoutException -> "Сервер приглашений не ответил вовремя. Попробуйте ещё раз."
+    is SSLException -> "Не удалось установить защищённое соединение с сервером приглашений."
+    is java.io.IOException -> "Не удалось связаться с сервером приглашений. Проверьте подключение и попробуйте ещё раз."
     else -> error.message ?: "Не удалось выполнить запрос"
 }

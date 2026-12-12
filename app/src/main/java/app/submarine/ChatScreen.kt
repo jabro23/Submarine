@@ -507,7 +507,7 @@ import java.util.Locale
                                     openGroup(invitePreview.id)
                                 }
                                 if(invitePreview==null && message.text.isNotEmpty()) {
-                                    if(radio!=null) RadiogramCard(repo.identity.id,message.base.id,radio)
+                                    if(radio!=null) RadiogramCard(repo.identity.id,message.base.id,radio,backdrop=scrolledBackdrop)
                                     else if(contactCard(message.text)!=null) SharedContactCard(repo,message.text,message.base.origin,chat,selected.isNotEmpty()) { toggle(message) }
                                     else {
                                         MessageTextWithLinkPreview(message.text)

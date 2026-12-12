@@ -37,7 +37,7 @@ internal enum class RadioSpeed(val rate:Float,val label:String,val preference:In
 
 internal data class RadioOptions(
     val style:RadioStyle=RadioStyle.SONAR,val speed:RadioSpeed=RadioSpeed.FASTER,val frequency:Int=700,
-    val noise:Boolean=true,val volume:Int=20,val analog:Boolean=false,val glow:Boolean=true,
+    val noise:Boolean=true,val volume:Int=20,val glow:Boolean=true,
     val requireSound:Boolean=true
 )
 
@@ -83,7 +83,7 @@ internal fun radioOptions(context:Context):RadioOptions = context.getSharedPrefe
         speed,
         prefs.getInt("frequency",700).coerceIn(450,950),
         prefs.getBoolean("recorded-noise",true),prefs.getInt("volume",20).coerceIn(0,30),
-        prefs.getBoolean("analog",false),prefs.getBoolean("glow",true),prefs.getBoolean("require-sound",true))
+        prefs.getBoolean("glow",true),prefs.getBoolean("require-sound",true))
 }
 
 internal fun saveRadioOptions(context:Context,options:RadioOptions,saveSpeed:Boolean=false,saveStyle:Boolean=false) {
@@ -93,7 +93,7 @@ internal fun saveRadioOptions(context:Context,options:RadioOptions,saveSpeed:Boo
         if(saveSpeed) putInt(RADIO_SPEED_CHOICE,options.speed.preference)
     }
         .putInt("frequency",options.frequency).putBoolean("recorded-noise",options.noise)
-        .putInt("volume",options.volume).putBoolean("analog",options.analog).putBoolean("glow",options.glow)
+        .putInt("volume",options.volume).putBoolean("glow",options.glow)
         .putBoolean("require-sound",options.requireSound).apply()
 }
 
@@ -370,11 +370,8 @@ internal class RadioWave(private val track:MorseTimeline,private val options:Rad
             sin(2*PI*options.frequency*frame/rate)*envelope*9500
         }
         val fade=minOf(1.0,frame/(RADIO_FADE_MS*16.0),(samples-1-frame)/(RADIO_COMPLETION_FADE_MS*16.0))
-        val hash=(frame*0x45d9f3b).let { (it xor (it ushr 16))*0x45d9f3b }
         val background=if(options.noise) ambience?.sample(frame) ?: 0.0 else 0.0
         val noise=(background/(1+abs(background)/6500.0))*options.volume/28.0
-        val click=if(options.analog && frame<240) sin(frame*.53)*(240-frame)*2 else 0.0
-        val crackle=if(options.analog && (hash and 0x7fff)==0) 750.0 else 0.0
-        return ((tone+noise+crackle+click)*fade).toInt().coerceIn(-32768,32767)
+        return ((tone+noise)*fade).toInt().coerceIn(-32768,32767)
     }
 }

@@ -19,7 +19,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -77,7 +76,7 @@ private fun connectionClock(seconds:Long):String {
 internal val ConnectionRimWidth=2.5.dp
 internal fun connectionBezelBand(diameter:Float)=diameter*.082f
 
-@Composable internal fun ConnectionTimerBezel(seconds:Long?,range:ConnectionBezelRange,modifier:Modifier=Modifier,flushEdge:Boolean=false) {
+@Composable internal fun ConnectionTimerBezel(seconds:Long?,range:ConnectionBezelRange,modifier:Modifier=Modifier) {
     val accent=MaterialTheme.colorScheme.primary
     val track=MaterialTheme.colorScheme.surfaceContainerHighest
     val tickDirections=remember {
@@ -106,20 +105,19 @@ internal fun connectionBezelBand(diameter:Float)=diameter*.082f
         val amount=reveal.value
         if(amount<=0f) return@Canvas
         val edge=size.minDimension/2f
-        val outerRadius=if(flushEdge) edge else edge-1.dp.toPx()
-        if(outerRadius<=0f) return@Canvas
+        if(edge<=0f) return@Canvas
         val band=connectionBezelBand(size.minDimension)
-        val radius=outerRadius-band/2f
+        val radius=edge-band/2f
+        val outerRadius=edge+1f // The parent circle supplies the antialiased outer edge.
         val progress=if(seconds==null) lastFraction.floatValue else fraction
         visibleBand.reset()
         visibleBand.fillType=PathFillType.EvenOdd
         visibleBand.addOval(Rect(center,outerRadius))
-        visibleBand.addOval(Rect(center,outerRadius-band*(if(seconds==null) 1f else amount)))
+        visibleBand.addOval(Rect(center,edge-band*(if(seconds==null) 1f else amount)))
         clipPath(visibleBand) {
-            drawCircle(if(flushEdge) track else track.copy(alpha=.94f),radius,style=Stroke(band))
-            if(progress>0f) drawArc(accent.copy(alpha=.50f),startAngle=-90f,sweepAngle=360f*progress,useCenter=false,
-                topLeft=center-Offset(radius,radius),size=androidx.compose.ui.geometry.Size(radius*2,radius*2),
-                style=Stroke(band,cap=StrokeCap.Butt))
+            drawCircle(track,outerRadius)
+            if(progress>0f) drawArc(accent.copy(alpha=.50f),startAngle=-90f,sweepAngle=360f*progress,useCenter=true,
+                topLeft=center-Offset(outerRadius,outerRadius),size=androidx.compose.ui.geometry.Size(outerRadius*2,outerRadius*2))
             for((index,direction) in tickDirections.withIndex()) {
                 val major=index%5==0
                 val marking=if(index/60f<=progress && progress>0f) accent else accent.copy(alpha=if(major) .60f else .30f)

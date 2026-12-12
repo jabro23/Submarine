@@ -16,7 +16,7 @@ import kotlinx.serialization.json.*
 internal data class InstalledGroupReceiver(val origin:String,val provision:String,val renewalDay:Long?)
 
 internal class PythonAnywhereGroupInstaller(private val assets:AssetManager) {
-    suspend fun install(user:String,token:String,europe:Boolean):InstalledGroupReceiver=withContext(Dispatchers.IO) {
+    suspend fun install(user:String,token:String,europe:Boolean,upgrade:Boolean=false):InstalledGroupReceiver=withContext(Dispatchers.IO) {
         val name=user.trim().lowercase()
         val credential=token.trim()
         require(name.matches(Regex("[a-z0-9]{1,32}"))) { "Введите имя аккаунта PythonAnywhere." }
@@ -57,7 +57,7 @@ internal class PythonAnywhereGroupInstaller(private val assets:AssetManager) {
             groupJoinBase64(ByteArray(32).also { SecureRandom().nextBytes(it) })
         }
 
-        if(!installed) {
+        if(!installed || upgrade) {
             val archive=assets.open("submarine-invites.pyz").use { it.readBytes() }
             api.upload("$root/submarine-invites.pyz",archive)
             if(persisted==null) api.upload(configFile,buildJsonObject {
@@ -70,7 +70,7 @@ internal class PythonAnywhereGroupInstaller(private val assets:AssetManager) {
                 val initial=checkNotNull(api.get("files/path$wsgi")) { "Не удалось получить конфигурацию нового сайта." }
                 api.upload(pending,digest(initial).encodeToByteArray())
             }
-            api.upload(wsgi,loader)
+            if(!installed) api.upload(wsgi,loader)
             api.post("${site}reload/","")
         }
         val details=existingSite ?: api.get(site)

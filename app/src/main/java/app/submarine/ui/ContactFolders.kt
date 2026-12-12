@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
@@ -45,9 +46,14 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.submarine.core.ContactFolder
+import app.submarine.core.GlassHighlight
+import app.submarine.core.GlassStyle
 import app.submarine.core.Peer
 import app.submarine.core.newId
 import app.submarine.UnreadBadge
@@ -97,12 +103,12 @@ import app.submarine.UnreadBadge
             horizontalArrangement=Arrangement.spacedBy(7.dp)) {
             item("all") {
                 FolderTile(stringResource(LocalizedStrings.contact_category_uncategorized),
-                    null,selected==null,unread[null] ?: 0,redUnread,Modifier.clickable { select(null) },
+                    null,selected==null,unread[null] ?: 0,redUnread,onClick={ select(null) },
                     showLabel=showChatsLabel,highlight=if(selected==null) pulse.value else 0f)
             }
             items(folders,key={it.id}) { folder ->
-                FolderTile(folder.name,folder.emoji,selected==folder.id,unread[folder.id] ?: 0,redUnread,Modifier.animateItem(placementSpec=tween(220))
-                    .combinedClickable(onClick={select(folder.id)},onLongClickLabel=stringResource(LocalizedStrings.ui_set_up_a_folder),onLongClick={edit(folder)}),
+                FolderTile(folder.name,folder.emoji,selected==folder.id,unread[folder.id] ?: 0,redUnread,
+                    onClick={ select(folder.id) },onEdit={ edit(folder) },modifier=Modifier.animateItem(placementSpec=tween(220)),
                     showLabel=showCustomLabels,highlight=if(selected==folder.id) pulse.value else 0f)
             }
         }
@@ -145,8 +151,10 @@ import app.submarine.UnreadBadge
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable private fun FolderTile(
-    label:String,emoji:String?,selected:Boolean,unread:Int,redUnread:Boolean,modifier:Modifier,showLabel:Boolean=true,highlight:Float=0f
+    label:String,emoji:String?,selected:Boolean,unread:Int,redUnread:Boolean,onClick:()->Unit,
+    modifier:Modifier=Modifier,onEdit:(()->Unit)?=null,showLabel:Boolean=true,highlight:Float=0f
 ) {
     val colors=MaterialTheme.colorScheme
     val selection by animateFloatAsState(if(selected) 1f else 0f,tween(220),label="Category selection")
@@ -158,15 +166,25 @@ import app.submarine.UnreadBadge
     )
     var lastUnread by remember { mutableIntStateOf(0) }
     SideEffect { if(unread>0) lastUnread=unread }
+    val interaction=if(onEdit!=null) Modifier.combinedClickable(onClick=onClick,
+        onLongClickLabel=stringResource(LocalizedStrings.ui_set_up_a_folder),onLongClick=onEdit)
+        else Modifier.clickable(onClick=onClick)
+    val volume=LocalGlassStyle.current==GlassStyle.EXTRA && LocalGlassHighlight.current==GlassHighlight.VOLUME &&
+        LocalGlassOutline.current && LocalBlurRadius.current>0f
+    val elevation=if(volume && selection>0f) Modifier.shadow(2.dp*selection,CircleShape,clip=false,
+        ambientColor=Color.Black.copy(alpha=.24f),spotColor=Color.Black.copy(alpha=.44f)) else Modifier
     Box(modifier.semantics { this.selected=selected }) {
-        Surface(modifier=Modifier.clip(CircleShape).cardBackdrop(CircleShape),shape=CircleShape,
+        Surface(modifier=elevation.clip(CircleShape).cardBackdrop(CircleShape).then(interaction),shape=CircleShape,
             color=frostedTint(fill),border=BorderStroke(1.dp,colors.primary.copy(alpha=.30f*selection+.36f*highlight))) {
             Row(Modifier.padding(start=5.dp,end=endPadding,top=5.dp,bottom=5.dp),verticalAlignment=Alignment.CenterVertically) {
                 val description=if(showLabel) Modifier else Modifier.clearAndSetSemantics { contentDescription=label }
                 Box(Modifier.size(38.dp).background(lerp(colors.secondaryContainer,colors.primary,selection*.18f+highlight*.16f),CircleShape).then(description),
                     contentAlignment=Alignment.Center) {
                     if(emoji==null) Icon(Icons.Outlined.Folder,null,Modifier.size(20.dp))
-                    else Text(emoji,fontSize=24.sp,maxLines=1)
+                    else Text(emoji,Modifier.fillMaxWidth(),textAlign=TextAlign.Center,maxLines=1,
+                        style=LocalTextStyle.current.copy(fontSize=24.sp,lineHeight=30.sp,
+                            platformStyle=PlatformTextStyle(includeFontPadding=false),
+                            lineHeightStyle=LineHeightStyle(LineHeightStyle.Alignment.Center,LineHeightStyle.Trim.None)))
                 }
                 AnimatedVisibility(showLabel,enter=expandHorizontally(expandFrom=Alignment.Start)+fadeIn(),
                     exit=shrinkHorizontally(shrinkTowards=Alignment.Start)+fadeOut()) {

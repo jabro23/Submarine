@@ -6,13 +6,25 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.material3.*
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -31,7 +43,8 @@ internal const val DESTRUCTIVE_CONFIRMATION_SECONDS=5
 @Composable internal fun ActionConfirmationDialog(
     title:String,confirmLabel:String,enabled:Boolean,close:()->Unit,confirm:()->Unit,destructive:Boolean=false,
     delaySeconds:Int=0,backdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current,
-    countdownLabel:Int=R.string.delete_confirmation_countdown,body:@Composable (Boolean)->Unit={}
+    countdownLabel:Int=R.string.delete_confirmation_countdown,centeredTitleName:String?=null,
+    body:@Composable (Boolean)->Unit={}
 ) {
     val deadline=remember(delaySeconds) { SystemClock.elapsedRealtime()+delaySeconds*1000L }
     val remaining by produceState(delaySeconds,deadline) {
@@ -44,12 +57,28 @@ internal const val DESTRUCTIVE_CONFIRMATION_SECONDS=5
     MediaDialogWithAction(close,blurBehind=false) { interactive,dismiss ->
         val shape=RoundedCornerShape(26.dp)
         val colors=MaterialTheme.colorScheme
-        Surface(Modifier.padding(24.dp).widthIn(max=420.dp).popupBackdrop(shape,backdrop,minimumBlur=10.dp),
+        val centered=centeredTitleName!=null
+        val rim=if(centered && LocalBlurRadius.current>0f) Modifier.border(1.dp,Brush.verticalGradient(
+            listOf(colors.onSurface.copy(alpha=.21f),Color.Transparent,colors.onSurface.copy(alpha=.10f))),shape)
+            else Modifier
+        Surface(Modifier.padding(24.dp).widthIn(max=420.dp)
+            .popupBackdrop(shape,backdrop,minimumBlur=10.dp).then(rim),
             shape=shape,color=frostedTint(colors.surfaceContainerHigh,.9f)) {
             Column(Modifier.fillMaxWidth().padding(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
-                Text(title,style=MaterialTheme.typography.titleLarge)
+                val titleStyle=MaterialTheme.typography.titleLarge
+                if(centeredTitleName==null) Text(title,style=titleStyle)
+                else Row(Modifier.fillMaxWidth().clearAndSetSemantics {
+                    heading()
+                    contentDescription="$title $centeredTitleName?"
+                },horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
+                    Text("$title ",style=titleStyle,maxLines=1)
+                    Text(centeredTitleName,modifier=Modifier.weight(1f,fill=false),style=titleStyle,maxLines=1,
+                        overflow=TextOverflow.Ellipsis)
+                    Text("?",style=titleStyle,maxLines=1)
+                }
                 body(interactive)
-                FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp,Alignment.End),
+                FlowRow(Modifier.fillMaxWidth(),
+                    horizontalArrangement=Arrangement.spacedBy(8.dp,if(centered) Alignment.CenterHorizontally else Alignment.End),
                     verticalArrangement=Arrangement.spacedBy(8.dp)) {
                     FilledTonalButton(onClick={dismiss(null)}) { Text(stringResource(R.string.ui_cancellation)) }
                     Button(enabled=enabled && remaining==0,onClick={
@@ -69,6 +98,7 @@ internal const val DESTRUCTIVE_CONFIRMATION_SECONDS=5
     animateBackground:Boolean=true,
     blurBehind:Boolean=true,
     dimBehind:Boolean=true,
+    fixedWindowSize:Boolean=false,
     content:@Composable (Boolean,((()->Unit)?)->Unit)->Unit) {
     val progress=remember { Animatable(0f) }
     val finish by rememberUpdatedState(close)
@@ -97,11 +127,22 @@ internal const val DESTRUCTIVE_CONFIRMATION_SECONDS=5
             onDispose {}
         }
         DialogWindowFrost(window,animateDimWithoutBlur=animateBackground && dimBehind,useWindowBlur=blurBehind) { progress.value }
-        Box((if(topAligned) Modifier.statusBarsPadding() else Modifier).graphicsLayer {
+        val panel= (if(topAligned) Modifier.statusBarsPadding() else Modifier).graphicsLayer {
             alpha=progress.value
             scaleX=if(topAligned) 1f else .96f+.04f*alpha
             scaleY=scaleX
             if(topAligned) transformOrigin=TransformOrigin(.5f,0f)
-        }) { content(!leaving,::dismiss) }
+        }
+        if(fixedWindowSize) {
+            var panelBounds by remember { mutableStateOf(Rect.Zero) }
+            val dismissOutside by rememberUpdatedState(allowDismiss)
+            Box(Modifier.fillMaxSize().pointerInput(Unit) {
+                detectTapGestures { point ->
+                    if(dismissOutside && !panelBounds.contains(point)) dismiss()
+                }
+            },contentAlignment=Alignment.Center) {
+                Box(panel.onPlaced { panelBounds=it.boundsInParent() }) { content(!leaving,::dismiss) }
+            }
+        } else Box(panel) { content(!leaving,::dismiss) }
     }
 }

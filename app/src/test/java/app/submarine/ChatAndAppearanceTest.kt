@@ -27,12 +27,23 @@ import app.submarine.ui.holidayActive
 import app.submarine.ui.scrollDateLabel
 import app.submarine.ui.circleBubbleStrength
 import app.submarine.ui.joinedWallpaperSampleOrigin
+import app.submarine.ui.lazyScrollItemCoordinate
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.LocalDate
 import java.util.Locale
 
 class ChatAndAppearanceTest {
+    @Test fun scrollThumbCountsTheSpaceAfterTheLastChatRow() {
+        val edgePositions=listOf(301,321,361,381).map { edge ->
+            lazyScrollItemCoordinate(index=19,offset=300,size=1,viewportEdge=edge,before=0,after=80)
+        }
+        assertTrue(edgePositions.zipWithNext().all { (first,second) -> first<second })
+        assertTrue(edgePositions[2]<20f)
+        assertEquals(20f,edgePositions.last(),.001f)
+        assertEquals(0f,lazyScrollItemCoordinate(index=0,offset=0,size=50,viewportEdge=-20,before=20,after=8),.001f)
+    }
+
     @Test fun unreadChatJumpFollowsCategoryOrderAndWrapsPastVisibleCards() {
         val folders=listOf(
             ContactFolder("work","Work","📁",setOf("group","carol"),listOf("group")),
@@ -142,7 +153,7 @@ class ChatAndAppearanceTest {
 
     @Test fun conversationPanelOpacityUsesTheLegacyHeaderUntilAUnifiedValueIsSaved() {
         val settings=VaultState(wallpaperPanelOpacity=mapOf("chat-top" to .7f,"group-top" to .2f,"chat-bottom" to .3f))
-        assertEquals(.86f,VaultState().conversationPanelOpacity)
+        assertEquals(.62f,VaultState().conversationPanelOpacity)
         assertEquals(.7f,settings.conversationPanelOpacity)
         assertEquals(0f,settings.copy(wallpaperPanelOpacity=settings.wallpaperPanelOpacity+(CONVERSATION_PANEL_OPACITY to 0f)).conversationPanelOpacity)
     }

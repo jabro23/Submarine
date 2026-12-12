@@ -21,6 +21,67 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 
 class AlbumPagingTest {
+    @Test fun attachmentTabsResizeInsideTheSameWindow() = runBlocking {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val root=kotlin.io.path.createTempDirectory(ins.targetContext.cacheDir.toPath(),"attachment-tabs-").toFile()
+        val context=object:ContextWrapper(ins.targetContext){ override fun getFilesDir()=root }
+        try {
+            val repo=Repository(context).also { it.load() }
+            val rows=List(16) {
+                val file=Attachment(newId(),"video-$it.mp4","video/mp4",1,digest(byteArrayOf(1)))
+                Message(Event(chatId=repo.identity.id,origin=repo.identity.id,attachment=file),"",false,false,true,false)
+            }
+            ActivityScenario.launch(MainActivity::class.java).use { screen ->
+                screen.onActivity { activity -> activity.setContent {
+                    MaterialTheme {
+                        ConversationAttachments(repo,rows,null,close={},open={},openPhoto={_,_->},jump={})
+                    }
+                } }
+                val title=context.getString(R.string.conversation_attachments)
+                val empty=context.getString(R.string.attachments_empty)
+                val videos=context.getString(R.string.attachments_category_count,
+                    context.getString(R.string.attachments_videos),rows.size)
+                val photos=context.getString(R.string.attachments_category_count,
+                    context.getString(R.string.attachments_photos),0)
+                fun find(node:android.view.accessibility.AccessibilityNodeInfo?,label:String):android.view.accessibility.AccessibilityNodeInfo? {
+                    if(node==null || node.text?.toString()==label) return node
+                    for(index in 0 until node.childCount) find(node.getChild(index),label)?.let { return it }
+                    return null
+                }
+                fun control(label:String):android.view.accessibility.AccessibilityNodeInfo {
+                    repeat(45) {
+                        if(android.os.Build.VERSION.SDK_INT>=33) ins.uiAutomation.clearCache()
+                        find(ins.uiAutomation.rootInActiveWindow,label)?.let { return it }
+                        Thread.sleep(100)
+                    }
+                    error("Missing attachment control: $label")
+                }
+                fun click(label:String) {
+                    var node=control(label)
+                    while(!node.isClickable && node.parent!=null) node=node.parent
+                    assertTrue(node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
+                }
+                fun bounds(node:android.view.accessibility.AccessibilityNodeInfo)=android.graphics.Rect().also(node::getBoundsInScreen)
+                fun window()=bounds(checkNotNull(ins.uiAutomation.rootInActiveWindow))
+                control(empty)
+                Thread.sleep(350)
+                val shortTitle=bounds(control(title))
+                val initialWindow=window()
+                click(videos)
+                control("video-15.mp4")
+                Thread.sleep(350)
+                val tallTitle=bounds(control(title))
+                assertTrue("The taller tab should expand around the window center",tallTitle.top<shortTitle.top)
+                org.junit.Assert.assertEquals(initialWindow,window())
+                click(photos)
+                control(empty)
+                Thread.sleep(350)
+                org.junit.Assert.assertEquals(shortTitle,bounds(control(title)))
+                org.junit.Assert.assertEquals(initialWindow,window())
+            }
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun swipeForwardAndBackSelectsTheDisplayedPhoto() = runBlocking {
         val ins=InstrumentationRegistry.getInstrumentation()
         val root=File(ins.targetContext.cacheDir,"pager-"+newId()).apply {mkdirs()}

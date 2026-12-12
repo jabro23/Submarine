@@ -6,6 +6,7 @@ import android.view.WindowManager
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Column
@@ -215,8 +216,8 @@ internal fun joinedWallpaperSampleOrigin(bounds:Rect,wallpaperOrigin:Offset):Off
     cardBackdrop(RoundedCornerShape(corners))
 
 @Composable internal fun Modifier.cardBackdrop(shape:Shape,scroll:ScrolledBackdrop?=LocalScrolledBackdrop.current,
-    minimumBlur:Dp=0.dp,showShine:Boolean=true):Modifier {
-    return cardBackdrop(shape,null,showShine,scroll=scroll,minimumBlur=minimumBlur)
+    minimumBlur:Dp=0.dp,showShine:Boolean=true,panelTint:Color=Color.Transparent):Modifier {
+    return cardBackdrop(shape,null,showShine,scroll=scroll,minimumBlur=minimumBlur,panelTint=panelTint)
 }
 
 @Composable internal fun Modifier.draftChipBackdrop(shape:Shape,backdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current):Modifier =
@@ -259,9 +260,10 @@ internal enum class GlassPanelEdge { TOP, BOTTOM }
 
 @Composable private fun Modifier.cardBackdrop(shape:Shape,edge:GlassPanelEdge?,showShine:Boolean,
     joinAbove:Boolean=false,joinBelow:Boolean=false,scroll:ScrolledBackdrop?=LocalScrolledBackdrop.current,
-    minimumBlur:Dp=0.dp,roundUnevenCorners:Boolean=false,joined:JoinedMessageGlass?=null,joinedRow:String?=null):Modifier {
+    minimumBlur:Dp=0.dp,roundUnevenCorners:Boolean=false,joined:JoinedMessageGlass?=null,joinedRow:String?=null,
+    panelTint:Color=Color.Transparent):Modifier {
     val backdrop=LocalCardBackdrop.current
-    if(backdrop==null && scroll==null) return this
+    if(backdrop==null && scroll==null) return if(panelTint.alpha>0f) background(panelTint,shape) else this
     val style=LocalGlassStyle.current
     val radius=LocalBlurRadius.current
     val volumeHighlight=showShine && glassReflections()
@@ -295,7 +297,7 @@ internal enum class GlassPanelEdge { TOP, BOTTOM }
         } else null
         val pass=glassLayer?.let {
             panelBackdropPass(size,density,radius.dp.toPx(),style,minimumBlur.toPx(),cornerRadius,reflections=volumeHighlight,
-                corners=roundRect,joinAbove=joinAbove,joinBelow=joinBelow)
+                corners=roundRect,joinAbove=joinAbove,joinBelow=joinBelow,panelTint=panelTint)
                 .also { pass -> it.renderEffect=pass.effect }
         }
         val shine=if(drawShine && (pass!=null || joined!=null) && style!=GlassStyle.CLASSIC &&
@@ -349,6 +351,9 @@ internal enum class GlassPanelEdge { TOP, BOTTOM }
                     clipPath(outline) { translate(-pad,-pad) { drawLayer(glassLayer) } }
                 } else clipPath(outline) { drawScene(0f) }
             }
+            if(panelTint.alpha>0f && (!canDraw || pass?.shadesTint!=true)) {
+                clipPath(outline) { drawRect(panelTint) }
+            }
             drawContent()
             if(canDraw && headerShade!=null) {
                 drawRect(headerShade,topLeft=Offset(0f,size.height-shadeDepth),size=Size(size.width,shadeDepth))
@@ -385,6 +390,13 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
 
 @Composable internal fun paletteGlassColor(base:Color):Color =
     androidx.compose.ui.graphics.lerp(base,MaterialTheme.colorScheme.primary,.09f).copy(alpha=base.alpha)
+
+@Composable internal fun Modifier.floatingExtraGlassShadow(shape:Shape):Modifier {
+    val hasBackdrop=LocalCardBackdrop.current!=null || LocalScrolledBackdrop.current!=null
+    if(!hasBackdrop || LocalGlassStyle.current!=GlassStyle.EXTRA) return this
+    return shadow(3.dp,shape,clip=false,ambientColor=Color.Black.copy(alpha=.30f),
+        spotColor=Color.Black.copy(alpha=.42f))
+}
 
 @Composable internal fun frostedTint(base:Color,alpha:Float=.64f):Color {
     if(LocalBlurRadius.current<=0f) return base

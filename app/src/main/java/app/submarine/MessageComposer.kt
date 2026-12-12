@@ -9,6 +9,8 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,6 +25,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
@@ -33,6 +37,7 @@ import app.submarine.core.*
 import app.submarine.data.Repository
 import app.submarine.ui.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableSharedFlow
 
 @Composable internal fun MessageComposer(chat:String,draft:String,onDraft:(String)->Unit,editing:Boolean,quote:String,files:List<Attachment>,busy:Boolean,cancel:()->Unit,attach:()->Unit,send:(Boolean)->Unit,limit:Int=16_000,repo:Repository?=null,onGif:((Attachment)->Unit)?=null,discardAttachment:(Attachment)->Unit={cancel()},attachmentPickerOpen:Boolean=false,clearAttachments:()->Unit={files.forEach(discardAttachment)},attachmentInHeader:Boolean=false,onRecordingChanged:(Boolean)->Unit={},showDraftOverlay:Boolean=true,preparing:Boolean=false,sendCircle:(suspend (Attachment)->Unit)?=null,panelOpacity:Float=0f,cancelReply:()->Unit=cancel,showReplyOverlay:Boolean=true,attachmentInside:Boolean=false,scrolledBackdrop:ScrolledBackdrop?=null,onVideoRecordingChanged:(Boolean)->Unit={},groupMacros:Boolean=false,navigationInset:Dp=0.dp,conversationWallpaper:Boolean=false) {
     var editorValue by remember(chat) { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(draft)) }
@@ -125,6 +130,7 @@ import kotlinx.coroutines.*
     } }
     if(weatherOpen && repo!=null) WeatherMacroDialog(repo.identity.id,close={weatherOpen=false},screenBackdrop=scrolledBackdrop)
     val floating=recordingSettings?.conversationChrome==ConversationChrome.FLOATING
+    val editorPresses=remember(chat) { MutableSharedFlow<Unit>(extraBufferCapacity=1) }
     val navigationInPanel=if(!floating && keyboardSpace==0.dp) navigationInset else 0.dp
     BackHandler(emojiOpen || keyboardHandoff) { emojiOpen = false; keyboardHandoff = false; keyboard?.hide() }
         var recording by remember(chat) {mutableStateOf(false)}
@@ -134,7 +140,7 @@ import kotlinx.coroutines.*
             ReplyDraftOverlay(quote,visible=quote.isNotEmpty() && !editing,cancel=cancelReply)
         }
         val panel=if(floating) Modifier.padding(start=8.dp,end=8.dp,bottom=navigationInPanel+6.dp)
-            .floatingConversationPanel(RoundedCornerShape(34.dp),scrolledBackdrop,panelOpacity)
+            .floatingConversationPanel(RoundedCornerShape(34.dp),scrolledBackdrop,panelOpacity,presses=editorPresses)
         else Modifier.glassConversationPanel(GlassPanelEdge.TOP,scrolledBackdrop,boundaryShade=conversationWallpaper && panelOpacity<1f)
             .background(conversationPanelColor(panelOpacity)).padding(bottom=navigationInPanel)
         var modeChange by remember(chat) { mutableStateOf<RecordingModeChange?>(null) }
@@ -232,7 +238,13 @@ import kotlinx.coroutines.*
                     OutlinedTextField(editorValue,{ if(!busy && it.text.length<=limit) {editorValue=it;onDraft(it.text)} },
                         placeholder={Text(stringResource(LocalizedStrings.ui_message),style=textStyle,maxLines=1,overflow=TextOverflow.Ellipsis)},
                         modifier=Modifier.fillMaxWidth().onSizeChanged {inputPixels=it.height}
-                            .animateContentSize(tween(180)).heightIn(min=minInputHeight).focusRequester(editorFocus),
+                            .animateContentSize(tween(180)).heightIn(min=minInputHeight).focusRequester(editorFocus)
+                            .pointerInput(editorPresses,floating) {
+                                if(floating) awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
+                                    editorPresses.tryEmit(Unit)
+                                }
+                            },
                         textStyle=textStyle,shape=RoundedCornerShape(30.dp),maxLines=5,
                         colors=if(floating) OutlinedTextFieldDefaults.colors(
                             focusedBorderColor=transparent,unfocusedBorderColor=transparent,
@@ -254,6 +266,7 @@ import kotlinx.coroutines.*
                 val canSend=(draft.isNotBlank() || files.isNotEmpty()) &&
                     (!sendRadio || draft.length<=limit-RADIOGRAM_PREFIX.length)
                 val canRecord=!editing && voice==null && files.none { it.isVideoCircle } && files.size<10
+                ConversationPanelIndication(floating) {
                 if(repo!=null && (allowVoice || allowCircle) && onGif!=null)
                     key(chat) { VoiceRecordButton(repo,allowVoice,allowCircle,canSend,::sendOrOpenMacro,onGif,extraWidth,inputHeight,
                         sendCircle=sendCircle,onVideoRecording=onVideoRecordingChanged,
@@ -277,6 +290,7 @@ import kotlinx.coroutines.*
                             if(sendRadio) "Отправить радиограмму" else stringResource(LocalizedStrings.ui_send),
                             modifier=if(floating) Modifier.offset(x=1.dp) else Modifier,tint=ink)
                     }
+                }
                 }
             }
         }

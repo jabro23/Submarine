@@ -56,15 +56,17 @@ def canonical(value):
     return json.dumps(value, ensure_ascii=True, separators=(",", ":"), sort_keys=True).encode("ascii")
 
 
-def signed_bytes(action, link, timestamp, payload):
-    return lines("submarine-group-join/v1", action, link, timestamp, hashlib.sha256(canonical(payload)).hexdigest())
+def signed_bytes(action, link, timestamp, payload, contact=False):
+    protocol = "submarine-contact-join/v1" if contact else "submarine-group-join/v1"
+    return lines(protocol, action, link, timestamp, hashlib.sha256(canonical(payload)).hexdigest())
 
 
 class GroupJoinBroker:
-    def __init__(self, database, provision_key, clock=None, public_origin=None):
+    def __init__(self, database, provision_key, clock=None, public_origin=None, contact=False):
         if not isinstance(provision_key, str) or len(provision_key) < 32 or not provision_key.isascii():
             raise ValueError("A private provisioning key of at least 32 ASCII characters is required")
         self.database = database
+        self.contact = contact
         self.provision_key = provision_key
         self.clock = clock or time.time
         self.public_origin = public_origin.rstrip("/") if public_origin else None
@@ -76,6 +78,10 @@ class GroupJoinBroker:
                 raise ValueError("Invalid public origin")
         with self.transaction() as db:
             db.executescript(SCHEMA)
+            if self.contact:
+                db.execute("BEGIN IMMEDIATE")
+                if not any(column["name"] == "receipt" for column in db.execute("PRAGMA table_info(applications)")):
+                    db.execute("ALTER TABLE applications ADD COLUMN receipt TEXT")
 
     @contextmanager
     def transaction(self):
@@ -133,7 +139,7 @@ class GroupJoinBroker:
         try:
             key = unb64(encoded(value["key"], 1400))
             sender = identity_uid(key)
-            verify(key, signed_bytes(action, link_id, timestamp, payload), unb64(encoded(value["sig"], 2200)))
+            verify(key, signed_bytes(action, link_id, timestamp, payload, self.contact), unb64(encoded(value["sig"], 2200)))
         except (ValueError, InvalidSignature):
             raise Rejected(403, "invalid_signature") from None
         with self.transaction() as db:
@@ -208,21 +214,25 @@ class GroupJoinBroker:
         ).fetchone()[0] >= 30:
             raise Rejected(429, "application_limit")
         db.execute(
-            "INSERT INTO applications VALUES (?, ?, ?, ?, ?, NULL, NULL)",
+            "INSERT INTO applications (link, guest, request, envelope, submitted) VALUES (?, ?, ?, ?, ?)",
             (link_id, guest, payload["request"], envelope, now),
         )
         return self.status(db, link_id, guest)
 
     def status(self, db, link_id, guest):
         row = db.execute(
-            "SELECT request, decision FROM applications WHERE link=? AND guest=?", (link_id, guest)
+            "SELECT * FROM applications WHERE link=? AND guest=?", (link_id, guest)
         ).fetchone()
         if row is None:
             raise Rejected(404, "application_not_found")
-        return {"request": row["request"], "state": row["decision"] or "pending"}
+        result = {"request": row["request"], "state": row["decision"] or "pending"}
+        if self.contact and row["receipt"]:
+            result["receipt"] = row["receipt"]
+        return result
 
     def decide(self, db, link_id, payload, now):
-        if (set(payload) != {"request", "decision"} or not hex_id(payload["request"], 32)
+        fields = {"request", "decision", "receipt"} if self.contact else {"request", "decision"}
+        if (set(payload) != fields or not hex_id(payload["request"], 32)
                 or payload["decision"] not in ("approved", "declined")):
             raise Rejected(400, "invalid_decision")
         row = db.execute(
@@ -232,39 +242,51 @@ class GroupJoinBroker:
             raise Rejected(404, "application_not_found")
         if row["decision"] is not None and row["decision"] != payload["decision"]:
             raise Rejected(409, "decision_conflict")
-        db.execute(
-            "UPDATE applications SET decision=?, decision_at=? WHERE link=? AND request=? AND decision IS NULL",
-            (payload["decision"], now, link_id, payload["request"]),
-        )
+        if self.contact:
+            receipt = encoded(payload["receipt"], 2200)
+            db.execute(
+                "UPDATE applications SET decision=?, decision_at=?, receipt=? WHERE link=? AND request=? AND decision IS NULL",
+                (payload["decision"], now, receipt, link_id, payload["request"]),
+            )
+        else:
+            db.execute(
+                "UPDATE applications SET decision=?, decision_at=? WHERE link=? AND request=? AND decision IS NULL",
+                (payload["decision"], now, link_id, payload["request"]),
+            )
         return self.status(db, link_id, row["guest"])
 
     def __call__(self, env, start_response):
         try:
-            if env.get("PATH_INFO") == "/health" and env["REQUEST_METHOD"] == "GET":
+            public_path = "c" if self.contact else "j"
+            command_path = "v1/contact-joins" if self.contact else "v1/group-joins"
+            health_path = "/contact-health" if self.contact else "/health"
+            if env.get("PATH_INFO") == health_path and env["REQUEST_METHOD"] == "GET":
                 body = canonical({"service": "submarine-group-join", "version": 1})
                 start_response("200 OK", [("Content-Type", "application/json"), ("Cache-Control", "no-store"),
                                           ("Content-Length", str(len(body)))])
                 return [body]
-            route = re.fullmatch(r"/(j|v1/group-joins)/([a-f0-9]{32})", env.get("PATH_INFO", ""))
+            route = re.fullmatch(rf"/({public_path}|{command_path})/([a-f0-9]{{32}})", env.get("PATH_INFO", ""))
             if route is None:
                 raise Rejected(404, "not_found")
             kind, link_id = route.groups()
-            if kind == "j" and env["REQUEST_METHOD"] == "GET":
+            if kind == public_path and env["REQUEST_METHOD"] == "GET":
                 result = self.public_link(link_id)
                 if self.public_origin and "text/html" in env.get("HTTP_ACCEPT", ""):
-                    link = b64(f"{self.public_origin}/j/{link_id}".encode("ascii"))
+                    link = b64(f"{self.public_origin}/{public_path}/{link_id}".encode("ascii"))
+                    host = "contact-join" if self.contact else "group-join"
+                    title = "Приглашение в контакты Submarine" if self.contact else "Приглашение в группу Submarine"
                     body = ('<!doctype html><html lang="ru"><meta charset="utf-8">'
                             '<meta name="viewport" content="width=device-width, initial-scale=1">'
                             '<title>Приглашение Submarine</title><body>'
-                            '<h1>Приглашение в группу Submarine</h1>'
-                            f'<a href="submarine://group-join/{link}">Открыть в Submarine</a>'
+                            f'<h1>{title}</h1>'
+                            f'<a href="submarine://{host}/{link}">Открыть в Submarine</a>'
                             '<p>Если ссылка не открылась, скопируйте адрес страницы и вставьте его в раздел «Приглашения и QR».</p>'
                             '</body></html>').encode("utf-8")
                     start_response("200 OK", [("Content-Type", "text/html; charset=utf-8"),
                                                ("Cache-Control", "no-store"), ("Referrer-Policy", "no-referrer"),
                                                ("Content-Length", str(len(body)))])
                     return [body]
-            elif kind == "v1/group-joins" and env["REQUEST_METHOD"] == "POST":
+            elif kind == command_path and env["REQUEST_METHOD"] == "POST":
                 length = env.get("CONTENT_LENGTH", "")
                 if not re.fullmatch(r"[0-9]{1,6}", length) or not 1 <= int(length) <= MAX_BODY:
                     raise Rejected(413, "body_size")
@@ -291,6 +313,18 @@ class LocalHandler(WSGIRequestHandler):
         pass
 
 
+def invitation_broker(database, key, origin, clock=None):
+    groups = GroupJoinBroker(database, key, clock=clock, public_origin=origin)
+    contacts = GroupJoinBroker(f"{database}.contacts", key, clock=clock, public_origin=origin, contact=True)
+
+    def application(env, start_response):
+        path = env.get("PATH_INFO", "")
+        broker = contacts if path == "/contact-health" or path.startswith(("/c/", "/v1/contact-joins/")) else groups
+        return broker(env, start_response)
+
+    return application
+
+
 def configured_broker(settings):
     database = Path(settings["SUBMARINE_GROUP_JOIN_DB"]).expanduser()
     if not database.is_absolute():
@@ -298,7 +332,7 @@ def configured_broker(settings):
     origin = settings["SUBMARINE_GROUP_JOIN_PUBLIC_ORIGIN"]
     if not origin.startswith("https://"):
         raise ValueError("The public origin must use HTTPS")
-    return GroupJoinBroker(database, settings["SUBMARINE_GROUP_JOIN_PROVISION_KEY"], public_origin=origin)
+    return invitation_broker(database, settings["SUBMARINE_GROUP_JOIN_PROVISION_KEY"], origin)
 
 
 def main():
@@ -317,8 +351,8 @@ def main():
         except (AttributeError, KeyError, TypeError, OSError, ValueError, sqlite3.Error):
             parser.error("Check the private JSON settings and SQLite directory")
     else:
-        broker = GroupJoinBroker(args.db, os.environ.get("SUBMARINE_GROUP_JOIN_PROVISION_KEY", ""),
-                                 public_origin=args.public_origin or f"http://127.0.0.1:{args.port}")
+        broker = invitation_broker(args.db, os.environ.get("SUBMARINE_GROUP_JOIN_PROVISION_KEY", ""),
+                                   args.public_origin or f"http://127.0.0.1:{args.port}")
     with make_server("127.0.0.1", args.port, broker, handler_class=LocalHandler) as server:
         server.serve_forever()
 

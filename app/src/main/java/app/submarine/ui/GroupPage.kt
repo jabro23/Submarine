@@ -1,6 +1,7 @@
 package app.submarine.ui
 
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.res.stringResource
 import app.submarine.R.string as LocalizedStrings
 import androidx.compose.ui.layout.onSizeChanged
@@ -9,12 +10,14 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.Animatable
@@ -53,11 +56,32 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.submarine.core.*
 import app.submarine.data.Repository
+import app.submarine.net.PublicGroupJoinClient
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private enum class GroupSection { Chat, Info, Members, Appearance }
+
+@Composable internal fun GroupJoinRequestCard(request:GroupJoinReview,enabled:Boolean,modifier:Modifier=Modifier,
+    contact:Boolean=false,pendingDecision:InvitationDecision?=null,decide:(Boolean)->Unit) {
+    val shape=RoundedCornerShape(20.dp)
+    val colors=MaterialTheme.colorScheme
+    Surface(modifier.widthIn(max=320.dp).fillMaxWidth().messageBackdrop(shape).clip(shape),
+        shape=shape,color=messageTint(colors.surfaceContainerHigh)) {
+        Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
+                Icon(Icons.Outlined.PersonAdd,null,tint=colors.primary,modifier=Modifier.size(20.dp))
+                Text(if(contact) "Заявка в контакты" else stringResource(LocalizedStrings.group_join_request),
+                    style=MaterialTheme.typography.titleSmall)
+            }
+            Text(request.guest.name,style=MaterialTheme.typography.bodyMedium,maxLines=2,overflow=TextOverflow.Ellipsis)
+            Text(request.guest.fingerprint.take(12),style=MaterialTheme.typography.labelSmall,
+                color=colors.onSurfaceVariant)
+            GroupJoinDecisionButtons(enabled,contact,pendingDecision,decide)
+        }
+    }
+}
 
 @Composable private fun GroupContactRequestNotice(title:String?,visible:MutableTransitionState<Boolean>,
     backdrop:ScrolledBackdrop?,player:AudioMiniPlayerOverlay,onHeightChanged:(Int)->Unit,
@@ -123,7 +147,9 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
 @Composable internal fun GroupPage(repo:Repository,state:VaultState,id:String?,open:(Message)->Unit,save:(Message)->Unit,forward:(List<Message>)->Unit,shareLarge:(android.net.Uri,String)->Unit={_,_->},chooseLarge:(String)->Unit={},videoOverlay:@Composable (String,(String)->Boolean,Boolean)->Unit={_,_,_->},openDiskSignIn:(()->Unit)?=null,sharedWallpaper:(()->LoadedWallpaper?)?=null,composer:GroupComposeState?=null,updateBackdrop:ScrolledBackdrop?=null,openPeer:(String)->Unit={},
     openLibraryPhoto:(Message,List<Message>)->Unit={message,_->open(message)},libraryViewerOpen:Boolean=false,
     attachmentJump:String?=null,onAttachmentJump:()->Unit={},
-    openApplications:Boolean=false,onApplicationsOpened:()->Unit={},close:()->Unit) {
+    openApplications:Boolean=false,onApplicationsOpened:()->Unit={},onInvitationPresented:(()->Unit)?=null,
+    groupJoinClient:PublicGroupJoinClient=(androidx.compose.ui.platform.LocalContext.current.applicationContext as app.submarine.SubmarineApp).publicGroupJoin,
+    embedded:Boolean=false,active:Boolean=true,close:()->Unit) {
     val scope=rememberCoroutineScope()
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -147,18 +173,18 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
         packets.mapValues { groupDelivery(it.value,uploads,state.delivered,directInTransit,diskInTransit) }
     }
     val storedGroup=state.groups.find { it.id==id }
+    val canReviewApplications=storedGroup!=null && storedGroup.admin==repo.identity.id && !storedGroup.closed && !storedGroup.invited
+    val applications=if(canReviewApplications) {
+        val pending by groupJoinClient.pending.collectAsStateWithLifecycle()
+        pending[id].orEmpty()
+    } else emptyList()
     var publicInvitationOpen by rememberSaveable(id) { mutableStateOf(false) }
-    LaunchedEffect(openApplications,storedGroup?.admin) {
-        if(openApplications && storedGroup?.admin==repo.identity.id) {
-            publicInvitationOpen=true
-            onApplicationsOpened()
-        }
-    }
-    if(publicInvitationOpen && storedGroup!=null && storedGroup.admin==repo.identity.id && !storedGroup.closed && !storedGroup.invited) {
+    if(publicInvitationOpen && storedGroup!=null && canReviewApplications) {
         GroupLinkAdminDialog(storedGroup,state.publicGroupLinks.filter { it.group==storedGroup.id },
-            submarineApp.publicGroupJoin,close={publicInvitationOpen=false},
-            receiverOrigin=state.publicGroupReceiverOrigins[storedGroup.id],
-            renewalDays=state.publicGroupReceiverRenewalDays,provisionKeys=state.publicGroupReceiverProvisionKeys)
+            groupJoinClient,close={publicInvitationOpen=false},
+            receiverOrigin=state.publicGroupReceiverOrigins[storedGroup.id] ?: state.publicContactOrigin,
+            renewalDays=state.publicGroupReceiverRenewalDays,provisionKeys=state.publicGroupReceiverProvisionKeys,
+            signedOutHosting=state.publicGroupHostingSignedOut,decisions=state.invitationDecisions)
     }
     fun sending(line:String):AttachmentSending? {
         val group=id ?: return null
@@ -200,7 +226,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
     }
     val navigationRows=if(pins.favorites) favoriteRows else pinnedRows
     var selected by remember(id) { mutableStateOf(emptySet<String>()) }
-    val pageProgress=remember(id){Animatable(0f)}
+    val pageProgress=remember(id){Animatable(if(embedded || onInvitationPresented!=null) 1f else 0f)}
     var leaving by remember(id){mutableStateOf(false)}
     val wallpaper=state.conversationWallpaper
     val wallpaperGroup=group?.takeUnless { it.invited }
@@ -221,6 +247,16 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
     var section by rememberSaveable(id) { mutableStateOf(GroupSection.Chat) }
     var historySearch by remember(id) { mutableStateOf(false) }
     var showAttachments by remember(id) { mutableStateOf(false) }
+    LaunchedEffect(openApplications,canReviewApplications) {
+        if(openApplications && canReviewApplications) {
+            showAttachments=false
+            historySearch=false
+            pins.close()
+            selected=emptySet()
+            publicInvitationOpen=false
+            section=GroupSection.Chat
+        }
+    }
     var groupMenu by remember(id) { mutableStateOf(false) }
     var alertMenu by remember(id) { mutableStateOf(false) }
     if(alertMenu && id!=null) ConversationAlertDialog(state.conversationAlerts[id] ?: ConversationAlert(),
@@ -240,14 +276,23 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
             selected.isNotEmpty() -> selected=emptySet()
             section==GroupSection.Appearance -> section=GroupSection.Info
             section!=GroupSection.Chat -> section=GroupSection.Chat
+            embedded -> close()
             else -> leaving=true
         }
     }
-    Dialog(onDismissRequest=::back,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
+    GroupPageHost(embedded,active,::back) {
         HeldCircleHost {
+        val invitationPresented by rememberUpdatedState(onInvitationPresented)
+        LaunchedEffect(onInvitationPresented!=null,group?.id) {
+            if(group!=null && invitationPresented!=null) {
+                withFrameNanos {}
+                withFrameNanos {}
+                invitationPresented?.invoke()
+            }
+        }
         val view=androidx.compose.ui.platform.LocalView.current
         val dark=resolvedDark(state)
-        SideEffect {
+        if(!embedded) SideEffect {
             (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window?.let { window ->
                 androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window,false)
                 window.setDimAmount(0f)
@@ -275,7 +320,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
         val groupEntered by remember(pageProgress) { derivedStateOf { pageProgress.value==1f } }
         CompositionLocalProvider(LocalCardBackdrop provides groupRegions,LocalBlurRadius provides groupRadius,
             LocalBlurMessageBubbles provides state.blurMessageBubbles,LocalGlassStyle provides state.glassStyle.forDevice(),
-            LocalHistoryMediaReady provides (groupEntered && !leaving),LocalAudioMiniPlayerOverlay provides audioPlayerOverlay) {
+            LocalHistoryMediaReady provides (active && groupEntered && !leaving),LocalAudioMiniPlayerOverlay provides audioPlayerOverlay) {
         ConversationWallpaperTheme(loadedWallpaper,state.conversationWallpaperAccent &&
             (customGroupWallpaper!=null || state.chatWallpaper.isNotEmpty()),dark) {
         Box(Modifier.fillMaxSize().captureScrolledBackdrop(updateBackdrop)) {
@@ -293,7 +338,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
             if(groupHasWallpaper && groupCanEnter) {
                 val ocean=customGroupWallpaper==null && wallpaper.isOceanWallpaper
                 SceneWallpaper(loadedWallpaper,brightness=state.conversationWallpaperBrightness("group",ocean),
-                    regions=groupRegions,oceanBase=ocean)
+                    regions=groupRegions,oceanBase=ocean,revealOnEnter=true)
                 if(state.conversationChrome==ConversationChrome.FLOATING) WallpaperTopFade()
             }
             val hasWallpaper=groupHasWallpaper
@@ -339,19 +384,21 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                 Box(Modifier.zIndex(1f)) {
                 Row(Modifier.fillMaxWidth().measureConversationHeader(headerEdge).then(headerBackground)
                     .then(if(floating) Modifier else Modifier.windowInsetsPadding(topInsets))
-                    .padding(horizontal=if(floating) 8.dp else 4.dp,vertical=6.dp)
+                    .padding(horizontal=if(floating || embedded) 8.dp else 4.dp,vertical=if(embedded) 8.dp else 6.dp)
                     .then(if(floating) Modifier.height(IntrinsicSize.Min) else Modifier),verticalAlignment=Alignment.CenterVertically,
-                    horizontalArrangement=Arrangement.spacedBy(if(floating) 6.dp else 0.dp)) {
+                    horizontalArrangement=Arrangement.spacedBy(if(embedded) 8.dp else if(floating) 6.dp else 0.dp)) {
                     ConversationHeaderPart(floating,headerGlass,headerOpacity,circle=true) {
                     IconButton(onClick=::back) {Icon(Icons.AutoMirrored.Outlined.ArrowBack,stringResource(LocalizedStrings.ui_get_back))}
                     }
                     if(group!=null && !group.invited) {
                         val portrait=rememberGroupAvatar(repo,group)
                         val alert=state.conversationAlerts[group.id]
-                        val portraitSize=if(floating) 40 else 44
+                        val portraitSize=if(floating) 40 else if(embedded) 50 else 44
                         val portraitInset=if(floating) 4.dp else 0.dp
-                        ConversationHeaderPart(floating,headerGlass,headerOpacity,Modifier.weight(1f),spacing=8.dp) {
-                        Box(Modifier.padding(start=portraitInset,top=portraitInset,bottom=portraitInset)) {
+                        val identityPanel=Modifier.weight(1f).then(if(embedded && floating) Modifier.heightIn(min=48.dp) else Modifier)
+                        val portraitVerticalInset=if(embedded) 0.dp else portraitInset
+                        ConversationHeaderPart(floating,headerGlass,headerOpacity,identityPanel,spacing=8.dp) {
+                        Box(Modifier.padding(start=portraitInset,top=portraitVerticalInset,bottom=portraitVerticalInset)) {
                             if(portrait.isEmpty()) GroupIcon(portraitSize)
                             else Avatar(group.title,photo=portrait,size=portraitSize.dp,previewEnabled=true)
                         }
@@ -432,7 +479,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                         if(selected.isNotEmpty()) selected=selected.intersect(group.lines.map { it.id }.toSet())
                         if(editingLine?.let { edit -> group.lines.none { it.id==edit.id } }==true) composeState.cancelEdit()
                     }
-                    androidx.activity.compose.BackHandler(selected.isNotEmpty()) {selected=emptySet()}
+                    androidx.activity.compose.BackHandler(active && selected.isNotEmpty()) {selected=emptySet()}
                     var draft by rememberChatDraft(repo,group.id)
                     if(group.invited) {
                         val publicJoin=state.outgoingGroupJoins.firstOrNull { it.descriptor.group==group.id && !it.declined }
@@ -445,7 +492,11 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                     Text(if(publicJoin!=null) "Администратор: ${publicJoin.descriptor.admin.name}"
                                         else stringResource(LocalizedStrings.ui_you_re_invited)+name(group.admin),
                                         style=MaterialTheme.typography.bodyMedium)
-                                    androidx.compose.animation.AnimatedContent(joining,label="Invitation confirmation") { waiting ->
+                                    androidx.compose.animation.AnimatedContent(joining,Modifier.fillMaxWidth(),
+                                        label="Invitation confirmation",transitionSpec={
+                                            (fadeIn(tween(220)) togetherWith fadeOut(tween(180))).using(
+                                                SizeTransform(clip=true) { _,_ -> tween(240) })
+                                        }) { waiting ->
                                         if(waiting) {
                                             Surface(shape=RoundedCornerShape(18.dp),color=MaterialTheme.colorScheme.surfaceVariant) {
                                                 Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically,
@@ -597,8 +648,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                     MenuOption(Icons.Outlined.PersonAdd,stringResource(LocalizedStrings.group_invite_members),stringResource(LocalizedStrings.group_pick_contacts),{inviteMembers=true},!busy)
                                 }
                                 if(admin) item("group-public-invitation") {
-                                    val waiting by submarineApp.publicGroupJoin.pending.collectAsState()
-                                    val count=waiting[group.id].orEmpty().size
+                                    val count=applications.size
                                     MenuOption(Icons.Outlined.Link,"Ссылка и QR для вступления",
                                         if(count==0) "Создать ссылку и управлять заявками" else "Ожидают рассмотрения: $count",
                                         {publicInvitationOpen=true},!busy)
@@ -766,6 +816,18 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                             )
                         } else {
                             val scroll=chatList
+                            val firstApplicationIndex=timeline.size+waitingRows.size
+                            val tailIndex=firstApplicationIndex+applications.size
+                            LaunchedEffect(openApplications,section) {
+                                if(!openApplications || !canReviewApplications || section!=GroupSection.Chat) return@LaunchedEffect
+                                autoScrolling=true
+                                try {
+                                    scroll.scrollToItem(firstApplicationIndex)
+                                    follow=applications.isEmpty() || !scroll.canScrollForward
+                                    if(applications.isEmpty()) run { groupJoinClient.refresh(group.id) }
+                                } finally { autoScrolling=false }
+                                onApplicationsOpened()
+                            }
                             LoadOlderHistory(window,scroll)
                             val mediaWork=rememberHistoryMediaWork(scroll,state.scrollMediaMode)
                             PinJumpEffect(pins,navigationRows,scroll,jump={ window.jump(scroll,it,fullTimeline.size) }) { follow=false }
@@ -841,17 +903,17 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                             }
                             LaunchedEffect(group.lines.lastOrNull()?.id,follow) {
                                 val tail=group.lines.lastOrNull()
-                                if(pins.selected==null && !pins.listing && tail!=null && ((follow && scroll.canScrollForward) || (tail.id!=previousTail && tail.author==repo.identity.id))) {
+                                if(!openApplications && pins.selected==null && !pins.listing && tail!=null && ((follow && scroll.canScrollForward) || (tail.id!=previousTail && tail.author==repo.identity.id))) {
                                     previousTail=tail.id
                                     follow=true
                                     autoScrolling=true
-                                    try { scroll.scrollToItem(timeline.size) }
+                                    try { scroll.scrollToItem(tailIndex) }
                                     finally { autoScrolling=false }
                                 }
                                 previousTail=tail?.id
                             }
-                            LaunchedEffect(scroll,timeline.size,waitingRows.size) {
-                                scroll.followGrowingTail(timeline.size+waitingRows.size) { !autoScrolling && follow && pins.selected==null && !pins.listing }
+                            LaunchedEffect(scroll,tailIndex,openApplications) {
+                                scroll.followGrowingTail(tailIndex) { !openApplications && !autoScrolling && follow && pins.selected==null && !pins.listing }
                             }
                             Box(Modifier.weight(1f).fillMaxWidth()) {
                             val historyOverscroll=rememberBackdropOverscroll(scrolledBackdrop)
@@ -976,7 +1038,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                                 }
                                             }
                                             if(line.text.isNotEmpty()) {
-                                                if(radio!=null) RadiogramCard(repo.identity.id,line.id,radio)
+                                                if(radio!=null) RadiogramCard(repo.identity.id,line.id,radio,backdrop=scrolledBackdrop)
                                                 else if(contactCard(line.text)!=null) SharedContactCard(repo,line.text,line.author,group.id,selected.isNotEmpty()) {toggleLine(line.id)}
                                                 else {
                                                     MessageTextWithLinkPreview(line.text)
@@ -992,9 +1054,18 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                             }
                             }
                             pendingIncomingRows(waitingRows,state)
+                            items(applications,key={ "group-request/${it.url}/${it.request}" },contentType={ "group-request" }) { request ->
+                                Row(Modifier.fillMaxWidth().animateItem().padding(top=8.dp),
+                                    horizontalArrangement=Arrangement.Center) {
+                                    GroupJoinRequestCard(request,enabled=!busy && selected.isEmpty(),
+                                        pendingDecision=state.invitationDecisions.firstOrNull { it.review==request }) { approve ->
+                                        run { groupJoinClient.decide(group.id,request,approve) }
+                                    }
+                                }
+                            }
                             item(key="group-bottom") { Spacer(Modifier.height(1.dp)) } }
                             }
-                             EmptyHistoryNotice(timeline.isEmpty() && waitingRows.isEmpty(),stringResource(LocalizedStrings.ui_start_a_conversation_in_a_group),
+                             EmptyHistoryNotice(timeline.isEmpty() && waitingRows.isEmpty() && applications.isEmpty(),stringResource(LocalizedStrings.ui_start_a_conversation_in_a_group),
                                 Modifier.align(Alignment.Center))
                             CompositionLocalProvider(LocalScrolledBackdrop provides scrolledBackdrop) {
                             val lastAuthor=group.lines.lastOrNull()?.author
@@ -1054,10 +1125,13 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                     if(!autoScrolling) scope.launch {
                                         val target=pendingNew.mapNotNull(timelineIndexes::get).minOrNull() ?: fullTimeline.lastIndex.coerceAtLeast(0)
                                         autoScrolling=true
-                                        try { window.jump(scroll,target,fullTimeline.size,shortAnimation=true) }
+                                        try {
+                                            if(pendingNew.isEmpty() && applications.isNotEmpty()) scroll.animateScrollToItem(firstApplicationIndex)
+                                            else window.jump(scroll,target,fullTimeline.size,shortAnimation=true)
+                                        }
                                         finally {
                                             autoScrolling=false
-                                            follow=target==fullTimeline.lastIndex || !scroll.canScrollForward
+                                            follow=(applications.isEmpty() && target==fullTimeline.lastIndex) || !scroll.canScrollForward
                                             val visible=scroll.layoutInfo.visibleItemsInfo.flatMap { item ->
                                                 timeline.getOrNull(item.index).orEmpty().map { it.id }
                                             }
@@ -1163,8 +1237,10 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 confirmLabel=stringResource(LocalizedStrings.revoke_group_invitation),destructive=true,
                                 enabled=!busy,close={confirmation=null},confirm={run { repo.revokeGroupInvitation(group.id,actor) }})
                         } else if(op=="kick") {
-                            ActionConfirmationDialog("Исключить ${name(actor)}?",confirmLabel="Исключить",destructive=true,
-                                enabled=!busy,close={confirmation=null},confirm={run {repo.groupAction(group.id,"kick",actor)}})
+                            val label=stringResource(LocalizedStrings.group_exclude_member)
+                            ActionConfirmationDialog(label,confirmLabel=label,destructive=true,backdrop=headerBackdrop,
+                                centeredTitleName=name(actor),enabled=!busy,close={confirmation=null},
+                                confirm={run {repo.groupAction(group.id,"kick",actor)}})
                         } }
                     }
                 }
@@ -1177,6 +1253,16 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
         }
     }
     }
+    }
+}
+
+@Composable private fun GroupPageHost(embedded:Boolean,active:Boolean,back:()->Unit,content:@Composable ()->Unit) {
+    if(embedded) {
+        androidx.activity.compose.BackHandler(active,onBack=back)
+        content()
+    } else {
+        Dialog(onDismissRequest=back,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false),
+            content=content)
     }
 }
 

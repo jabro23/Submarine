@@ -66,6 +66,8 @@ class OriginPlayerActivity : ComponentActivity() {
                             Text(playerTime(position.toInt()),style=MaterialTheme.typography.labelSmall)
                             Slider(value=position.coerceIn(0f,duration.toFloat()),onValueChange={dragging=it},
                                 onValueChangeFinished={dragging?.let {SharedAudio.seek(it.toInt())};dragging=null},
+                                colors=if(showPlayhead) SliderDefaults.colors() else SliderDefaults.colors(
+                                    thumbColor=Color.Transparent,disabledThumbColor=Color.Transparent),
                                 valueRange=0f..duration.toFloat(),enabled=SharedAudio.ready,modifier=Modifier.weight(1f))
                             Text(playerTime(duration),style=MaterialTheme.typography.labelSmall)
                         }

@@ -36,6 +36,83 @@ import org.junit.Test
 import java.io.File
 
 class ChatInteractionTest {
+    @Test fun onlyAnEditorPressHighlightsTheWholeComposer() = runBlocking {
+        val instrumentation=InstrumentationRegistry.getInstrumentation()
+        val app=instrumentation.targetContext
+        val root=kotlin.io.path.createTempDirectory(app.cacheDir.toPath(),"composer-press-").toFile()
+        val alias="composer-press-${newId()}"
+        val repo=Repository(object:ContextWrapper(app) {
+            override fun getFilesDir()=root
+            override fun getDatabasePath(name:String)=File(root,name)
+        },Identity(alias))
+        fun find(node:AccessibilityNodeInfo?,predicate:(AccessibilityNodeInfo)->Boolean):AccessibilityNodeInfo? {
+            if(node==null || predicate(node)) return node
+            for(index in 0 until node.childCount) find(node.getChild(index),predicate)?.let { return it }
+            return null
+        }
+        fun bounds(predicate:(AccessibilityNodeInfo)->Boolean):Rect {
+            repeat(50) {
+                find(instrumentation.uiAutomation.rootInActiveWindow,predicate)?.let {
+                    return Rect().also(it::getBoundsInScreen)
+                }
+                Thread.sleep(100)
+            }
+            throw AssertionError("Composer control is missing")
+        }
+        fun brightness(x:Int,y:Int):Int {
+            val image=checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+            try {
+                val color=image.getPixel(x,y)
+                return (android.graphics.Color.red(color)+android.graphics.Color.green(color)+android.graphics.Color.blue(color))/3
+            } finally { image.recycle() }
+        }
+        try {
+            repo.load()
+            repo.conversationChrome(ConversationChrome.FLOATING)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent {
+                    MaterialTheme(colorScheme=androidx.compose.material3.darkColorScheme()) {
+                        Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+                            MessageComposer(chat="fixture",draft="Draft",onDraft={},editing=false,quote="",files=emptyList(),
+                                busy=false,cancel={},attach={},send={},repo=repo,panelOpacity=1f)
+                        }
+                    }
+                } }
+                val editor=bounds { it.isEditable }
+                val sendLabel=app.getString(R.string.ui_send)
+                val emojiLabel=app.getString(R.string.ui_choose_an_emoji)
+                val attachLabel=app.getString(R.string.ui_attach_a_photo_gif_or_file)
+                val sampleX=editor.right-editor.width()/5
+                val sampleY=editor.bottom-editor.height()/5
+                fun pressDelta(target:Rect):Int {
+                    Thread.sleep(350)
+                    val baseline=brightness(sampleX,sampleY)
+                    val start=SystemClock.uptimeMillis()
+                    fun event(action:Int) {
+                        val motion=MotionEvent.obtain(start,SystemClock.uptimeMillis(),action,
+                            target.centerX().toFloat(),target.centerY().toFloat(),0)
+                        motion.source=InputDevice.SOURCE_TOUCHSCREEN
+                        try { assertTrue(instrumentation.uiAutomation.injectInputEvent(motion,true)) }
+                        finally { motion.recycle() }
+                    }
+                    event(MotionEvent.ACTION_DOWN)
+                    return try {
+                        Thread.sleep(45)
+                        List(3) { brightness(sampleX,sampleY)-baseline }.max()
+                    } finally { event(MotionEvent.ACTION_CANCEL) }
+                }
+                for(label in listOf(sendLabel,emojiLabel,attachLabel)) {
+                    val control=bounds { it.contentDescription?.toString()==label }
+                    assertTrue("The whole panel lit up for $label",pressDelta(control)<4)
+                }
+                assertTrue("The editor did not highlight the panel",pressDelta(editor)>=5)
+            }
+        } finally {
+            root.deleteRecursively()
+            java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(alias) }
+        }
+    }
+
     @Test fun shareReviewButtonsFillTheRowAndStackWhenSpaceIsTight() {
         val ins=InstrumentationRegistry.getInstrumentation()
         val context=ins.targetContext

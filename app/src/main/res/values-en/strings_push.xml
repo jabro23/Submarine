@@ -6,6 +6,7 @@
     <string name="push_test_title">Test push</string>
     <string name="push_test_received">This phone received a notification from Push Relay.</string>
     <string name="push_description">A push wakes Submarine on your device so it can check Yandex Disk for new messages and incoming calls.</string>
+    <string name="push_network_hint">Push notifications require access to Firebase. A network that only allows Yandex cannot deliver them. Submarine can still check for messages through Yandex Disk.</string>
     <string name="push_enable">Enable push</string>
     <string name="push_pair_waiting">Waiting for the relay owner to approve. The request is valid for up to one week.</string>
     <string name="push_pair_queue">Requests in queue: %1$d</string>

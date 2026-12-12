@@ -1,5 +1,10 @@
 package app.submarine.ui
 
+import android.content.res.Resources
+import android.hardware.display.DisplayManager
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import androidx.compose.ui.res.stringResource
 import app.submarine.R.string as LocalizedStrings
 import androidx.compose.animation.*
@@ -25,6 +30,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
@@ -44,15 +50,19 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Dp
 import kotlin.math.roundToInt
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
@@ -64,6 +74,7 @@ import app.submarine.core.*
 import app.submarine.data.Repository
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.withLock
 
 @Composable private fun ShortcutOrderDialog(state:VaultState,close:()->Unit,save:(List<String>)->Unit) {
     var draft by rememberSaveable { mutableStateOf(ArrayList(orderedShortcuts(state.shortcutOrder).map { it.name })) }
@@ -177,9 +188,41 @@ private fun Modifier.shortcutOrderFade() = graphicsLayer {
     }
 }
 
-@Composable fun HelmIcon(homeVisible:Boolean) {
-    val color = LocalContentColor.current
-    val label = stringResource(LocalizedStrings.ui_settings)
+@Composable internal fun rememberHelmAngle(homeVisible:Boolean):()->Float {
+    val view=LocalView.current
+    var rotation by remember(view) { mutableIntStateOf(view.display?.rotation ?: 0) }
+    DisposableEffect(view) {
+        val displays=view.context.getSystemService(DisplayManager::class.java)
+        val listener=object:DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId:Int)=Unit
+            override fun onDisplayRemoved(displayId:Int)=Unit
+            override fun onDisplayChanged(displayId:Int) {
+                view.display?.takeIf { it.displayId==displayId }?.let { rotation=it.rotation }
+            }
+        }
+        displays?.registerDisplayListener(listener,Handler(Looper.getMainLooper()))
+        view.display?.let { rotation=it.rotation }
+        onDispose { displays?.unregisterDisplayListener(listener) }
+    }
+    var previousRotation by remember(view) { mutableIntStateOf(rotation) }
+    val screenTurn=remember { Animatable(0f) }
+    LaunchedEffect(rotation) {
+        val degrees=displayTurnDegrees(previousRotation,rotation)
+        previousRotation=rotation
+        if(degrees!=0) {
+            val halfTurn=kotlin.math.abs(degrees)==180
+            val resources=view.resources
+            val name=if(halfTurn) "config_screen_rotation_total_180" else "config_screen_rotation_total_90"
+            val resourceId=resources.getIdentifier(name,"integer","android")
+            val duration=if(resourceId!=0) resources.getInteger(resourceId) else if(halfTurn) 433 else 333
+            val scale=Settings.Global.getFloat(view.context.contentResolver,Settings.Global.TRANSITION_ANIMATION_SCALE,1f)
+            delay(helmTurnStartDelayMillis(duration,scale))
+            // End on an identical spoke so quick successive turns settle without a jump.
+            val spoke=(screenTurn.value/45f).roundToInt()*45f
+            screenTurn.animateTo(spoke+degrees,tween(400,easing=FastOutSlowInEasing))
+            screenTurn.snapTo(0f)
+        }
+    }
     val turn=remember { Animatable(0f) }
     LaunchedEffect(homeVisible) {
         if(homeVisible) {
@@ -188,7 +231,13 @@ private fun Modifier.shortcutOrderFade() = graphicsLayer {
             turn.animateTo(45f,spring(dampingRatio=1f,stiffness=100f,visibilityThreshold=.02f))
         }
     }
-    Canvas(Modifier.size(32.dp).graphicsLayer { rotationZ=turn.value }.semantics { contentDescription = label }) {
+    return remember(turn,screenTurn) { { turn.value+screenTurn.value } }
+}
+
+@Composable internal fun HelmIcon(angle:()->Float) {
+    val color = LocalContentColor.current
+    val label = stringResource(LocalizedStrings.ui_settings)
+    Canvas(Modifier.size(32.dp).graphicsLayer { rotationZ=angle() }.semantics { contentDescription = label }) {
         val r = size.minDimension*.31f
         drawCircle(color,r,style = Stroke(2.dp.toPx()))
         drawCircle(color,3.dp.toPx())
@@ -916,9 +965,13 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         AttachmentCacheSettings(repo)
         SharedDiskSettings(repo)
         SettingsHeading(stringResource(LocalizedStrings.rotation_title))
-        Toggle(stringResource(LocalizedStrings.rotation_auto),state.autoRotateScreen) { enabled -> action { repo.autoRotateScreen(enabled) } }
-        Toggle(stringResource(LocalizedStrings.rotation_shortcut),state.showRotationShortcut) { enabled -> action { repo.showRotationShortcut(enabled) } }
-        SettingsHint(stringResource(LocalizedStrings.rotation_hint))
+        ExpandableSetting(state.autoRotateScreen,header={
+            Toggle(stringResource(LocalizedStrings.rotation_auto),state.autoRotateScreen) { enabled -> action { repo.autoRotateScreen(enabled) } }
+            SettingsHint(stringResource(LocalizedStrings.rotation_hint))
+        }) {
+            Toggle(stringResource(LocalizedStrings.rotation_force),state.forceAutoRotateScreen) { enabled -> action { repo.forceAutoRotateScreen(enabled) } }
+            SettingsHint(stringResource(LocalizedStrings.rotation_force_hint))
+        }
         SettingsHeading(stringResource(LocalizedStrings.ui_diagnostics))
         val debug by app.submarine.Diagnostics.enabled.collectAsState()
         ExpandableSetting(debug,header={
@@ -980,6 +1033,9 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
     val state by repo.state.collectAsState()
     val scope=rememberCoroutineScope()
     val context=LocalContext.current
+    val invitations=(context.applicationContext as app.submarine.SubmarineApp).publicGroupJoin
+    var contactInvitations by remember { mutableStateOf(false) }
+    if(contactInvitations) ContactInvitationsDialog(state,invitations,close={contactInvitations=false})
     val scroll=rememberScrollState()
     Column(Modifier.fillMaxSize().scrollDecoration(scroll).verticalScroll(scroll).padding(24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
         Text(stringResource(LocalizedStrings.ui_notifications),style=MaterialTheme.typography.headlineLarge)
@@ -988,6 +1044,9 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         BackgroundReceptionSettings(state.backgroundPollSeconds) { seconds -> scope.launch { repo.backgroundPollSeconds(seconds) } }
         EconomyReceptionSettings()
         app.submarine.push.PushRelaySettings()
+        MenuOption(Icons.Outlined.PersonAdd,"Быстрый обмен контактами",
+            "Одна ссылка для заявки в контакты. Нужен доступ к PythonAnywhere.",
+            {contactInvitations=true},true)
         PermissionSettings { MessageNotifications.update(context,repo) }
         SettingsHint(stringResource(LocalizedStrings.ui_if_you_re_permanently_disabled_or_android))
         SettingsHeading(stringResource(LocalizedStrings.ui_activity_and_background_exchange))
@@ -1083,6 +1142,12 @@ private val oceanWallpaperLoads=kotlinx.coroutines.sync.Mutex()
 
 internal data class LoadedWallpaper(val bitmap:android.graphics.Bitmap?)
 
+private suspend fun loadOceanWallpaper(resources:Resources,resource:Int,cacheKey:String,palette:String,light:Boolean,
+    invertPattern:Boolean):android.graphics.Bitmap? = oceanWallpaperLoads.withLock {
+    wallpaperFrames.get(cacheKey) ?: renderOceanWallpaper(resources,resource,palette,light,invertPattern)
+        ?.also { wallpaperFrames.put(cacheKey,it) }
+}
+
 private fun CacheDrawScope.recordWallpaper(layer:GraphicsLayer,image:ImageBitmap,viewport:IntSize,effect:RenderEffect?) {
     layer.renderEffect=effect
     layer.record(this,layoutDirection,viewport) {
@@ -1099,26 +1164,35 @@ private fun DrawScope.drawWallpaper(image:ImageBitmap,alpha:Float=1f) {
 }
 
 @Composable internal fun rememberLoadedWallpaper(repo:Repository,key:String,groupFile:Attachment?=null,owner:String="",
-    invertPattern:Boolean=LocalOceanWallpaperInverse.current):LoadedWallpaper? {
+    invertPattern:Boolean=LocalOceanWallpaperInverse.current,eagerPreview:Boolean=false):LoadedWallpaper? {
     val builtIn=groupFile==null && key.isOceanWallpaper
     val light=MaterialTheme.colorScheme.background.luminance()>=.5f
     val resources=LocalContext.current.resources
     val landscape=androidx.compose.ui.platform.LocalConfiguration.current.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE
     val oceanResource=if(landscape) app.submarine.R.drawable.ocean_wallpaper_landscape else app.submarine.R.drawable.ocean_wallpaper_portrait
+    val otherOceanResource=if(landscape) app.submarine.R.drawable.ocean_wallpaper_portrait else app.submarine.R.drawable.ocean_wallpaper_landscape
     val cacheKey=groupFile?.let { "$owner/${it.sha256}" } ?: if(builtIn) "$key/$oceanResource/$light/$invertPattern" else key
+    val otherOceanKey="$key/$otherOceanResource/$light/$invertPattern"
     return androidx.compose.runtime.key(repo,cacheKey) {
         val cached=remember { wallpaperFrames.get(cacheKey)?.let(::LoadedWallpaper) }
-        produceState(if(cacheKey.isEmpty()) LoadedWallpaper(null) else cached,cacheKey) {
-            if(value==null) {
+        val fallback=remember(eagerPreview) {
+            if(!builtIn || cached!=null) null else {
+                val preview=if(eagerPreview) {
+                    val previewKey="$cacheKey/preview"
+                    wallpaperFrames.get(previewKey)
+                        ?: renderOceanWallpaper(resources,oceanResource,key.substringAfter('/'),light,invertPattern,sampleSize=8)
+                            ?.also { wallpaperFrames.put(previewKey,it) }
+                } else null
+                (preview ?: wallpaperFrames.get(otherOceanKey))?.let(::LoadedWallpaper)
+            }
+        }
+        produceState(if(cacheKey.isEmpty()) LoadedWallpaper(null) else cached ?: fallback,cacheKey) {
+            if(cacheKey.isNotEmpty() && cached==null) {
                 for(attempt in 0..2) {
                     val bitmap=try {
                         withContext(Dispatchers.IO) {
                             if(builtIn) {
-                                oceanWallpaperLoads.lock()
-                                try {
-                                    wallpaperFrames.get(cacheKey) ?: renderOceanWallpaper(resources,oceanResource,key.substringAfter('/'),light,invertPattern)
-                                        ?.also { wallpaperFrames.put(cacheKey,it) }
-                                } finally { oceanWallpaperLoads.unlock() }
+                                loadOceanWallpaper(resources,oceanResource,cacheKey,key.substringAfter('/'),light,invertPattern)
                             }
                             else {
                                 val bytes=if(groupFile!=null) repo.attachmentBytes(owner,groupFile) else repo.wallpaperBytes(key)
@@ -1134,6 +1208,13 @@ private fun DrawScope.drawWallpaper(image:ImageBitmap,alpha:Float=1f) {
                     if(attempt<2) delay(150L*(attempt+1))
                 }
                 if(value==null) value=LoadedWallpaper(null)
+            }
+            if(builtIn && value?.bitmap!=null && wallpaperFrames.get(otherOceanKey)==null) {
+                try {
+                    withContext(Dispatchers.IO) {
+                        loadOceanWallpaper(resources,otherOceanResource,otherOceanKey,key.substringAfter('/'),light,invertPattern)
+                    }
+                } catch(e:CancellationException) { throw e } catch(_:Exception) { }
             }
         }.value
     }
@@ -1159,16 +1240,20 @@ private fun DrawScope.drawWallpaper(image:ImageBitmap,alpha:Float=1f) {
 }
 
 @Composable internal fun SceneWallpaper(loaded:LoadedWallpaper?,brightness:Float,regions:WallpaperBackdrop?=null,
-    blurRadius:Float=LocalBlurRadius.current,liveBrightness:(()->Float)?=null,oceanBase:Boolean=false) {
-    val blend=remember { Animatable(1f) }
+    blurRadius:Float=LocalBlurRadius.current,liveBrightness:(()->Float)?=null,oceanBase:Boolean=false,revealOnEnter:Boolean=false,
+    wallpaperBlur:Dp=0.dp,wallpaperTint:Color=Color.Transparent) {
+    val reveal=remember(revealOnEnter) { if(revealOnEnter) Animatable(.30f) else null }
+    if(reveal!=null) LaunchedEffect(reveal) { reveal.animateTo(1f,tween(280)) }
+    var blend by remember { mutableStateOf(Animatable(1f)) }
     var displayed by remember { mutableStateOf(loaded?.bitmap) }
     var previous by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     LaunchedEffect(loaded) {
         if(loaded!=null && loaded.bitmap!==displayed) {
-            blend.snapTo(0f)
+            val transition=Animatable(0f)
             previous=displayed
             displayed=loaded.bitmap
-            blend.animateTo(1f,tween(300))
+            blend=transition
+            transition.animateTo(1f,tween(300))
             previous=null
         }
     }
@@ -1177,7 +1262,9 @@ private fun DrawScope.drawWallpaper(image:ImageBitmap,alpha:Float=1f) {
     val style=LocalGlassStyle.current
     val light=androidx.compose.animation.core.animateFloatAsState(brightness,tween(300),label="Wallpaper brightness")
     val latestBrightness=rememberUpdatedState(liveBrightness)
-    val dim:()->Color=remember(base,light) { { base.copy(alpha=1f-(latestBrightness.value?.invoke() ?: light.value)) } }
+    val dim:()->Color=remember(base,light,reveal,wallpaperTint) {
+        { wallpaperTint.compositeOver(base.copy(alpha=1f-(latestBrightness.value?.invoke() ?: light.value)*(reveal?.value ?: 1f))) }
+    }
     val original=remember(displayed) { displayed?.asImageBitmap() }
     val outgoing=remember(previous) { previous?.asImageBitmap() }
     val currentLayer=rememberGraphicsLayer()
@@ -1195,17 +1282,31 @@ private fun DrawScope.drawWallpaper(image:ImageBitmap,alpha:Float=1f) {
         regions?.dim=dim
     }
     val place=if(regions==null) Modifier else Modifier.onGloballyPositioned { regions.origin=it.localToScreen(Offset.Zero) }
-    Box(Modifier.fillMaxSize().clipToBounds().then(place).drawWithCache {
-        if(layers.isNotEmpty() && size.width>=1f && size.height>=1f) {
+    val sampleBlur=if(style==GlassStyle.CLASSIC && regions!=null) maxOf(blurRadius.dp,wallpaperBlur) else wallpaperBlur
+    val reuseBlurredWallpaper=wallpaperBlur>0.dp && wallpaperBlur==sampleBlur
+    val displayBlur=if(reuseBlurredWallpaper) 0.dp else wallpaperBlur
+    Box(Modifier.fillMaxSize().clipToBounds().then(place).blur(displayBlur).drawWithCache {
+        if((layers.isNotEmpty() || reuseBlurredWallpaper) && size.width>=1f && size.height>=1f) {
             val viewport=IntSize(size.width.roundToInt(),size.height.roundToInt())
-            val effect=if(style==GlassStyle.CLASSIC) BlurEffect(blurRadius.dp.toPx(),blurRadius.dp.toPx(),TileMode.Clamp) else null
+            val effect=sampleBlur.toPx().takeIf { it>0f }?.let { BlurEffect(it,it,TileMode.Clamp) }
             outgoing?.let { recordWallpaper(previousLayer,it,viewport,effect) }
             original?.let { recordWallpaper(currentLayer,it,viewport,effect) }
         }
         onDrawBehind {
             drawRect(base)
-            outgoing?.let { drawWallpaper(it,outgoingOpacity()) }
-            original?.let { drawWallpaper(it,blend.value) }
+            if(reuseBlurredWallpaper) {
+                if(outgoing!=null) {
+                    previousLayer.alpha=outgoingOpacity()
+                    drawLayer(previousLayer)
+                }
+                if(original!=null) {
+                    currentLayer.alpha=blend.value
+                    drawLayer(currentLayer)
+                }
+            } else {
+                outgoing?.let { drawWallpaper(it,outgoingOpacity()) }
+                original?.let { drawWallpaper(it,blend.value) }
+            }
             drawRect(dim())
         }
     })
@@ -1379,16 +1480,21 @@ internal fun selectedMessageText(messages:Sequence<String>):String = messages.fi
         }
     }
 }
-@Composable fun AboutScreen(repo:Repository,checkUpdate: ()->Unit,details: ()->Unit,security: ()->Unit) {
+@Composable internal fun rememberLauncherIcon(size:Dp):ImageBitmap {
     val context=LocalContext.current
-    val iconSize=with(androidx.compose.ui.platform.LocalDensity.current) { 96.dp.roundToPx() }
+    val iconSize=with(androidx.compose.ui.platform.LocalDensity.current) { size.roundToPx() }
     val pixelIcon by produceState(LauncherIcons.usesPixel(context),context) {
         LauncherIcons.changes.collect { value=LauncherIcons.usesPixel(context) }
     }
-    val icon=remember(context,pixelIcon,iconSize) {
+    return remember(context,pixelIcon,iconSize) {
         val resource=if(pixelIcon) app.submarine.R.mipmap.ic_launcher_pixel else app.submarine.R.mipmap.ic_launcher
         checkNotNull(context.getDrawable(resource)).toBitmap(iconSize,iconSize).asImageBitmap()
     }
+}
+
+@Composable fun AboutScreen(repo:Repository,checkUpdate: ()->Unit,details: ()->Unit,security: ()->Unit) {
+    val context=LocalContext.current
+    val icon=rememberLauncherIcon(96.dp)
     var taps by remember { mutableIntStateOf(0) }
     var firstTap by remember { mutableLongStateOf(0L) }
     var lastTap by remember { mutableLongStateOf(0L) }

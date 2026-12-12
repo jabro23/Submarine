@@ -6,6 +6,7 @@
     <string name="push_test_title">Тестовый Push</string>
     <string name="push_test_received">Телефон получил уведомление от Push Relay.</string>
     <string name="push_description">Пуш будит приложение на устройстве, чтобы оно проверило Яндекс Диск на новые сообщения и входящие звонки.</string>
+    <string name="push_network_hint">Для доставки нужен доступ к Firebase. В режиме «Только Яндекс» без доступа к Firebase пуши не приходят. Проверка сообщений через Яндекс Диск остаётся доступной.</string>
     <string name="push_enable">Включить push</string>
     <string name="push_pair_waiting">Ожидаем подтверждения от владельца Relay. Заявка действует до недели.</string>
     <string name="push_pair_queue">Запросов в очереди: %1$d</string>

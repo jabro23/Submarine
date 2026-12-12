@@ -239,17 +239,28 @@ fun Modifier.scrollDecoration(state: ScrollState,fadeEdges:Boolean=true,transpar
     ScrollPosition(state.canScrollBackward,state.canScrollForward,state.value/total,state.viewportSize/total,state.isScrollInProgress)
 }
 
+internal fun lazyScrollItemCoordinate(index:Int,offset:Int,size:Int,viewportEdge:Int,before:Int,after:Int):Float {
+    val start=offset-before
+    val length=(size+before+after).coerceAtLeast(1)
+    return index+((viewportEdge-start).toFloat()/length).coerceIn(0f,1f)
+}
+
 fun Modifier.scrollDecoration(state: LazyListState,transparentEdges: Boolean = false,bottomFade:Dp=22.dp,bottomStrength:Float=1f,
     topFade:Dp=22.dp,topFadePlateau:Float=.44f,bottomFadePlateau:Float=.44f,topFadeRamp:Dp=0.dp): Modifier =
     scrollDecoration(transparentEdges,bottomFade,bottomStrength,topFade,topFadePlateau,bottomFadePlateau,topFadeRamp=topFadeRamp) {
     val layout = state.layoutInfo
     val first = layout.visibleItemsInfo.firstOrNull()
     val last = layout.visibleItemsInfo.lastOrNull()
-    val count = layout.totalItemsCount.coerceAtLeast(1).toFloat()
-    val start = first?.let { it.index + ((layout.viewportStartOffset-it.offset).toFloat()/it.size.coerceAtLeast(1)).coerceIn(0f,1f) } ?: 0f
-    val end = last?.let { it.index + ((layout.viewportEndOffset-it.offset).toFloat()/it.size.coerceAtLeast(1)).coerceIn(0f,1f) } ?: count
-        ScrollPosition(state.canScrollBackward,state.canScrollForward,start/count,((end-start)/count).coerceIn(0f,1f),state.isScrollInProgress,
-            state.firstVisibleItemScrollOffset.takeIf { state.firstVisibleItemIndex==0 && topFadeRamp>0.dp })
+    val count = layout.totalItemsCount.coerceAtLeast(1)
+    fun coordinate(item:androidx.compose.foundation.lazy.LazyListItemInfo,edge:Int):Float {
+        val before=if(item.index==0) layout.beforeContentPadding else 0
+        val after=if(item.index==count-1) layout.afterContentPadding else layout.mainAxisItemSpacing
+        return lazyScrollItemCoordinate(item.index,item.offset,item.size,edge,before,after)
+    }
+    val start=first?.let { coordinate(it,layout.viewportStartOffset) } ?: 0f
+    val end=last?.let { coordinate(it,layout.viewportEndOffset) } ?: count.toFloat()
+    ScrollPosition(state.canScrollBackward,state.canScrollForward,start/count,((end-start)/count).coerceIn(0f,1f),state.isScrollInProgress,
+        state.firstVisibleItemScrollOffset.takeIf { state.firstVisibleItemIndex==0 && topFadeRamp>0.dp })
 }
 
 fun Modifier.scrollDecoration(state: LazyGridState): Modifier = scrollDecoration {

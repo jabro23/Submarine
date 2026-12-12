@@ -75,7 +75,7 @@ import app.submarine.core.VideoPortholeStyle
         !compact -> Modifier.border(1.dp,Color(0xFF36535E),CircleShape)
         else -> Modifier
     }
-    val sceneModifier=modifier.clip(CircleShape).background(Color(0xFF102A36)).then(rim).semantics { contentDescription=description }
+    val sceneModifier=modifier.clip(CircleShape).background(Color(0xFF102A36)).semantics { contentDescription=description }
     val far = ImageBitmap.imageResource(R.drawable.submarine_kelp_far)
     val near = ImageBitmap.imageResource(R.drawable.submarine_kelp_near)
     val glint by animateFloatAsState(if(shine) 1f else 0f,tween(220),label="Submarine glass highlight")
@@ -95,7 +95,7 @@ import app.submarine.core.VideoPortholeStyle
                 }
             }
         }
-        Canvas(Modifier.matchParentSize().then(lens)) {
+        Canvas(Modifier.matchParentSize().then(rim).then(lens)) {
             drawDetailedSubmarine(phase.value,depth.value,light.value,far,near,compact,rounded)
         }
         Canvas(Modifier.matchParentSize()) {
@@ -111,7 +111,7 @@ import app.submarine.core.VideoPortholeStyle
             }
         }
         if(bezelUptime==null && portholeStyle!=null) VideoPorthole(portholeStyle,Modifier.matchParentSize())
-        ConnectionTimerBezel(bezelSeconds,bezelRange,Modifier.matchParentSize().zIndex(if(compact) 1f else 0f),flushEdge=compact)
+        ConnectionTimerBezel(bezelSeconds,bezelRange,Modifier.matchParentSize().zIndex(if(compact) 1f else 0f))
         PortholeRelief(relief,bezelSeconds!=null,compact,Modifier.matchParentSize())
     }
 }
@@ -125,7 +125,7 @@ import app.submarine.core.VideoPortholeStyle
             else (diameter*.051f).coerceIn(2.5.dp.toPx(),7.dp.toPx())
         val shadowStrength=if(compact) .70f else 1f
         val edge=diameter*.5f
-        val bezelInset=connectionBezelBand(diameter)+(if(compact) 0f else 1.dp.toPx())
+        val bezelInset=connectionBezelBand(diameter)
         val shadow=Brush.linearGradient(
             0f to Color(0xFF02080F).copy(alpha=.05f),
             .43f to Color(0xFF02080F).copy(alpha=.22f),

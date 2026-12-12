@@ -137,6 +137,8 @@ import kotlinx.coroutines.launch
     }
     Text(stringResource(R.string.push_title),style=MaterialTheme.typography.titleLarge)
     Text(stringResource(R.string.push_description),style=MaterialTheme.typography.bodyMedium)
+    Text(stringResource(R.string.push_network_hint),style=MaterialTheme.typography.bodySmall,
+        color=MaterialTheme.colorScheme.onSurfaceVariant)
     if(!relay.supported) {
         Text(stringResource(firebaseText),style=MaterialTheme.typography.bodyMedium)
         return

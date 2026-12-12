@@ -27,7 +27,11 @@ class SubmarineApp : Application() {
     internal val pushRelay by lazy { app.submarine.push.PushRelay(this) }
     internal val pushPairing by lazy { app.submarine.push.PushPairing(this) }
     private val groupJoinNotifications by lazy { PublicGroupJoinNotifications(this) }
-    internal val publicGroupJoin by lazy { app.submarine.net.PublicGroupJoinClient(repository,groupJoinNotifications::update) }
+    internal val publicGroupJoin by lazy {
+        app.submarine.net.PublicGroupJoinClient(repository,notify=groupJoinNotifications::update).also {
+            it.notifyContacts=groupJoinNotifications::updateContacts
+        }
+    }
     private val incomingScope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     internal val pendingIncoming=app.submarine.core.PendingIncomingMessages(incomingScope)
     internal var connectionUptime by mutableStateOf(ConnectionUptime())
@@ -86,13 +90,19 @@ class SubmarineApp : Application() {
         pushPairing.start()
         incomingScope.launch {
             repository.ready.first { it }
-            while(isActive) {
-                if(!profileSession.signedOut.value && (BackgroundConnection.visible || BackgroundConnection.active.value)) {
+            publicGroupJoin.restoreReviews()
+            combine(BackgroundConnection.visibleState,BackgroundConnection.active,profileSession.signedOut) { visible,active,signedOut ->
+                !signedOut && (visible || active)
+            }.distinctUntilChanged().collectLatest { shouldPoll ->
+                if(shouldPoll) while(isActive) {
                     try { publicGroupJoin.refresh() }
                     catch(e:CancellationException) { throw e }
                     catch(_:Exception) { /* The next poll retries temporary errors. */ }
+                    try { publicGroupJoin.refreshContacts() }
+                    catch(e:CancellationException) { throw e }
+                    catch(_:Exception) { /* The next poll retries temporary errors. */ }
+                    delay(20_000)
                 }
-                delay(20_000)
             }
         }
         androidx.core.content.ContextCompat.registerReceiver(this,object:android.content.BroadcastReceiver() {
