@@ -40,6 +40,12 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="submarine" android:host="invite" android:pathPrefix="/" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="submarine" android:host="group-join" android:pathPrefix="/" />
+            </intent-filter>
         </activity>
         <activity android:name=".ShareIntoSubmarine" android:exported="true"
             android:configChanges="orientation|screenSize|keyboardHidden">

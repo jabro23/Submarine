@@ -100,6 +100,16 @@ internal fun parseNickTint(data:String?):NickTint? {
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val order:List<String> = emptyList())
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable data class VaultState(
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    internal val publicGroupLinks:List<PublicGroupLink> = emptyList(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    internal val outgoingGroupJoins:List<OutgoingGroupJoin> = emptyList(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    internal val publicGroupReceiverOrigins:Map<String,String> = emptyMap(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    internal val publicGroupReceiverRenewalDays:Map<String,Long> = emptyMap(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    internal val publicGroupReceiverProvisionKeys:Map<String,String> = emptyMap(),
     val showDirectDeliveryIndicator:Boolean=true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val showContactFolders:Boolean=true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val showChatsCategoryLabel:Boolean=true,

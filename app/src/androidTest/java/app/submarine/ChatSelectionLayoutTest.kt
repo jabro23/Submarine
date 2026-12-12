@@ -187,7 +187,7 @@ class ChatSelectionLayoutTest {
      var pausedAt=0
      scenario.onActivity {
       assertTrue(audio.playing)
-      audio.videoCapture(true)
+      audio.recording(true)
       pausedAt=audio.position
       audio.toggle()
      }
@@ -196,7 +196,7 @@ class ChatSelectionLayoutTest {
       assertFalse(audio.playing)
       assertEquals(pausedAt,audio.position)
       assertEquals(track.id,audio.fileId)
-      audio.videoCapture(false)
+      audio.recording(false)
       assertFalse(audio.playing)
       audio.toggle()
       assertTrue(audio.playing)
@@ -211,8 +211,13 @@ class ChatSelectionLayoutTest {
       assertFalse(audio.playing)
       audio.toggle()
       assertTrue(audio.playing)
+      var videoWasPaused=false
+      audio.videoPlayback(video,true) { videoWasPaused=true; audio.videoPlayback(video,false) }
+      audio.recording(true)
+      assertTrue(videoWasPaused)
+      assertFalse(audio.videoPlaying)
      }
-    } finally { scenario.onActivity { audio.videoCapture(false); audio.videoPlayback(video,false); audio.close() } }
+    } finally { scenario.onActivity { audio.recording(false); audio.videoPlayback(video,false); audio.close() } }
    }
   } finally {
    check(root.canonicalFile.parentFile==target.cacheDir.canonicalFile)

@@ -20,11 +20,17 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.submarine.R
+import app.submarine.core.Attachment
+import app.submarine.core.isVideoCircle
 import app.submarine.net.ATTACHMENT_BYTES_SENT
 
 internal data class AttachmentSending(val fraction:Float?,val cancel:(()->Unit)?)
 
-@Composable internal fun AttachmentWithSending(sending:AttachmentSending?,content:@Composable ()->Unit) {
+@Composable internal fun AttachmentWithSending(file:Attachment,sending:AttachmentSending?,content:@Composable ()->Unit) {
+    if(file.mime=="audio/x-submarine-voice" || file.isVideoCircle) {
+        content()
+        return
+    }
     var last by remember { mutableStateOf(sending) }
     val visibility=remember { MutableTransitionState(false) }
     SideEffect {

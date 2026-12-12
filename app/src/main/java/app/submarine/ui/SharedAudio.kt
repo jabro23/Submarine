@@ -18,11 +18,13 @@ internal object SharedAudio {
     private var player:MediaPlayer?=null
     private var seekInFlight=false
     private var queuedSeek:Int?=null
-    private var videoCapture=false
+    var recording by mutableStateOf(false)
+        private set
     private var videoOwner:Any?=null
+    private var pauseVideo:(()->Unit)?=null
     var videoPlaying by mutableStateOf(false)
         private set
-    private val videoBlocksAudio get()=videoCapture || videoPlaying
+    private val videoBlocksAudio get()=recording || videoPlaying
     var author by mutableStateOf("")
         private set
     var fileId by mutableStateOf<String?>(null)
@@ -117,19 +119,24 @@ internal object SharedAudio {
             delay(200)
         } }
     }
-    fun videoCapture(active:Boolean) {
-        videoCapture=active
-        if(active) RadiogramPlayer.stop()
-        if(active && ready && playing) player?.let(::pause)
+    fun recording(active:Boolean) {
+        recording=active
+        if(active) {
+            pauseVideo?.invoke()
+            RadiogramPlayer.stop()
+            if(ready && playing) player?.let(::pause)
+        }
     }
-    fun videoPlayback(owner:Any,active:Boolean) {
+    fun videoPlayback(owner:Any,active:Boolean,pause:(()->Unit)?=null) {
         if(active) {
             RadiogramPlayer.stop()
             videoOwner=owner
+            pauseVideo=pause
             videoPlaying=true
             if(ready && playing) player?.let(::pause)
         } else if(videoOwner===owner) {
             videoOwner=null
+            pauseVideo=null
             videoPlaying=false
         }
     }

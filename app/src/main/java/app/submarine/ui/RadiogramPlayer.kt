@@ -176,6 +176,7 @@ internal object RadiogramPlayer {
     }
 
     fun toggle(context:Context,key:String,track:MorseTimeline,options:RadioOptions,save:Boolean) {
+        if(SharedAudio.recording) return
         if(active==key) { pauseWithFade(key); return }
         stop()
         if(track.duration<=0) return

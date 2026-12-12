@@ -167,7 +167,7 @@ internal fun Modifier.trackCircleScrollSelection(selection:CircleScrollSelection
     val porthole by remember(settings) { derivedStateOf { settings.value.videoPorthole } }
     val bubblesEnabled by remember(settings) { derivedStateOf { settings.value.circleBubbles!=app.submarine.core.CircleBubbles.OFF } }
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
-    val animate=visible && !SharedAudio.videoPlaying && LocalHistoryMediaReady.current && !LocalPauseAttachmentAnimations.current &&
+    val animate=visible && !SharedAudio.videoPlaying && !SharedAudio.recording && LocalHistoryMediaReady.current && !LocalPauseAttachmentAnimations.current &&
         lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     val playing=animate && autoplay
     val mediaWork=LocalHistoryMediaWork.current

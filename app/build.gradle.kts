@@ -61,6 +61,29 @@ val standardRelay = when {
     customPushRelay != null -> rootProject.file(customPushRelay).readText()
     else -> JsonOutput.toJson(bundledPushChannel["relay"] as Map<*, *>)
 }
+val groupInviteAssets = layout.buildDirectory.dir("generated/groupInviteAssets")
+val bundleGroupInviteInstaller = tasks.register<Zip>("bundleGroupInviteInstaller") {
+    destinationDirectory.set(groupInviteAssets)
+    archiveFileName.set("submarine-invites.pyz")
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
+    from(rootProject.file("submarine_push")) {
+        include("group_join.py", "group_join_wsgi.py", "relay_protocol.py", "relay_transport.py", "requirements.txt")
+    }
+    from(rootProject.file("submarine_push/group_join_setup.py")) {
+        rename { "__main__.py" }
+    }
+}
+val groupInviteHostingAssets = layout.buildDirectory.dir("generated/groupInviteHostingAssets")
+val copyGroupInviteHostingLoader = tasks.register<Sync>("copyGroupInviteHostingLoader") {
+    from(rootProject.file("submarine_push/group_join_pythonanywhere.py"))
+    into(groupInviteHostingAssets)
+}
+if (!groupBot) {
+    tasks.configureEach {
+        if (name == "preBuild") dependsOn(bundleGroupInviteInstaller,copyGroupInviteHostingLoader)
+    }
+}
 if (hasReleaseSigning) {
     check(releaseSigning.values.all { !it.isNullOrBlank() }) { "Configure all four SUBMARINE_RELEASE_* signing variables." }
     check(rootProject.file(releaseSigning.getValue("SUBMARINE_RELEASE_KEYSTORE")!!).isFile) { "Release keystore file was not found." }
@@ -72,6 +95,9 @@ android {
     if (groupBot) {
         sourceSets.getByName("main").manifest.srcFile("src/bot/AndroidManifest.xml")
         packaging.jniLibs.excludes += "**/libjingle_peerconnection_so.so"
+    } else {
+        sourceSets.getByName("main").assets.srcDir(groupInviteAssets)
+        sourceSets.getByName("main").assets.srcDir(groupInviteHostingAssets)
     }
     defaultConfig {
         applicationId = if (groupBot) "app.submarine.bot" else "app.submarine"

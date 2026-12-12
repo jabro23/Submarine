@@ -109,7 +109,8 @@ class MainActivity : ComponentActivity() {
     private val requestedInvitation = mutableStateOf<String?>(null)
     private fun invitationFrom(intent: Intent): String? =
         intent.dataString?.takeIf { intent.action == Intent.ACTION_VIEW &&
-            it.startsWith(INVITATION_LINK_PREFIX) && it.length<MAX_INVITATION_LINK_LENGTH }
+            (it.startsWith(INVITATION_LINK_PREFIX) && it.length<MAX_INVITATION_LINK_LENGTH ||
+                !BuildConfig.GROUP_BOT && it.startsWith(GROUP_JOIN_SCHEME) && groupJoinAddress(it)!=null) }
     private val requestedChat = mutableStateOf<String?>(null)
     private val requestedCall = mutableStateOf<String?>(null)
     private fun acceptRequestedCallIfUnlocked() {
@@ -179,10 +180,11 @@ class MainActivity : ComponentActivity() {
             // After unlocking, consume the answer before composing the old INCOMING screen.
             if(requestedCall.value == null) {
                 Submarine(app.repository,app.transport,requestedChat.value,requestedInvitation.value,
-                    invitationHandled={ requestedInvitation.value=null; intent.data=null }) {
-                    requestedChat.value=null
-                    this@MainActivity.intent.removeExtra("chat")
-                }
+                    invitationHandled={ requestedInvitation.value=null; intent.data=null },handledChat={
+                        requestedChat.value=null
+                        this@MainActivity.intent.removeExtra("chat")
+                        this@MainActivity.intent.removeExtra("group-applications")
+                    },requestedGroupApplications=this@MainActivity.intent.hasExtra("group-applications"))
             } else {
                 Surface(Modifier.fillMaxSize()) {}
             }
@@ -195,7 +197,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @OptIn(ExperimentalMaterial3Api::class,ExperimentalLayoutApi::class)
-@Composable internal fun Submarine(repo: Repository, transport: DirectTransport,requestedChat: String?,requestedInvitation:String?,invitationHandled:()->Unit,handledChat: () -> Unit) {
+@Composable internal fun Submarine(repo: Repository, transport: DirectTransport,requestedChat: String?,requestedInvitation:String?,invitationHandled:()->Unit,handledChat: () -> Unit,requestedGroupApplications:Boolean=false) {
     val state by repo.state.collectAsStateWithLifecycle()
     var updateRequest by remember { mutableIntStateOf(0) }
     val ready by repo.ready.collectAsStateWithLifecycle()
@@ -220,15 +222,19 @@ class MainActivity : ComponentActivity() {
     var addChoice by remember { mutableStateOf(false) }
     var addingToFolder by rememberSaveable { mutableStateOf<String?>(null) }
     var groupPage by rememberSaveable { mutableStateOf<String?>(null) }
+    var groupInvite by rememberSaveable { mutableStateOf<String?>(null) }
+    var groupApplications by rememberSaveable { mutableStateOf<String?>(null) }
     var dive by rememberSaveable { mutableStateOf(true) }
     var invite by rememberSaveable { mutableStateOf(false) }
     var invitationInput by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(requestedInvitation,ready,state.profileComplete) {
         if(requestedInvitation!=null && ready && state.profileComplete) {
-            invitationInput=requestedInvitation
             dive=false
-            invite=true
-            addingToFolder=null
+            if(groupJoinAddress(requestedInvitation)!=null) groupInvite=requestedInvitation else {
+                invitationInput=requestedInvitation
+                invite=true
+                addingToFolder=null
+            }
             invitationHandled()
         }
     }
@@ -312,6 +318,7 @@ class MainActivity : ComponentActivity() {
     LaunchedEffect(requestedChat,ready,notificationGroup,notificationPeer) {
         if(!ready || requestedChat==null || !notificationGroup && !notificationPeer) return@LaunchedEffect
         groupPage=requestedChat.takeIf { notificationGroup }
+        groupApplications=requestedChat.takeIf { notificationGroup && requestedGroupApplications }
         chat=requestedChat.takeIf { !notificationGroup }
         editHost=null
         tab="chats"
@@ -827,6 +834,7 @@ class MainActivity : ComponentActivity() {
                 openDiskSignIn=::openDiskSignIn,sharedWallpaper={chatWallpaper},composer=groupComposers.getOrPut(groupId,::GroupComposeState),
                 openLibraryPhoto=::openLibraryPhoto,libraryViewerOpen=mediaLibraryPhotos.isNotEmpty(),
                 attachmentJump=attachmentJump?.takeIf { it.first==groupId }?.second,onAttachmentJump={attachmentJump=null},
+                openApplications=groupApplications==groupId,onApplicationsOpened={groupApplications=null},
                 updateBackdrop=updateBackdrop,openPeer={ peerId ->
                     groupPage=null
                     tab="chats"
@@ -841,11 +849,17 @@ class MainActivity : ComponentActivity() {
         if(publicWarning) FrostedAlertDialog(onDismissRequest={publicWarning=false},title={Text(stringResource(LocalizedStrings.ui_download_it_without_encryption))},text={Text(stringResource(LocalizedStrings.ui_yandex_and_anyone_who_has_a_link))},icon={Icon(Icons.Outlined.CloudUpload,null)},confirmButton={Button(onClick={publicWarning=false; largePicker.launch(arrayOf("*/*"))}) { Text(stringResource(LocalizedStrings.ui_select_a_file)) }},dismissButton={FilledTonalButton(onClick={publicWarning=false}) { Text(stringResource(LocalizedStrings.ui_cancellation)) }})
         if(uploadInfo!=null) FrostedAlertDialog(onDismissRequest={},title={Text(stringResource(LocalizedStrings.ui_yandex_disk))},text={Column { Text(uploadInfo.orEmpty()); Spacer(Modifier.height(8.dp)); uploadFraction?.let { fraction -> LinearProgressIndicator(progress={fraction},modifier=Modifier.fillMaxWidth(),drawStopIndicator={}) } ?: LinearProgressIndicator(Modifier.fillMaxWidth()) }},confirmButton={})
         state.contactIntroductions.values.firstOrNull()?.let { request -> key(request.id) { ContactIntroductionNotice(repo,request) } }
+        groupInvite?.let { url ->
+            GroupLinkGuestDialog(url,state.diskUrl.isNotEmpty(),submarineApp.publicGroupJoin,close={groupInvite=null},
+                openDisk={groupInvite=null; openDiskSignIn()},submitted={
+                    groupInvite=null; chat=null; groupPage=it; tab="chats"; dive=false
+                })
+        }
         if(invite) key(invitationInput,addingToFolder) { InviteDialog(repo,invitationInput,addingToFolder==null,onClose = { invite = false; invitationInput=null; addingToFolder=null },copy = ::copy,share = {
             context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT,repo.invitation()) },"Пригласить в Submarine"))
         },add={value,host -> repo.addPeer(value,host,addingToFolder)},requestViaGroup={group,target,accept ->
             repo.groupContact(group,target,accept)
-        }) }
+        },openGroupLink={url -> invite=false; invitationInput=null; addingToFolder=null; groupInvite=url}) }
         editHost?.let { peer ->
             MediaDialogWithAction({ editHost=null },blurBehind=false) { _,dismiss ->
                 val shape=RoundedCornerShape(28.dp)
@@ -1817,7 +1831,7 @@ private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun InviteDialog(repo: Repository,initialInvitation:String?,shareFirst:Boolean,onClose: ()->Unit,copy: (String)->Unit,share: ()->Unit,
-    add:suspend (Invitation,String)->Unit,requestViaGroup:suspend (String,String,Boolean)->Unit) {
+    add:suspend (Invitation,String)->Unit,requestViaGroup:suspend (String,String,Boolean)->Unit,openGroupLink:((String)->Unit)?=null) {
     val inviteShareContext=LocalContext.current
     val inviteState by repo.state.collectAsStateWithLifecycle()
     var input by remember { mutableStateOf(initialInvitation.orEmpty()) }
@@ -1872,6 +1886,10 @@ private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val
     val switchingInvitation=generatingSecure || !qrReady
     suspend fun readInvitation(value:String,scanned:Boolean=false) {
         if(checkingInvitation) return
+        if(openGroupLink!=null && groupJoinAddress(value)!=null) {
+            openGroupLink(value)
+            return
+        }
         input=value
         shareTab=false
         checkingInvitation=true

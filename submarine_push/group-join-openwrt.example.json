@@ -1,0 +1,5 @@
+{
+  "SUBMARINE_GROUP_JOIN_DB": "/root/submarine_group_join/data/queue.sqlite",
+  "SUBMARINE_GROUP_JOIN_PUBLIC_ORIGIN": "https://invites.example.org",
+  "SUBMARINE_GROUP_JOIN_PROVISION_KEY": "<ключ из Submarine>"
+}

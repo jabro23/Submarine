@@ -768,6 +768,79 @@ class Repository(private val context: Context, identity: Identity = Identity()) 
         sendGroupInvitations(putGroup(state,updated),updated,new)
     }
 
+    internal suspend fun savePublicGroupReceiver(id:String,origin:String,provision:String?=null,renewalDay:Long?=null)=change { state ->
+        require(state.groups.any { it.id==id && it.admin==identity.id && !it.closed && !it.invited })
+        val server=groupJoinOrigin(origin)
+        val keys=state.publicGroupReceiverProvisionKeys
+        val dates=state.publicGroupReceiverRenewalDays
+        state.copy(publicGroupReceiverOrigins=state.publicGroupReceiverOrigins+(id to server),
+            publicGroupReceiverProvisionKeys=if(provision==null) keys else keys+(server to provision),
+            publicGroupReceiverRenewalDays=if(renewalDay==null) dates else dates+(server to renewalDay))
+    }
+
+    internal suspend fun savePublicGroupReceiverRenewal(id:String,origin:String,day:Long?)=change { state ->
+        require(state.groups.any { it.id==id && it.admin==identity.id && !it.closed && !it.invited })
+        val server=groupJoinOrigin(origin)
+        require(app.submarine.net.pythonAnywherePanel(server)!=null)
+        val dates=state.publicGroupReceiverRenewalDays
+        state.copy(publicGroupReceiverRenewalDays=if(day==null) dates-server else dates+(server to day))
+    }
+
+    internal suspend fun savePublicGroupLink(link:PublicGroupLink)=change { state ->
+        val group=state.groups.firstOrNull { it.id==link.group }
+        require(group?.admin==identity.id && (!group.closed || link.revoked))
+        val others=state.publicGroupLinks.filterNot { it.url==link.url }
+        require(others.size<100) { "Достигнут предел сохранённых ссылок" }
+        state.copy(publicGroupLinks=others.map {
+            if(it.group==link.group && !link.creating && !link.revoked && !it.revoked && !it.creating)
+                it.copy(revoked=true,reviewUntil=System.currentTimeMillis()/1000+30*24*3600) else it
+        }+link)
+    }
+
+    internal suspend fun discardPublicGroupLinkDraft(url:String)=change { state ->
+        state.copy(publicGroupLinks=state.publicGroupLinks.filterNot { it.url==url && it.creating })
+    }
+
+    internal suspend fun queuePublicGroupJoin(join:OutgoingGroupJoin)=change { state ->
+        val invite=join.descriptor
+        val admin=invite.admin.fingerprint
+        val existing=state.groups.firstOrNull { it.id==invite.group }
+        require(admin!=identity.id && (existing==null || existing.admin==admin)) { "Группа не соответствует приглашению" }
+        require(existing==null || existing.closed || existing.invited) { "Вы уже в группе" }
+        if(state.outgoingGroupJoins.any { !it.declined && it.descriptor.group==invite.group }) return@change state
+        require(state.outgoingGroupJoins.count { !it.declined }<20) { "Слишком много ожидающих заявок" }
+        val waiting=(existing ?: SubGroup(invite.group,admin,invite.title,setOf(admin))).copy(
+            invited=true,closed=false,members=setOf(admin),relayAccepted=true,relayBroker=null,relayRequest=null,
+            scopedInvitationKeys=mapOf(admin to invite.admin)
+        )
+        putGroup(state,waiting).copy(outgoingGroupJoins=state.outgoingGroupJoins.filterNot {
+            it.descriptor.group==invite.group
+        }.takeLast(49)+join)
+    }
+
+    internal suspend fun updatePublicGroupJoin(request:String,declined:Boolean=false,completed:Boolean=false)=change { state ->
+        val join=state.outgoingGroupJoins.firstOrNull { it.request==request } ?: return@change state
+        val group=state.groups.firstOrNull { it.id==join.descriptor.group }
+        val updated=if(declined && group!=null && group.invited &&
+            group.admin==join.descriptor.admin.fingerprint) putGroup(state,group.copy(closed=true)) else state
+        updated.copy(outgoingGroupJoins=updated.outgoingGroupJoins.mapNotNull {
+            if(it.request!=request) it else if(completed) null else it.copy(submitted=true,declined=declined)
+        })
+    }
+
+    internal suspend fun approvePublicGroupJoin(id:String,guest:Invitation)=change { state ->
+        val group=state.groups.firstOrNull { it.id==id } ?: error("Группа закрыта")
+        require(group.admin==identity.id && !group.closed && !group.invited) { "Заявки принимает администратор группы" }
+        require(state.diskUrl.isNotEmpty()) { "Подключите Яндекс Диск для обмена с новым участником" }
+        require(guest.fingerprint!=identity.id && app.submarine.net.verifyCloudInvitation(guest)) { "Ключ участника не подтверждён" }
+        if(guest.fingerprint in group.members) return@change state
+        require(group.members.size<GROUP_SIZE_LIMIT) { "В группе больше нет свободных мест" }
+        val scoped=group.copy(pending=group.pending+guest.fingerprint,
+            scopedInvitationKeys=group.scopedInvitationKeys+(guest.fingerprint to guest))
+        adminAction(putGroup(state,scoped),scoped,guest.fingerprint,
+            GroupWire("join",id,version=group.version+1))
+    }
+
     internal suspend fun proposeGroupInvite(id:String,targets:Set<String>)=change { state ->
         val group=state.groups.first { it.id==id }
         require(identity.id in group.members && group.admin!=identity.id && !group.closed && !group.invited)

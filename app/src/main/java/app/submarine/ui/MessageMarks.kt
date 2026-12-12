@@ -111,22 +111,23 @@ import app.submarine.core.*
         }
         if(direct && showTransport) Icon(Icons.Outlined.Language,displayed,Modifier.size(size),tint=Color(0xff29b6f6))
         else if(pending || uploaded || diskSending || direct) Canvas(Modifier.size(size).semantics { contentDescription=displayed }) {
-            val side = this.size.minDimension * (if (pending) 0.90f else 0.94f)
+            val clock=pending || diskSending || direct
+            val side=this.size.minDimension * if(clock) 0.72f else 0.76f
             val x=(this.size.width-side)/2
             val y=(this.size.height-side)/2
-            if(pending || diskSending || direct) {
+            if(clock) {
                 val stroke=side*0.13f
                 drawCircle(color,radius=side*0.425f,center=Offset(x+side/2,y+side/2),style=androidx.compose.ui.graphics.drawscope.Stroke(stroke))
                 val center=Offset(x+side/2,y+side/2)
                 drawLine(color,Offset(center.x,y+side*0.26f),center,stroke*0.82f,StrokeCap.Round)
                 drawLine(color,center,Offset(x+side*0.67f,y+side*0.59f),stroke*0.82f,StrokeCap.Round)
             } else {
-            val path=Path().apply {
-                moveTo(x+side*0.10f,y+side*0.52f)
-                lineTo(x+side*0.38f,y+side*0.77f)
-                lineTo(x+side*0.90f,y+side*0.23f)
-            }
-            drawPath(path,color,style=androidx.compose.ui.graphics.drawscope.Stroke(width=side*0.14f,cap=StrokeCap.Round,join=StrokeJoin.Round))
+                val path=Path().apply {
+                    moveTo(x+side*0.10f,y+side*0.52f)
+                    lineTo(x+side*0.38f,y+side*0.77f)
+                    lineTo(x+side*0.90f,y+side*0.23f)
+                }
+                drawPath(path,color,style=androidx.compose.ui.graphics.drawscope.Stroke(width=side*0.14f,cap=StrokeCap.Round,join=StrokeJoin.Round))
             }
         } else Icon(
             imageVector = Icons.Outlined.DoneAll,

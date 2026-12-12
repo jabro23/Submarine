@@ -92,7 +92,7 @@ import androidx.compose.ui.text.style.TextAlign
                         else {
                             if(!forwarded && message.base.forwarded) ForwardedLabel()
                             message.base.attachment?.let { file ->
-                                AttachmentWithSending(sendingFor?.invoke(message)) {
+                                AttachmentWithSending(file,sendingFor?.invoke(message)) {
                                     AttachmentPreview(repo,message.base.origin,file,messageId=message.base.id,visible = visible,onLongPress = { select(message) },selecting = selected.isNotEmpty(),save = { save(message) }) { if(selected.isNotEmpty()) select(message) else open(message) }
                                 }
                             }

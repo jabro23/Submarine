@@ -26,6 +26,8 @@ class SubmarineApp : Application() {
     internal val profileSession by lazy { app.submarine.data.ProfileSession(this) }
     internal val pushRelay by lazy { app.submarine.push.PushRelay(this) }
     internal val pushPairing by lazy { app.submarine.push.PushPairing(this) }
+    private val groupJoinNotifications by lazy { PublicGroupJoinNotifications(this) }
+    internal val publicGroupJoin by lazy { app.submarine.net.PublicGroupJoinClient(repository,groupJoinNotifications::update) }
     private val incomingScope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     internal val pendingIncoming=app.submarine.core.PendingIncomingMessages(incomingScope)
     internal var connectionUptime by mutableStateOf(ConnectionUptime())
@@ -82,6 +84,17 @@ class SubmarineApp : Application() {
         appLock.start()
         pushRelay.start()
         pushPairing.start()
+        incomingScope.launch {
+            repository.ready.first { it }
+            while(isActive) {
+                if(!profileSession.signedOut.value && (BackgroundConnection.visible || BackgroundConnection.active.value)) {
+                    try { publicGroupJoin.refresh() }
+                    catch(e:CancellationException) { throw e }
+                    catch(_:Exception) { /* The next poll retries temporary errors. */ }
+                }
+                delay(20_000)
+            }
+        }
         androidx.core.content.ContextCompat.registerReceiver(this,object:android.content.BroadcastReceiver() {
             override fun onReceive(context:android.content.Context,intent:android.content.Intent) {
                 if(repository.ready.value) MessageNotifications.update(this@SubmarineApp,repository)

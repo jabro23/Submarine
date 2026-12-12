@@ -155,6 +155,8 @@ class RadiogramDeviceTest {
             val footerHeight=measured.first().let { (radio,bubble) -> bubble-radio }
             assertTrue("The bubble and radiogram resize together: ${measured.distinct()}",
                 measured.all { (radio,bubble) -> radio>0 && bubble-radio==footerHeight })
+            assertTrue("The card never collapses during the first playback: ${measured.distinct()}",
+                measured.zipWithNext().all { (before,after) -> after.second>=before.second })
             assertTrue(measured.last().second-measured.first().second>40*context.resources.displayMetrics.density)
             if(android.animation.ValueAnimator.areAnimatorsEnabled()) assertTrue(measured.distinct().size>=4)
         } finally {

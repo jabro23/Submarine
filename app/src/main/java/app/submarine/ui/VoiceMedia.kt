@@ -8,6 +8,9 @@ import app.submarine.data.AudioBytes
 import app.submarine.data.VoiceWaveform
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -251,11 +254,15 @@ private enum class RecordGesture { Tap, Switch, Cancel }
         val capturingVideo=video
         capture=scope.launch {
             val file=File.createTempFile(if(video) "circle-" else "voice-",if(video) ".mp4" else ".m4a",context.cacheDir)
+            val audio=context.getSystemService(AudioManager::class.java)
+            val focus=AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build()).build()
             try {
                 seconds=0
+                SharedAudio.recording(true)
+                runCatching { audio?.requestAudioFocus(focus) }
                 recordingChange(true)
                 if(capturingVideo) {
-                    SharedAudio.videoCapture(true)
                     videoRecordingChange(true)
                 }
                 suspend fun waitUntilRelease(stop:CompletableDeferred<Boolean>,limit:Int,recorder:MediaRecorder?=null,peaks:MutableList<Pair<Int,Int>>?=null):Boolean {
@@ -342,9 +349,10 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                 showCamera=false
                 videoStop=null
                 started=0
+                SharedAudio.recording(false)
+                runCatching { audio?.abandonAudioFocusRequest(focus) }
                 recordingChange(false)
                 if(capturingVideo) {
-                    SharedAudio.videoCapture(false)
                     videoRecordingChange(false)
                 }
                 file.delete()

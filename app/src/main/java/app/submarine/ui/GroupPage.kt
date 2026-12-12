@@ -122,7 +122,8 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
 @OptIn(ExperimentalFoundationApi::class,ExperimentalLayoutApi::class)
 @Composable internal fun GroupPage(repo:Repository,state:VaultState,id:String?,open:(Message)->Unit,save:(Message)->Unit,forward:(List<Message>)->Unit,shareLarge:(android.net.Uri,String)->Unit={_,_->},chooseLarge:(String)->Unit={},videoOverlay:@Composable (String,(String)->Boolean,Boolean)->Unit={_,_,_->},openDiskSignIn:(()->Unit)?=null,sharedWallpaper:(()->LoadedWallpaper?)?=null,composer:GroupComposeState?=null,updateBackdrop:ScrolledBackdrop?=null,openPeer:(String)->Unit={},
     openLibraryPhoto:(Message,List<Message>)->Unit={message,_->open(message)},libraryViewerOpen:Boolean=false,
-    attachmentJump:String?=null,onAttachmentJump:()->Unit={},close:()->Unit) {
+    attachmentJump:String?=null,onAttachmentJump:()->Unit={},
+    openApplications:Boolean=false,onApplicationsOpened:()->Unit={},close:()->Unit) {
     val scope=rememberCoroutineScope()
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -131,7 +132,8 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
         try { block(); error="" } catch(e:kotlinx.coroutines.CancellationException) { throw e } catch(e:Exception) { error=e.localizedMessage.orEmpty() } finally { busy=false }
     } }
     val context=androidx.compose.ui.platform.LocalContext.current
-    val cloud=(context.applicationContext as app.submarine.SubmarineApp).disk
+    val submarineApp=context.applicationContext as app.submarine.SubmarineApp
+    val cloud=submarineApp.disk
     val uploads by cloud.uploaded.collectAsState()
     val directInTransit by cloud.directInTransit.collectAsState()
     val diskInTransit by cloud.diskInTransit.collectAsState()
@@ -145,6 +147,19 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
         packets.mapValues { groupDelivery(it.value,uploads,state.delivered,directInTransit,diskInTransit) }
     }
     val storedGroup=state.groups.find { it.id==id }
+    var publicInvitationOpen by rememberSaveable(id) { mutableStateOf(false) }
+    LaunchedEffect(openApplications,storedGroup?.admin) {
+        if(openApplications && storedGroup?.admin==repo.identity.id) {
+            publicInvitationOpen=true
+            onApplicationsOpened()
+        }
+    }
+    if(publicInvitationOpen && storedGroup!=null && storedGroup.admin==repo.identity.id && !storedGroup.closed && !storedGroup.invited) {
+        GroupLinkAdminDialog(storedGroup,state.publicGroupLinks.filter { it.group==storedGroup.id },
+            submarineApp.publicGroupJoin,close={publicInvitationOpen=false},
+            receiverOrigin=state.publicGroupReceiverOrigins[storedGroup.id],
+            renewalDays=state.publicGroupReceiverRenewalDays,provisionKeys=state.publicGroupReceiverProvisionKeys)
+    }
     fun sending(line:String):AttachmentSending? {
         val group=id ?: return null
         val ids=packets[line].orEmpty()
@@ -420,20 +435,24 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                     androidx.activity.compose.BackHandler(selected.isNotEmpty()) {selected=emptySet()}
                     var draft by rememberChatDraft(repo,group.id)
                     if(group.invited) {
-                        val joining=remember(state.events,group.id) { state.groupJoinRequested(group,repo.identity.id) }
+                        val publicJoin=state.outgoingGroupJoins.firstOrNull { it.descriptor.group==group.id && !it.declined }
+                        val joining=remember(state.events,group.id,group.relayAccepted) { state.groupJoinRequested(group,repo.identity.id) }
                         Box(Modifier.fillMaxSize().windowInsetsPadding(bottomInsets).padding(24.dp),contentAlignment=Alignment.Center) {
                             Surface(shape=RoundedCornerShape(32.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh) {
                                 Column(Modifier.fillMaxWidth().padding(24.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(14.dp)) {
                                     GroupIcon(76)
                                     Text(group.title,style=MaterialTheme.typography.headlineSmall,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
-                                    Text(stringResource(LocalizedStrings.ui_you_re_invited)+name(group.admin),style=MaterialTheme.typography.bodyMedium)
+                                    Text(if(publicJoin!=null) "Администратор: ${publicJoin.descriptor.admin.name}"
+                                        else stringResource(LocalizedStrings.ui_you_re_invited)+name(group.admin),
+                                        style=MaterialTheme.typography.bodyMedium)
                                     androidx.compose.animation.AnimatedContent(joining,label="Invitation confirmation") { waiting ->
                                         if(waiting) {
                                             Surface(shape=RoundedCornerShape(18.dp),color=MaterialTheme.colorScheme.surfaceVariant) {
                                                 Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically,
                                                     horizontalArrangement=Arrangement.spacedBy(10.dp,Alignment.CenterHorizontally)) {
                                                     WaitingWave()
-                                                    Text(stringResource(LocalizedStrings.ui_waiting_for_confirmation))
+                                                    Text(if(publicJoin!=null && !publicJoin.submitted) "Отправляем заявку"
+                                                        else stringResource(LocalizedStrings.ui_waiting_for_confirmation))
                                                 }
                                             }
                                         } else Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -576,6 +595,13 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 if(management==GroupSection.Members) {
                                 item("invite-members") {
                                     MenuOption(Icons.Outlined.PersonAdd,stringResource(LocalizedStrings.group_invite_members),stringResource(LocalizedStrings.group_pick_contacts),{inviteMembers=true},!busy)
+                                }
+                                if(admin) item("group-public-invitation") {
+                                    val waiting by submarineApp.publicGroupJoin.pending.collectAsState()
+                                    val count=waiting[group.id].orEmpty().size
+                                    MenuOption(Icons.Outlined.Link,"Ссылка и QR для вступления",
+                                        if(count==0) "Создать ссылку и управлять заявками" else "Ожидают рассмотрения: $count",
+                                        {publicInvitationOpen=true},!busy)
                                 }
                                 val proposals=group.invitationProposals.filter { admin || it.proposer==repo.identity.id }.asReversed()
                                 if(proposals.isNotEmpty()) item("invite-proposals") {
@@ -945,7 +971,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                             if(line.id in group.forwardedLines) ForwardedLabel()
                                             attachmentMessage?.takeUnless {it.base.attachment?.mime==app.submarine.net.LINK_PREVIEW_MIME}?.let { message ->
                                                 val file=checkNotNull(message.base.attachment)
-                                                AttachmentWithSending(sending(line.id)) {
+                                                AttachmentWithSending(file,sending(line.id)) {
                                                     AttachmentPreview(repo,origin,file,messageId=line.id,visible=rowVisible,onLongPress={toggleLine(line.id)},save={ save(message) },circleBubbleVisits=circleBubbleVisits,circleAutoplay=autoplayCircle==line.id) { open(message) }
                                                 }
                                             }

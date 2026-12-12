@@ -2,7 +2,7 @@ package app.submarine.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -36,8 +36,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
@@ -93,7 +95,7 @@ internal fun radioKey(profile:String,message:String,text:String)=digest("$profil
     val metal=if(options.style==RadioStyle.RECEIVER) listOf(Color(0xFF34454A),Color(0xFF17272A),Color(0xFF0F1A1D))
         else listOf(Color(0xFF1E3930),Color(0xFF10241D),Color(0xFF081713))
     val ink=Color(0xFFDCECE4)
-    Column(modifier.widthIn(min=200.dp,max=320.dp).clip(shape).cardBackdrop(shape)
+    Column(modifier.widthIn(min=200.dp,max=320.dp).clip(shape)
         .background(Brush.verticalGradient(metal)).border(1.dp,Brush.verticalGradient(listOf(Color(0xFF728982),Color(0xFF24332F))),shape)
         .padding(11.dp),verticalArrangement=Arrangement.spacedBy(7.dp)) {
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -116,39 +118,44 @@ internal fun radioKey(profile:String,message:String,text:String)=digest("$profil
         val letter=if(progress.complete && progress.playing) track.letterAt(progress.position) else
             track.lastLetterAt(progress.position).takeIf { progress.playing }
         val activeCode=track.letterAt(progress.position)?.code.orEmpty()
-        Box(Modifier.fillMaxWidth().clip(display).background(Color(0xFF061911))
-            .border(1.dp,accent.copy(alpha=.22f),display)) {
-            val animateTrace=progress.playing && android.animation.ValueAnimator.areAnimatorsEnabled()
-            RadioScope(options.style,accent,gain,if(animateTrace) progress.position else 0,animateTrace,options.glow)
-            if(activeCode.isNotEmpty() && progress.playing) Text(activeCode.replace('.','·').replace('-','−'),
-                Modifier.align(Alignment.BottomCenter).padding(bottom=3.dp),color=accent,fontFamily=FontFamily.Monospace,
-                style=MaterialTheme.typography.labelSmall)
-        }
-        val shownEnd=if(progress.complete) text.length else progress.revealed.coerceIn(0,text.length)
-        AnimatedVisibility(progress.playing || progress.complete || progress.position>0 || shownEnd>0,enter=fadeIn(),exit=fadeOut()) {
-            val highlight=letter?.takeIf { it.textEnd<=shownEnd }
-            val shine=if(highlight==null) 0f else (1f-(progress.position-highlight.end).coerceAtLeast(0)/360f).coerceIn(0f,1f)
-            val decoded=buildAnnotatedString {
-                if(highlight==null) append(text.substring(0,shownEnd)) else {
-                    append(text.substring(0,highlight.textStart))
-                    withStyle(SpanStyle(color=androidx.compose.ui.graphics.lerp(ink,accent,shine),background=accent.copy(alpha=shine*.22f))) {
-                        append(text.substring(highlight.textStart,highlight.textEnd))
-                    }
-                    append(text.substring(highlight.textEnd,shownEnd))
-                }
+        Column {
+            Box(Modifier.fillMaxWidth().clip(display).background(Color(0xFF061911))
+                .border(1.dp,accent.copy(alpha=.22f),display)) {
+                val animateTrace=progress.playing && android.animation.ValueAnimator.areAnimatorsEnabled()
+                RadioScope(options.style,accent,gain,if(animateTrace) progress.position else 0,animateTrace,options.glow)
+                if(activeCode.isNotEmpty() && progress.playing) Text(activeCode.replace('.','·').replace('-','−'),
+                    Modifier.align(Alignment.BottomCenter).padding(bottom=3.dp),color=accent,fontFamily=FontFamily.Monospace,
+                    style=MaterialTheme.typography.labelSmall)
             }
-            RadiogramTranscript(decoded,showCursor=!progress.complete &&
-                (options.style!=RadioStyle.TERMINAL || progress.position/420%2==0),ink=ink,accent=accent,
-                monospace=options.style!=RadioStyle.RECEIVER,
-                modifier=Modifier.fillMaxWidth().clip(display).background(Color(0xFF0A1713))
-                    .animateContentSize(tween(190)).padding(8.dp))
+            val shownEnd=if(progress.complete) text.length else progress.revealed.coerceIn(0,text.length)
+            AnimatedVisibility(progress.playing || progress.complete || progress.position>0 || shownEnd>0,
+                enter=expandVertically(tween(240),expandFrom=Alignment.Top)+fadeIn(tween(200)),
+                exit=shrinkVertically(tween(160),shrinkTowards=Alignment.Top)+fadeOut(tween(160))) {
+                val highlight=letter?.takeIf { it.textEnd<=shownEnd }
+                val shine=if(highlight==null) 0f else (1f-(progress.position-highlight.end).coerceAtLeast(0)/360f).coerceIn(0f,1f)
+                val decoded=buildAnnotatedString {
+                    if(highlight==null) append(text.substring(0,shownEnd)) else {
+                        append(text.substring(0,highlight.textStart))
+                        withStyle(SpanStyle(color=androidx.compose.ui.graphics.lerp(ink,accent,shine),background=accent.copy(alpha=shine*.22f))) {
+                            append(text.substring(highlight.textStart,highlight.textEnd))
+                        }
+                        append(text.substring(highlight.textEnd,shownEnd))
+                    }
+                    withStyle(SpanStyle(color=Color.Transparent)) { append(text.substring(shownEnd)) }
+                }
+                RadiogramTranscript(decoded,showCursor=!progress.complete &&
+                    (options.style!=RadioStyle.TERMINAL || progress.position/420%2==0),ink=ink,accent=accent,
+                    monospace=options.style!=RadioStyle.RECEIVER,
+                    modifier=Modifier.padding(top=7.dp).fillMaxWidth().clip(display)
+                        .background(Color(0xFF0A1713)).padding(8.dp),revealedLength=shownEnd)
+            }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal=3.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
             IconButton(onClick={RadiogramPlayer.toggle(context,key,track,options,preview==null)},
                 modifier=Modifier.size(48.dp)) {
                 Box(Modifier.size(42.dp).background(Brush.verticalGradient(listOf(Color(0xFF33483F),Color(0xFF14251C))),CircleShape)
                     .border(1.dp,accent.copy(alpha=.56f),CircleShape),contentAlignment=Alignment.Center) {
-                    AnimatedContent(progress.playing || progress.loading,label="radio play") { playing ->
+                    Crossfade(progress.playing || progress.loading,animationSpec=tween(140),label="radio play") { playing ->
                         Icon(if(playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                             if(playing) "Пауза" else if(progress.complete) "Воспроизвести снова" else "Воспроизвести",tint=accent)
                     }
@@ -181,12 +188,13 @@ internal fun radioKey(profile:String,message:String,text:String)=digest("$profil
 }
 
 @Composable internal fun RadiogramTranscript(text:AnnotatedString,showCursor:Boolean,ink:Color,accent:Color,
-    monospace:Boolean,modifier:Modifier=Modifier) {
+    monospace:Boolean,modifier:Modifier=Modifier,revealedLength:Int=text.length) {
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    Text(text,modifier.drawWithContent {
+    val visibleText=if(revealedLength<text.length) Modifier.clearAndSetSemantics { this.text=text.subSequence(0,revealedLength) } else Modifier
+    Text(text,modifier.then(visibleText).drawWithContent {
         drawContent()
         if(showCursor) layout?.let { result ->
-            val caret=result.getCursorRect(result.layoutInput.text.length)
+            val caret=result.getCursorRect(revealedLength.coerceAtMost(result.layoutInput.text.length))
             val width=minOf(3.dp.toPx(),size.width)
             val left=caret.left.coerceIn(0f,(size.width-width).coerceAtLeast(0f))
             drawRect(accent,Offset(left,caret.top+caret.height*.18f),Size(width,caret.height*.64f))

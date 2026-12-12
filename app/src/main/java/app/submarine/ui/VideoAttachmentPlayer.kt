@@ -211,8 +211,19 @@ private val videoToolBackground=Color(0xFF19282D)
     var aspect by remember { mutableFloatStateOf(16f/9) }
     var position by remember { mutableIntStateOf(0) }
     var duration by remember { mutableIntStateOf(0) }
+    fun endPlayback() {
+        playing=false
+        SharedAudio.videoPlayback(player,false)
+    }
+    fun pausePlayback() {
+        if(!ready || !playing) return
+        position=player.currentPosition
+        player.pause()
+        endPlayback()
+    }
     fun beginPlayback() {
-        SharedAudio.videoPlayback(player,true)
+        if(SharedAudio.recording) return
+        SharedAudio.videoPlayback(player,true,::pausePlayback)
         try {
             player.start()
             playing=true
@@ -220,10 +231,6 @@ private val videoToolBackground=Color(0xFF19282D)
             SharedAudio.videoPlayback(player,false)
             failed=true
         }
-    }
-    fun endPlayback() {
-        playing=false
-        SharedAudio.videoPlayback(player,false)
     }
     DisposableEffect(player,lifecycle) {
         player.setOnPreparedListener {
@@ -241,7 +248,7 @@ private val videoToolBackground=Color(0xFF19282D)
         }
         player.setOnErrorListener { _,_,_ -> failed=true; ready=false; endPlayback(); true }
         val observer=LifecycleEventObserver { _,event ->
-            if(event==Lifecycle.Event.ON_PAUSE && ready && playing) { player.pause(); endPlayback() }
+            if(event==Lifecycle.Event.ON_PAUSE) pausePlayback()
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer); SharedAudio.videoPlayback(player,false); player.release() }
@@ -259,7 +266,7 @@ private val videoToolBackground=Color(0xFF19282D)
             catch (_: Exception) { /* Videos without an audio track stay quiet. */ }
         }
     }
-    LaunchedEffect(active) { if(!active && ready && playing) { player.pause(); endPlayback() } }
+    LaunchedEffect(active) { if(!active) pausePlayback() }
     val reactiveBubbles=bubbles==app.submarine.core.CircleBubbles.AUDIO
     LaunchedEffect(playing) {
         while(playing) { position=player.currentPosition; delay(200L) }
@@ -288,11 +295,9 @@ private val videoToolBackground=Color(0xFF19282D)
         }
     }
     fun togglePlayback() {
-        if(!ready) return
+        if(!ready || SharedAudio.recording) return
         if(playing) {
-            position=player.currentPosition
-            player.pause()
-            endPlayback()
+            pausePlayback()
         } else {
             if(position>=duration && duration>0) { position=0; player.seekTo(0) }
             beginPlayback()

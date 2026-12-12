@@ -30,6 +30,7 @@ class DiskSyncJob : JobService() {
                 withContext(Dispatchers.IO) {
                     withTimeout(20000) { app.repository.ready.first { it } }
                     app.pushRelay.scheduleMaintenance()
+                    if(!BackgroundConnection.active.value) withTimeoutOrNull(60_000) { app.publicGroupJoin.refresh() }
                     if(!BackgroundConnection.active.value &&
                         (economy.value==null || !BackgroundConnection.visible)) withTimeout(120000) { app.disk.syncOnce() }
                     val policy=app.repository.state.value

@@ -230,6 +230,7 @@ class ChatInteractionTest {
         val ins=InstrumentationRegistry.getInstrumentation()
         val app=ins.targetContext
         val progress=mutableStateOf<AttachmentSending?>(AttachmentSending(.5f) {})
+        val file=mutableStateOf(Attachment(newId(),"preview.png","image/png",1,""))
         val cancel=app.getString(R.string.cancel_attachment_send)
         val awaiting=app.getString(R.string.awaiting_attachment_confirmation)
         fun contains(node:AccessibilityNodeInfo?,label:String):Boolean = node!=null &&
@@ -243,7 +244,7 @@ class ChatInteractionTest {
         }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity -> activity.setContent {
-                MaterialTheme { AttachmentWithSending(progress.value) { Text("Attachment preview") } }
+                MaterialTheme { AttachmentWithSending(file.value,progress.value) { Text("Attachment preview") } }
             } }
             waitFor(cancel,true)
             scenario.onActivity { progress.value=AttachmentSending(ATTACHMENT_BYTES_SENT,null) }
@@ -251,6 +252,15 @@ class ChatInteractionTest {
             waitFor(cancel,false)
             scenario.onActivity { progress.value=null }
             waitFor(awaiting,false)
+            for(mime in listOf("audio/x-submarine-voice",VIDEO_CIRCLE_MIME)) {
+                scenario.onActivity {
+                    file.value=file.value.copy(mime=mime)
+                    progress.value=AttachmentSending(.5f) {}
+                }
+                Thread.sleep(250)
+                waitFor(cancel,false)
+                waitFor(awaiting,false)
+            }
         }
     }
 
