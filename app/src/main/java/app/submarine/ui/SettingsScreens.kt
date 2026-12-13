@@ -43,6 +43,8 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.animation.core.Animatable
 import app.submarine.net.ServiceAccess
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.CacheDrawScope
@@ -79,6 +81,7 @@ import app.submarine.*
 import app.submarine.core.*
 import app.submarine.data.Repository
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.withLock
 
@@ -425,6 +428,13 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
     val context = LocalContext.current; val scope = rememberCoroutineScope(); val scroll = rememberScrollState()
     val feedback=LocalSettingsFeedback.current; var busy by remember { mutableStateOf(false) }
     var targetList by rememberSaveable { mutableStateOf(true) }
+    var attachmentStorageOffset by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(focusAttachmentStorage) {
+        if (focusAttachmentStorage) {
+            val offset = snapshotFlow { attachmentStorageOffset }.filterNotNull().first()
+            scroll.animateScrollTo(offset)
+        }
+    }
     fun action(markBusy:Boolean=true,block:suspend ()->Unit) {
         scope.launch {
             if(markBusy) busy=true
@@ -1038,7 +1048,10 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         RadioSetting(stringResource(LocalizedStrings.gif_library_title),state.saveGifInCache) { action { repo.saveGifInCache(true) } }
         SettingsHint(stringResource(LocalizedStrings.ui_cache_gifs_are_available_for_quick_selection))
         GifLibrarySettings(repo)
-        AttachmentCacheSettings(repo, focusStorageMode = focusAttachmentStorage)
+        val attachmentStorageModifier = if (focusAttachmentStorage) {
+            Modifier.onPlaced { attachmentStorageOffset = it.positionInParent().y.roundToInt() }
+        } else Modifier
+        AttachmentCacheSettings(repo, modifier = attachmentStorageModifier)
         SharedDiskSettings(repo)
         SettingsHeading(stringResource(LocalizedStrings.rotation_title))
         ExpandableSetting(state.autoRotateScreen,header={
