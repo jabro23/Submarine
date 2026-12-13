@@ -192,4 +192,5 @@
     <string name="search_clear">Очистить поиск</string>
     <string name="invite_direct_offline">Прямое приглашение без облака</string>
     <string name="profile_forget_countdown">Удалить через %1$d с</string>
+    <string name="group_pending_review_count">Заявки в группе · %1$d</string>
 </resources>

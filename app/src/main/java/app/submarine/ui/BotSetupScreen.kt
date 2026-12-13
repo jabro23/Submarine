@@ -34,9 +34,11 @@ import androidx.lifecycle.repeatOnLifecycle
 import app.submarine.InviteDialog
 import app.submarine.Avatar
 import app.submarine.SubmarineApp
+import app.submarine.Diagnostics
 import app.submarine.core.GroupWire
 import app.submarine.core.codec
 import app.submarine.core.isGroupWire
+import app.submarine.core.groupJoinAddress
 import app.submarine.net.YandexAccount
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -56,6 +58,10 @@ import kotlinx.coroutines.launch
     val snackbar=remember { SnackbarHostState() }
     val diskSettings=remember { BringIntoViewRequester() }
     var configExported by remember { mutableStateOf(preferences.getBoolean("exported",false)) }
+    var mobileExchange by remember { mutableStateOf(false) }
+    var confirmMobileExchange by remember { mutableStateOf(false) }
+    var groupInvite by rememberSaveable { mutableStateOf<String?>(null) }
+    val exchangeEnabled = !configExported || mobileExchange
     var setupDisk by rememberSaveable { mutableStateOf(false) }
     var editing by rememberSaveable { mutableStateOf(false) }
     var exchange by rememberSaveable { mutableStateOf(false) }
@@ -99,17 +105,33 @@ import kotlinx.coroutines.launch
                 val message=if(configExported) "Новый файл для роутера сохранён"
                     else "Файл сохранён. Теперь бот может работать на роутере"
                 configExported=true
+                mobileExchange=false
                 preferences.edit().putBoolean("exported",true).apply()
                 snackbar.showSnackbar(message)
             } finally { busy=false; secret.fill('0') }
         } else secret?.fill('0')
     }
-    LaunchedEffect(lifecycle,ready,state.diskUrl,configExported) {
+    LaunchedEffect(invitation) {
+        if (invitation != null && groupJoinAddress(invitation) != null) {
+            groupInvite = invitation
+            invitationHandled()
+        }
+    }
+    LaunchedEffect(lifecycle,ready,state.diskUrl,exchangeEnabled) {
         if(!ready) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while(true) {
                 signedIn=try { account.isSignedIn() } catch(e:CancellationException) { throw e } catch(_:Exception) { false }
-                if(signedIn && state.diskUrl.isNotBlank() && !configExported) app.disk.syncOnce()
+                if(signedIn && state.diskUrl.isNotBlank() && exchangeEnabled) {
+                    try {
+                        app.publicGroupJoin.refresh()
+                        app.disk.syncOnce()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Diagnostics.warning { "Bot exchange delayed: ${e.javaClass.simpleName}" }
+                    }
+                }
                 delay(8_000)
             }
         }
@@ -168,7 +190,19 @@ import kotlinx.coroutines.launch
                     }
                 }
                 FilledTonalButton(enabled=state.diskUrl.isNotBlank(),onClick={exchange=true}) { Text("Обменяться ключами с администратором") }
-                if(configExported) Text("Обмен на телефоне остановлен после экспорта")
+                if (configExported) {
+                    Text(if (mobileExchange) "Обмен выполняется на телефоне" else "Обмен на телефоне остановлен после экспорта")
+                    OutlinedButton(onClick = {
+                        if (mobileExchange) mobileExchange = false else confirmMobileExchange = true
+                    }) { Text(if (mobileExchange) "Остановить обмен на телефоне" else "Возобновить обмен на телефоне") }
+                }
+                state.outgoingGroupJoins.filter { join -> state.groups.none { it.id == join.descriptor.group && !it.invited } }.forEach { join ->
+                    Text("${join.descriptor.title} · " + when {
+                        join.declined -> "заявка отклонена"
+                        join.submitted -> "заявка отправлена, ожидаем ответа"
+                        else -> "заявка ожидает отправки"
+                    })
+                }
                 state.groups.filter { !it.closed && it.admin!=repo.identity.id }.forEach { group ->
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -190,10 +224,10 @@ import kotlinx.coroutines.launch
                                     } else {
                                         FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp),
                                             verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                                            Button(enabled=!configExported && !waiting,onClick={action { repo.groupAction(group.id,"join"); app.disk.syncOnce() }}) {
+                                            Button(enabled=exchangeEnabled && !waiting,onClick={action { repo.groupAction(group.id,"join"); app.disk.syncOnce() }}) {
                                                 Text("Принять приглашение")
                                             }
-                                            TextButton(enabled=!configExported && !waiting,onClick={action { repo.groupAction(group.id,"leave"); app.disk.syncOnce() }}) {
+                                            TextButton(enabled=exchangeEnabled && !waiting,onClick={action { repo.groupAction(group.id,"leave"); app.disk.syncOnce() }}) {
                                                 Text("Отклонить",maxLines=1)
                                             }
                                         }
@@ -217,14 +251,31 @@ import kotlinx.coroutines.launch
             }
         }
     }
-    if(ready && state.profileComplete && state.diskUrl.isNotBlank() && (exchange || invitation!=null)) {
+    if (confirmMobileExchange) AlertDialog(
+        onDismissRequest = { confirmMobileExchange = false },
+        title = { Text("Перенести обмен на телефон?") },
+        text = { Text("Сначала остановите экземпляр этого бота на роутере. Два устройства с одним профилем могут одновременно обработать одну доставку.") },
+        confirmButton = { Button(onClick = { confirmMobileExchange = false; mobileExchange = true }) { Text("Роутер остановлен") } },
+        dismissButton = { TextButton(onClick = { confirmMobileExchange = false }) { Text("Отмена") } }
+    )
+    if (ready && state.profileComplete) groupInvite?.let { url ->
+        GroupLinkGuestDialog(url, state.diskUrl.isNotBlank() && exchangeEnabled, app.publicGroupJoin,
+            close = { groupInvite = null },
+            openDisk = {
+                groupInvite = null
+                if (!exchangeEnabled) confirmMobileExchange = true else setupDisk = true
+            },
+            submitted = { groupInvite = null })
+    }
+    if(ready && state.profileComplete && state.diskUrl.isNotBlank() && (exchange || invitation?.let { groupJoinAddress(it) == null } == true)) {
         fun close() { exchange=false; invitationHandled() }
         InviteDialog(repo,invitation,true,onClose=::close,
             copy={ context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Submarine Bot",it)) },
             share={context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                 type="text/plain"; putExtra(Intent.EXTRA_TEXT,repo.invitation())
             },null))},
-            add={value,host -> action { repo.addPeer(value,host); close() }},requestViaGroup={_,_,_->})
+            add={value,host -> action { repo.addPeer(value,host); close() }},requestViaGroup={_,_,_->},
+            openGroupLink={ url -> if (groupJoinAddress(url)!=null) { close(); groupInvite=url } })
     }
     importUri?.let { uri ->
         AlertDialog(onDismissRequest={if(!busy) { importUri=null; password="" }},

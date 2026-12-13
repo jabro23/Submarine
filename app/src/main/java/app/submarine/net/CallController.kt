@@ -20,7 +20,7 @@ data class IceEndpoint(val type:String,val address:String?,val port:Int?,val pro
 data class CallIceRoute(val local:IceEndpoint,val remote:IceEndpoint)
 
 data class CallState(val id: String,val peer: String,val phase: CallPhase,val incoming: Boolean = false,val connectedAt: Long = 0,val rttMs: Long? = null,val muted: Boolean = false,val speaker: Boolean = false,val detail: String = "",val startedAt: Long = System.currentTimeMillis(),val recording:Boolean=false,val canInvite:Boolean=false,val inviting:Boolean=false,val member:RoomMember?=null,val videoAvailable:Boolean=false,val localVideo:Boolean=false,val remoteVideo:Boolean=false,val frontCamera:Boolean=true,val conferenceInvite:Boolean=false,val videoRequest:Boolean=false,val turnFailure:Boolean=false,val verificationPage:String?=null,val awaitingVk:Boolean=false,val needsVkSetup:Boolean=false,val needsVkLogin:Boolean=false,val authorizationAttempt:String?=null,val automaticVkAttempted:Boolean=false,val iceRoute:CallIceRoute?=null,
-    val automaticVkLoginAttempted:Boolean=false,val vkLoginSilently:Boolean=false)
+    val automaticVkLoginAttempted:Boolean=false,val vkLoginSilently:Boolean=false, val continuingWith:RoomMember?=null)
 
 /** Audio never starts before an explicit user action and RECORD_AUDIO grant. */
 class CallController(private val context: Context,private val repo: Repository,private val transport: DirectTransport,
@@ -318,7 +318,7 @@ class CallController(private val context: Context,private val repo: Repository,p
             override fun onSignalingChange(s: PeerConnection.SignalingState) { app.submarine.Diagnostics.info { "rtc signaling=$s" } }
             override fun onIceConnectionChange(s: PeerConnection.IceConnectionState) {
                 app.submarine.Diagnostics.info { "rtc ice=$s incoming=${call.incoming}" }
-                scope.launch { if(mutable.value?.id != call.id || mutable.value?.phase == CallPhase.ENDED) return@launch
+                scope.launch { if(mutable.value?.id != call.id || mutable.value?.phase == CallPhase.ENDED || mutable.value?.continuingWith != null) return@launch
                     when(s) {
                         PeerConnection.IceConnectionState.CONNECTED,PeerConnection.IceConnectionState.COMPLETED -> {
                             waitingTone.stop()
@@ -331,8 +331,8 @@ class CallController(private val context: Context,private val repo: Repository,p
                             // Disk can deliver the answer after the first unsuccessful connectivity checks.
                             if(mutable.value?.phase==CallPhase.CONNECTING)
                                 mutable.value=mutable.value?.copy(detail="Ожидаем согласования канала через VK TURN")
-                        } else finish("Не удалось установить голосовой канал. Проверьте доступность сети на обоих устройствах.",true)
-                        PeerConnection.IceConnectionState.DISCONNECTED -> { if(mutable.value?.phase == CallPhase.ACTIVE) scope.launch { app.submarine.ui.playCallCue(false) }; mutable.value = mutable.value!!.copy(phase = CallPhase.CONNECTING,detail = "Восстанавливаем соединение"); timeout(call.id,45_000) }
+                        } else if (!continueConference()) finish("Не удалось установить голосовой канал. Проверьте доступность сети на обоих устройствах.",true)
+                        PeerConnection.IceConnectionState.DISCONNECTED -> { if (room?.canContinue == true) return@launch; if(mutable.value?.phase == CallPhase.ACTIVE) scope.launch { app.submarine.ui.playCallCue(false) }; mutable.value = mutable.value!!.copy(phase = CallPhase.CONNECTING,detail = "Восстанавливаем соединение"); timeout(call.id,45_000) }
                         else -> Unit
                     }
                 }
@@ -377,6 +377,7 @@ class CallController(private val context: Context,private val repo: Repository,p
                     mutable.value=current.copy(canInvite=true,videoAvailable=video!=null && peerVideo && current.member==null && !current.inviting)
                 }
                 "camera" -> if(current.videoAvailable) setRemoteCamera(data.optBoolean("on"))
+                "depart" -> if (!continueConference()) finish("Звонок завершён",false)
                 else -> room?.fromPrimary(data)
             }
         })
@@ -392,8 +393,8 @@ class CallController(private val context: Context,private val repo: Repository,p
             if(member!=null || pending) {
                 stopCamera(); setRemoteCamera(false)
             }
-            mutable.value=mutable.value?.copy(member=member,inviting=pending,videoAvailable=member==null && !pending && video!=null && peerVideo)
-        },::notice)
+            mutable.value=mutable.value?.copy(member=member,inviting=pending,videoAvailable=member==null && !pending && video!=null && peerVideo && mutable.value?.continuingWith==null)
+        },::notice,lastPeerLeft={ finish("Звонок завершён",false) })
     }
     private fun observer(onCreated: (SessionDescription)->Unit = {},onSet: ()->Unit = {}): SdpObserver {
         val session = mutable.value?.id
@@ -473,11 +474,11 @@ class CallController(private val context: Context,private val repo: Repository,p
             mutable.value = CallState(signal.callId,peer,CallPhase.INCOMING,true,detail = if(signal.conference) "Приглашение в групповой звонок" else "Входящий звонок",startedAt = signal.createdAt,conferenceInvite=signal.conference,videoRequest=!signal.conference && signal.body.lineSequence().any {it=="a=x-submarine-video-call:1"})
             timeout(signal.callId,remaining.coerceAtMost(CALL_RING_TIMEOUT_MS)); return
         }
-        if(current == null || current.id != signal.callId || current.peer != peer || current.phase == CallPhase.ENDED) return
+        if(current == null || current.id != signal.callId || current.peer != peer || current.phase == CallPhase.ENDED || current.continuingWith != null) return
         when(signal.kind) {
             CallSignalKind.ANSWER -> if(!current.incoming && current.phase == CallPhase.OUTGOING) { waitingTone.stop(); mutable.value = current.copy(phase = CallPhase.CONNECTING,detail = "Устанавливаем соединение"); timeout(current.id,45_000); setRemote(SessionDescription(SessionDescription.Type.ANSWER,signal.body)) }
             CallSignalKind.ICE -> { val candidate = IceCandidate(signal.mid,signal.line,signal.body); if(remoteSet) { val accepted = pc?.addIceCandidate(candidate); app.submarine.Diagnostics.info { "rtc remote candidate accepted=$accepted" } } else if(pendingIce.size < 128) pendingIce.add(candidate) }
-            CallSignalKind.END -> finish("Звонок завершён",false)
+            CallSignalKind.END -> if (!continueConference()) finish("Звонок завершён",false)
             CallSignalKind.BUSY -> finish("Собеседник занят",false)
             else -> Unit
         }
@@ -650,6 +651,28 @@ class CallController(private val context: Context,private val repo: Repository,p
     }
     fun toggleMute() { val s = mutable.value ?: return; if(s.phase != CallPhase.ACTIVE) return; track?.setEnabled(s.muted); mutable.value = s.copy(muted = !s.muted) }
     fun toggleSpeaker() { val s = mutable.value ?: return; if(s.phase != CallPhase.ACTIVE) return; pendingVideoSpeaker?.cancel(); speakerBeforeVideo=null; setSpeaker(!s.speaker); mutable.value = s.copy(speaker = !s.speaker) }
+    private fun continueConference(): Boolean {
+        val call = mutable.value ?: return false
+        if (call.continuingWith != null) return true
+        val remaining = room?.continueWithoutPrimary() ?: return false
+        stopCamera()
+        setRemoteCamera(false)
+        val current = mutable.value ?: call
+        mutable.value = current.copy(phase=CallPhase.ACTIVE, continuingWith=remaining,
+            member=null, inviting=false, canInvite=false, videoAvailable=false, rttMs=null, iceRoute=null,
+            detail="Защищённый голосовой канал")
+        deadline?.cancel()
+        stats?.cancel()
+        stats=null
+        transport.discardCall(call.peer,call.id)
+        control?.close()
+        control=null
+        pc?.close()
+        pc?.dispose()
+        pc=null
+        return true
+    }
+
     fun end() = finish("Звонок завершён",true)
     fun dismiss() { if(mutable.value?.phase == CallPhase.ENDED) { dismissJob?.cancel(); mutable.value = null } }
     private fun finish(reason: String,notify: Boolean,turnFailure: Boolean=false) {
@@ -665,7 +688,8 @@ class CallController(private val context: Context,private val repo: Repository,p
         recorder?.stop(); recorder=null
         transport.discardCall(s.peer,s.id)
         if(s.connectedAt==0L) transport.disk?.cancelPendingInternetAfterCall(s.peer)
-        if(notify && (s.phase != CallPhase.PERMISSION || s.incoming)) send(CallSignalKind.END)
+        if (notify) room?.notifyDeparture()
+        if(notify && s.continuingWith==null && (s.phase != CallPhase.PERMISSION || s.incoming)) send(CallSignalKind.END)
         deadline?.cancel(); stats?.cancel(); stats = null
         room?.close(); room=null
         control?.close(); control=null

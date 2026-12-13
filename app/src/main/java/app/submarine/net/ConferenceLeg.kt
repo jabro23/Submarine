@@ -6,14 +6,18 @@ import org.json.JSONObject
 import org.webrtc.*
 import java.nio.ByteBuffer
 
-internal class CallControl(private val scope: CoroutineScope, pc: PeerConnection, opened: ()->Unit, received: (JSONObject)->Unit) {
+internal class CallControl(private val scope: CoroutineScope, pc: PeerConnection, opened: ()->Unit, received: (JSONObject)->Unit, closed: ()->Unit = {}) {
     private var live = true
     private val channel = pc.createDataChannel("submarine-control", DataChannel.Init().apply { negotiated=true; id=4 })
     init {
         channel.registerObserver(object: DataChannel.Observer {
             override fun onBufferedAmountChange(amount:Long) {}
             override fun onStateChange() {
-                if(channel.state()==DataChannel.State.OPEN) scope.launch { if(live) opened() }
+                when (channel.state()) {
+                    DataChannel.State.OPEN -> scope.launch { if(live) opened() }
+                    DataChannel.State.CLOSED -> scope.launch { if(live) closed() }
+                    else -> Unit
+                }
             }
             override fun onMessage(buffer:DataChannel.Buffer) {
                 if(buffer.binary || buffer.data.remaining() !in 1..100000) return
@@ -22,7 +26,8 @@ internal class CallControl(private val scope: CoroutineScope, pc: PeerConnection
             }
         })
     }
-    fun send(data:JSONObject):Boolean = live && channel.state()==DataChannel.State.OPEN &&
+    val isOpen get() = live && channel.state() == DataChannel.State.OPEN
+    fun send(data:JSONObject):Boolean = isOpen &&
         channel.send(DataChannel.Buffer(ByteBuffer.wrap(data.toString().toByteArray()), false))
     fun close() { live=false; channel.unregisterObserver(); channel.dispose() }
 }
@@ -53,7 +58,7 @@ internal class ConferenceLeg(
         override fun onDataChannel(c:DataChannel) {}
         override fun onRenegotiationNeeded() {}
     }))
-    val control=CallControl(scope,pc,opened,received)
+    val control=CallControl(scope,pc,opened,received,failed)
     init { pc.addTrack(microphone,listOf("submarine")) }
     private fun post(action:()->Unit) { scope.launch { if(live) action() } }
     private fun signal(kind:CallSignalKind,body:String="",mid:String="",line:Int=0) =

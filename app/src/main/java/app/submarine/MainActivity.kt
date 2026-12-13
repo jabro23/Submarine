@@ -120,10 +120,8 @@ class MainActivity : ComponentActivity() {
         if(!BuildConfig.GROUP_BOT && intent.getBooleanExtra("contact-applications",false)) CONTACT_APPLICATIONS else
             intent.dataString?.takeIf { intent.action == Intent.ACTION_VIEW &&
                 (it.startsWith(INVITATION_LINK_PREFIX) && it.length<MAX_INVITATION_LINK_LENGTH ||
-                    !BuildConfig.GROUP_BOT && (
-                        it.startsWith(GROUP_JOIN_SCHEME) && groupJoinAddress(it)!=null ||
-                        it.startsWith(CONTACT_JOIN_SCHEME) && contactJoinAddress(it)!=null
-                    )) }
+                    it.startsWith(GROUP_JOIN_SCHEME) && groupJoinAddress(it)!=null ||
+                    !BuildConfig.GROUP_BOT && it.startsWith(CONTACT_JOIN_SCHEME) && contactJoinAddress(it)!=null) }
     private val requestedChat = mutableStateOf<String?>(null)
     private val requestedCall = mutableStateOf<String?>(null)
     private fun acceptRequestedCallIfUnlocked() {
@@ -655,7 +653,8 @@ class MainActivity : ComponentActivity() {
             "loading" -> {
                 Surface(Modifier.fillMaxSize(),color=if(showEntryWallpaper) Color.Transparent else MaterialTheme.colorScheme.surface, contentColor=MaterialTheme.colorScheme.onSurface) { Column(Modifier.fillMaxSize().padding(30.dp),
                     horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
-                    PixelSubmarine(Modifier.size(180.dp,120.dp)); Text(failure ?: "Открываем защищённую историю…",style=MaterialTheme.typography.bodyLarge)
+                    Image(rememberLauncherIcon(84.dp),null,Modifier.size(84.dp))
+                    Text(failure ?: "Открываем защищённую историю…",Modifier.padding(top=16.dp),style=MaterialTheme.typography.bodyLarge)
                     if(failure == null) LinearProgressIndicator(Modifier.padding(top=24.dp))
                 } }
                 return@entry
@@ -1318,7 +1317,8 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
     val unreadCounts=remember(available,histories,groups,state.groupUnread,groupRequests,publicApplications) {
         available.associateWith { key ->
             groups[key]?.let {
-                state.unreadGroupLines(it).size+groupRequests.getValue(key).size+publicApplications[it.id].orEmpty().size
+                state.unreadGroupLines(it).size + groupRequests.getValue(key).size +
+                    publicApplications[it.id].orEmpty().size + it.pendingInviteProposalCount(repo.identity.id)
             } ?: (histories?.get(key)?.unread ?: 0)
         }
     }
@@ -1689,7 +1689,7 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
                 },verticalAlignment=Alignment.CenterVertically) { Box(Modifier.weight(1f)) {
                 if(group!=null) {
                     val requests=groupRequests.getValue(key)
-                    val linkRequests=publicApplications[group.id].orEmpty().size
+                    val linkRequests=publicApplications[group.id].orEmpty().size + group.pendingInviteProposalCount(repo.identity.id)
                     val last=group.lines.lastOrNull { it.id !in group.hiddenLines }
                     val preview=when {
                         group.invited -> "Приглашение в группу · "+group.title

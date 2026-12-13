@@ -192,4 +192,5 @@
     <string name="search_clear">Clear search</string>
     <string name="invite_direct_offline">Direct invitation without cloud</string>
     <string name="profile_forget_countdown">Remove in %1$d s</string>
+    <string name="group_pending_review_count">Group requests · %1$d</string>
 </resources>

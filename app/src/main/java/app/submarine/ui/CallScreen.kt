@@ -76,7 +76,7 @@ import kotlinx.coroutines.launch
         else if(!granted) android.widget.Toast.makeText(context,"Для передачи видео разрешите доступ к камере",android.widget.Toast.LENGTH_SHORT).show()
     }
     var videoHelp by remember(call.id) { mutableStateOf(false) }
-    val showVideoButton=videoEnabled && call.phase==CallPhase.ACTIVE && !call.conferenceInvite && call.member==null && !call.inviting
+    val showVideoButton=call.continuingWith==null && videoEnabled && call.phase==CallPhase.ACTIVE && !call.conferenceInvite && call.member==null && !call.inviting
     fun enableCamera() {
         if(!call.videoAvailable) { videoHelp=true; return }
         if(ContextCompat.checkSelfPermission(context,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED) controller.startCamera(call.id)
@@ -217,9 +217,13 @@ import kotlinx.coroutines.launch
                     }
                 } else Box(Modifier.size(100.dp),contentAlignment = Alignment.Center) {
                     CallSonar(call,controller)
-                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant,LocalAvatarShape.current),contentAlignment = Alignment.Center) { avatar() }
+                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant,LocalAvatarShape.current),contentAlignment = Alignment.Center) {
+                        val survivor=call.continuingWith
+                        if (survivor == null) avatar() else app.submarine.Avatar(survivor.name,size=84.dp,
+                            photo=controller.contacts.find { it.id==survivor.id }?.avatar.orEmpty())
+                    }
                 }
-                Text(if(call.member!=null) stringResource(LocalizedStrings.ui_group_call) else peer?.displayName ?: "Собеседник",Modifier.nickShimmer(peer?.id?.takeIf {call.member==null}),color=nickColor(peer?.id?.takeIf {call.member==null}),style = MaterialTheme.typography.headlineMedium)
+                Text(if(call.member!=null) stringResource(LocalizedStrings.ui_group_call) else call.continuingWith?.name ?: peer?.displayName ?: "Собеседник",Modifier.nickShimmer(peer?.id?.takeIf {call.member==null}),color=nickColor(peer?.id?.takeIf {call.member==null}),style = MaterialTheme.typography.headlineMedium)
                 val detail=if(call.phase == CallPhase.PERMISSION && micGranted && !call.awaitingVk)
                     stringResource(LocalizedStrings.ui_preparing_the_connection)
                 else call.detail.replace(Regex("""(\d+)\s+(секунд[ау]?|seconds?)\b""",RegexOption.IGNORE_CASE),"$1\u00A0$2")
@@ -249,7 +253,7 @@ import kotlinx.coroutines.launch
                         Text(if(call.recording) stringResource(LocalizedStrings.ui_stop_recording) else stringResource(LocalizedStrings.ui_record_the_conversation))
                     }
                     BoxWithConstraints(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
-                        val showInvite=call.member==null
+                        val showInvite=call.member==null && call.continuingWith==null
                         val count=2+(if(showInvite) 1 else 0)+(if(showVideoButton) 1 else 0)
                         val diameter by androidx.compose.animation.core.animateDpAsState(
                             minOf(64.dp,(maxWidth-6.dp*(count-1))/count),label="callButtonSize")

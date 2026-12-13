@@ -34,6 +34,7 @@ class ConferenceInviteTest {
         val rooms=mutableMapOf<Int,CallRoom>()
         val opened=List(3){CompletableDeferred<Unit>()}
         val members=mutableMapOf<Int,String>()
+        val lastPeerLeft=CompletableDeferred<Unit>()
         val errors=mutableListOf<String>()
         val pendingIce=mutableListOf<CallSignal>()
         var incoming:ConferenceLeg?=null
@@ -64,7 +65,8 @@ class ConferenceInviteTest {
                     } else if(s.kind==CallSignalKind.ICE) incoming?.receive(s) ?: pendingIce.add(s)
                 }
                 true
-            },{ member,_ -> if(member!=null) members[n]=member.id },errors::add)
+            },{ member,_ -> if(member!=null) members[n]=member.id },errors::add,
+                lastPeerLeft={ if(n==2) lastPeerLeft.complete(Unit) })
         }
         try {
             withContext(Dispatchers.Main) {
@@ -75,7 +77,16 @@ class ConferenceInviteTest {
             withContext(Dispatchers.Main) {
                 assertEquals(1,offers); assertEquals(mapOf(0 to ids[2],1 to ids[2],2 to ids[0]),members)
                 assertTrue(errors.toString(),errors.isEmpty())
+                // The host (phone 1) leaves. Phones 0 and 2 have an independent audio leg.
+                assertEquals(ids[2],rooms.getValue(0).continueWithoutPrimary()?.id)
+                assertEquals(ids[0],rooms.getValue(2).continueWithoutPrimary()?.id)
+                rooms.getValue(1).notifyDeparture()
+                rooms.getValue(1).close()
+                assertTrue(rooms.getValue(0).canContinue)
+                assertTrue(rooms.getValue(2).canContinue)
+                rooms.getValue(0).notifyDeparture()
             }
+            withTimeout(5000) { lastPeerLeft.await() }
         } finally {
             withContext(Dispatchers.Main) {scope.cancel(); rooms.values.forEach {it.close()}; incoming?.close()}
             tracks.forEach { it.dispose() }; source.dispose(); factory.dispose()

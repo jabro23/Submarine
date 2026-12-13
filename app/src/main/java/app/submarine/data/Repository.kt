@@ -617,11 +617,14 @@ class Repository(private val context: Context, identity: Identity = Identity(),
 
     suspend fun groupContact(id:String,target:String,accept:Boolean,requestDigest:String?=null)=change { state ->
         val group=state.groups.first { it.id==id }
-        require(!group.closed && !group.invited && target!=identity.id && target!=group.admin &&
+        require(!group.closed && !group.invited && target!=identity.id &&
             target in group.members && identity.id in group.members)
+        val fromAdmin = group.admin == identity.id
+        val recipient = if (fromAdmin) target else group.admin
+        val actor = if (fromAdmin) identity.id else target
         if(!accept && target in group.requestedContacts && state.events.any { event ->
-                event.id in state.outbox && event.chatId==group.admin && event.isGroupWire("contactAsk") &&
-                    codec.decodeFromString<GroupWire>(event.text).let { it.group==id && it.author==target }
+                event.id in state.outbox && event.chatId==recipient && event.isGroupWire("contactAsk") &&
+                    codec.decodeFromString<GroupWire>(event.text).let { it.group==id && it.author==actor }
             }) return@change state
         val next=if(accept) {
             val request=group.contactRequests.getValue(target)
@@ -632,18 +635,20 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             else group.copy(requestedContacts=group.requestedContacts+target)
         val link=invitation()
         require(state.diskUrl.isNotEmpty() || addresses().isNotEmpty()) { "Для прямого приглашения подключитесь к локальной сети" }
-        groupSend(putGroup(next,updated),group.admin,GroupWire(if(accept) "contactAccept" else "contactAsk",id,value=link,author=target))
+        groupSend(putGroup(next,updated),recipient,GroupWire(if(accept) "contactAccept" else "contactAsk",id,value=link,author=actor))
     }
 
     suspend fun declineGroupContact(id:String,target:String,requestDigest:String?=null)=change { state ->
         val group=state.groups.first { it.id==id }
         require(identity.id in group.members && target in group.pendingContactApplicants() &&
-            target!=group.admin && target!=identity.id)
+            target!=identity.id)
         val request=group.contactRequests.getValue(target)
         require(requestDigest==null || digest(request.encodeToByteArray())==requestDigest)
         val updated=group.copy(contactRequests=group.contactRequests-target)
         val local=putGroup(state,updated)
-        if(state.canNotifyGroupLeave(group,identity.id))
+        if (group.admin == identity.id)
+            groupSend(local,target,GroupWire("contactDecline",id,author=identity.id))
+        else if(state.canNotifyGroupLeave(group,identity.id))
             groupSend(local,group.admin,GroupWire("contactDecline",id,author=target))
         else local
     }
@@ -652,9 +657,11 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         val group=state.groups.first { it.id==id }
         require(!group.closed && !group.invited && identity.id in group.members)
         if(target !in group.requestedContacts) return@change state
+        val recipient = if (group.admin == identity.id) target else group.admin
+        val actor = if (group.admin == identity.id) identity.id else target
         val queued=state.events.asSequence().filter {
-            it.id in state.outbox && it.chatId==group.admin && it.isGroupWire("contactAsk")
-        }.filter { codec.decodeFromString<GroupWire>(it.text).let { wire -> wire.group==id && wire.author==target } }
+            it.id in state.outbox && it.chatId==recipient && it.isGroupWire("contactAsk")
+        }.filter { codec.decodeFromString<GroupWire>(it.text).let { wire -> wire.group==id && wire.author==actor } }
             .map { it.id }.toSet()
         putGroup(state.copy(outbox=state.outbox-queued),group.copy(requestedContacts=group.requestedContacts-target))
     }
@@ -1355,10 +1362,21 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         }
         if(w.op=="contactAsk" || w.op=="contactAccept" || w.op=="contactDecline") {
             val target=w.author
-            if(actor !in g.members || target !in g.members || target==actor || target==identity.id || s.peers.none { it.id==target }) return s
+            if (actor !in g.members || target !in g.members || target == actor) return s
             if(w.op=="contactDecline") {
                 if(w.value.isNotEmpty()) return s
             } else if(runCatching { parseInvitation(w.value).fingerprint }.getOrNull()!=actor) return s
+            if (target == identity.id) {
+                return when (w.op) {
+                    "contactAsk" -> putGroup(s,g.copy(contactRequests=g.contactRequests+(actor to w.value)))
+                    "contactDecline" -> putGroup(s,g.copy(requestedContacts=g.requestedContacts-actor))
+                    else -> if (actor !in g.requestedContacts) s else {
+                        val joined = runCatching { addGroupContact(s,actor,w.value) }.getOrElse { return s }
+                        putGroup(joined,g.copy(requestedContacts=g.requestedContacts-actor,contactRequests=g.contactRequests-actor))
+                    }
+                }
+            }
+            if (s.peers.none { it.id == target } && g.scopedInvitationPeer(identity.id,target) == null) return s
             return groupSend(s,target,w.copy(author=actor))
         }
         var next=g
@@ -1550,7 +1568,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             if(historyTime!=null) return s
             val actor=w.author
             if(g.invited || identity.id !in g.members || actor !in g.members || actor==identity.id ||
-                actor==g.admin || e.attachment!=null) return s
+                e.attachment!=null) return s
             if(runCatching { parseInvitation(w.value).fingerprint }.getOrNull()!=actor) return s
             if(w.op=="contactAsk") return putGroup(s,g.copy(contactRequests=g.contactRequests+(actor to w.value)))
             if(actor !in g.requestedContacts) return s

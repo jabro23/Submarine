@@ -13,17 +13,21 @@ internal class CallRoom(
     private val call:CallState, private val repo:Repository, private val scope:CoroutineScope,
     private val makeLeg:(String,String,(CallSignal)->Unit,()->Unit,()->Unit,(JSONObject)->Unit)->ConferenceLeg,
     private val primary:(JSONObject)->Boolean, private val signal:(String,CallSignal)->Boolean,
-    private val update:(RoomMember?,Boolean)->Unit, private val notice:(String)->Unit
+    private val update:(RoomMember?,Boolean)->Unit, private val notice:(String)->Unit,
+    private val lastPeerLeft: () -> Unit = {}
 ) {
     private var extra:ConferenceLeg?=null
     private var timeout:Job?=null
     private var introduced=false
+    private var primaryGone = false
+    private var extraMember: RoomMember? = null
+    val canContinue get() = introduced && extra?.control?.isOpen == true
     private var requestedPeer:String?=null
     private var host=!call.incoming
     private fun member(id:String)=RoomMember(id,repo.state.value.peers.find { it.id==id }?.displayName ?: "Участник")
     private fun msg(type:String)=JSONObject().put("t",type)
     fun invite(peer:String) {
-        if(extra!=null || requestedPeer!=null || peer==call.peer || repo.state.value.peers.none { it.id==peer }) return
+        if(primaryGone || extra!=null || requestedPeer!=null || peer==call.peer || repo.state.value.peers.none { it.id==peer }) return
         if(!host) {
             requestedPeer=peer
             update(null,true)
@@ -39,7 +43,7 @@ internal class CallRoom(
             makeLeg(peer,id,{ s ->
                 val sent=signal(peer,s.copy(conference=s.kind==CallSignalKind.OFFER))
                 if(!sent && s.kind==CallSignalKind.OFFER) remove("Приглашение не отправлено. Канал связи с контактом недоступен")
-            },{ remove("Участник не подключился") },{},::fromExtra)
+            },{ extraLeft("Участник не подключился") },{},::fromExtra)
         } catch(_:Exception) {
             val reason="Не удалось подготовить соединение для участника"
             primary(msg("unavailable").put("reason",reason)); update(null,false); notice(reason)
@@ -55,7 +59,7 @@ internal class CallRoom(
         if(!host || leg.peer!=peer || leg.id!=s.callId) return false
         when(s.kind) {
             CallSignalKind.BUSY -> remove("Участник занят")
-            CallSignalKind.END -> remove(if(introduced) "Участник вышел из звонка" else "Участник завершил вызов до подключения")
+            CallSignalKind.END -> extraLeft(if(introduced) "Участник вышел из звонка" else "Участник завершил вызов до подключения")
             else -> leg.receive(s)
         }
         return true
@@ -71,13 +75,20 @@ internal class CallRoom(
                 // Introduce the responder before the offerer. In-flight packets use the same ordered channel.
                 leg.control.send(introduction(call.peer,false))
                 primary(introduction(leg.peer,true))
-                update(member(leg.peer),false)
+                extraMember = member(leg.peer)
+                update(extraMember,false)
             }
-            "mesh" -> if(introduced) primary(data)
+            "mesh" -> if(introduced && !primaryGone) primary(data)
+            "depart" -> extraLeft("Участник вышел из звонка")
         }
     }
     fun fromPrimary(data:JSONObject) {
+        if (primaryGone) return
         val type=data.optString("t")
+        if (type == "peer-left") {
+            if (extra?.peer == data.optString("id")) extraLeft("Участник вышел из звонка")
+            return
+        }
         if(host) {
             when(type) {
                 "invite" -> {
@@ -119,9 +130,10 @@ internal class CallRoom(
                 timeout?.cancel(); requestedPeer=null
                 val leg=makeLeg(peer,newId(),{ s ->
                     primary(msg("mesh").put("k",s.kind.name).put("b",s.body).put("m",s.mid).put("l",s.line))
-                },{ notice("Связь с третьим участником потеряна") },{}, {})
+                },{ extraLeft("Связь с третьим участником потеряна") },{},::fromExtra)
                 extra=leg; introduced=true
-                update(RoomMember(peer,repo.state.value.peers.find {it.id==peer}?.displayName ?: data.optString("name").take(64)),false)
+                extraMember = RoomMember(peer,repo.state.value.peers.find {it.id==peer}?.displayName ?: data.optString("name").take(64))
+                update(extraMember,false)
                 if(data.optBoolean("offer")) leg.describe(true)
             }
             "mesh" -> {
@@ -132,15 +144,37 @@ internal class CallRoom(
             }
         }
     }
-    private fun remove(reason:String?) {
+    fun continueWithoutPrimary(): RoomMember? {
+        if (primaryGone) return extraMember
+        if (!canContinue) return null
+        primaryGone = true
+        // The extra leg is the other survivor's primary when we hosted their invitation.
+        if (host) extra?.control?.send(msg("peer-left").put("id",call.peer))
+        return extraMember
+    }
+    fun notifyDeparture() {
+        val leg = extra ?: return
+        if (introduced) {
+            if (!primaryGone) primary(msg("depart"))
+            leg.control.send(msg("depart"))
+        }
+        if (host) signal(leg.peer,CallSignal(callId=leg.id,kind=CallSignalKind.END))
+    }
+    private fun extraLeft(reason: String) {
+        if (extra == null) return
+        remove(reason, notifyExtra = false)
+        if (primaryGone) lastPeerLeft()
+    }
+    private fun remove(reason:String?, notifyExtra:Boolean=true, notifyPrimary:Boolean=true) {
         val leg=extra
         extra=null; timeout?.cancel(); requestedPeer=null
         if(host && leg!=null) {
-            signal(leg.peer,CallSignal(callId=leg.id,kind=CallSignalKind.END))
-            primary(msg(if(introduced) "leave" else "unavailable").put("reason",reason.orEmpty()))
+            if (notifyExtra) signal(leg.peer,CallSignal(callId=leg.id,kind=CallSignalKind.END))
+            if (notifyPrimary && !primaryGone) primary(msg(if(introduced) "leave" else "unavailable").put("reason",reason.orEmpty()))
         }
+        extraMember=null
         introduced=false; leg?.close(); update(null,false)
         if(reason!=null) notice(reason)
     }
-    fun close()=remove(null)
+    fun close()=remove(null,notifyExtra=false,notifyPrimary=false)
 }

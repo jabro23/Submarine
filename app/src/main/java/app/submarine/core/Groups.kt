@@ -47,6 +47,9 @@ internal fun VaultState.pendingGroupInvitation(message:Message,self:String):SubG
 internal fun SubGroup.pendingContactApplicants():List<String> =
     if(closed || invited) emptyList() else contactRequests.keys.filter { it in members }
 
+internal fun SubGroup.pendingInviteProposalCount(self: String): Int =
+    if (admin == self && !closed && !invited) invitationProposals.count { it.status == GroupProposalStatus.WAITING } else 0
+
 internal fun SubGroup.contactApplicantName(id:String):String =
     memberNames[id]?.takeIf { it.isNotBlank() } ?: lines.lastOrNull { it.author==id }?.name ?: id.take(8)
 

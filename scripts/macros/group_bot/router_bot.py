@@ -34,7 +34,7 @@ LIMIT = 21 * 1024 * 1024
 MESSAGE_ID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 COMMAND_FILES = ("weather", "weather_hourly", "weather_daily", "radiation", "radiation_history")
 SOURCE_FILES = {"weather.json": "weather_cache.json", "radiation.json": "rad_history.json"}
-BOT_VERSION = "detailed-format-3"
+BOT_VERSION = "detailed-format-4"
 HELP_TEXT = (
     "/w погода\n"
     "/wh прогноз 3ч\n"
@@ -493,6 +493,15 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
         # Android uses a name-based UUID for retries. The stable ID belongs to the authenticated event.
         if event_id != file_id and uuid.UUID(file_id).version != 3:
             continue
+        wire = None
+        if event.get("kind") == "GROUP":
+            try:
+                wire = json.loads(event["text"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not isinstance(wire, dict) or wire.get("group") != group["id"]:
+                # Another group export can share this mailbox. Only its own worker acknowledges it.
+                continue
         fingerprint = hashlib.sha256(json.dumps(event, sort_keys=True, separators=(",",":")).encode()).hexdigest()
         ack_name = "ack-" + file_id + ".bin"
         with db:
@@ -507,8 +516,7 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
                 continue
             db.execute("INSERT INTO received_events VALUES (?,?,?)", (event_id,fingerprint,millis()))
             db.execute("INSERT INTO received VALUES (?,?)", (file_id, millis()))
-            if event.get("kind") == "GROUP":
-                wire = json.loads(event["text"])
+            if wire is not None:
                 if wire.get("group") == group["id"]:
                     if wire.get("op") == "roster" and wire.get("version", 0) > group["version"]:
                         group.update(version=wire["version"], members=wire["members"])

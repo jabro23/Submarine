@@ -207,6 +207,10 @@ class RouterReplies(unittest.TestCase):
                              "CREATE TABLE outbox(name TEXT PRIMARY KEY, packet BLOB);"
                              "CREATE TABLE cooldown(command TEXT PRIMARY KEY, at INTEGER);"
                              "CREATE TABLE setting(key TEXT PRIMARY KEY, value TEXT);")
+            other_group = dict(profile, group=dict(profile["group"], id="other-group"))
+            process(other_group, FakeDisk(), FakeEnvelope(), db, {}, {})
+            self.assertEqual(outgoing, {})
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM received").fetchone()[0], 0)
             process(profile, FakeDisk(), FakeEnvelope(), db, {}, {})
             reply_id = str(uuid.uuid5(uuid.UUID(line_id), "bot"))
             event = json.loads(outgoing[reply_id+".bin"])["packet"]["event"]

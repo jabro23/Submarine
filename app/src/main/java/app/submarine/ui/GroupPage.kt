@@ -344,8 +344,11 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
             val hasWallpaper=groupHasWallpaper
             val overlap=conversationPanelOverlap(hasWallpaper && state.conversationPanelOpacity<1f)
             val bottomOverlap=composerHistoryOverlap(overlap)
+            val inviteProposals = group?.pendingInviteProposalCount(repo.identity.id) ?: 0
+            val requestCount = applications.size + inviteProposals + contactApplicants.size
             val requestNoticeTitle=when {
                 group==null || group.closed || group.invited -> null
+                applications.isNotEmpty() || inviteProposals > 0 -> stringResource(LocalizedStrings.group_pending_review_count, requestCount)
                 contactApplicants.size==1 -> stringResource(LocalizedStrings.group_contact_request_from,
                     group.contactApplicantName(contactApplicants.single()))
                 contactApplicants.isNotEmpty() -> stringResource(LocalizedStrings.group_contact_requests_count,contactApplicants.size)
@@ -415,7 +418,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                             Icon(Icons.Outlined.AttachFile,stringResource(LocalizedStrings.ui_attach_the_file))
                         }
                         IconButton(onClick={section=GroupSection.Members},enabled=section!=GroupSection.Members) {
-                            BadgedBox(badge={ if(contactApplicants.isNotEmpty()) Badge { Text(contactApplicants.size.toString()) } }) {
+                            BadgedBox(badge={ if(requestCount>0) Badge { Text(requestCount.toString()) } }) {
                                 Icon(Icons.Outlined.Group,stringResource(LocalizedStrings.ui_participants_of_the_group))
                             } }
                         Box {
@@ -696,9 +699,18 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                     .thenBy { it!=group.admin }.thenBy(::name))
                                 items(orderedMembers,key={it}) { actor ->
                                     val contact=state.peers.any { it.id==actor }
+                                    val incoming = actor in requestIds
+                                    val canRequest = actor != repo.identity.id && !busy &&
+                                        (state.canNotifyGroupLeave(group, repo.identity.id) ||
+                                            admin && group.scopedInvitationPeer(repo.identity.id, actor) != null)
+                                    val tapContact = { confirmation = (if (incoming) "contactAccept" else "contactAsk") to actor }
                                     val shape=RoundedCornerShape(18.dp)
                                     Surface(modifier=Modifier.animateItem().cardBackdrop(shape).clip(shape).then(
-                                        if(contact) Modifier.clickable { openPeer(actor) } else Modifier),
+                                        when {
+                                            contact -> Modifier.clickable { openPeer(actor) }
+                                            canRequest -> Modifier.clickable(onClick = tapContact)
+                                            else -> Modifier
+                                        }),
                                         shape=shape,color=frostedTint(MaterialTheme.colorScheme.surfaceContainer)) {
                                         Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                                             Avatar(name(actor),photo=if(actor==repo.identity.id) state.avatar else state.peers.find {it.id==actor}?.avatar.orEmpty(),size=40.dp,actor=actor.takeUnless {it==repo.identity.id})
@@ -706,17 +718,16 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                                 Text(name(actor),style=MaterialTheme.typography.titleMedium)
                                                 val original=state.peers.firstOrNull { it.id==actor }?.name
                                                 if(original!=null && original!=name(actor)) Text(original,style=MaterialTheme.typography.bodySmall)
-                                                if(!admin && actor!=repo.identity.id && actor!=group.admin) {
-                                                    val incoming=actor in requestIds
+                                                if ((!contact || incoming) && canRequest) {
                                                     val pending=actor in group.requestedContacts
                                                     val label=when {
                                                         incoming -> stringResource(LocalizedStrings.group_accept_request)
                                                         pending || original!=null -> stringResource(LocalizedStrings.group_resend_contact_request)
                                                         else -> stringResource(LocalizedStrings.group_add_contact)
                                                     }
-                                                    val tap={confirmation=(if(incoming) "contactAccept" else "contactAsk") to actor}
+                                                    val tap=tapContact
                                                     if(incoming) FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-                                                Button(onClick=tap,enabled=!busy && state.canNotifyGroupLeave(group,repo.identity.id),shape=RoundedCornerShape(14.dp)) {Text(label)}
+                                                Button(onClick=tap,enabled=canRequest,shape=RoundedCornerShape(14.dp)) {Text(label)}
                                                         Button(onClick={ run { repo.declineGroupContact(group.id,actor) } },
                                                             enabled=!busy,shape=RoundedCornerShape(14.dp),
                                                             colors=ButtonDefaults.buttonColors(
@@ -728,7 +739,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                                     else {
                                                         if(pending) Text(stringResource(LocalizedStrings.group_request_sent),style=MaterialTheme.typography.bodySmall)
                                                         val colors=MaterialTheme.colorScheme
-                                                        FilledTonalButton(onClick=tap,enabled=!busy && state.canNotifyGroupLeave(group,repo.identity.id),shape=RoundedCornerShape(14.dp),
+                                                        FilledTonalButton(onClick=tap,enabled=canRequest,shape=RoundedCornerShape(14.dp),
                                                             colors=ButtonDefaults.filledTonalButtonColors(
                                                                 containerColor=androidx.compose.ui.graphics.lerp(colors.primaryContainer,colors.primary,.18f),
                                                                 contentColor=colors.onPrimaryContainer)) {Text(label)}
