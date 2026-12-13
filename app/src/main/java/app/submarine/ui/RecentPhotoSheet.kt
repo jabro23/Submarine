@@ -76,48 +76,72 @@ import kotlinx.coroutines.withContext
         loading = false
     }
     LaunchedEffect(Unit) { if(!allowed) permission.launch(permissions) }
-    val backdrop=scrolledBackdrop.takeIf { LocalPopupGlassSource.current==app.submarine.core.PopupGlassSource.SCREEN }
-    val shape=BottomSheetDefaults.ExpandedShape
-    val color=BottomSheetDefaults.ContainerColor
-    ModalBottomSheet(onDismissRequest = { if(!busy) onDismiss() },sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor=if(backdrop==null) color else Color.Transparent,dragHandle=null) {
-        CompositionLocalProvider(LocalCardBackdrop provides null) {
-        Surface(Modifier.fillMaxWidth().cardBackdrop(shape,scroll=backdrop,minimumBlur=13.dp),shape=shape,
-            color=if(backdrop==null) color else color.copy(alpha=.88f)) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(.85f).padding(horizontal = 16.dp).navigationBarsPadding(),verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) { BottomSheetDefaults.DragHandle() }
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3), state = gridScroll,
-                modifier = Modifier.fillMaxWidth().weight(1f).scrollDecoration(gridScroll),
-                horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                item(key="heading",span={ GridItemSpan(maxLineSpan) }) {
-                    Text(stringResource(LocalizedStrings.ui_the_latest_photos),Modifier.fillMaxWidth().padding(bottom=8.dp),style=MaterialTheme.typography.titleLarge)
-                }
-                item(key="files",span={ GridItemSpan(maxLineSpan) }) {
-                    AttachmentActions(busy,onDocuments,onLarge)
-                }
-                if(busy || loading) item(span={ GridItemSpan(maxLineSpan) }) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                if(!loading && photos.isEmpty()) item(span={ GridItemSpan(maxLineSpan) }) {
-                    Text(if(!allowed) stringResource(LocalizedStrings.ui_allow_access_to_photos_or_open_a) else if(failure) stringResource(LocalizedStrings.ui_i_couldn_t_upload_the_photos_you) else stringResource(LocalizedStrings.ui_there_are_no_photos_available),Modifier.padding(vertical=16.dp),style=MaterialTheme.typography.bodyMedium)
-                }
-                items(photos,key = { it.toString() }) { uri ->
-                    val thumbnail by produceState<android.graphics.Bitmap?>(null,uri) { value = withContext(Dispatchers.IO) { runCatching { context.contentResolver.loadThumbnail(uri,Size(240,240),null) }.getOrNull() } }
-                    Box(Modifier.aspectRatio(1f).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant).clickable(enabled = !busy) { selected = if(uri in selected) selected-uri else if(selected.size < 10) selected+uri else selected }) {
-                        thumbnail?.let { Image(it.asImageBitmap(),"Фото",Modifier.fillMaxSize(),contentScale = ContentScale.Crop) }
-                        Surface(Modifier.align(Alignment.TopEnd).padding(6.dp).size(26.dp),shape = CircleShape,color = if(uri in selected) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.4f)) {
-                            Box(contentAlignment = Alignment.Center) { Text(if(uri in selected) "${selected.indexOf(uri)+1}" else "",color = Color.White) }
-                        }
+    RecentPhotoPanel(onDismiss = { if (!busy) onDismiss() }, scrolledBackdrop = scrolledBackdrop) {
+        Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) { BottomSheetDefaults.DragHandle() }
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(3), state = gridScroll,
+            modifier = Modifier.fillMaxWidth().weight(1f).scrollDecoration(gridScroll),
+            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            item(key="heading",span={ GridItemSpan(maxLineSpan) }) {
+                Text(stringResource(LocalizedStrings.ui_the_latest_photos),Modifier.fillMaxWidth().padding(bottom=8.dp),style=MaterialTheme.typography.titleLarge)
+            }
+            item(key="files",span={ GridItemSpan(maxLineSpan) }) {
+                AttachmentActions(busy,onDocuments,onLarge)
+            }
+            if(busy || loading) item(span={ GridItemSpan(maxLineSpan) }) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            if(!loading && photos.isEmpty()) item(span={ GridItemSpan(maxLineSpan) }) {
+                Text(if(!allowed) stringResource(LocalizedStrings.ui_allow_access_to_photos_or_open_a) else if(failure) stringResource(LocalizedStrings.ui_i_couldn_t_upload_the_photos_you) else stringResource(LocalizedStrings.ui_there_are_no_photos_available),Modifier.padding(vertical=16.dp),style=MaterialTheme.typography.bodyMedium)
+            }
+            items(photos,key = { it.toString() }) { uri ->
+                val thumbnail by produceState<android.graphics.Bitmap?>(null,uri) { value = withContext(Dispatchers.IO) { runCatching { context.contentResolver.loadThumbnail(uri,Size(240,240),null) }.getOrNull() } }
+                Box(Modifier.aspectRatio(1f).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant).clickable(enabled = !busy) { selected = if(uri in selected) selected-uri else if(selected.size < 10) selected+uri else selected }) {
+                    thumbnail?.let { Image(it.asImageBitmap(),"Фото",Modifier.fillMaxSize(),contentScale = ContentScale.Crop) }
+                    Surface(Modifier.align(Alignment.TopEnd).padding(6.dp).size(26.dp),shape = CircleShape,color = if(uri in selected) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.4f)) {
+                        Box(contentAlignment = Alignment.Center) { Text(if(uri in selected) "${selected.indexOf(uri)+1}" else "",color = Color.White) }
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(bottom = 12.dp),verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onSystemPicker,enabled = !busy) { Text(stringResource(LocalizedStrings.ui_gallery)) }
-                Spacer(Modifier.weight(1f))
-                Button(onClick = { onSelect(selected) },enabled = !busy && selected.isNotEmpty()) { Text(stringResource(LocalizedStrings.ui_attach_1_s_10, selected.size)) }
+        }
+        Row(Modifier.fillMaxWidth().padding(bottom = 12.dp),verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onSystemPicker,enabled = !busy) { Text(stringResource(LocalizedStrings.ui_gallery)) }
+            Spacer(Modifier.weight(1f))
+            Button(onClick = { onSelect(selected) },enabled = !busy && selected.isNotEmpty()) { Text(stringResource(LocalizedStrings.ui_attach_1_s_10, selected.size)) }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun RecentPhotoPanel(
+    onDismiss: () -> Unit,
+    scrolledBackdrop: ScrolledBackdrop?,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val backdrop = scrolledBackdrop.takeIf { LocalPopupGlassSource.current == app.submarine.core.PopupGlassSource.SCREEN }
+    val shape = BottomSheetDefaults.ExpandedShape
+    val color = BottomSheetDefaults.ContainerColor
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = shape,
+        containerColor = Color.Transparent,
+        dragHandle = null,
+        // Keep the system bar outside interactive content but inside the single panel surface.
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) }
+    ) {
+        CompositionLocalProvider(LocalCardBackdrop provides null) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().cardBackdrop(shape, scroll = backdrop, minimumBlur = 13.dp),
+                shape = shape,
+                color = if (backdrop == null) color else color.copy(alpha = .88f)
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().fillMaxHeight(.85f).navigationBarsPadding().padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    content = content
+                )
             }
-        }
-        }
         }
     }
 }
