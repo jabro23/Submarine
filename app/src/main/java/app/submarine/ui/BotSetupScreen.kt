@@ -69,7 +69,9 @@ import kotlinx.coroutines.launch
     var setupDisk by rememberSaveable { mutableStateOf(false) }
     var editing by rememberSaveable { mutableStateOf(false) }
     var exchange by rememberSaveable { mutableStateOf(false) }
-    var signedIn by remember { mutableStateOf(false) }
+    var signedIn by remember { mutableStateOf<Boolean?>(null) }
+    val diskConfigured = state.diskUrl.isNotBlank()
+    val diskSignInRequired = diskConfigured && signedIn == false
     var name by rememberSaveable { mutableStateOf("") }
     var status by rememberSaveable { mutableStateOf("") }
     var avatarDraft by remember { mutableStateOf<String?>(null) }
@@ -126,7 +128,7 @@ import kotlinx.coroutines.launch
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while(true) {
                 signedIn=try { account.isSignedIn() } catch(e:CancellationException) { throw e } catch(_:Exception) { false }
-                if(signedIn && state.diskUrl.isNotBlank() && exchangeEnabled) {
+                if(signedIn == true && diskConfigured && exchangeEnabled) {
                     try {
                         app.publicGroupJoin.refresh()
                         app.disk.syncOnce()
@@ -186,7 +188,21 @@ import kotlinx.coroutines.launch
             }
             if(ready && state.profileComplete) {
                 Column(Modifier.bringIntoViewRequester(diskSettings)) {
-                    FilledTonalButton(onClick={setupDisk=!setupDisk}) { Text(if(setupDisk) "Свернуть настройки Диска" else "Настроить Яндекс Диск") }
+                    if (exchangeEnabled && diskSignInRequired) {
+                        Text(
+                            "Обмен приостановлен. Войдите в Яндекс Диск заново, чтобы получать заявки и сообщения.",
+                            modifier = Modifier.padding(bottom = 8.dp),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                    FilledTonalButton(onClick = { setupDisk = !setupDisk }) {
+                        Text(when {
+                            setupDisk -> "Свернуть настройки Диска"
+                            diskSignInRequired -> "Войти в Яндекс Диск"
+                            else -> "Настроить Яндекс Диск"
+                        })
+                    }
                     androidx.compose.animation.AnimatedVisibility(setupDisk,
                         enter=expandVertically(tween(220))+fadeIn(tween(180)),
                         exit=shrinkVertically(tween(220))+fadeOut(tween(180))) {
@@ -195,7 +211,13 @@ import kotlinx.coroutines.launch
                 }
                 FilledTonalButton(enabled=state.diskUrl.isNotBlank(),onClick={exchange=true}) { Text("Обменяться ключами с администратором") }
                 if (configExported) {
-                    Text(if (mobileExchange) "Обмен выполняется на телефоне" else "Обмен на телефоне остановлен после экспорта")
+                    Text(when {
+                        !mobileExchange -> "Обмен на телефоне остановлен после экспорта"
+                        !diskConfigured -> "Настройте Яндекс Диск для обмена на телефоне"
+                        signedIn == null -> "Проверяем вход в Яндекс Диск"
+                        signedIn == false -> "Обмен на телефоне приостановлен"
+                        else -> "Обмен выполняется на телефоне"
+                    })
                     OutlinedButton(onClick = {
                         if (mobileExchange) mobileExchange = false else confirmMobileExchange = true
                     }) { Text(if (mobileExchange) "Остановить обмен на телефоне" else "Возобновить обмен на телефоне") }
@@ -260,10 +282,10 @@ import kotlinx.coroutines.launch
                                         }
                                     }
                                 }
-                                Button(enabled=signedIn && !busy,onClick={password=""; confirmation=""; exportGroup=group.id}) {
+                                Button(enabled=signedIn == true && !busy,onClick={password=""; confirmation=""; exportGroup=group.id}) {
                                     Text(if(configExported) "Повторить экспорт" else "Экспортировать для роутера")
                                 }
-                                if(!signedIn) {
+                                if(signedIn == false && !(exchangeEnabled && diskSignInRequired)) {
                                     FilledTonalButton(onClick={
                                         setupDisk=true
                                         scope.launch { diskSettings.bringIntoView() }
