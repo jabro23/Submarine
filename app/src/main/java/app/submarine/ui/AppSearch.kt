@@ -1,5 +1,6 @@
 package app.submarine.ui
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
@@ -63,7 +64,7 @@ internal fun ContactSearchDialog(contacts: List<Peer>, close: () -> Unit, select
         onDismissRequest = close,
         title = { Text(stringResource(R.string.search_contacts)) },
         text = {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.fillMaxWidth().animateContentSize(tween(180)), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 AppSearchField(query, { query = it }, stringResource(R.string.search_contact_name))
                 val list = rememberLazyListState()
                 LaunchedEffect(query) { list.scrollToItem(0) }
