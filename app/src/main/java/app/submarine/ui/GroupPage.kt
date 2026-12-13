@@ -725,9 +725,8 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                                         pending || original!=null -> stringResource(LocalizedStrings.group_resend_contact_request)
                                                         else -> stringResource(LocalizedStrings.group_add_contact)
                                                     }
-                                                    val tap=tapContact
                                                     if(incoming) FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-                                                Button(onClick=tap,enabled=canRequest,shape=RoundedCornerShape(14.dp)) {Text(label)}
+                                                        Button(onClick=tapContact,enabled=canRequest,shape=RoundedCornerShape(14.dp)) {Text(label)}
                                                         Button(onClick={ run { repo.declineGroupContact(group.id,actor) } },
                                                             enabled=!busy,shape=RoundedCornerShape(14.dp),
                                                             colors=ButtonDefaults.buttonColors(
@@ -739,10 +738,21 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                                     else {
                                                         if(pending) Text(stringResource(LocalizedStrings.group_request_sent),style=MaterialTheme.typography.bodySmall)
                                                         val colors=MaterialTheme.colorScheme
-                                                        FilledTonalButton(onClick=tap,enabled=canRequest,shape=RoundedCornerShape(14.dp),
-                                                            colors=ButtonDefaults.filledTonalButtonColors(
-                                                                containerColor=androidx.compose.ui.graphics.lerp(colors.primaryContainer,colors.primary,.18f),
-                                                                contentColor=colors.onPrimaryContainer)) {Text(label)}
+                                                        OutlinedButton(
+                                                            onClick = tapContact,
+                                                            shape = RoundedCornerShape(50),
+                                                            border = BorderStroke(1.dp, colors.primary.copy(alpha = .45f)),
+                                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.primary),
+                                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                                        ) {
+                                                            Icon(
+                                                                if (pending) Icons.Outlined.Refresh else Icons.Outlined.PersonAdd,
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                            Spacer(Modifier.width(6.dp))
+                                                            Text(label, style = MaterialTheme.typography.labelMedium)
+                                                        }
                                                         if(pending) GroupAppearanceRemoval(stringResource(LocalizedStrings.group_proposal_withdraw),!busy) {
                                                             run { repo.withdrawGroupContact(group.id,actor) }
                                                         }
