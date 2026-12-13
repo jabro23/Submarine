@@ -38,7 +38,7 @@ class CallPermissionTest {
                 assertTrue(controller.state.value!!.awaitingVk)
                 assertNull(controller.state.value!!.verificationPage)
                 assertTrue(controller.state.value!!.needsVkSetup)
-                assertTrue(controller.state.value!!.detail.contains("пройдите проверку «Я не робот»"))
+                assertEquals(context.getString(R.string.vk_join_to_continue),controller.state.value!!.detail)
                 assertEquals(CallPhase.PERMISSION,controller.state.value!!.phase)
                 controller.microphoneGranted()
                 assertEquals(1,attempts)

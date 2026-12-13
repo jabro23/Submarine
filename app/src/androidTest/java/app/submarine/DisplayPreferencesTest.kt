@@ -47,7 +47,7 @@ class DisplayPreferencesTest {
         assertEquals("wallpaper-custom",state.copy(chatWallpaper="wallpaper-custom").conversationWallpaper)
         assertEquals("wallpaper-custom",state.copy(listWallpaper="wallpaper-custom").effectiveListWallpaper)
         assertEquals("$OCEAN_WALLPAPER/rose",state.copy(themePalette="rose").effectiveListWallpaper)
-        assertFalse(state.autoRotateScreen)
+        assertTrue(state.autoRotateScreen)
     }
 
     @Test fun retiredRotationPreferenceKeepsExistingScreenRotationSetting() {

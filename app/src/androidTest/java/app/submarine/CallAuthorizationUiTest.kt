@@ -115,7 +115,7 @@ class CallAuthorizationUiTest {
     }
 
     private fun findText(node: AccessibilityNodeInfo?, text: String): AccessibilityNodeInfo? {
-        if (node == null || node.text?.toString() == text) return node
+        if (node == null || node.text?.toString() == text || node.contentDescription?.toString() == text) return node
         for (i in 0 until node.childCount) findText(node.getChild(i), text)?.let { return it }
         return null
     }
@@ -149,6 +149,7 @@ class CallAuthorizationUiTest {
         try {
             val repo=Repository(context);repo.load()
             val peer="c".repeat(64)
+            val link="https://vk.ru/call/join/test_fixture"
             repo.addPeer(Invitation(fingerprint=peer,name="UI test",hosts=listOf("127.0.0.1")),"127.0.0.1")
             val controller=CallController(context,repo,DirectTransport(repo)) { throw VkSessionMissing(true) }
             ActivityScenario.launch(MainActivity::class.java).use { screen ->
@@ -156,7 +157,7 @@ class CallAuthorizationUiTest {
                     controller.start(peer,true)
                     controller.microphoneGranted()
                     val pending=controller.state.value!!
-                    controller.openAuthorization(pending.id,"https://vk.ru/")
+                    controller.openAuthorization(pending.id,link)
                     controller.cancelAuthorization(pending.id,controller.state.value!!.authorizationAttempt!!)
                     activity.setContent {
                         val call=controller.state.collectAsState().value
@@ -165,7 +166,7 @@ class CallAuthorizationUiTest {
                 }
                 val before=controller.state.value!!
                 click("Открыть проверку VK")
-                click("Закрыть")
+                click(app.getString(R.string.ui_close))
                 val deadline=SystemClock.elapsedRealtime()+4000
                 while(controller.state.value?.authorizationAttempt!=null && SystemClock.elapsedRealtime()<deadline) SystemClock.sleep(50)
                 val after=controller.state.value!!
@@ -178,7 +179,7 @@ class CallAuthorizationUiTest {
                 assertEquals(before.startedAt,after.startedAt)
                 assertTrue(repo.state.value.callHistory.isEmpty())
                 screen.onActivity {
-                    controller.openAuthorization(after.id,"https://vk.ru/")
+                    controller.openAuthorization(after.id,link)
                     val attempt=controller.state.value!!.authorizationAttempt!!
                     val now=System.currentTimeMillis()
                     val fixture=TurnConfiguration(listOf(TurnServer(listOf("turn:192.0.2.1:3478"),"fixture","fixture")),now,now+300_000)
