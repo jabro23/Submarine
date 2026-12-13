@@ -63,6 +63,8 @@ internal interface DiskMailbox {
     suspend fun list(publicUrl: String, path: String, onFile: (String, String) -> Unit = { _, _ -> }): List<String>
     suspend fun listRecentCalls(publicUrl:String,path:String,cutoff:Long,onFile:(String,String)->Unit) =
         list(publicUrl,path) { name,modified -> if(name.startsWith("call-")) onFile(name,modified) }
+    suspend fun listRecentGroupPosts(publicUrl:String,path:String,cutoff:Long,onFile:(String,String)->Unit) =
+        list(publicUrl,path,onFile)
     suspend fun download(publicUrl: String, path: String, maxBytes: Int = app.submarine.core.MAX_ENVELOPE): ByteArray
 }
 
@@ -312,12 +314,15 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
     }
 
     override suspend fun list(publicUrl:String,path:String,onFile:(String,String)->Unit):List<String> =
-        listFiles(publicUrl,path,null,onFile)
+        listFiles(publicUrl,path,null,null,onFile)
 
     override suspend fun listRecentCalls(publicUrl:String,path:String,cutoff:Long,onFile:(String,String)->Unit):List<String> =
-        listFiles(publicUrl,path,cutoff,onFile)
+        listFiles(publicUrl,path,cutoff,"call-",onFile)
 
-    private suspend fun listFiles(publicUrl:String,path:String,callCutoff:Long?,onFile:(String,String)->Unit):List<String> {
+    override suspend fun listRecentGroupPosts(publicUrl:String,path:String,cutoff:Long,onFile:(String,String)->Unit):List<String> =
+        listFiles(publicUrl,path,cutoff,null,onFile)
+
+    private suspend fun listFiles(publicUrl:String,path:String,cutoff:Long?,prefix:String?,onFile:(String,String)->Unit):List<String> {
         require(validPublicDiskUrl(publicUrl))
         val result = mutableListOf<String>(); var offset = 0
         while(offset < 10000) {
@@ -326,11 +331,11 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
             for(i in 0 until items.length()) {
                 val item = items.getJSONObject(i); val name = item.optString("name")
                 val modified=item.optString("modified")
-                if(callCutoff!=null) {
+                if(cutoff!=null) {
                     val time=runCatching { java.time.OffsetDateTime.parse(modified).toInstant().toEpochMilli() }.getOrNull()
-                    if(time!=null && time<callCutoff) return result
-                    if(!name.startsWith("call-")) continue
+                    if(time!=null && time<cutoff) return result
                 }
+                if(prefix!=null && !name.startsWith(prefix)) continue
                 val controlFile=isDiskControlFile(name)
                 if((item.optString("type") == "file" || (item.optString("type") == "dir" && name.endsWith(".meta"))) && (controlFile || name.matches(Regex("(?:ack-|call-[012]-|call-|capabilities-)?[a-f0-9-]{36}\\.(bin|meta)"))) && item.optLong("size") <= app.submarine.core.MAX_ENVELOPE) {
                     result.add(name)

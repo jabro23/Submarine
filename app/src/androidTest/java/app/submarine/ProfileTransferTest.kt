@@ -17,6 +17,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ProfileTransferTest {
+    @Test fun restoredSignerSurvivesClearingImportAndExportBuffers() {
+        val alias="profile-signer-${newId()}"
+        try {
+            val original=Identity(alias)
+            val imported=original.transferable()
+            val restored=Identity(restored=TransferSigner(imported))
+            imported.secret.fill(0)
+            repeat(2) {
+                val exported=restored.transferable()
+                try {
+                    val reopened=Identity(restored=TransferSigner(exported))
+                    val challenge="profile signature".encodeToByteArray()
+                    assertEquals(original.id,reopened.id)
+                    assertTrue(verifyAccountSignature(
+                        TransferSigner(exported).root.publicKey,challenge,reopened.sign(challenge)))
+                } finally {
+                    exported.secret.fill(0)
+                }
+            }
+        } finally {
+            java.security.KeyStore.getInstance("AndroidKeyStore").apply {load(null);deleteEntry(alias)}
+        }
+    }
+
     @Test fun encryptedMovePreservesTrustAndSurvivesRestart() = runBlocking {
         val app=InstrumentationRegistry.getInstrumentation().targetContext
         val root=File(app.cacheDir,"profile-test-"+newId()).apply {mkdirs()}

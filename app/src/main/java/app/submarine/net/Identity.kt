@@ -41,7 +41,7 @@ class Identity(private val alias: String = "submarine-identity-v1", private val 
     }
     private val certificate = restored?.root ?: (store.getCertificate(alias) as X509Certificate)
     private val signingKey get() = restored?.key ?: store.getKey(alias,null) as PrivateKey
-    internal fun transferable() = restored?.record ?: TransferSigner.issue(certificate,signingKey)
+    internal fun transferable() = restored?.exportRecord() ?: TransferSigner.issue(certificate,signingKey)
     val id = digest(certificate.publicKey.encoded)
     val publicKeyBytes: ByteArray get() = certificate.publicKey.encoded
     fun sign(bytes: ByteArray): ByteArray = java.security.Signature.getInstance("SHA256withECDSA").run {

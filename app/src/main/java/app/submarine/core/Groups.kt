@@ -6,6 +6,7 @@ import kotlinx.serialization.Serializable
 internal const val GROUP_SIZE_LIMIT=100
 internal const val CONTACT_LIMIT=100
 internal const val GROUP_ROSTER_TEXT_LIMIT=40_000
+internal const val PROGRESSIVE_GROUP_EPOCH=1L
 
 val reactionChoices=listOf(
     "👍","❤️","😂","🔥","😮","👎","😁","🤣",
@@ -96,6 +97,9 @@ val id:String,val admin:String,val title:String,val members:Set<String>,val pend
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val transportAdvertisement:String = "",
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val transportRelays:Map<String,Long> = emptyMap(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val membershipProofVersion:Long=0,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val progressiveProbes:Set<String> = emptySet(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val progressivePeers:Set<String> = emptySet(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val sharedFeedPeers:Set<String> = emptySet(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val invitationEventId:String?=null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val invitationVersion:Long=0,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val revokedInvitations:Map<String,Long> = emptyMap(),
@@ -149,7 +153,7 @@ internal fun VaultState.allowsScopedGroupEvent(self:String,peer:String,event:Eve
     val wire=runCatching { codec.decodeFromString<GroupWire>(event.text) }.getOrNull() ?: return false
     val group=groups.find { it.id==wire.group } ?: return false
     if(wire.op in setOf("meshLine","meshReaction")) return group.groupDiskPeer(self,peer)!=null
-    if(wire.op=="meshMembership" && group.groupDiskPeer(self,peer)!=null) return true
+    if((wire.op=="meshMembership" || wire.op=="meshRouteAck") && group.groupDiskPeer(self,peer)!=null) return true
     if(group.scopedInvitationPeer(self,peer)==null) return false
     if(self==group.admin) {
         if(event.origin==self) return wire.op in groupAdminScopedOps
@@ -163,6 +167,7 @@ internal fun VaultState.allowsScopedGroupEvent(self:String,peer:String,event:Eve
 internal fun Event.isGroupRoutingControl():Boolean =
     isGroupWire("meshRoute") || isGroupWire("meshRouteRelay") || isGroupWire("meshRoster") ||
         isGroupWire("meshReady") || isGroupWire("meshActive") || isGroupWire("roster") || isGroupWire("meshMembership") ||
+        isGroupWire("meshRouteAck") ||
         isGroupWire("contactAsk") || isGroupWire("contactAccept") || isGroupWire("contactDecline") ||
         isGroupWire("revokeInvite") || isGroupWire("inviteSuggest") || isGroupWire("inviteWithdraw") ||
         isGroupWire("inviteDecision") || isGroupWire("inviteGrant") || isGroupWire("inviteRelay") ||
@@ -173,7 +178,7 @@ internal fun Attachment?.isAlbumPhoto():Boolean = this?.let { it.mime.startsWith
 // For photo packets, older clients ignore members. Keep their strict GroupLine schema intact.
 internal fun GroupWire.albumPart(file:Attachment?):GroupAlbumPart? {
     if(op !in setOf("say","line","meshLine") || !file.isAlbumPhoto()) return null
-    val token=members.singleOrNull()?.takeIf { it.startsWith("album:") } ?: return null
+    val token=members.singleOrNull { it.startsWith("album:") } ?: return null
     val id=token.removePrefix("album:").substringBefore(':')
     val position=token.substringAfterLast(':').toIntOrNull() ?: return null
     return if(validId(id) && position in 0..9) GroupAlbumPart(id,position) else null
@@ -210,7 +215,16 @@ internal fun GroupLine.attachmentOwner(group:SubGroup):String =
 
 fun GroupLine.asMessage(group:SubGroup) = Message(Event(id=id,messageId=id,chatId=group.id,origin=attachmentOwner(group),timestamp=time,text=text,attachment=attachment,albumId=album?.id.orEmpty(),forwarded=id in group.forwardedLines),text,group.lineChanges[id]?.text!=null,false,true,false,group.reactions[id].orEmpty())
 
-internal fun groupLineId(event:Event)=java.util.UUID.nameUUIDFromBytes((event.origin+"/"+event.id).toByteArray(Charsets.UTF_8)).toString()
+internal fun groupLineId(origin:String,eventId:String)=
+    java.util.UUID.nameUUIDFromBytes((origin+"/"+eventId).toByteArray(Charsets.UTF_8)).toString()
+
+internal fun groupLineId(event:Event)=groupLineId(event.origin,event.id)
+
+internal fun GroupWire.relayRecipients():Set<String>? =
+    members.takeIf { tokens -> tokens.any { it.startsWith("relay:") } }
+        ?.mapNotNullTo(hashSetOf()) { token ->
+            token.takeIf { it.startsWith("relay:") }?.removePrefix("relay:")
+        }
 
 /** Each admin fan-out packet has its own cloud upload and recipient acknowledgement. */
 internal fun groupLinePackets(events:List<Event>,group:String,self:String):Map<String,List<String>> = buildMap {

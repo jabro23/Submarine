@@ -38,6 +38,9 @@ private const val DISK_BATCH_ACKS=48
 private const val DISK_BATCH_TEXT_BYTES=13_000
 private const val DISK_BATCH_LEASE_MS=30*60_000L
 private const val DISK_ACK_RETRY_MS=120_000L
+private const val SHARED_FEED_FOLDER="group-feed"
+private const val SHARED_FEED_POLL_MS=4_000L
+private const val SHARED_FEED_IDLE_POLL_MS=30_000L
 internal const val DISK_CAPABILITIES_PREFIX="capabilities-"
 private const val PUSH_CAPABILITY_DATA="submarine-push-v2/"
 
@@ -79,6 +82,7 @@ internal fun currentCloudProfileFiles(names:List<String>,modified:Map<String,Str
     @EncodeDefault(EncodeDefault.Mode.NEVER) val acks:List<String> = emptyList())
 @Serializable private data class GroupBlobUpload(val key:GroupBlobKey,val uploaded:Boolean=false,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val ciphertextHash:String="", @EncodeDefault(EncodeDefault.Mode.NEVER) val checkedAt:Long=0)
+@Serializable private data class SharedFeedUpload(val events:Set<String>,val post:SharedGroupPost)
 @Serializable private data class CloudProgress(val uploaded: Set<String> = emptySet(),val received: Set<String> = emptySet(),val pendingAcks: Map<String,String> = emptyMap(),val purgedAttachments:Set<String> = emptySet(),
     @EncodeDefault(EncodeDefault.Mode.NEVER) val batchFallback:Map<String,Long> = emptyMap(),
     @EncodeDefault(EncodeDefault.Mode.NEVER) val retryAttempts:Map<String,Int> = emptyMap())
@@ -882,6 +886,131 @@ class DiskTransport internal constructor(
         return timestamps
     }
 
+    private val nextSharedFeedPoll=ConcurrentHashMap<String,Long>()
+    private val sharedFeedPollInterval=ConcurrentHashMap<String,Long>()
+    private val lastCompleteFeedScan=ConcurrentHashMap<String,Long>()
+    private val sharedFeedRootMutex=Mutex()
+    private var sharedFeedRoot:String?=null
+
+    private fun SubGroup.canShareFeed(self:String,peer:String):Boolean =
+        !closed && !invited && members.size>=SHARED_GROUP_MIN_SIZE && self in members && peer in members && peer in sharedFeedPeers
+
+    private suspend fun publishSharedGroupText(state:VaultState,event:Event):Boolean {
+        if(!event.isGroupWire("meshLine") || event.attachment!=null || event.id in progress!!.retryAttempts) return false
+        val wire=codec.decodeFromString(GroupWire.serializer(),event.text)
+        val lineId=wire.line?.id?.takeIf(::validId) ?: return false
+        val self=repo.identity.id
+        val group=state.groups.find { it.id==wire.group && it.canShareFeed(self,event.chatId) } ?: return false
+        val root="${state.diskPath}/$SHARED_FEED_FOLDER"
+        val record="shared-feed-"+digest("$root/$lineId".encodeToByteArray())
+        return groupBlobLock(lineId).withLock {
+            if(event.id in progress!!.uploaded) return@withLock true
+            val saved=if(files.exists(record)) codec.decodeFromString(SharedFeedUpload.serializer(),files.read(record).decodeToString())
+                else {
+                    val routes=state.groupDiskPeers(self).associateBy { it.id }
+                    val recipients=state.outbox.asSequence().mapNotNull { state.events.eventById(it) }.filter {
+                        it.origin==self && it.id !in progress!!.uploaded &&
+                            it.id !in progress!!.retryAttempts && it.attachment==null && it.text==event.text &&
+                            group.canShareFeed(self,it.chatId)
+                    }.mapNotNull { copy -> routes[copy.chatId]?.takeIf { it.hasGroupDiskKeys() }?.let { it to copy } }.toMap()
+                    if(recipients.size<2 || recipients.values.none { it.id==event.id }) return@withLock false
+                    val post=SharedGroupFeed.publish(repo.cloudCrypto,lineId,state.name,state.publishedStatus(),recipients)
+                    SharedFeedUpload(recipients.values.mapTo(hashSetOf()) { it.id },post).also {
+                        files.write(record,codec.encodeToString(SharedFeedUpload.serializer(),it).encodeToByteArray())
+                    }
+                }
+            if(event.id !in saved.events) return@withLock false
+            val latest=repo.state.value
+            val currentGroup=latest.groups.find { it.id==wire.group } ?: return@withLock false
+            if(saved.events.any { id -> latest.events.eventById(id)?.let { !currentGroup.canShareFeed(self,it.chatId) }!=false }) {
+                files.delete(record)
+                return@withLock false
+            }
+            val bytes=codec.encodeToString(SharedGroupPost.serializer(),saved.post).encodeToByteArray()
+            if(bytes.size>SHARED_GROUP_MAX_BYTES) { files.delete(record); return@withLock false }
+            sharedFeedRootMutex.withLock {
+                if(sharedFeedRoot!=root) {
+                    mailbox.mkdir(root)
+                    sharedFeedRoot=root
+                }
+            }
+            mailbox.upload("$root/$lineId.bin",bytes)
+            updateProgress { markUploaded(it,saved.events) }
+            files.delete(record)
+            receiveWake.trySend(Unit)
+            true
+        }
+    }
+
+    private suspend fun receiveSharedGroupText(peer:Peer) {
+        val self=repo.identity.id
+        val state=repo.state.value
+        if(state.groups.none { it.canShareFeed(self,peer.id) }) return
+        val now=android.os.SystemClock.elapsedRealtime()
+        if((nextSharedFeedPoll[peer.id] ?: 0L)>now) return
+        val idleInterval=minOf(SHARED_FEED_IDLE_POLL_MS,
+            (sharedFeedPollInterval[peer.id] ?: (SHARED_FEED_POLL_MS/2))*2)
+        sharedFeedPollInterval[peer.id]=idleInterval
+        nextSharedFeedPoll[peer.id]=now+idleInterval
+        val folder="/$SHARED_FEED_FOLDER"
+        val timestamps=mutableMapOf<String,String>()
+        val capturedAt=System.currentTimeMillis()
+        val cutoff=(lastCompleteFeedScan[peer.id] ?: (capturedAt-48*60*60_000L))-120_000L
+        try {
+            mailbox.listRecentGroupPosts(peer.diskUrl,folder,cutoff) { name,time -> timestamps[name]=time }
+        } catch(e:DiskHttpException) {
+            if(e.status==404) return
+            throw e
+        }
+        val names=timestamps.keys.filter { it.endsWith(".bin") && validId(it.removeSuffix(".bin")) }
+        val recorded=receipts.recordedNames(peer.id,names.map { "$SHARED_FEED_FOLDER/$it" })
+        val pending=names.filterNot { "$SHARED_FEED_FOLDER/$it" in recorded }
+        if(pending.isNotEmpty()) {
+            sharedFeedPollInterval[peer.id]=SHARED_FEED_POLL_MS
+            nextSharedFeedPoll[peer.id]=now+SHARED_FEED_POLL_MS
+        }
+        val ready=pending.filter { (packetRetryAfter["${peer.id}:$SHARED_FEED_FOLDER/$it"] ?: 0L)<=now }
+        val acks=mutableMapOf<String,String>()
+        val completed=mutableListOf<String>()
+        for(name in ready.sortedBy { timestamps[it] }.take(DISK_BATCH_EVENTS)) {
+            val marker="${peer.id}:$SHARED_FEED_FOLDER/$name"
+            try {
+                val bytes=mailbox.download(peer.diskUrl,"$folder/$name",SHARED_GROUP_MAX_BYTES)
+                require(bytes.size<=SHARED_GROUP_MAX_BYTES)
+                val post=codec.decodeFromString(SharedGroupPost.serializer(),bytes.decodeToString())
+                val packet=SharedGroupFeed.open(repo.cloudCrypto,peer,self,name.removeSuffix(".bin"),post)
+                if(packet!=null) {
+                    val event=requireNotNull(packet.event)
+                    val wire=codec.decodeFromString(GroupWire.serializer(),event.text)
+                    val group=repo.state.value.groups.find { it.id==wire.group }
+                    if(group==null || group.invited) {
+                        packetRetryAfter[marker]=now+10_000L
+                        continue
+                    }
+                    if(!group.closed && self in group.members && peer.id in group.members) {
+                        val historical=historyPacketTime(name,timestamps[name].orEmpty(),state.diskHistoryCutoff)
+                        val result=repo.receive(peer.id,packet,historical)
+                        val ack=result.acknowledgment
+                        if(ack==null) {
+                            packetRetryAfter[marker]=now+10_000L
+                            continue
+                        }
+                        acks["$marker:$ack"]=ack
+                    }
+                }
+                completed+=marker
+                packetRetryAfter.remove(marker)
+            } catch(e:CancellationException) { throw e }
+            catch(_:Exception) { packetRetryAfter[marker]=now+30_000L }
+        }
+        if(acks.isNotEmpty()) {
+            updateProgress { it.copy(pendingAcks=it.pendingAcks+acks) }
+            wake.trySend(Unit)
+        }
+        completed.forEach { receipts.record(it) }
+        if(completed.size==pending.size) lastCompleteFeedScan[peer.id]=capturedAt
+    }
+
     private fun groupBlobLock(id: String):Mutex = groupBlobLocks[(id.hashCode() and Int.MAX_VALUE)%groupBlobLocks.size]
 
     private suspend fun groupBlobFor(event:Event):GroupBlobKey {
@@ -975,6 +1104,11 @@ class DiskTransport internal constructor(
         val selected=state.diskHistoryContacts[peer.id]
         val cutoff=selected ?: state.diskHistoryCutoff
         val historyOnly=inventory!=null
+        if(!onlyCalls && !historyOnly) {
+            try { receiveSharedGroupText(peer) }
+            catch(e:CancellationException) { throw e }
+            catch(_:Exception) { /* The individual mailbox remains available as a fallback. */ }
+        }
         val timestamps=try {
             inventory ?: if(onlyCalls) buildMap {
                 mailbox.listRecentCalls(peer.diskUrl,remote,System.currentTimeMillis()-CALL_SIGNAL_TTL_MS) { name,modified ->
@@ -1234,7 +1368,16 @@ class DiskTransport internal constructor(
         if(contact && own.internetMessages) {
             eligible.lastOrNull { it.attachment!=null && it.kind==Kind.MESSAGE }?.let { internet?.dispatch(peer.id,it) }
         }
-        val texts=eligible.filter { it.attachment==null && (attachmentRetry[it.id] ?: 0L)<=now }
+        val pendingTexts=eligible.filter { it.attachment==null && (attachmentRetry[it.id] ?: 0L)<=now }
+        val shared=hashSetOf<String>()
+        for(event in pendingTexts.asSequence().filter { it.isGroupWire("meshLine") }.take(4)) {
+            try { if(publishSharedGroupText(own,event)) shared+=event.id }
+            catch(e:CancellationException) { throw e }
+            catch(e:Exception) {
+                app.submarine.Diagnostics.warning { "shared group post failed (${e.javaClass.simpleName}); using individual mailbox" }
+            }
+        }
+        val texts=pendingTexts.filterNot { it.id in shared || it.id in progress!!.uploaded }
         val urgent=urgentDiskText(texts,System.currentTimeMillis())
         if(urgent!=null && signalQueue.none { it.first==peer.id } && urgent.id in repo.state.value.outbox &&
             !(contact && own.internetMessages &&

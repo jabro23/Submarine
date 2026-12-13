@@ -432,11 +432,13 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         append(s,Event(chatId=e.chatId,origin=identity.id,kind=Kind.REACTION,targetAuthor=e.origin,messageId=e.messageId,revision=(previous?.revision?:0)+1,text=next.substringAfterLast(' '),quote=if(' ' in next) next else ""))
     }
     private fun putGroup(s:VaultState,g:SubGroup)=s.copy(groups=s.groups.filterNot { it.id==g.id }+g)
-    private fun groupSend(s:VaultState,to:String,w:GroupWire,file:Attachment?=null):VaultState {
-        val event=Event(chatId=to,origin=identity.id,kind=Kind.GROUP,attachment=file,text=codec.encodeToString(GroupWire.serializer(),w.forTransport()))
+    private fun groupSend(s:VaultState,to:String,w:GroupWire,file:Attachment?=null,
+        eventId:String=newId(),addPreview:Boolean=true):VaultState {
+        val event=Event(id=eventId,chatId=to,origin=identity.id,kind=Kind.GROUP,attachment=file,
+            text=codec.encodeToString(GroupWire.serializer(),w.forTransport()))
         require(s.peers.any { it.id==to } || s.allowsScopedGroupEvent(identity.id,to,event))
         val queued=append(s,event)
-        if(w.op!="say" && w.op!="leave") return queued
+        if(!addPreview || w.op!="say" && w.op!="leave") return queued
         val group=s.groups.first { it.id==w.group }
         require(to==group.admin && identity.id in group.members)
         if(w.op=="leave") return putGroup(queued,group.copy(closed=true,members=group.members-identity.id))
@@ -492,7 +494,10 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             deliveryRoster=g.deliveryRoster?.takeIf { it.version>=w.version && it.members==w.members },
             transportInvitations=g.transportInvitations.filterKeys { it in w.members },
             transportAdvertisement=g.transportAdvertisement.takeIf { w.members==g.members }.orEmpty(),
-            transportRelays=g.transportRelays.filterKeys { it in w.members })
+            transportRelays=g.transportRelays.filterKeys { it in w.members },
+            sharedFeedPeers=g.sharedFeedPeers.intersect(w.members),
+            progressivePeers=g.progressivePeers.intersect(w.members),
+            progressiveProbes=(if(w.members==g.members) g.progressiveProbes else g.progressivePeers).intersect(w.members))
         return prepareGroupDelivery(putGroup(discardQueuedMeshForRemoved(s,g,w.members),updated),updated)
     }
 
@@ -542,7 +547,17 @@ class Repository(private val context: Context, identity: Identity = Identity(),
 
     private fun prepareGroupDelivery(s:VaultState,g:SubGroup):VaultState {
         val next=advertiseGroupRoute(s,g)
-        return prepareGroupRoster(next,next.groups.first { it.id==g.id })
+        val prepared=announceProgressiveRoutes(next,next.groups.first { it.id==g.id })
+        return prepareGroupRoster(prepared,prepared.groups.first { it.id==g.id })
+    }
+
+    private fun announceProgressiveRoutes(s:VaultState,g:SubGroup):VaultState {
+        if(g.closed || g.invited || identity.id !in g.members || s.diskUrl.isEmpty()) return s
+        val recipients=(g.members-identity.id-g.progressiveProbes).filter { hasGroupLink(s,g,it) }
+        if(recipients.isEmpty()) return s
+        val updated=g.copy(progressiveProbes=g.progressiveProbes+recipients)
+        return broadcastGroupEvent(putGroup(s,updated),recipients,GroupWire("meshRouteAck",g.id,
+            value=app.submarine.net.SHARED_GROUP_FEED,members=g.members))
     }
 
     private fun advertiseGroupRoute(s:VaultState,g:SubGroup):VaultState {
@@ -579,7 +594,8 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                 }
             }
         }
-        val negotiated=prepareGroupRoster(next,updated)
+        next=announceProgressiveRoutes(next,updated)
+        val negotiated=prepareGroupRoster(next,next.groups.first { it.id==g.id })
         val roster=updated.deliveryRoster
         if(w.op!="meshRoute" || w.author!="requestRoutes" || roster==null || roster.members!=updated.members) return negotiated
         val restored=groupSend(negotiated,author,GroupWire("meshRoster",g.id,members=roster.members,version=roster.version))
@@ -651,23 +667,37 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         val removed=group.members-members
         if(removed.isEmpty()) return s
         val canceled=s.events.asSequence().filter {
-            it.id in s.outbox && it.chatId in removed && (it.isGroupWire("meshLine") || it.isGroupWire("meshReaction"))
+            it.id in s.outbox && it.chatId in removed &&
+                (it.isGroupWire("meshLine") || it.isGroupWire("meshReaction") || it.isGroupWire("meshRouteAck"))
         }.filter { runCatching { codec.decodeFromString<GroupWire>(it.text).group }.getOrNull()==group.id }.map { it.id }.toSet()
         return if(canceled.isEmpty()) s else s.copy(outbox=s.outbox-canceled)
     }
 
     private fun enqueueGroupMessage(s:VaultState,g:SubGroup,wire:GroupWire,file:Attachment?):VaultState {
-        if(!directGroupReady(s,g)) return if(g.admin==identity.id) adminAction(s,g,identity.id,wire,file)
+        val full=directGroupReady(s,g)
+        val others=g.members-identity.id
+        val direct=if(full) others else others.intersect(g.progressivePeers).filterTo(hashSetOf()) { hasGroupLink(s,g,it) }
+        if(direct.isEmpty()) return if(g.admin==identity.id) adminAction(s,g,identity.id,wire,file)
             else groupSend(s,g.admin,wire,file)
+        val pending=others-direct
+        val relayEventId=newId()
+        val lineId=groupLineId(identity.id,relayEventId)
         val time=maxOf(System.currentTimeMillis(),(g.lines.lastOrNull()?.time ?: 0L)+1)
-        val row=GroupLine(newId(),identity.id,s.name,wire.value,time,file,album=wire.albumPart(file))
+        val row=GroupLine(lineId,identity.id,s.name,wire.value,time,file,album=wire.albumPart(file))
         val ref=g.lines.find { it.id==wire.author && !it.system }?.let {
             ReplyReference(it.id,it.author,radiogramPreview(it.text).take(500),it.attachment?.name.orEmpty())
         }
         val packet=GroupWire("meshLine",g.id,value=ref?.let { codec.encodeToString(it) }.orEmpty(),line=row,
-            version=requireNotNull(g.deliveryRoster).version,author=wire.author)
+            version=if(full) requireNotNull(g.deliveryRoster).version else PROGRESSIVE_GROUP_EPOCH,author=wire.author)
+        if(pending.isNotEmpty()) {
+            val relay=wire.copy(members=wire.members+pending.map { "relay:$it" })
+            if(g.admin==identity.id) return broadcastGroupEvent(adminAction(s,g,identity.id,relay,file,lineId),direct,packet,file)
+            val local=addDirectGroupLine(s,g,row,ref,wire.author=="forwarded")
+            val queued=groupSend(local,g.admin,relay,file,eventId=relayEventId,addPreview=false)
+            return broadcastGroupEvent(queued,direct-g.admin,packet,file)
+        }
         val local=addDirectGroupLine(s,g,row,ref,wire.author=="forwarded")
-        return broadcastGroupEvent(local,g.members-identity.id,packet,file)
+        return broadcastGroupEvent(local,direct,packet,file)
     }
 
     private fun addDirectGroupLine(s:VaultState,g:SubGroup,row:GroupLine,reply:ReplyReference?,forwarded:Boolean):VaultState {
@@ -1471,7 +1501,8 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                 val line=GroupLine(lineId ?: newId(),actor,speaker,w.value,System.currentTimeMillis(),file,album=w.albumPart(file))
                 val original=g.lines.find {it.id==w.author && !it.system}
                 val reference=original?.let {ReplyReference(it.id,it.author,radiogramPreview(it.text).take(500),it.attachment?.name.orEmpty())}
-                event=GroupWire("line",g.id,value=reference?.let {codec.encodeToString(it)}.orEmpty(),line=line,version=v,author=w.author); next=g.copy(replies=if(reference==null) g.replies else g.replies+(line.id to reference),lines=(g.lines+line),forwardedLines=if(w.author=="forwarded") g.forwardedLines+line.id else g.forwardedLines); g.members
+                event=GroupWire("line",g.id,value=reference?.let {codec.encodeToString(it)}.orEmpty(),line=line,version=v,author=w.author); next=g.copy(replies=if(reference==null) g.replies else g.replies+(line.id to reference),lines=(g.lines+line),forwardedLines=if(w.author=="forwarded") g.forwardedLines+line.id else g.forwardedLines)
+                w.relayRecipients()?.intersect(g.members) ?: g.members
             }
             "pin" -> {
                 val active=w.value.toBooleanStrictOrNull() ?: return s
@@ -1508,7 +1539,10 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         if(next.members!=g.members) next=next.copy(deliveryRoster=null,
             transportInvitations=(next.scopedInvitationKeys.filterValues { it.version==2 }+next.transportInvitations)
                 .filterKeys { it in next.members && it!=identity.id },
-            transportRelays=next.transportRelays.filterKeys { it in next.members },transportAdvertisement="")
+            transportRelays=next.transportRelays.filterKeys { it in next.members },transportAdvertisement="",
+            sharedFeedPeers=next.sharedFeedPeers.intersect(next.members),
+            progressivePeers=next.progressivePeers.intersect(next.members),
+            progressiveProbes=next.progressivePeers.intersect(next.members))
         fun reachable(ids:Set<String>)=(ids-identity.id).filter { id ->
             s.peers.any { it.id==id } || next.scopedInvitationPeer(identity.id,id)!=null
         }
@@ -1589,6 +1623,20 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                 .fold(invited) { acc,event -> receiveGroup(acc,peer,event,historyTime) }
         }
         if(g.closed) return s
+        if(w.op=="meshRouteAck") {
+            if(historyTime!=null || e.attachment!=null || g.invited || identity.id !in g.members || peer !in g.members ||
+                !hasGroupLink(s,g,peer) || w.author !in setOf("","confirmed")) return s
+            if(w.members!=g.members) {
+                if(w.members.any { it !in g.members } && System.currentTimeMillis()-e.timestamp in 0..300_000L)
+                    error("Ожидаем список участников группы")
+                return s
+            }
+            val shared=if(w.value==app.submarine.net.SHARED_GROUP_FEED) g.sharedFeedPeers+peer else g.sharedFeedPeers-peer
+            val updated=g.copy(progressivePeers=g.progressivePeers+peer,sharedFeedPeers=shared)
+            val saved=putGroup(s,updated)
+            return if(w.author=="confirmed") saved else groupSend(saved,peer,
+                GroupWire("meshRouteAck",g.id,value=app.submarine.net.SHARED_GROUP_FEED,members=g.members,author="confirmed"))
+        }
         if(w.op=="meshMembership") {
             if(historyTime!=null || e.attachment!=null) return s
             return receiveGroupMembership(s,g,peer,w)

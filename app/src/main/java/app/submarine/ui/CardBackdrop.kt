@@ -420,6 +420,7 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
     shape:RoundedCornerShape=RoundedCornerShape(20.dp),fadeScrollEdges:Boolean=false,
     scrolledBackdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current,
     preferContent:Boolean=false,border:BorderStroke?=null,keepAnchorFocus:Boolean=false,
+    minimumContainerOpacity:Float=0f,
     content:@Composable ColumnScope.()->Unit) {
     val contentBackdrop=scrolledBackdrop.takeIf { preferContent || LocalPopupGlassSource.current==app.submarine.core.PopupGlassSource.SCREEN }
     val blur=supportsLiquidGlass && (LocalCardBackdrop.current!=null || contentBackdrop!=null)
@@ -445,7 +446,7 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
             val scroll=rememberScrollState()
             Surface(Modifier.clip(shape).then(if(blur) Modifier.cardBackdrop(shape,scroll=contentBackdrop,minimumBlur=7.dp,
                 showShine=border==null) else Modifier),
-                shape=shape,color=if(blur) color.copy(alpha=.78f) else color) {
+                shape=shape,color=if(blur) color.copy(alpha=maxOf(.78f,minimumContainerOpacity)) else color) {
                 Column(Modifier.heightIn(max=scrollHeight).verticalEdgeFade(scroll).verticalScroll(scroll),content=content)
             }
         }
@@ -453,7 +454,7 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
             val menuBlur=if(contentBackdrop!=null) 6.dp else 0.dp
             val menuColor=if(contentBackdrop!=null) color.copy(alpha=.74f) else frostedTint(color)
             Surface(Modifier.clip(shape).cardBackdrop(shape,scroll=contentBackdrop,minimumBlur=menuBlur,showShine=border==null),
-                shape=shape,color=menuColor) {
+                shape=shape,color=menuColor.copy(alpha=maxOf(menuColor.alpha,minimumContainerOpacity))) {
                 Column(content=content)
             }
         }

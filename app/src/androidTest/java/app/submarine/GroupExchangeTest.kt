@@ -16,8 +16,12 @@ import app.submarine.data.ProfileGroup
 import app.submarine.data.RouterBotProfile
 import app.submarine.net.Identity
 import app.submarine.net.DirectTransport
+import app.submarine.net.DiskMailbox
 import app.submarine.net.DiskTransport
 import app.submarine.net.GroupBlobKey
+import app.submarine.net.SHARED_GROUP_MIN_SIZE
+import app.submarine.net.SharedGroupFeed
+import app.submarine.net.SharedGroupPost
 import app.submarine.net.TextHistoryEntry
 import app.submarine.net.digest
 import app.submarine.ui.GroupPage
@@ -190,6 +194,8 @@ class GroupExchangeTest {
             assertNull(alice.state.value.groups.single().groupDiskPeer(alice.identity.id,bob.identity.id))
             for(member in listOf(alice,bob)) deliver(member,admin,"meshRoute")
             for(member in listOf(alice,bob)) deliver(admin,member,"meshRouteRelay")
+            deliver(bob,alice,"meshRouteAck")
+            deliver(alice,bob,"meshRouteAck")
             for(member in listOf(alice,bob)) deliver(member,admin,"meshReady")
             for(member in listOf(alice,bob)) deliver(admin,member,"meshActive")
             assertEquals(listOf(admin.identity.id),alice.state.value.peers.map { it.id })
@@ -274,10 +280,32 @@ class GroupExchangeTest {
             assertFalse(newcomer.identity.id in bob.state.value.groups.single().members)
             assertEquals(forwarded.id,deliver(alice,bob,"meshMembership"))
             assertTrue(newcomer.identity.id in bob.state.value.groups.single().members)
+            // The new member has not synchronized, but the established route still carries traffic.
+            alice.sendGroup(group,"Direct while newcomer syncs",emptyList())
+            val directWhileJoining=outgoing(alice,bob,"meshLine")
+            val mixedRelay=outgoing(alice,admin,"say")
+            val mixedLine=codec.decodeFromString<GroupWire>(directWhileJoining.text).line!!
+            assertEquals(mixedLine.id,groupLineId(mixedRelay))
+            deliver(alice,bob,"meshLine")
+            assertEquals("Direct while newcomer syncs",bob.state.value.groups.single().lines.last { !it.system }.text)
+            deliver(alice,admin,"say")
+            val relayRecipients=admin.state.value.events.filter { event ->
+                event.origin==admin.identity.id && event.isGroupWire("line") &&
+                    codec.decodeFromString<GroupWire>(event.text).line?.id==mixedLine.id
+            }.map { it.chatId }.toSet()
+            assertEquals(setOf(newcomer.identity.id),relayRecipients)
             deliver(admin,newcomer,"meshMembership")
             for(route in directory) newcomer.receive(admin.identity.id,Packet(name="Admin",status="",event=route))
             assertNotNull(newcomer.state.value.groups.single().groupDiskPeer(newcomer.identity.id,alice.identity.id))
             assertNotNull(newcomer.state.value.groups.single().groupDiskPeer(newcomer.identity.id,bob.identity.id))
+            deliver(admin,newcomer,"line")
+            deliver(newcomer,admin,"meshRoute")
+            deliver(admin,alice,"meshRouteRelay")
+            deliver(newcomer,alice,"meshRouteAck")
+            deliver(alice,newcomer,"meshRouteAck")
+            alice.sendGroup(group,"Newcomer now receives directly",emptyList())
+            deliver(alice,newcomer,"meshLine")
+            assertTrue(newcomer.state.value.groups.single().lines.any { it.text=="Newcomer now receives directly" })
 
             admin.groupAction(group,"kick",bob.identity.id)
             deliver(admin,alice,"meshMembership")
@@ -285,6 +313,99 @@ class GroupExchangeTest {
             assertFalse(alice.state.value.groupDiskPeers(alice.identity.id).any { it.id==bob.identity.id })
             alice.sendGroup(group,"Fallback during roster change",emptyList())
             assertEquals("Fallback during roster change",codec.decodeFromString<GroupWire>(outgoing(alice,admin,"say").text).value)
+        } finally {
+            check(root.canonicalFile.parentFile==app.cacheDir.canonicalFile)
+            root.deleteRecursively()
+            java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null); aliases.forEach(::deleteEntry) }
+        }
+    }
+
+    @Test fun largeGroupUploadsOneEncryptedPostForTwoReadyPeers() = runBlocking {
+        val app=InstrumentationRegistry.getInstrumentation().targetContext
+        val root=kotlin.io.path.createTempDirectory(app.cacheDir.toPath(),"group-shared-feed-").toFile()
+        val aliases=mutableListOf<String>()
+        try {
+            val clients=(1..SHARED_GROUP_MIN_SIZE).map { index ->
+                val name="Feed-$index"
+                val directory=File(root,name).apply { mkdirs() }
+                val alias="group-feed-${newId()}".also(aliases::add)
+                val isolated=object:ContextWrapper(app) {
+                    override fun getFilesDir()=directory
+                    override fun getDatabasePath(name:String)=File(directory,name)
+                }
+                isolated to Repository(isolated,Identity(alias)).also {
+                    it.load()
+                    it.finishProfile(name,"",null)
+                    it.configureDisk("app:/submarine-${newId()}","https://disk.yandex.ru/d/$name")
+                }
+            }
+            val admin=clients.first().second
+            val members=clients.drop(1).map { it.second }
+            suspend fun transfer(from:Repository,to:Repository,op:String) {
+                val event=from.state.value.events.last {
+                    it.origin==from.identity.id && it.chatId==to.identity.id && it.isGroupWire(op)
+                }
+                assertEquals(event.id,to.receive(from.identity.id,Packet(name=from.state.value.name,status="",event=event)).acknowledgment)
+            }
+            for(member in members) {
+                admin.addPeer(admin.parseInvitation(member.invitation()),"")
+                member.addPeer(member.parseInvitation(admin.invitation()),"")
+            }
+            admin.createGroup("Shared feed",members.mapTo(hashSetOf()) { it.identity.id })
+            val group=admin.state.value.groups.single().id
+            for(member in members) {
+                transfer(admin,member,"invite")
+                member.groupAction(group,"join")
+                transfer(member,admin,"join")
+            }
+            val ready=members.take(2)
+            for(member in ready) {
+                transfer(admin,member,"roster")
+                transfer(member,admin,"meshRouteAck")
+                transfer(admin,member,"meshRouteAck")
+            }
+            assertEquals(ready.mapTo(hashSetOf()) { it.identity.id },admin.state.value.groups.single().sharedFeedPeers)
+            val memory=DiskParallelDeliveryTest.MemoryMailbox(clients.associate {
+                it.second.state.value.diskUrl to it.second.state.value.diskPath
+            })
+            val uploads=java.util.concurrent.atomic.AtomicInteger()
+            val mailbox=object:DiskMailbox by memory {
+                override suspend fun upload(path:String,bytes:ByteArray) {
+                    if("/group-feed/" in path) uploads.incrementAndGet()
+                    memory.upload(path,bytes)
+                }
+            }
+            val transports=clients.take(3).map { (context,repo) -> DiskTransport(context,repo,DirectTransport(repo),mailbox) }
+            try {
+                val text="Shared group message sent once"
+                admin.sendGroup(group,text,emptyList())
+                val directIds=admin.state.value.events.filter { it.origin==admin.identity.id && it.isGroupWire("meshLine") }
+                    .mapTo(hashSetOf()) { it.id }
+                assertEquals(2,directIds.size)
+                kotlinx.coroutines.withTimeout(25_000) {
+                    repeat(10) { if(uploads.get()==0) transports.first().syncOnce() }
+                    assertEquals(1,uploads.get())
+                    val url=admin.state.value.diskUrl
+                    val postName=memory.list(url,"/group-feed").single()
+                    val posted=codec.decodeFromString<SharedGroupPost>(memory.download(url,"/group-feed/$postName").decodeToString())
+                    assertEquals(2,posted.tickets.size)
+                    assertFalse(posted.body.contains(text))
+                    val receiver=ready.first()
+                    val senderForReceiver=receiver.state.value.peers.single()
+                    val changedBody=(if(posted.body.first()=='A') "B" else "A")+posted.body.drop(1)
+                    assertThrows(Exception::class.java) {
+                        SharedGroupFeed.open(receiver.cloudCrypto,senderForReceiver,receiver.identity.id,
+                            postName.removeSuffix(".bin"),posted.copy(body=changedBody))
+                    }
+                    val outsider=members[2]
+                    val sender=outsider.state.value.peers.single()
+                    assertNull(SharedGroupFeed.open(outsider.cloudCrypto,sender,outsider.identity.id,postName.removeSuffix(".bin"),posted))
+                    repeat(6) { transports.forEach { it.syncOnce() } }
+                    assertTrue(ready.all { member -> member.state.value.groups.single().lines.any { it.text==text } })
+                    assertTrue(directIds.none { it in admin.state.value.outbox })
+                    assertEquals(1,uploads.get())
+                }
+            } finally { transports.forEach { it.stopAndJoin() } }
         } finally {
             check(root.canonicalFile.parentFile==app.cacheDir.canonicalFile)
             root.deleteRecursively()

@@ -1,3 +1,4 @@
+import hashlib
 import json
 from datetime import datetime
 from pathlib import Path
@@ -11,10 +12,75 @@ import urllib.error
 BOT = Path(__file__).resolve().parents[1] / "group_bot"
 sys.path.insert(0, str(BOT))
 from meshcore_data import MSK, PingBotReplies
-from router_bot import GroupMesh, HELP_TEXT, exchange_group, flush_outbox, millis, process, response_for
+from router_bot import Envelope, GroupMesh, HELP_TEXT, exchange_group, flush_outbox, millis, process, response_for
 
 
 class RouterOutbox(unittest.TestCase):
+    def test_large_group_publishes_one_body_with_individual_tickets(self):
+        members = ["admin", "bot", "ready1", "ready2"] + [f"waiting{i}" for i in range(6)]
+        profile = {"identity": "bot", "admin": {"id": "admin"}, "name": "Bot", "status": "", "icon": "",
+                   "group": {"id": str(uuid.uuid4()), "version": 1, "members": members}}
+
+        class FakeEnvelope:
+            peer = "bot"
+            encode = staticmethod(json.dumps)
+            encrypt_bytes = staticmethod(lambda data: data)
+            decrypt_bytes = staticmethod(lambda data: data)
+            decode_shared = Envelope.decode_shared
+
+            def __init__(self, own):
+                self.own = own
+
+        with sqlite3.connect(":memory:") as db:
+            db.executescript("CREATE TABLE outbox(name TEXT PRIMARY KEY, packet BLOB);"
+                             "CREATE TABLE setting(key TEXT PRIMARY KEY, value TEXT);")
+            mesh = GroupMesh(profile, None, FakeEnvelope("admin"), db)
+            mesh.members = frozenset(members)
+            for name in ("ready1", "ready2"):
+                mesh.channels[name] = (None, FakeEnvelope(name))
+            mesh.state.update(progressive_peers=["ready1", "ready2"], shared_peers=["ready1", "ready2"])
+            command = {"id": str(uuid.uuid4()), "author": "ready1", "text": "/help"}
+            mesh.response(command, HELP_TEXT)
+            feed = db.execute("SELECT name,packet FROM outbox WHERE name LIKE '%:feed'").fetchall()
+            self.assertEqual(len(feed), 1)
+            name, post = feed[0]
+            line_id = name.removesuffix(".bin:feed")
+            self.assertEqual(len(json.loads(post)["tickets"]), 2)
+            for recipient in ("ready1", "ready2"):
+                event = FakeEnvelope(recipient).decode_shared(post, line_id)["packet"]["event"]
+                self.assertEqual(event["chatId"], recipient)
+                self.assertEqual(json.loads(event["text"])["line"]["text"], HELP_TEXT)
+            self.assertIsNone(FakeEnvelope("waiting0").decode_shared(post, line_id))
+            self.assertEqual(db.execute("SELECT count(*) FROM outbox").fetchone()[0], 2)
+
+    def test_partial_routes_send_direct_and_relay_only_for_waiting_members(self):
+        members = ["admin", "bot", "ready", "waiting"]
+        profile = {"identity": "bot", "admin": {"id": "admin"}, "name": "Bot", "status": "", "icon": "",
+                   "group": {"id": str(uuid.uuid4()), "version": 1, "members": members}}
+
+        class FakeEnvelope:
+            encode = staticmethod(json.dumps)
+
+        with sqlite3.connect(":memory:") as db:
+            db.executescript("CREATE TABLE outbox(name TEXT PRIMARY KEY, packet BLOB);"
+                             "CREATE TABLE setting(key TEXT PRIMARY KEY, value TEXT);")
+            envelope = FakeEnvelope()
+            mesh = GroupMesh(profile, None, envelope, db)
+            mesh.members = frozenset(members)
+            mesh.channels["ready"] = (None, envelope)
+            mesh.state["progressive_peers"] = ["ready"]
+            command = {"id": str(uuid.uuid4()), "author": "ready", "text": "/help"}
+            reply_id = str(uuid.uuid5(uuid.UUID(command["id"]), "bot"))
+            mesh.response(command, HELP_TEXT)
+            queued = {name: json.loads(packet)["packet"]["event"]
+                      for name, packet in db.execute("SELECT name,packet FROM outbox")}
+            direct = json.loads(queued[reply_id+".bin:ready"]["text"])
+            relay = json.loads(queued[reply_id+".bin"]["text"])
+            self.assertEqual(relay["members"], ["relay:admin", "relay:waiting"])
+            expected = uuid.UUID(bytes=hashlib.md5(("bot/"+reply_id).encode()).digest(), version=3)
+            self.assertEqual(direct["line"]["id"], str(expected))
+            self.assertEqual(direct["version"], 1)
+
     def test_direct_command_reaches_group_when_admin_mailbox_is_unavailable(self):
         now = millis()
         group_id = str(uuid.uuid4())

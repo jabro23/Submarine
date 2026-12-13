@@ -34,7 +34,12 @@ LIMIT = 21 * 1024 * 1024
 MESSAGE_ID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 COMMAND_FILES = ("weather", "weather_hourly", "weather_daily", "radiation", "radiation_history")
 SOURCE_FILES = {"weather.json": "weather_cache.json", "radiation.json": "rad_history.json"}
-BOT_VERSION = "detailed-format-6"
+BOT_VERSION = "detailed-format-7"
+PROGRESSIVE_GROUP_EPOCH = 1
+SHARED_FEED_CAPABILITY = "shared-feed-v1"
+SHARED_FEED_PATH = "/group-feed"
+SHARED_FEED_MIN_SIZE = 10
+SHARED_FEED_MAX_BYTES = 512 * 1024
 HELP_TEXT = (
     "/w погода\n"
     "/wh прогноз 3ч\n"
@@ -251,7 +256,7 @@ class Envelope:
     def binding(sender, recipient):
         return f"submarine-cloud-v1\n{sender}\n{recipient}".encode()
 
-    def decode(self, raw):
+    def decrypt_bytes(self, raw):
         size = int.from_bytes(raw[:4], "big")
         if not 8 <= size <= 2048 or len(raw) <= size+4:
             raise ValueError("Неизвестный формат пакета")
@@ -259,18 +264,60 @@ class Envelope:
         context = self.binding(self.peer, self.own)
         key, proof = proof_key(proof, self.peer_key)
         key.verify(proof, context+ciphertext, ec.ECDSA(hashes.SHA256()))
+        return cloud_decrypt(self.cloud_private, ciphertext, context)
+
+    def decode(self, raw):
         inflater = zlib.decompressobj()
-        plain = inflater.decompress(cloud_decrypt(self.cloud_private, ciphertext, context), LIMIT+1)
+        plain = inflater.decompress(self.decrypt_bytes(raw), LIMIT+1)
         if len(plain) > LIMIT or not inflater.eof or inflater.unused_data:
             raise ValueError("Некорректный размер пакета")
         return json.loads(plain)
 
-    def encode(self, payload):
+    def encrypt_bytes(self, payload):
         context = self.binding(self.own, self.peer)
-        ciphertext = cloud_encrypt(self.cloud_public, zlib.compress(json.dumps(payload, ensure_ascii=False).encode()), context)
+        ciphertext = cloud_encrypt(self.cloud_public, payload, context)
         signature = self.signer.sign(context+ciphertext, ec.ECDSA(hashes.SHA256()))
         proof = struct.pack(">4sH", b"SMT1", len(self.leaf)) + self.leaf + signature
         return struct.pack(">I", len(proof)) + proof + ciphertext
+
+    def encode(self, payload):
+        return self.encrypt_bytes(zlib.compress(json.dumps(payload, ensure_ascii=False).encode()))
+
+    def decode_shared(self, raw, line_id):
+        post = json.loads(raw)
+        if not isinstance(post, dict) or not isinstance(post.get("tickets"), dict) or not 2 <= len(post["tickets"]) <= 100:
+            raise ValueError("Некорректная общая публикация")
+        sealed = post["tickets"].get(shared_ticket_tag(line_id, self.own))
+        if sealed is None:
+            return None
+        ticket = json.loads(self.decrypt_bytes(base64.b64decode(sealed, validate=True)))
+        body = base64.b64decode(post["body"], validate=True)
+        if hashlib.sha256(body).hexdigest() != ticket["bodyHash"]:
+            raise ValueError("Публикация изменена")
+        secret = base64.b64decode(ticket["key"]["key"], validate=True)
+        nonce = base64.b64decode(ticket["key"]["nonce"], validate=True)
+        if len(secret) != 32 or len(nonce) != 12:
+            raise ValueError("Некорректный ключ общей публикации")
+        message = json.loads(AESGCM(secret).decrypt(nonce, body, shared_context(self.peer, line_id)))
+        wire = json.loads(message["text"])
+        row = wire.get("line")
+        if (wire.get("op") != "meshLine" or not isinstance(row, dict) or row.get("id") != line_id
+                or row.get("author") != self.peer or row.get("attachment") is not None
+                or not MESSAGE_ID.fullmatch(ticket["event"]) or not MESSAGE_ID.fullmatch(ticket["message"])
+                or type(ticket["timestamp"]) is not int or ticket["timestamp"] <= 0):
+            raise ValueError("Некорректное групповое сообщение")
+        event = {"id": ticket["event"], "chatId": self.own, "origin": self.peer, "messageId": ticket["message"],
+                 "kind": "GROUP", "revision": 0, "timestamp": ticket["timestamp"], "text": message["text"],
+                 "quote": "", "forwarded": False, "attachment": None, "targetAuthor": ""}
+        return {"packet": {"name": message["name"], "status": message["status"], "event": event}}
+
+
+def shared_ticket_tag(line_id, recipient):
+    return hashlib.sha256(f"submarine-group-feed-ticket/v1\n{line_id}\n{recipient}".encode()).hexdigest()
+
+
+def shared_context(author, line_id):
+    return f"submarine-group-feed/v1\n{author}\n{line_id}".encode()
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -360,13 +407,23 @@ class Disk:
                     return raw
         return None
 
+    def read_shared(self, name):
+        href = self.api("/public/resources/download", {"public_key": self.public, "path": SHARED_FEED_PATH+"/"+name})["href"]
+        return self.transfer(href, limit=SHARED_FEED_MAX_BYTES)
+
+    def send_shared(self, filename, data):
+        self.send_to(self.outgoing.rsplit("/", 1)[0]+SHARED_FEED_PATH, filename, data)
+
     def send(self, filename, data):
+        self.send_to(self.outgoing, filename, data)
+
+    def send_to(self, folder, filename, data):
         try:
-            self.api("/resources", {"path": self.outgoing}, "PUT", private=True)
+            self.api("/resources", {"path": folder}, "PUT", private=True)
         except urllib.error.HTTPError as error:
             if error.code != 409:
                 raise
-        path = self.outgoing + "/" + filename
+        path = folder + "/" + filename
         try:
             href = self.api("/resources/upload", {"path": path, "overwrite": "false"}, private=True)["href"]
             self.transfer(href, data, 65536)
@@ -435,15 +492,17 @@ def packet_for(profile, recipient, wire, event_id):
                        "avatar": profile.get("avatar") or profile["icon"], "event": event}}
 
 
-def send_response(profile, text, event_id, reply_to=None):
+def send_response(profile, text, event_id, reply_to=None, relay=None):
     wire = {"op": "say", "group": profile["group"]["id"], "value": text}
     if reply_to is not None:
         wire["author"] = reply_to
+    if relay is not None:
+        wire["members"] = ["relay:"+peer for peer in sorted(relay)]
     return packet_for(profile, profile["admin"]["id"], wire, event_id)
 
 
-def queue_response(db, envelope, profile, text, response_id, reply_to=None):
-    payload = envelope.encode(send_response(profile, text, response_id, reply_to))
+def queue_response(db, envelope, profile, text, response_id, reply_to=None, relay=None):
+    payload = envelope.encode(send_response(profile, text, response_id, reply_to, relay))
     db.execute("INSERT OR IGNORE INTO outbox VALUES (?,?)", (response_id+".bin", payload))
 
 
@@ -494,6 +553,7 @@ class GroupMesh:
         self.members = frozenset()
         self.channels = {}
         self.poll_cursor = 0
+        self.feed_polls = {}
         saved = db.execute("SELECT value FROM setting WHERE key='direct_group'").fetchone()
         self.state = json.loads(saved[0]) if saved else {}
 
@@ -516,8 +576,12 @@ class GroupMesh:
                 routes = {peer: route for peer, route in self.state.get("routes", {}).items() if peer in members}
                 revisions = {peer: version for peer, version in self.state.get("route_versions", {}).items()
                              if peer in routes}
+                ready_peers = sorted(set(self.state.get("progressive_peers", [])) & members)
+                shared_peers = sorted(set(self.state.get("shared_peers", [])) & members)
                 self.state = {"members": sorted(members), "routes": routes, "route_versions": revisions,
-                              "membership_proof": self.state.get("membership_proof", 0)}
+                              "membership_proof": self.state.get("membership_proof", 0),
+                              "progressive_peers": ready_peers, "progressive_probes": ready_peers.copy(),
+                              "shared_peers": shared_peers}
                 self.channels = {peer: channel for peer, channel in self.channels.items() if peer in routes}
             self.members = members
             for peer, route in self.state.get("routes", {}).items():
@@ -536,6 +600,36 @@ class GroupMesh:
         if epoch and self.state.get("ready") != epoch and targets <= self.channels.keys():
             self.control("meshReady", epoch)
             self.state["ready"] = epoch
+        if self.envelope is not None:
+            probed = self.state.setdefault("progressive_probes", [])
+            candidates = self.channels.keys() | {self.profile["admin"]["id"]}
+            for peer in sorted((candidates & members) - set(probed)):
+                self.probe(peer)
+                probed.append(peer)
+        self.save()
+
+    def probe(self, peer, confirmed=False):
+        wire = {"op": "meshRouteAck", "group": self.group["id"], "members": sorted(self.members),
+                "author": "confirmed" if confirmed else "", "value": SHARED_FEED_CAPABILITY}
+        event_id = str(uuid.uuid4())
+        self.queue(peer, event_id, packet_for(self.profile, peer, wire, event_id))
+
+    def receive_probe(self, sender, wire):
+        if self.members != frozenset(self.group["members"]):
+            self.reconcile()
+        if sender not in self.members or wire.get("author", "") not in ("", "confirmed"):
+            return
+        peers = self.state.setdefault("progressive_peers", [])
+        if sender not in peers:
+            peers.append(sender)
+        shared = set(self.state.get("shared_peers", []))
+        if wire.get("value") == SHARED_FEED_CAPABILITY:
+            shared.add(sender)
+        else:
+            shared.discard(sender)
+        self.state["shared_peers"] = sorted(shared)
+        if not wire.get("author"):
+            self.probe(sender, confirmed=True)
         self.save()
 
     def control(self, op, version, **fields):
@@ -641,27 +735,69 @@ class GroupMesh:
         filename, sep, peer = name.partition(":")
         if not sep:
             return self.disk.send(filename, payload)
+        if peer == "feed":
+            return self.disk.send_shared(filename, payload)
         if peer not in self.group["members"] or self.profile["identity"] not in self.group["members"]:
             raise ValueError("Участник больше не входит в группу")
         if peer not in self.channels:
             raise OSError("Маршрут участника пока недоступен")
         return self.channels[peer][0].send(filename, payload)
 
+    def publish_shared(self, line_id, packets):
+        body = {"text": next(iter(packets.values()))["packet"]["event"]["text"],
+                "name": self.profile["name"], "status": self.profile["status"]}
+        key, nonce = os.urandom(32), os.urandom(12)
+        encoded_key = {"key": base64.b64encode(key).decode(), "nonce": base64.b64encode(nonce).decode()}
+        encoded_body = AESGCM(key).encrypt(nonce, json.dumps(body, ensure_ascii=False).encode(),
+                                           shared_context(self.profile["identity"], line_id))
+        checksum = hashlib.sha256(encoded_body).hexdigest()
+        tickets = {}
+        for recipient, packet in packets.items():
+            event = packet["packet"]["event"]
+            ticket = json.dumps({"event": event["id"], "message": event["messageId"],
+                                 "timestamp": event["timestamp"], "key": encoded_key, "bodyHash": checksum}).encode()
+            envelope = self.envelope if recipient == self.profile["admin"]["id"] else self.channels[recipient][1]
+            tickets[shared_ticket_tag(line_id, recipient)] = base64.b64encode(envelope.encrypt_bytes(ticket)).decode()
+        post = json.dumps({"body": base64.b64encode(encoded_body).decode(), "tickets": tickets}).encode()
+        if len(post) > SHARED_FEED_MAX_BYTES:
+            return False
+        self.db.execute("INSERT OR IGNORE INTO outbox VALUES (?,?)", (line_id+".bin:feed", post))
+        return True
+
     def response(self, row, text):
         reply_id = str(uuid.uuid5(uuid.UUID(row["id"]), self.profile["identity"]))
+        admin = self.profile["admin"]["id"]
+        others = self.members - {self.profile["identity"]}
+        direct = others if self.active else others & set(self.state.get("progressive_peers", [])) & (self.channels.keys() | {admin})
+        pending = others - direct
+        if pending:
+            queue_response(self.db, self.envelope, self.profile, text, reply_id, reply_to=row["id"],
+                           relay=pending if direct else None)
+            direct = direct - {admin}
+        line_id = (str(uuid.UUID(bytes=hashlib.md5((self.profile["identity"]+"/"+reply_id).encode()).digest(), version=3))
+                   if not self.active else reply_id)
         reply = {"messageId": row["id"], "author": row["author"], "excerpt": row["text"][:500], "attachmentName": ""}
-        wire = {"op": "meshLine", "group": self.group["id"], "version": self.state["epoch"],
+        wire = {"op": "meshLine", "group": self.group["id"],
+                "version": self.state["epoch"] if self.active else PROGRESSIVE_GROUP_EPOCH,
                 "author": row["id"], "value": json.dumps(reply, ensure_ascii=False),
-                "line": {"id": reply_id, "author": self.profile["identity"], "name": self.profile["name"],
+                "line": {"id": line_id, "author": self.profile["identity"], "name": self.profile["name"],
                          "text": text, "time": millis()}}
-        for peer in sorted(self.members - {self.profile["identity"]}):
-            self.queue(peer, reply_id, packet_for(self.profile, peer, wire, reply_id))
+        packets = {peer: packet_for(self.profile, peer, wire, reply_id) for peer in sorted(direct)}
+        if len(self.members) >= SHARED_FEED_MIN_SIZE:
+            compatible = {peer: packet for peer, packet in packets.items() if peer in self.state.get("shared_peers", [])}
+            if len(compatible) >= 2 and self.publish_shared(line_id, compatible):
+                packets = {peer: packet for peer, packet in packets.items() if peer not in compatible}
+        for peer, packet in packets.items():
+            self.queue(peer, reply_id, packet)
 
 
-def process(profile, disk, envelope, db, commands, cache, source_dir=None, replies=None, mesh=None, sender=None):
+def process(profile, disk, envelope, db, commands, cache, source_dir=None, replies=None, mesh=None, sender=None,
+            shared=False):
     replies = replies if replies is not None else PingBotReplies()
     group = profile["group"]
     cutoff = max(profile["exportedAt"] - 30_000, millis() - 172_800_000)
+    if shared:
+        cutoff = max(cutoff, millis()-300_000)
     with db:
         db.execute("""CREATE TABLE IF NOT EXISTS received_events(
             id TEXT PRIMARY KEY, digest TEXT NOT NULL, received_at INTEGER NOT NULL)""")
@@ -669,39 +805,49 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
         db.execute("""CREATE TABLE IF NOT EXISTS foreign_group_packets(
             group_id TEXT, file_id TEXT, modified INTEGER, PRIMARY KEY(group_id,file_id))""")
     candidates = []
-    for row in disk.listing(disk.incoming):
+    activity = False
+    suffixes = (".bin",) if shared else (".bin", ".meta")
+    for row in disk.listing(SHARED_FEED_PATH if shared else disk.incoming):
         modified = int(datetime.fromisoformat(row["modified"].replace("Z", "+00:00")).timestamp() * 1000)
         if modified < cutoff:
             break
         name = row["name"]
-        if not name.startswith("00000000-") and name.endswith((".bin", ".meta")) and MESSAGE_ID.fullmatch(name.rsplit(".", 1)[0]):
+        if not name.startswith("00000000-") and name.endswith(suffixes) and MESSAGE_ID.fullmatch(name.rsplit(".", 1)[0]):
             candidates.append((modified, name))
     for modified, name in sorted(candidates):
         file_id = name.rsplit(".", 1)[0]
         file_key = file_id if sender is None else sender + ":" + file_id
+        if shared:
+            file_key = "feed:" + file_key
         if db.execute("SELECT 1 FROM received WHERE name=?", (file_key,)).fetchone():
             continue
+        activity = True
         if db.execute("SELECT 1 FROM foreign_group_packets WHERE group_id=? AND file_id=? AND modified=?",
                       (group.get("id"), file_key, modified)).fetchone():
             continue
         try:
-            raw = disk.read_packet(name)
+            raw = disk.read_shared(name) if shared else disk.read_packet(name)
         except (ValueError, zlib.error):
             # One malformed metadata object must not stall unrelated deliveries.
             continue
         if raw is None:
             continue
         try:
-            packet = envelope.decode(raw).get("packet")
+            decoded = envelope.decode_shared(raw, file_id) if shared else envelope.decode(raw)
+            if decoded is None:
+                with db:
+                    db.execute("INSERT OR IGNORE INTO received VALUES (?,?)", (file_key, millis()))
+                continue
+            packet = decoded.get("packet")
             event = packet.get("event") if isinstance(packet, dict) else None
-        except (ValueError, InvalidSignature, InvalidTag, zlib.error):
+        except (ValueError, KeyError, TypeError, AttributeError, InvalidSignature, InvalidTag, zlib.error):
             print("Пропущен пакет с неверной подписью или форматом", file=sys.stderr)
             continue
         event_id = event.get("id") if isinstance(event, dict) else None
         if not isinstance(event_id, str) or not MESSAGE_ID.fullmatch(event_id):
             continue
         # Android uses a name-based UUID for retries. The stable ID belongs to the authenticated event.
-        if event_id != file_id and uuid.UUID(file_id).version != 3:
+        if not shared and event_id != file_id and uuid.UUID(file_id).version != 3:
             continue
         wire = None
         if event.get("kind") == "GROUP":
@@ -727,14 +873,23 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
         row = wire.get("line") if wire is not None else None
         direct = wire is not None and wire.get("op") == "meshLine"
         membership = wire is not None and wire.get("op") == "meshMembership"
-        if sender is not None and not (direct or membership):
+        probe = wire is not None and wire.get("op") == "meshRouteAck"
+        if sender is not None and not (direct or membership or probe):
             continue
-        if membership and (event.get("origin") != (sender or profile["admin"]["id"])
+        if (membership or probe) and (event.get("origin") != (sender or profile["admin"]["id"])
                            or event.get("chatId") != profile["identity"] or event.get("attachment")):
             continue
+        if probe:
+            members = wire.get("members")
+            if (mesh is None or not isinstance(members, list) or not all(isinstance(item, str) for item in members)
+                    or set(members) != set(group["members"])):
+                continue
         if direct:
             author = sender or profile["admin"]["id"]
-            if (mesh is None or not mesh.active or wire.get("version") != mesh.state.get("epoch")
+            if (mesh is None or not (mesh.active and wire.get("version") == mesh.state.get("epoch")
+                    or wire.get("version") == PROGRESSIVE_GROUP_EPOCH
+                    and (author in mesh.state.get("progressive_probes", [])
+                         or author in mesh.state.get("progressive_peers", [])))
                     or event.get("origin") != author or event.get("chatId") != profile["identity"]
                     or not isinstance(row, dict) or row.get("author") != author
                     or not isinstance(row.get("id"), str) or not MESSAGE_ID.fullmatch(row["id"])
@@ -762,6 +917,8 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
                 if wire.get("group") == group["id"]:
                     if membership and mesh is not None:
                         mesh.receive_membership(wire, sender or profile["admin"]["id"])
+                    if probe:
+                        mesh.receive_probe(sender or profile["admin"]["id"], wire)
                     if sender is None and wire.get("op") == "roster" and wire.get("version", 0) > group["version"]:
                         group.update(version=wire["version"], members=wire["members"])
                     if sender is None and wire.get("op") == "delete":
@@ -782,10 +939,13 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
                             command = "/help"
                         cooldown_key = row["author"] + "/" + command
                         previous = db.execute("SELECT at FROM cooldown WHERE command=?", (cooldown_key,)).fetchone()
-                        if (command == "/help" or command in commands) and (not previous or millis()-previous[0]>=10_000):
+                        if ((command == "/help" or command in commands) and
+                                (not previous or millis()-previous[0]>=10_000) and
+                                db.execute("INSERT OR IGNORE INTO received VALUES (?,?)",
+                                           ("command:"+row["id"], millis())).rowcount):
                             text = HELP_TEXT if command == "/help" else response_for(disk, commands[command], cache, source_dir, replies)
                             reply_id = str(uuid.uuid5(uuid.UUID(row["id"]), profile["identity"]))
-                            if direct:
+                            if mesh is not None:
                                 mesh.response(row, text)
                             else:
                                 queue_response(db, envelope, profile, text, reply_id, reply_to=row["id"])
@@ -799,6 +959,7 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
         db.execute("DELETE FROM received_events WHERE received_at<?", (cutoff,))
         db.execute("DELETE FROM foreign_group_packets WHERE modified<?", (cutoff,))
         db.execute("DELETE FROM cooldown WHERE at<?", (cutoff,))
+    return activity
 
 
 def flush_outbox(disk, db):
@@ -899,6 +1060,23 @@ def exchange_group(profile, disk, envelope, db, commands, cache, source_dir, rep
                 print(f"Входящий обмен: Диск HTTP {error.code}", file=sys.stderr)
         except OSError as error:
             print(f"Входящий обмен: {type(error).__name__}", file=sys.stderr)
+        publisher = sender or profile["admin"]["id"]
+        when, interval = mesh.feed_polls.get(publisher, (0, 4_000))
+        if (len(mesh.group["members"]) >= SHARED_FEED_MIN_SIZE
+                and publisher in mesh.state.get("shared_peers", []) and millis() >= when):
+            activity = False
+            try:
+                activity = process(profile, peer_disk, peer_envelope, db, commands, cache, source_dir,
+                                   replies, mesh, sender, shared=True)
+            except urllib.error.HTTPError as error:
+                if error.code == 429:
+                    raise
+                if error.code != 404:
+                    print(f"Общая публикация: Диск HTTP {error.code}", file=sys.stderr)
+            except OSError as error:
+                print(f"Общая публикация: {type(error).__name__}", file=sys.stderr)
+            interval = 8_000 if activity else min(30_000, interval * 2)
+            mesh.feed_polls[publisher] = (millis()+interval, interval)
     with db:
         mesh.reconcile()
     flush_outbox(mesh, db)

@@ -73,7 +73,7 @@ import kotlinx.coroutines.delay
         }
         MacroPopupBackdrop(scrolledBackdrop) {
             FrostedDropdownMenu(expanded,{expanded=false},fadeScrollEdges=true,scrolledBackdrop=scrolledBackdrop,
-                keepAnchorFocus=keepAnchorFocus) {
+                keepAnchorFocus=keepAnchorFocus,minimumContainerOpacity=if(compact) .94f else 0f) {
                 if(radioAction!=null) DropdownMenuItem(
                     text={ Text(if(radioSelected) "Отключить радиограмму" else "Отправить радиограмму") },
                     leadingIcon={ Text("· − ·") },onClick={ expanded=false; radioAction() })

@@ -34,9 +34,10 @@ internal fun authenticatedIdentity(chain:List<X509Certificate>):String {
     return digest(root.publicKey.encoded)
 }
 
-class TransferSigner internal constructor(internal val record:SignerRecord) {
+class TransferSigner internal constructor(record:SignerRecord) {
+    private val leafBytes=record.leaf.copyOf()
     internal val root=certificate(record.root)
-    internal val leaf=certificate(record.leaf)
+    internal val leaf=certificate(leafBytes)
     internal val key:PrivateKey=KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(record.secret))
     init {
         authenticatedIdentity(listOf(leaf,root))
@@ -44,8 +45,10 @@ class TransferSigner internal constructor(internal val record:SignerRecord) {
         val proof=Signature.getInstance("SHA256withECDSA").run { initSign(key);update(challenge);sign() }
         require(verifyAccountSignature(leaf.publicKey,challenge,proof))
     }
+    internal fun exportRecord()=SignerRecord(root.encoded,leafBytes.copyOf(),checkNotNull(key.encoded).copyOf())
+
     internal fun wrap(signature:ByteArray):ByteArray = ByteArrayOutputStream().also { out->
-        DataOutputStream(out).use { it.writeInt(PROOF_MAGIC);it.writeShort(record.leaf.size);it.write(record.leaf);it.write(signature) }
+        DataOutputStream(out).use { it.writeInt(PROOF_MAGIC);it.writeShort(leafBytes.size);it.write(leafBytes);it.write(signature) }
     }.toByteArray()
     companion object {
         internal fun issue(root:X509Certificate,issuer:PrivateKey):SignerRecord {
