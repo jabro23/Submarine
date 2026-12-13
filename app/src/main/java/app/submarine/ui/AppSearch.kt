@@ -1,6 +1,10 @@
 package app.submarine.ui
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
@@ -33,6 +37,21 @@ internal fun searchMatches(query: String, vararg fields: String): Boolean {
 
 @Composable
 internal fun AppSearchField(value: String, change: (String) -> Unit, label: String, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(24.dp)
+    val colors = MaterialTheme.colorScheme
+    val hasGlass = LocalBlurRadius.current > 0f &&
+        (LocalCardBackdrop.current != null || LocalScrolledBackdrop.current != null)
+    val fill = if (hasGlass) frostedTint(colors.surfaceContainerHigh, .82f)
+        else paletteGlassColor(colors.surfaceContainerHigh).copy(alpha = .92f)
+    val coating = Brush.verticalGradient(listOf(
+        androidx.compose.ui.graphics.lerp(fill, colors.onSurface.copy(alpha = fill.alpha), .08f),
+        fill
+    ))
+    val edge = Brush.verticalGradient(listOf(
+        colors.outline.copy(alpha = .52f),
+        colors.outlineVariant.copy(alpha = .28f)
+    ))
+    val glassBackdrop = if (hasGlass) Modifier.cardBackdrop(shape) else Modifier
     TextField(
         value = value,
         onValueChange = { change(it.take(160)) },
@@ -43,14 +62,19 @@ internal fun AppSearchField(value: String, change: (String) -> Unit, label: Stri
         },
         singleLine = true,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        shape = RoundedCornerShape(24.dp),
+        shape = shape,
         colors = TextFieldDefaults.colors(
-            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            focusedContainerColor = Color.Transparent,
+            unfocusedContainerColor = Color.Transparent,
             focusedIndicatorColor = Color.Transparent,
             unfocusedIndicatorColor = Color.Transparent
         ),
-        modifier = modifier.fillMaxWidth().semantics { contentDescription = label }
+        modifier = modifier.fillMaxWidth()
+            .clip(shape)
+            .then(glassBackdrop)
+            .background(coating)
+            .border(1.dp, edge, shape)
+            .semantics { contentDescription = label }
     )
 }
 
