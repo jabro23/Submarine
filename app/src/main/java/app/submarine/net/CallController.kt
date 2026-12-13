@@ -91,6 +91,11 @@ class CallController(private val context: Context,private val repo: Repository,p
         val call=authorizing(id,attempt) ?: return
         mutable.value=call.copy(authorizationAttempt=null,detail="Проверка закрыта. Вызов ожидает подключения.")
     }
+    internal fun authorizationNeedsVkLogin(id: String, attempt: String, page: String) {
+        val call = authorizing(id, attempt) ?: return
+        pauseForVk(call, context.getString(app.submarine.R.string.vk_call_manual_login),
+            page.takeIf(::trustedVkPage), needsLogin = true)
+    }
     internal fun authorizationFailed(id:String,attempt:String,reason:String) {
         val call=authorizing(id,attempt) ?: return
         val backup = receivedVkLink(call)

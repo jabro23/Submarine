@@ -64,6 +64,7 @@ private fun vkLoginHint(context: android.content.Context, stage: String): String
     authorizationPage: String? = null,
     onAuthorized: (app.submarine.core.TurnConfiguration) -> Unit = {},
     onAuthorizationError: (String) -> Unit = {},
+    onLoginRequired: ((String) -> Unit)? = null,
     onClose: () -> Unit = {}
 ) {
     val context=LocalContext.current
@@ -117,11 +118,8 @@ private fun vkLoginHint(context: android.content.Context, stage: String): String
                 val loginPage = !validVkCallLink(authorizationPage) &&
                     (isVkLoginUrl(authorizationPage) || authorizationPage == app.submarine.net.VK_MOBILE_LOGIN)
                 if (loginPage) {
-                    context.startActivity(Intent(context, VkAuthActivity::class.java)
-                        .putExtra(VkAuthActivity.EXTRA_URL, authorizationPage)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     open = false
-                    onClose()
+                    onLoginRequired?.invoke(authorizationPage) ?: onClose()
                     return@LaunchedEffect
                 }
                 sessionLink = when {
@@ -308,11 +306,8 @@ private fun vkLoginHint(context: android.content.Context, stage: String): String
                         val loginPage=isVkLoginUrl(url)
                         if(loginPage && authorizationPage != null) {
                             view.stopLoading()
-                            context.startActivity(Intent(context, VkAuthActivity::class.java)
-                                .putExtra(VkAuthActivity.EXTRA_URL, url)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                            open=false
-                            onClose()
+                            open = false
+                            onLoginRequired?.invoke(url) ?: onClose()
                             return
                         }
                         if(loginPage) {

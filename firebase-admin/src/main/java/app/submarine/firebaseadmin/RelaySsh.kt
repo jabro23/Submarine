@@ -106,7 +106,7 @@ private class FingerprintRepository(private val expected:String?):HostKeyReposit
 }
 
 internal data class Device(val id:String,val status:String,val until:Long,val wake:Int,val call:Int,val name:String,val model:String,
-    val profile:String)
+    val profile:String,val platform:String="android")
 internal data class EnrollmentRequest(val nonce:String,val profile:String,val expires:Long,val decision:String)
 internal data class EnrollmentProfile(val id:String,val allowed:Boolean,val withdrawn:Boolean,val blocked:Boolean)
 internal data class RelayStatus(val devices:List<Device>,val operatorConfigured:Boolean,
@@ -215,7 +215,8 @@ internal class RelaySsh(context:Context) {
             val row=list.getJSONObject(index)
             Device(row.getString("id"),row.getString("status"),row.getLong("until"),
                 row.getInt("wake"),row.getInt("call"),row.optString("name").take(160),row.optString("model").take(128),
-                row.optString("profile").takeIf { it.matches(Regex("[a-f0-9]{64}")) }.orEmpty())
+                row.optString("profile").takeIf { it.matches(Regex("[a-f0-9]{64}")) }.orEmpty(),
+                if(row.optString("platform")=="ios") "ios" else "android")
         },result.getBoolean("operatorConfigured"),result.optString("enrollmentMode").takeIf { it in setOf("manual","automatic","first-time") },
             List(size) { index ->
                 val row=checkNotNull(requests).getJSONObject(index)

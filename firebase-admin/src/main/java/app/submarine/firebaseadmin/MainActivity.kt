@@ -485,8 +485,9 @@ class MainActivity:ComponentActivity() {
                                                     }
                                                 }
                                             }
-                                            val metadata=listOfNotNull(details.model.takeIf { it.isNotBlank() && it!=details.title },
-                                                details.android.takeIf(String::isNotBlank)?.let { stringResource(R.string.android_version_value,it) },
+                                            val metadata=listOfNotNull("iOS".takeIf { device.platform=="ios" },
+                                                details.model.takeIf { it.isNotBlank() && it!=details.title },
+                                                details.android.takeIf { it.isNotBlank() && device.platform!="ios" }?.let { stringResource(R.string.android_version_value,it) },
                                                 device.id.take(12).takeIf { details.title.isNotBlank() })
                                             if(metadata.isNotEmpty()) Text(metadata.joinToString(" · "),color=palette.onSurfaceVariant,
                                                 style=MaterialTheme.typography.bodySmall)
@@ -516,7 +517,7 @@ class MainActivity:ComponentActivity() {
                                                     if(device.status=="registered") Text(stringResource(R.string.lease_renews),
                                                         style=MaterialTheme.typography.bodySmall,color=palette.onSurfaceVariant)
                                                     FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp,Alignment.CenterHorizontally)) {
-                                                        if(status.requestDeviceInfo && device.status=="registered") {
+                                                        if(status.requestDeviceInfo && device.status=="registered" && device.platform!="ios") {
                                                             AdminButton(stringResource(R.string.device_info_request),{sendDeviceRequest(device,true)},enabled=!busy)
                                                         }
                                                         AdminButton(stringResource(R.string.rename),{naming=device},enabled=!busy)

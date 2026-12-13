@@ -176,4 +176,20 @@
     <string name="direct_probe_on_open">When opening a chat</string>
     <string name="direct_probe_after_message">After sending a message</string>
     <string name="direct_probe_disk_load">Checking when you open a chat sends more requests to Yandex Disk, even when you are only reading the conversation.</string>
+    <string name="exchange_group_logo">Group logo</string>
+    <string name="attachment_storage_settings">Attachment storage</string>
+    <string name="close_voice_player_on_end">Close the player after a voice message</string>
+    <string name="profile_forget">Forget profile on this device</string>
+    <string name="profile_forget_question">Remove Submarine data from this device?</string>
+    <string name="profile_forget_message">Local keys, history, attachments, app settings and Android permissions will be removed. Export your profile and any history you need first. The app will stay installed.</string>
+    <string name="profile_forget_failed">Android could not clear Submarine data</string>
+    <string name="invitation_address_optional">IP address or host name</string>
+    <string name="invitation_without_route">You can save a signed contact without an address. To exchange messages, add an address or import a cloud invitation.</string>
+    <string name="search_contacts">Find contacts</string>
+    <string name="search_contact_name">Contact name</string>
+    <string name="search_settings">Search settings</string>
+    <string name="search_no_results">No results</string>
+    <string name="search_clear">Clear search</string>
+    <string name="invite_direct_offline">Direct invitation without cloud</string>
+    <string name="profile_forget_countdown">Remove in %1$d s</string>
 </resources>

@@ -20,7 +20,7 @@ from pairing_lab import (REQUEST_TTL, approve_request, approve_requests, decide_
                          prepare_enrollment, publish_enrollment, serve_operator, set_operator)
 from relay_state import connect
 from relay_transport import RemoteError, b64, json_bytes, session, unb64
-from relay_v2 import (DAILY_SLOTS, SCHEMA, EnrollmentPolicyChanged, FcmDispatch, admin_devices, admin_device_signal, admin_enrollment_permission,
+from relay_v2 import (DAILY_SLOTS, SCHEMA, EnrollmentPolicyChanged, Fcm, FcmDispatch, admin_devices, admin_device_signal, admin_enrollment_permission,
                       admin_enrollment_profiles, admin_profile, dispatch, ingest_slot, reserve_tickets, signed)
 
 
@@ -98,6 +98,38 @@ class RelayV2Tests(unittest.TestCase):
         self.assertEqual((devices[a.device]["wake"],devices[b.device]["wake"],devices[c.device]["wake"]),(0,1,1))
         self.assertEqual(set(devices[b.device]),{"id","profile","status","until","wake","call"})
         self.assertEqual(devices[b.device]["profile"],recipient.uid)
+
+    def test_ios_registration_and_silent_apns_payload_keep_android_routing(self):
+        alice, bob = self.profile(), self.profile()
+        source, recipient = self.ticket(alice), self.ticket(bob)
+        self.register(source)
+        token = "synthetic-fcm-token-for-ios"
+        register = {"profile": bob.uid, "spki": b64(bob.spki), "token": token,
+                    "platform": "ios", "allow": {"wake": [alice.uid], "call": []}}
+        self.ingest(recipient, "register", self.slot(recipient, "register", "register", register))
+        self.ingest(source, "wake", self.signal(source, "wake", [bob.uid]))
+        self.assertTrue(dispatch(self.db, self.config, self, self.now + 2000))
+        destination, data, ttl = self.sent[0]
+        self.assertEqual(destination, "ios|" + token)
+        devices = {entry["id"]: entry for entry in admin_devices(self.db, self.now)}
+        self.assertEqual(devices[recipient.device]["platform"], "ios")
+        self.assertNotIn("platform", devices[source.device])
+
+        fcm = object.__new__(Fcm)
+        fcm.client, fcm.oauth, fcm.url, fcm.package = MagicMock(), Mock(), "https://fcm.invalid", "app.submarine"
+        fcm.oauth.get.return_value = ("synthetic", 0)
+        fcm.client.post.return_value.__enter__.return_value = SimpleNamespace(status_code=200, headers={})
+        self.assertEqual(fcm.send_signal(destination, data, ttl), ("accepted", 0))
+        ios = fcm.client.post.call_args.kwargs["json"]["message"]
+        self.assertEqual(ios["token"], token)
+        self.assertNotIn("android", ios)
+        self.assertEqual(ios["apns"]["payload"], {"aps": {"content-available": 1}})
+        self.assertEqual(ios["apns"]["headers"]["apns-priority"], "5")
+
+        self.assertEqual(fcm.send_signal("synthetic-android-token", data, ttl), ("accepted", 0))
+        android = fcm.client.post.call_args.kwargs["json"]["message"]
+        self.assertNotIn("apns", android)
+        self.assertEqual(android["android"]["restricted_package_name"], "app.submarine")
 
     def test_slow_wake_does_not_hold_call_for_another_device(self):
         sender=self.profile()

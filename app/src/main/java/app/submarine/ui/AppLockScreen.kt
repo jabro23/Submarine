@@ -139,7 +139,7 @@ import kotlinx.coroutines.*
         }
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(28.dp),horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.spacedBy(16.dp,Alignment.CenterVertically)) {
-                Icon(Icons.Outlined.Lock,null,Modifier.size(48.dp),tint = MaterialTheme.colorScheme.primary)
+                androidx.compose.foundation.Image(rememberLauncherIcon(72.dp), null, Modifier.size(72.dp))
                 Text("Submarine",style = MaterialTheme.typography.headlineLarge)
                 Text(stringResource(LocalizedStrings.ui_app_blocked),style = MaterialTheme.typography.titleMedium)
                 if(!status.ready) { if(status.error == null) CircularProgressIndicator() else Text(status.error!!,color = MaterialTheme.colorScheme.error) }

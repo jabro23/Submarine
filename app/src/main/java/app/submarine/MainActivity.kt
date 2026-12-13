@@ -497,6 +497,7 @@ class MainActivity : ComponentActivity() {
     fun parentSettings(destination:String)=when(destination) {
         "settings","push-requests" -> "chats"
         "details","security" -> "about"
+        "attachment-storage" -> "security"
         "macros" -> "general"
         "appearance-radiograms" -> "appearance"
         else -> "settings"
@@ -910,7 +911,8 @@ class MainActivity : ComponentActivity() {
                     }
                     "macros" -> SettingsFeedbackHost { MacroSettings(repo) }
                     "about" -> SettingsFeedbackHost(lowerNotice=true) { AboutScreen(repo, checkUpdate = { updateRequest++ },details = { tab = "details" },security = { tab = "security" }) }
-                    "security" -> SettingsFeedbackHost { SecurityScreen(repo) }
+                    "security" -> SettingsFeedbackHost { SecurityScreen { tab = "attachment-storage" } }
+                    "attachment-storage", "attachment-storage-search" -> SettingsFeedbackHost { GeneralSettings(repo,state,focusAttachmentStorage=true) }
                     "privacy" -> SettingsFeedbackHost { PrivacySettings(repo) }
                     "details" -> FeatureDetailsScreen()
                     "profile" -> SettingsFeedbackHost { ProfileScreen(repo,state,invite = { invite = true },
@@ -1273,6 +1275,13 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
     var ordered by remember { mutableStateOf(emptyList<String>()) }
     val groups=remember(state.groups) { state.groups.filterNot { it.closed }.associateBy { "group-"+it.id } }
     val contacts=remember(state.peers) { state.peers.associateBy { it.id } }
+    var searchingContacts by rememberSaveable { mutableStateOf(false) }
+    if (searchingContacts && forwarding == null) {
+        ContactSearchDialog(state.peers, close = { searchingContacts = false }) { contact ->
+            searchingContacts = false
+            onChat(contact.id)
+        }
+    }
 
     val lastCalls=remember(state.callHistory) { state.callHistory.groupBy { it.peer }.mapValues { (_,calls) -> calls.maxBy { it.timestamp } } }
     val available=remember(groups,contacts,forwarding) {
@@ -1636,6 +1645,9 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
                 Text(displayFolder?.name ?: stringResource(LocalizedStrings.chat_list_default_title),Modifier.weight(1f),
                     style=MaterialTheme.typography.titleMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
                 Row {
+                    IconButton(onClick = { if (!isPreview) searchingContacts = true }, enabled = !ordering && contacts.isNotEmpty()) {
+                        Icon(Icons.Outlined.Search, stringResource(LocalizedStrings.search_contacts))
+                    }
                     if(ordering || pageKeys.size>1) IconButton(onClick={ if(!isPreview) order() }) {
                         androidx.compose.animation.Crossfade(ordering,label="order") { edit ->
                             Icon(if(edit) Icons.Outlined.Check else Icons.Outlined.Edit,if(edit) "Сохранить порядок" else "Изменить порядок")
@@ -1939,6 +1951,7 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
     var editingProfile by rememberSaveable { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var confirmSignOut by remember { mutableStateOf(false) }
+    var confirmForget by remember { mutableStateOf(false) }
     val feedback=LocalSettingsFeedback.current
     val scroll = rememberScrollState()
     fun savePhoto(uri: Uri?) { scope.launch { saving = true; try { repo.setAvatar(uri); feedback("Фото профиля сохранено",true) } catch(e: Exception) { feedback(e.message ?: "Не удалось сохранить фото",false) } finally { saving = false } } }
@@ -1998,8 +2011,15 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
                 contentColor=MaterialTheme.colorScheme.onError)) {
             Text(stringResource(LocalizedStrings.profile_sign_out))
         }
+        OutlinedButton(onClick = { confirmForget = true }, enabled = !saving, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(LocalizedStrings.profile_forget))
+        }
     }
     if(confirmSignOut) ProfileSignOutDialog(close={confirmSignOut=false},signOut=signOut)
+    if (confirmForget) ProfileSignOutDialog(close = { confirmForget = false }, forget = true, signOut = {
+        val manager = context.getSystemService(android.app.ActivityManager::class.java)
+        if (manager?.clearApplicationUserData() != true) feedback(context.getString(LocalizedStrings.profile_forget_failed), false)
+    })
 }
 @Composable private fun DialogAction(label:String,icon:ImageVector,colors:ButtonColors=ButtonDefaults.textButtonColors(),action:()->Unit) {
     TextButton(onClick=action,modifier=Modifier.fillMaxWidth(),colors=colors) {
@@ -2049,11 +2069,12 @@ private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val
             finally { saving=false }
         }
     }
-    val canCheckXWing=!BuildConfig.GROUP_BOT && shareTab && inviteState.diskUrl.isNotEmpty()
+    var directInvitation by rememberSaveable { mutableStateOf(false) }
+    val canCheckXWing=!BuildConfig.GROUP_BOT && !directInvitation && shareTab && inviteState.diskUrl.isNotEmpty()
     val supportsXWing by produceState(false,repo,canCheckXWing) {
         value=canCheckXWing && withContext(Dispatchers.IO) { repo.supportsPostQuantumInvitation() }
     }
-    val normalInvitation = remember(inviteState.diskUrl,inviteState.name) { repo.invitation() }
+    val normalInvitation = remember(inviteState.diskUrl,inviteState.name,directInvitation) { repo.invitation(direct=directInvitation) }
     val invitation=secureInvitation ?: normalInvitation
     val postQuantum=secureInvitation!=null
     val qr by produceState<InvitationQrFrame?>(null,invitation,postQuantum,shareTab) {
@@ -2110,7 +2131,7 @@ private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val
         }
     }
     val inviteScroll = rememberScrollState()
-    val showingQr=shareTab && (inviteState.diskUrl.isNotEmpty() || repo.addresses().isNotEmpty())
+    val showingQr=shareTab && (!BuildConfig.GROUP_BOT || inviteState.diskUrl.isNotEmpty())
     val controlsPadding=if(showingQr) Modifier.padding(horizontal=16.dp) else Modifier
     val sheetContent=if(showingQr) Modifier.fillMaxHeight() else Modifier
     ModalBottomSheet(onDismissRequest={if(!saving) onClose()},sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
@@ -2158,6 +2179,12 @@ private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val
                     Text(stringResource(LocalizedStrings.ui_open_qr_full_screen))
                 }
                 Text(stringResource(LocalizedStrings.ui_share_your_contact_by_qr_or_link),modifier=controlsPadding,style = MaterialTheme.typography.bodyMedium,color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (!BuildConfig.GROUP_BOT && inviteState.diskUrl.isNotEmpty()) {
+                    Toggle(stringResource(LocalizedStrings.invite_direct_offline), directInvitation, !generatingSecure) {
+                        secureInvitation = null
+                        directInvitation = it
+                    }
+                }
                 if(canCheckXWing && supportsXWing) {
                     FilledTonalButton(modifier=Modifier.fillMaxWidth().then(controlsPadding),enabled=qr!=null,onClick={
                         if(!switchingInvitation) {
@@ -2221,9 +2248,14 @@ private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val
                         Text(stringResource(LocalizedStrings.ui_verify_the_key_through_a_trusted_channel),style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                if(parsed?.version == 1 && parsed?.hosts.isNullOrEmpty()) OutlinedTextField(host,{ host = it },label = { Text(stringResource(LocalizedStrings.ui_address_from_the_invitation)) },singleLine = true)
+                if(parsed?.version == 1 && parsed?.hosts.isNullOrEmpty()) {
+                    OutlinedTextField(host,{ host = it },label = { Text(stringResource(LocalizedStrings.invitation_address_optional)) },singleLine = true)
+                    if (parsed?.signature?.isNotEmpty() == true && host.isBlank()) {
+                        SettingsHint(stringResource(LocalizedStrings.invitation_without_route))
+                    }
+                }
                 Button(onClick={parsed?.let { invitation -> complete(LocalizedStrings.invitation_contact_added) { add(invitation,host.trim()) } }},
-                    enabled=!saving && (host.isNotBlank() || (parsed?.version ?: 0)>=2),modifier=Modifier.fillMaxWidth()) { Text(stringResource(LocalizedStrings.ui_confirm_and_add)) }
+                    enabled=!saving && (host.isNotBlank() || (parsed?.version ?: 0)>=2 || parsed?.signature?.isNotEmpty()==true),modifier=Modifier.fillMaxWidth()) { Text(stringResource(LocalizedStrings.ui_confirm_and_add)) }
                 val target = parsed!!.fingerprint
                 val sharedGroups=inviteState.groups.filter {
                     !it.closed && !it.invited && repo.identity.id in it.members && target in it.members && target!=it.admin &&

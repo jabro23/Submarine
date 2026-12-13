@@ -94,12 +94,20 @@ class Realtime(Database):
 class Fcm(Messaging):
     def send_signal(self, token, data, ttl):
         kind = data["kind"]
-        message = {"token": token, "data": data, "android": {
-            "restricted_package_name": self.package, "ttl": f"{ttl}s",
-            "priority": "HIGH" if kind in ("call", "test") else "NORMAL",
-        }}
-        if kind == "wake":
-            message["android"]["collapse_key"] = "spr_wake"
+        if token.startswith("ios|"):
+            headers = {"apns-push-type": "background", "apns-priority": "5",
+                       "apns-expiration": str(int(time.time()) + ttl)}
+            if kind == "wake":
+                headers["apns-collapse-id"] = "spr_wake"
+            message = {"token": token.removeprefix("ios|"), "data": data,
+                       "apns": {"headers": headers, "payload": {"aps": {"content-available": 1}}}}
+        else:
+            message = {"token": token, "data": data, "android": {
+                "restricted_package_name": self.package, "ttl": f"{ttl}s",
+                "priority": "HIGH" if kind in ("call", "test") else "NORMAL",
+            }}
+            if kind == "wake":
+                message["android"]["collapse_key"] = "spr_wake"
         credential, _ = self.oauth.get()
         with self.client.post(self.url, json={"message": message}, timeout=(5, 12), allow_redirects=False,
                               headers={"Authorization": f"Bearer {credential}"}) as response:
@@ -181,8 +189,11 @@ def decode_request(relay, enc, device, kind, value, lease, now):
         raise ValueError("profile mismatch")
     if op == "register":
         fields = {"profile", "spki", "token", "allow"}
-        if set(body) not in (fields, fields | {"statistics"}):
+        if not fields <= set(body) <= fields | {"statistics", "platform"}:
             raise ValueError("register body")
+        platform = body.get("platform", "android")
+        if platform not in ("android", "ios"):
+            raise ValueError("platform")
         if "statistics" in body:
             stats = body["statistics"]
             if not isinstance(stats, dict) or set(stats) != {"name", "model"}:
@@ -199,6 +210,8 @@ def decode_request(relay, enc, device, kind, value, lease, now):
             verify(spki, context + b"\n" + value["box"].encode("ascii"), proof)
         if not re.fullmatch(r"[A-Za-z0-9_:.-]{20,1024}", body["token"]):
             raise ValueError("token format")
+        if platform == "ios":
+            body["token"] = "ios|" + body["token"]
         if set(body["allow"]) != {"wake", "call"}:
             raise ValueError("permissions")
         for signal_kind in ("wake", "call"):
@@ -514,7 +527,7 @@ def run(config, db, remote, fcm, enc, signer, info, account):
             if now>=next_heartbeat:
                 try:
                     remote.change("PUT","info",signed(signer,{"descriptor":info,"issuedAt":now,"until":now+180_000,
-                                                              "pairingQueue":True}))
+                                                              "pairingQueue":True,"iosPush":True}))
                     next_heartbeat,heartbeat_failures=now+60_000,0
                 except REMOTE_FAILURE:
                     next_heartbeat=now+int(backoff(heartbeat_failures,base=5,ceiling=120)*1000)
@@ -613,6 +626,7 @@ def issue_tickets(config, db, remote, account, info, folder, count):
 def admin_devices(db, now):
     rows = db.execute("""
         SELECT d.device,d.profile,d.deadline,d.token IS NOT NULL AS registered,
+               CASE WHEN d.token LIKE 'ios|%' THEN 'ios' ELSE 'android' END AS platform,
                wake.count AS wake,call.count AS call,stats.name,stats.model
         FROM v2_devices d
         LEFT JOIN v2_delivery_totals wake ON wake.device=d.device AND wake.kind='wake'
@@ -621,6 +635,7 @@ def admin_devices(db, now):
         ORDER BY d.deadline DESC,d.device
     """)
     return [{"id": row["device"], "until": row["deadline"],
+             **({"platform":"ios"} if row["platform"] == "ios" else {}),
              "status": ("expired" if row["deadline"] <= now else
                         "registered" if row["registered"] else "pending"),
              "wake": row["wake"] or 0, "call": row["call"] or 0,

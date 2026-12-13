@@ -258,8 +258,34 @@ class VideoAttachmentPlayerTest {
                         if(open.value) VideoAttachmentPlayer(repo,message,{open.value=false},{},{},{forwarded=true},sourceVisible.value)
                     }
                 } } }
-                click("Воспроизвести")
                 click("Пауза")
+                fun slider(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+                    if (node == null) return null
+                    if (node.rangeInfo?.max?.let { it > 1_000 } == true && node.actionList.any {
+                        it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id
+                    }) return node
+                    for (index in 0 until node.childCount) slider(node.getChild(index))?.let { return it }
+                    return null
+                }
+                fun awaitPosition(test: (Float) -> Boolean): AccessibilityNodeInfo {
+                    repeat(40) {
+                        if (android.os.Build.VERSION.SDK_INT >= 33) ins.uiAutomation.clearCache()
+                        val node = slider(ins.uiAutomation.rootInActiveWindow)
+                        if (node != null && test(node.rangeInfo.current)) return node
+                        Thread.sleep(60)
+                    }
+                    error("Video did not reach the expected position")
+                }
+                fun seekAndResume(target: Float) {
+                    val node = awaitPosition { true }
+                    assertTrue(node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
+                        android.os.Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, target) }))
+                    awaitPosition { it in (target - 250)..(target + 250) }
+                    click("Воспроизвести")
+                    awaitPosition { it > target + 250 }
+                    click("Пауза")
+                }
+                seekAndResume(2_000f)
                 fun sample():Int {
                     val closeButton=requireNotNull(find(ins.uiAutomation.rootInActiveWindow,"Закрыть видео"))
                     val bounds=android.graphics.Rect().also(closeButton::getBoundsInScreen)
@@ -278,6 +304,7 @@ class VideoAttachmentPlayerTest {
                 Thread.sleep(400)
                 assertTrue(kotlin.math.abs(sample()-opaque)<10)
                 click("Изменить размер плеера")
+                seekAndResume(4_000f)
                 click("Инструменты видео")
                 click("Свернуть инструменты")
                 click("Инструменты видео")

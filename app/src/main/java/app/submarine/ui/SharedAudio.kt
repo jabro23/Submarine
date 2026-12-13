@@ -197,6 +197,7 @@ internal object SharedAudio {
                             toggle() // MediaPlayer restarts from the beginning after completion.
                         }
                         settings.autoNextAudio && hasNext -> skip(1)
+                        file.mime == "audio/x-submarine-voice" && settings.closeVoicePlayerOnEnd -> close()
                         else -> { seek(0); notifyPlayer() }
                     }
                 }

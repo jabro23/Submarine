@@ -176,4 +176,20 @@
     <string name="direct_probe_on_open">При открытии диалога</string>
     <string name="direct_probe_after_message">После отправки сообщения</string>
     <string name="direct_probe_disk_load">В режиме «При открытии диалога» Submarine отправляет больше запросов к Яндекс Диску, даже если вы только читаете переписку.</string>
+    <string name="exchange_group_logo">Логотип группы</string>
+    <string name="attachment_storage_settings">Хранение вложений</string>
+    <string name="close_voice_player_on_end">Закрывать плеер после голосового сообщения</string>
+    <string name="profile_forget">Забыть профиль на этом устройстве</string>
+    <string name="profile_forget_question">Удалить данные Submarine с этого устройства?</string>
+    <string name="profile_forget_message">Будут удалены локальные ключи, история, вложения, все настройки приложения и разрешения Android. Заранее экспортируйте профиль и нужную историю. Android оставит приложение установленным.</string>
+    <string name="profile_forget_failed">Android не смог очистить данные Submarine</string>
+    <string name="invitation_address_optional">IP-адрес или имя узла</string>
+    <string name="invitation_without_route">Можно сохранить подписанный контакт без адреса. Для обмена сообщениями добавьте адрес или импортируйте облачное приглашение.</string>
+    <string name="search_contacts">Поиск контактов</string>
+    <string name="search_contact_name">Имя контакта</string>
+    <string name="search_settings">Поиск по настройкам</string>
+    <string name="search_no_results">Ничего не найдено</string>
+    <string name="search_clear">Очистить поиск</string>
+    <string name="invite_direct_offline">Прямое приглашение без облака</string>
+    <string name="profile_forget_countdown">Удалить через %1$d с</string>
 </resources>

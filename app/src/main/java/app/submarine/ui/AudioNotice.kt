@@ -212,12 +212,21 @@ internal data class VideoMessageAnchor(val bounds:androidx.compose.ui.geometry.R
             // already available when the window closes, even before Compose changes ownership.
             alpha=if(positioned && anchor.isSpecified) 1f else 0f
         }.then(if(onPositioned==null) Modifier else Modifier.onGloballyPositioned(onPositioned))) {
-            Surface(modifier=Modifier.cardBackdrop(24.dp),shape=CircleShape,color=tint.copy(alpha=tintAlpha),contentColor=MaterialTheme.colorScheme.onSurface,shadowElevation=6.dp) { Row {
+            Surface(modifier=Modifier.cardBackdrop(24.dp),shape=CircleShape,color=tint.copy(alpha=tintAlpha),contentColor=MaterialTheme.colorScheme.onSurface,shadowElevation=6.dp) { Box {
+                val fill = MaterialTheme.colorScheme.primary.copy(alpha = .24f)
+                androidx.compose.foundation.Canvas(Modifier.matchParentSize()) {
+                    val duration = SharedAudio.duration
+                    val fraction = if (duration > 0) (SharedAudio.position.toFloat() / duration).coerceIn(0f, 1f) else 0f
+                    val width = size.width * fraction
+                    val left = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) size.width - width else 0f
+                    drawRect(fill, topLeft = Offset(left, 0f), size = androidx.compose.ui.geometry.Size(width, size.height))
+                }
+                Row {
                 IconButton(onClick={SharedAudio.skip(-1)},enabled=SharedAudio.hasPrevious && !SharedAudio.videoPlaying){Icon(Icons.Outlined.SkipPrevious,stringResource(LocalizedStrings.ui_previous_audio))}
                 IconButton(onClick=SharedAudio::toggle,enabled=SharedAudio.ready && !SharedAudio.videoPlaying){Icon(if(SharedAudio.playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,if(SharedAudio.playing) stringResource(LocalizedStrings.ui_pause) else stringResource(LocalizedStrings.ui_reproduce))}
                 IconButton(onClick={SharedAudio.skip(1)},enabled=SharedAudio.hasNext && !SharedAudio.videoPlaying){Icon(Icons.Outlined.SkipNext,stringResource(LocalizedStrings.ui_the_next_audio))}
                 IconButton(onClick=SharedAudio::close){Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_close_the_player))}
-            } }
+            } } }
         }
     }
 }

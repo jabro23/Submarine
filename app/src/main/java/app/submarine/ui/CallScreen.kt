@@ -147,6 +147,7 @@ import kotlinx.coroutines.launch
                     feedback(vkReadyMessage,true)
                 },
                 onAuthorizationError={ controller.authorizationFailed(call.id,attempt,it) },
+                onLoginRequired={ controller.authorizationNeedsVkLogin(call.id, attempt, it) },
                 onClose={ controller.cancelAuthorization(call.id,attempt) }) }
         }
         val dialogWindow = (androidx.compose.ui.platform.LocalView.current.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window

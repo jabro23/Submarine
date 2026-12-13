@@ -211,13 +211,26 @@ private val videoToolBackground=Color(0xFF19282D)
     var aspect by remember { mutableFloatStateOf(16f/9) }
     var position by remember { mutableIntStateOf(0) }
     var duration by remember { mutableIntStateOf(0) }
+    var seekPending by remember(player) { mutableStateOf(false) }
+    var queuedSeek by remember(player) { mutableStateOf<Int?>(null) }
+    var resumeAfterSeek by remember(player) { mutableStateOf(false) }
+    fun requestSeek(target: Int) {
+        position = target.coerceIn(0, duration)
+        if (seekPending) {
+            queuedSeek = position
+        } else {
+            seekPending = true
+            player.seekTo(position.toLong(), MediaPlayer.SEEK_CLOSEST)
+        }
+    }
     fun endPlayback() {
         playing=false
         SharedAudio.videoPlayback(player,false)
     }
     fun pausePlayback() {
+        resumeAfterSeek = false
         if(!ready || !playing) return
-        position=player.currentPosition
+        if (!seekPending) position=player.currentPosition
         player.pause()
         endPlayback()
     }
@@ -241,6 +254,20 @@ private val videoToolBackground=Color(0xFF19282D)
             }
         }
         player.setOnVideoSizeChangedListener { _,w,h -> if(w>0 && h>0) aspect=w.toFloat()/h }
+        player.setOnSeekCompleteListener { completed ->
+            seekPending = false
+            val next = queuedSeek
+            queuedSeek = null
+            if (next != null) {
+                requestSeek(next)
+            } else {
+                position = completed.currentPosition
+                if (resumeAfterSeek && activeNow && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    beginPlayback()
+                }
+                resumeAfterSeek = false
+            }
+        }
         player.setOnCompletionListener {
             endPlayback()
             position=duration
@@ -269,7 +296,10 @@ private val videoToolBackground=Color(0xFF19282D)
     LaunchedEffect(active) { if(!active) pausePlayback() }
     val reactiveBubbles=bubbles==app.submarine.core.CircleBubbles.AUDIO
     LaunchedEffect(playing) {
-        while(playing) { position=player.currentPosition; delay(200L) }
+        while(playing) {
+            if (!seekPending) position=player.currentPosition
+            delay(200L)
+        }
     }
     LaunchedEffect(playing,active,closingPlayer,reactiveBubbles,audioEnvelope) {
         bubbleStrength=0f
@@ -299,13 +329,12 @@ private val videoToolBackground=Color(0xFF19282D)
         if(playing) {
             pausePlayback()
         } else {
-            if(position>=duration && duration>0) { position=0; player.seekTo(0) }
-            beginPlayback()
+            if (position >= duration && duration > 0) requestSeek(0)
+            if (seekPending) resumeAfterSeek = !resumeAfterSeek else beginPlayback()
         }
     }
     fun seek(value:Int) {
-        position=value.coerceIn(0,duration)
-        if(circle) player.seekTo(position.toLong(),MediaPlayer.SEEK_CLOSEST) else player.seekTo(position)
+        if (ready && duration > 0) requestSeek(value)
     }
     LaunchedEffect(playing,mini,closingPlayer) {
         if(closingPlayer) return@LaunchedEffect

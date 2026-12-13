@@ -295,6 +295,7 @@ internal fun parseNickTint(data:String?):NickTint? {
     val showMessageActionLabels:Boolean=true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val closeFloatingVideoOnEnd:Boolean=true,
+    val closeVoicePlayerOnEnd:Boolean=true,
     val secretAppearance:Boolean=false,
     val wordmarkMode:WordmarkMode=WordmarkMode.PLAIN,
     val wordmarkSeconds:Int=8,

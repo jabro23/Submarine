@@ -16,7 +16,7 @@ import app.submarine.R
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable internal fun ProfileSignOutDialog(close:()->Unit,signOut:()->Unit) {
+@Composable internal fun ProfileSignOutDialog(close:()->Unit,forget:Boolean=false,signOut:()->Unit) {
     val duration=DESTRUCTIVE_CONFIRMATION_SECONDS*1000L
     val deadline=remember { SystemClock.elapsedRealtime()+duration }
     val remaining by produceState(duration,deadline) {
@@ -31,8 +31,8 @@ import kotlinx.coroutines.delay
         Surface(Modifier.padding(20.dp).widthIn(max=420.dp).fillMaxWidth().popupBackdrop(shape,minimumBlur=10.dp),
             shape=shape,color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh,.9f)) {
             Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
-                Text(stringResource(R.string.profile_sign_out_question),style=MaterialTheme.typography.titleLarge)
-                Text(stringResource(R.string.profile_sign_out_message),style=MaterialTheme.typography.bodyMedium)
+                Text(stringResource(if (forget) R.string.profile_forget_question else R.string.profile_sign_out_question),style=MaterialTheme.typography.titleLarge)
+                Text(stringResource(if (forget) R.string.profile_forget_message else R.string.profile_sign_out_message),style=MaterialTheme.typography.bodyMedium)
                 LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth(),
                     color=MaterialTheme.colorScheme.error,drawStopIndicator={})
                 FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp,Alignment.End),
@@ -42,8 +42,9 @@ import kotlinx.coroutines.delay
                         enabled=interactive && remaining==0L,
                         colors=ButtonDefaults.buttonColors(containerColor=MaterialTheme.colorScheme.error,
                             contentColor=MaterialTheme.colorScheme.onError)) {
-                        Text(if(remaining==0L) stringResource(R.string.profile_sign_out)
-                            else stringResource(R.string.profile_sign_out_countdown,((remaining+999)/1000).toInt()))
+                        Text(if(remaining==0L) stringResource(if (forget) R.string.profile_forget else R.string.profile_sign_out)
+                            else stringResource(if (forget) R.string.profile_forget_countdown else R.string.profile_sign_out_countdown,
+                                ((remaining+999)/1000).toInt()))
                     }
                 }
             }

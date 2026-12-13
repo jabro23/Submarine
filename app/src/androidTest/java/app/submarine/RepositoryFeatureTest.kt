@@ -19,6 +19,30 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class RepositoryFeatureTest {
+    @Test fun signedInvitationWithoutHostCanBeSavedAndPreservesAnExistingRoute() = runBlocking {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = File(target.cacheDir, "hostless-invitation-${newId()}").apply { mkdirs() }
+        fun fixture(name: String) = object : ContextWrapper(target) {
+            private val directory = File(root, name).apply { mkdirs() }
+            override fun getFilesDir() = directory
+        }
+        try {
+            val recipient = Repository(fixture("recipient")).also { it.load() }
+            val sender = app.submarine.net.Identity("hostless-invitation-${newId()}")
+            val signed = app.submarine.net.signedDirectInvitation(sender, "Fixture", emptyList())
+            val parsed = recipient.parseInvitation(encodeInvitationLink(signed), requireSupportedTransport = true)
+            recipient.addPeer(parsed, "")
+            assertEquals("", recipient.state.value.peers.single().host)
+            recipient.addPeer(parsed, "127.0.0.1")
+            recipient.addPeer(parsed, "")
+            assertEquals("127.0.0.1", recipient.state.value.peers.single().host)
+            assertTrue(runCatching { recipient.addPeer(parsed.copy(signature = ""), "") }.isFailure)
+        } finally {
+            check(root.canonicalFile.parentFile == target.cacheDir.canonicalFile)
+            root.deleteRecursively()
+        }
+        Unit
+    }
     @Test fun controlQuotaDefersWithoutAcknowledgingAndRestartRecognizesExactDuplicate() = runBlocking {
         val app=InstrumentationRegistry.getInstrumentation().targetContext
         val directory=File(app.cacheDir,"control-quota-${UUID.randomUUID()}").apply { mkdirs() }

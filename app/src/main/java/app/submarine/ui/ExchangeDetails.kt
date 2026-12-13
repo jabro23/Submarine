@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -53,6 +54,7 @@ private fun describe(context: android.content.Context, event: Event, groups: Map
                 "editLine" -> context.getString(LocalizedStrings.extra_correction_of_the_team_s_communication)
                 "removeLine" -> context.getString(LocalizedStrings.extra_deletion_of_the_team_s_communication)
                 "roster", "join", "leave", "kick" -> context.getString(LocalizedStrings.extra_composition_of_the_group)
+                "avatar" -> context.getString(LocalizedStrings.exchange_group_logo)
                 "wallpaper" -> context.getString(LocalizedStrings.extra_the_background_of_the_group)
                 "status" -> context.getString(LocalizedStrings.extra_group_status)
                 else -> context.getString(LocalizedStrings.extra_renewal_of_the_team)
@@ -95,7 +97,8 @@ internal fun ExchangeDetails(state: VaultState, pending: List<Event>, uploaded: 
                         val status by disk.status.collectAsStateWithLifecycle()
                         val peers = (snapshot.acknowledgements.keys + snapshot.signals.keys + snapshot.profiles)
                             .sortedWith(compareBy({ recipient(it) }, { it }))
-                        LazyColumn {
+                        val list = rememberLazyListState()
+                        LazyColumn(state = list, modifier = Modifier.verticalEdgeFade(list)) {
                             item { Text(stringResource(LocalizedStrings.ui_transfer_of_investments) + snapshot.attachments.size, Modifier.padding(vertical = 12.dp)) }
                             if (peers.isEmpty()) item { Text(stringResource(LocalizedStrings.ui_there_are_no_service_packages_in_line)) }
                             items(peers, key = { it }) { id ->
@@ -115,7 +118,8 @@ internal fun ExchangeDetails(state: VaultState, pending: List<Event>, uploaded: 
                             QueueCount(stringResource(LocalizedStrings.ui_waiting_to_send), pending.size - deliveredToDisk)
                             QueueCount(stringResource(LocalizedStrings.ui_waiting_for_delivery), deliveredToDisk)
                         }
-                        LazyColumn {
+                        val list = rememberLazyListState()
+                        LazyColumn(state = list, modifier = Modifier.verticalEdgeFade(list)) {
                             if (pending.isEmpty()) item { Text(stringResource(LocalizedStrings.ui_no_data_awaiting_delivery)) }
                             items(pending, key = { it.id }) { event ->
                                 val data = remember(event, groups) { describe(context, event, groups) }
@@ -141,7 +145,8 @@ internal fun ExchangeDetails(state: VaultState, pending: List<Event>, uploaded: 
     if (event != null) {
         val data = remember(event, groups) { describe(context, event, groups) }
         FrostedAlertDialog(onDismissRequest = { selected = null }, title = { Text(data.type) }, text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val scroll = rememberScrollState()
+            Column(Modifier.verticalEdgeFade(scroll).verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(recipient(event.chatId), style = MaterialTheme.typography.titleSmall)
                 Text(data.content)
                 Text(stage(event))

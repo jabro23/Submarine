@@ -257,6 +257,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     suspend fun bubbleStyle(style:BubbleStyle)=change { it.copy(bubbleStyle=style) }
     suspend fun showEachMessageTime(enabled:Boolean)=change { it.copy(showEachMessageTime=enabled) }
     suspend fun showMessageActionLabels(enabled:Boolean)=change { it.copy(showMessageActionLabels=enabled) }
+    internal suspend fun closeVoicePlayerOnEnd(enabled:Boolean)=change { it.copy(closeVoicePlayerOnEnd=enabled) }
     internal suspend fun closeFloatingVideoOnEnd(enabled:Boolean)=change { it.copy(closeFloatingVideoOnEnd=enabled) }
     suspend fun mergeMinuteMessages(enabled:Boolean)=change { it.copy(mergeMinuteMessages=enabled) }
     suspend fun largeReactions(enabled:Boolean)=change { it.copy(largeReactions=enabled) }
@@ -1989,9 +1990,9 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     fun addresses(): List<String> = runCatching { NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }.flatMap { it.inetAddresses.toList() }.filter { !it.isLoopbackAddress && !it.isLinkLocalAddress && it.hostAddress?.contains(':') == false }.mapNotNull { it.hostAddress }.distinct() }.getOrDefault(emptyList())
     internal fun supportsPostQuantumInvitation(): Boolean = app.submarine.net.PostQuantumCloud.supportsInvitation(files)
 
-    fun invitation(postQuantum: Boolean = false): String {
-        require(!postQuantum || state.value.diskUrl.isNotEmpty()) { "Для постквантового приглашения подключите Яндекс Диск" }
-        val value = if(state.value.diskUrl.isNotEmpty()) cloudCrypto.invitation(state.value.name,state.value.diskUrl,postQuantum)
+    fun invitation(postQuantum: Boolean = false, direct: Boolean = false): String {
+        require(!postQuantum || (!direct && state.value.diskUrl.isNotEmpty())) { "Для постквантового приглашения подключите Яндекс Диск" }
+        val value = if(!direct && state.value.diskUrl.isNotEmpty()) cloudCrypto.invitation(state.value.name,state.value.diskUrl,postQuantum)
             else app.submarine.net.signedDirectInvitation(identity,state.value.name,addresses())
         return encodeInvitationLink(value)
     }
@@ -2024,8 +2025,14 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     private fun withPeer(state:VaultState,invite:Invitation,host:String):VaultState {
         requireInvitationTransport(invite)
         if(invite.version >= 2) require(app.submarine.net.verifyCloudInvitation(invite))
-        else require(host.isNotBlank() && host.length <= 253 && host.none { it.isWhitespace() || it in "/\\?#@" }) { "Введите IP-адрес или имя узла без протокола" }
+        val identityOnly = invite.version == 1 && host.isBlank() && app.submarine.net.verifyDirectInvitation(invite)
+        if (invite.version == 1 && !identityOnly) {
+            require(host.isNotBlank() && host.length <= 253 && host.none { it.isWhitespace() || it in "/\\?#@" }) {
+                "Введите IP-адрес или имя узла без протокола"
+            }
+        }
         val existing=state.peers.find { it.id==invite.fingerprint }
+        if (identityOnly && existing != null) return state
         if(invite.version<3 && existing?.encryptionKey?.isNotEmpty()==true) {
             val existingKey=Base64.decode(existing.encryptionKey,Base64.DEFAULT)
             require(app.submarine.net.PostQuantumCloud.importPublic(existingKey)==null) { "Для этого контакта уже используется X-Wing" }

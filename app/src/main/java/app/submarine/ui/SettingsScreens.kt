@@ -1,5 +1,7 @@
 package app.submarine.ui
 
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+
 import android.content.res.Resources
 import android.hardware.display.DisplayManager
 import android.os.Handler
@@ -276,10 +278,25 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
 }
 @Composable fun SettingsHome(open: (String)->Unit) {
     val scroll=rememberScrollState()
+    var query by rememberSaveable { mutableStateOf("") }
     Column(Modifier.fillMaxSize().scrollDecoration(scroll).verticalScroll(scroll).padding(24.dp),verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text(stringResource(LocalizedStrings.ui_settings),style = MaterialTheme.typography.headlineLarge)
-        Text(stringResource(LocalizedStrings.ui_your_part_of_the_ocean),color = MaterialTheme.colorScheme.onSurfaceVariant)
-        listOf(Triple("quick",stringResource(LocalizedStrings.ui_quick_setup),stringResource(LocalizedStrings.ui_connection_and_permissions)),Triple("profile",stringResource(LocalizedStrings.ui_profile),stringResource(LocalizedStrings.ui_photo_name_and_status)),Triple("general",stringResource(LocalizedStrings.ui_general),stringResource(LocalizedStrings.ui_chats_privacy_and_storage)),Triple("appearance",stringResource(LocalizedStrings.ui_appearance),stringResource(LocalizedStrings.ui_subject_fonts_and_background)),Triple("privacy",stringResource(LocalizedStrings.lock_privacy_settings),stringResource(LocalizedStrings.lock_privacy_subtitle)),Triple("notifications",stringResource(LocalizedStrings.ui_notifications),stringResource(LocalizedStrings.ui_messages_calls_and_work_in_the_background)),Triple("calls",stringResource(LocalizedStrings.ui_calls),stringResource(LocalizedStrings.ui_video_recording_and_incoming_calls)),Triple("network",stringResource(LocalizedStrings.ui_connection),stringResource(LocalizedStrings.ui_yandex_disk_and_the_queue_of_sending)),Triple("about",stringResource(LocalizedStrings.ui_about),stringResource(LocalizedStrings.ui_submarine_opportunities_and_authors))).forEach { (key,title,subtitle) ->
+        AppSearchField(query, { query = it }, stringResource(LocalizedStrings.search_settings))
+        val sections = listOf(Triple("quick",stringResource(LocalizedStrings.ui_quick_setup),stringResource(LocalizedStrings.ui_connection_and_permissions)),Triple("profile",stringResource(LocalizedStrings.ui_profile),stringResource(LocalizedStrings.ui_photo_name_and_status)),Triple("general",stringResource(LocalizedStrings.ui_general),stringResource(LocalizedStrings.ui_chats_privacy_and_storage)),Triple("appearance",stringResource(LocalizedStrings.ui_appearance),stringResource(LocalizedStrings.ui_subject_fonts_and_background)),Triple("privacy",stringResource(LocalizedStrings.lock_privacy_settings),stringResource(LocalizedStrings.lock_privacy_subtitle)),Triple("notifications",stringResource(LocalizedStrings.ui_notifications),stringResource(LocalizedStrings.ui_messages_calls_and_work_in_the_background)),Triple("calls",stringResource(LocalizedStrings.ui_calls),stringResource(LocalizedStrings.ui_video_recording_and_incoming_calls)),Triple("network",stringResource(LocalizedStrings.ui_connection),stringResource(LocalizedStrings.ui_yandex_disk_and_the_queue_of_sending)),Triple("about",stringResource(LocalizedStrings.ui_about),stringResource(LocalizedStrings.ui_submarine_opportunities_and_authors)))
+        val additional = listOf(
+            Triple("attachment-storage-search", stringResource(LocalizedStrings.attachment_storage_settings), stringResource(LocalizedStrings.attachment_cache_plaintext)),
+            Triple("general", stringResource(LocalizedStrings.close_voice_player_on_end), stringResource(LocalizedStrings.ui_general)),
+            Triple("general", stringResource(LocalizedStrings.gif_library_title), stringResource(LocalizedStrings.ui_preserving_gifs)),
+            Triple("security", stringResource(LocalizedStrings.ui_security), stringResource(LocalizedStrings.lock_privacy_settings)),
+            Triple("profile", stringResource(LocalizedStrings.profile_forget), stringResource(LocalizedStrings.ui_profile))
+        )
+        val results = if (query.isBlank()) sections else (sections + additional).filter { (_, title, subtitle) ->
+            searchMatches(query, title, subtitle)
+        }
+        Crossfade(results, animationSpec = tween(160), label = "Settings search results") { items ->
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (items.isEmpty()) SettingsHint(stringResource(LocalizedStrings.search_no_results))
+        items.forEach { (key,title,subtitle) ->
             Surface(onClick = { open(key) },shape = RoundedCornerShape(24.dp),color = MaterialTheme.colorScheme.surfaceContainer) {
                 Row(Modifier.fillMaxWidth().padding(22.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                     Icon(when(key) { "profile" -> Icons.Outlined.PersonOutline; "quick" -> Icons.Outlined.Checklist; "appearance" -> Icons.Outlined.Palette; "notifications" -> Icons.Outlined.Notifications; "general" -> Icons.Outlined.Tune; "privacy" -> Icons.Outlined.Lock; "calls" -> Icons.Outlined.Call; "about" -> Icons.Outlined.Info; else -> Icons.Outlined.CellTower },null,tint = MaterialTheme.colorScheme.primary)
@@ -287,6 +304,8 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                     Icon(Icons.Outlined.ChevronRight,null)
                 }
             }
+        }
+        }
         }
     }
 }
@@ -348,7 +367,7 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable fun GeneralSettings(repo: Repository,state: VaultState,appearance:Boolean=false,openMacros:()->Unit={},openRadiograms:()->Unit={}) {
+@Composable fun GeneralSettings(repo: Repository,state: VaultState,appearance:Boolean=false,openMacros:()->Unit={},openRadiograms:()->Unit={},focusAttachmentStorage:Boolean=false) {
     val context = LocalContext.current; val scope = rememberCoroutineScope(); val scroll = rememberScrollState()
     val feedback=LocalSettingsFeedback.current; var busy by remember { mutableStateOf(false) }
     var targetList by rememberSaveable { mutableStateOf(true) }
@@ -941,6 +960,9 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         ExpandableSetting(state.voiceMessages && state.voiceStartVibration,header={
             Toggle(stringResource(LocalizedStrings.ui_short_vibration_before_recording),state.voiceStartVibration,enabled=state.voiceMessages) { action {repo.voiceStartVibration(it)} }
         }) { VoiceHapticSettings() }
+        Toggle(stringResource(LocalizedStrings.close_voice_player_on_end), state.closeVoicePlayerOnEnd) { enabled ->
+            action { repo.closeVoicePlayerOnEnd(enabled) }
+        }
         SettingsHeading(stringResource(LocalizedStrings.ui_video_playback))
         Text(stringResource(LocalizedStrings.ui_scroll_media),Modifier.padding(horizontal=settingsTextInset),
             style=MaterialTheme.typography.titleMedium)
@@ -962,7 +984,14 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         RadioSetting(stringResource(LocalizedStrings.gif_library_title),state.saveGifInCache) { action { repo.saveGifInCache(true) } }
         SettingsHint(stringResource(LocalizedStrings.ui_cache_gifs_are_available_for_quick_selection))
         GifLibrarySettings(repo)
-        AttachmentCacheSettings(repo)
+        val attachmentSection = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+        Box(Modifier.bringIntoViewRequester(attachmentSection)) { AttachmentCacheSettings(repo) }
+        LaunchedEffect(focusAttachmentStorage) {
+            if (focusAttachmentStorage) {
+                withFrameNanos { }
+                attachmentSection.bringIntoView()
+            }
+        }
         SharedDiskSettings(repo)
         SettingsHeading(stringResource(LocalizedStrings.rotation_title))
         ExpandableSetting(state.autoRotateScreen,header={
@@ -1641,7 +1670,7 @@ internal fun selectedMessageText(messages:Sequence<String>):String = messages.fi
         }
     }
 }
-@Composable fun SecurityScreen(repo: Repository) {
+@Composable fun SecurityScreen(openAttachmentStorage: () -> Unit) {
     val uri = androidx.compose.ui.platform.LocalUriHandler.current
     val scroll = rememberScrollState()
     val sections = listOf(
@@ -1658,7 +1687,7 @@ internal fun selectedMessageText(messages:Sequence<String>):String = messages.fi
     )
     Column(Modifier.fillMaxSize().scrollDecoration(scroll).verticalScroll(scroll).padding(24.dp),verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text(stringResource(LocalizedStrings.ui_security),style = MaterialTheme.typography.headlineLarge)
-        AttachmentCacheSettings(repo)
+        SettingsActionButton(stringResource(LocalizedStrings.attachment_storage_settings), onClick = openAttachmentStorage)
 
         sections.forEachIndexed { index,(title,body) -> Surface(shape = RoundedCornerShape(22.dp),color = MaterialTheme.colorScheme.surfaceContainer) {
             Column(Modifier.fillMaxWidth().padding(20.dp),verticalArrangement = Arrangement.spacedBy(10.dp)) {
