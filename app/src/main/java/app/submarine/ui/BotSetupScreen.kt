@@ -25,6 +25,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -35,10 +36,13 @@ import app.submarine.InviteDialog
 import app.submarine.Avatar
 import app.submarine.SubmarineApp
 import app.submarine.Diagnostics
+import app.submarine.R.string as LocalizedStrings
 import app.submarine.core.GroupWire
 import app.submarine.core.codec
 import app.submarine.core.isGroupWire
 import app.submarine.core.groupJoinAddress
+import app.submarine.core.contactApplicantName
+import app.submarine.core.pendingContactApplicants
 import app.submarine.net.YandexAccount
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -235,6 +239,27 @@ import kotlinx.coroutines.launch
                                 }
                             } else if(repo.identity.id in group.members) {
                                 Text("Вступление подтверждено")
+                                group.pendingContactApplicants().forEach { applicant ->
+                                    key(applicant) {
+                                        var deciding by remember { mutableStateOf(false) }
+                                        Text(
+                                            stringResource(LocalizedStrings.group_contact_request_from, group.contactApplicantName(applicant)),
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
+                                        GroupJoinDecisionButtons(enabled = exchangeEnabled && !busy && !deciding, contact = true) { accept ->
+                                            deciding = true
+                                            action {
+                                                try {
+                                                    if (accept) repo.groupContact(group.id, applicant, accept = true)
+                                                    else repo.declineGroupContact(group.id, applicant)
+                                                    app.disk.syncOnce()
+                                                } finally {
+                                                    deciding = false
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 Button(enabled=signedIn && !busy,onClick={password=""; confirmation=""; exportGroup=group.id}) {
                                     Text(if(configExported) "Повторить экспорт" else "Экспортировать для роутера")
                                 }
