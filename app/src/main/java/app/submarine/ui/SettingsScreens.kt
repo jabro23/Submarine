@@ -1,6 +1,11 @@
 package app.submarine.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 
 import android.content.res.Resources
 import android.hardware.display.DisplayManager
@@ -279,9 +284,47 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
 @Composable fun SettingsHome(open: (String)->Unit) {
     val scroll=rememberScrollState()
     var query by rememberSaveable { mutableStateOf("") }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    fun closeSearch() {
+        focusManager.clearFocus()
+        keyboard?.hide()
+        query = ""
+        searchOpen = false
+    }
+    BackHandler(enabled = searchOpen, onBack = ::closeSearch)
     Column(Modifier.fillMaxSize().scrollDecoration(scroll).verticalScroll(scroll).padding(24.dp),verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text(stringResource(LocalizedStrings.ui_settings),style = MaterialTheme.typography.headlineLarge)
-        AppSearchField(query, { query = it }, stringResource(LocalizedStrings.search_settings))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(LocalizedStrings.ui_settings), Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge)
+            FilledTonalIconButton(
+                onClick = { if (searchOpen) closeSearch() else searchOpen = true },
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+            ) {
+                Crossfade(searchOpen, animationSpec = tween(120), label = "Settings search icon") { expanded ->
+                    Icon(
+                        if (expanded) Icons.Outlined.Close else Icons.Outlined.Search,
+                        stringResource(if (expanded) LocalizedStrings.ui_close else LocalizedStrings.search_settings)
+                    )
+                }
+            }
+        }
+        AnimatedVisibility(
+            visible = searchOpen,
+            enter = expandVertically(animationSpec = tween(180), expandFrom = Alignment.Top) + fadeIn(tween(130)),
+            exit = shrinkVertically(animationSpec = tween(150), shrinkTowards = Alignment.Top) + fadeOut(tween(105))
+        ) {
+            AppSearchField(query, { query = it }, stringResource(LocalizedStrings.search_settings), Modifier.focusRequester(focusRequester))
+            LaunchedEffect(Unit) {
+                withFrameNanos { }
+                focusRequester.requestFocus()
+                keyboard?.show()
+            }
+        }
         val sections = listOf(Triple("quick",stringResource(LocalizedStrings.ui_quick_setup),stringResource(LocalizedStrings.ui_connection_and_permissions)),Triple("profile",stringResource(LocalizedStrings.ui_profile),stringResource(LocalizedStrings.ui_photo_name_and_status)),Triple("general",stringResource(LocalizedStrings.ui_general),stringResource(LocalizedStrings.ui_chats_privacy_and_storage)),Triple("appearance",stringResource(LocalizedStrings.ui_appearance),stringResource(LocalizedStrings.ui_subject_fonts_and_background)),Triple("privacy",stringResource(LocalizedStrings.lock_privacy_settings),stringResource(LocalizedStrings.lock_privacy_subtitle)),Triple("notifications",stringResource(LocalizedStrings.ui_notifications),stringResource(LocalizedStrings.ui_messages_calls_and_work_in_the_background)),Triple("calls",stringResource(LocalizedStrings.ui_calls),stringResource(LocalizedStrings.ui_video_recording_and_incoming_calls)),Triple("network",stringResource(LocalizedStrings.ui_connection),stringResource(LocalizedStrings.ui_yandex_disk_and_the_queue_of_sending)),Triple("about",stringResource(LocalizedStrings.ui_about),stringResource(LocalizedStrings.ui_submarine_opportunities_and_authors)))
         val additional = listOf(
             Triple("attachment-storage-search", stringResource(LocalizedStrings.attachment_storage_settings), stringResource(LocalizedStrings.attachment_cache_plaintext)),
