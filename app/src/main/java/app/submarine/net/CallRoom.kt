@@ -24,10 +24,11 @@ internal class CallRoom(
     val canContinue get() = introduced && extra?.control?.isOpen == true
     private var requestedPeer:String?=null
     private var host=!call.incoming
+    private var primaryPeer=call.peer
     private fun member(id:String)=RoomMember(id,repo.state.value.peers.find { it.id==id }?.displayName ?: "Участник")
     private fun msg(type:String)=JSONObject().put("t",type)
     fun invite(peer:String) {
-        if(primaryGone || extra!=null || requestedPeer!=null || peer==call.peer || repo.state.value.peers.none { it.id==peer }) return
+        if(primaryGone || extra!=null || requestedPeer!=null || peer==primaryPeer || repo.state.value.peers.none { it.id==peer }) return
         if(!host) {
             requestedPeer=peer
             update(null,true)
@@ -73,7 +74,7 @@ internal class CallRoom(
                 timeout?.cancel(); introduced=true
                 leg.control.send(msg("hello").put("video",false))
                 // Introduce the responder before the offerer. In-flight packets use the same ordered channel.
-                leg.control.send(introduction(call.peer,false))
+                leg.control.send(introduction(primaryPeer,false))
                 primary(introduction(leg.peer,true))
                 extraMember = member(leg.peer)
                 update(extraMember,false)
@@ -93,7 +94,7 @@ internal class CallRoom(
             when(type) {
                 "invite" -> {
                     val peer=data.optString("id")
-                    if(extra!=null || peer==call.peer || peer==repo.identity.id || !peer.matches(Regex("[a-f0-9]{64}"))) {
+                    if(extra!=null || peer==primaryPeer || peer==repo.identity.id || !peer.matches(Regex("[a-f0-9]{64}"))) {
                         primary(msg(if(data.optBoolean("sendFromContact")) "inviteRejected" else "unavailable"))
                     } else if(data.optBoolean("sendFromContact")) {
                         // The selecting phone owns the authenticated contact and can ring it directly.
@@ -126,7 +127,7 @@ internal class CallRoom(
             }
             "join" -> {
                 val peer=data.optString("id")
-                if(extra!=null || !peer.matches(Regex("[a-f0-9]{64}")) || peer==repo.identity.id || peer==call.peer) return
+                if(extra!=null || !peer.matches(Regex("[a-f0-9]{64}")) || peer==repo.identity.id || peer==primaryPeer) return
                 timeout?.cancel(); requestedPeer=null
                 val leg=makeLeg(peer,newId(),{ s ->
                     primary(msg("mesh").put("k",s.kind.name).put("b",s.body).put("m",s.mid).put("l",s.line))
@@ -149,15 +150,28 @@ internal class CallRoom(
         if (!canContinue) return null
         primaryGone = true
         // The extra leg is the other survivor's primary when we hosted their invitation.
-        if (host) extra?.control?.send(msg("peer-left").put("id",call.peer))
+        if (host) extra?.control?.send(msg("peer-left").put("id",primaryPeer))
         return extraMember
     }
-    fun notifyDeparture() {
+    fun promoteSurvivor(): ConferenceLeg? {
+        val leg = extra ?: return null
+        if (!primaryGone) return null
+        primaryPeer = leg.peer
+        // Invitation legs keep the original caller. Mesh peers elect a caller by ID.
+        host = host || repo.identity.id < leg.peer
+        extra = null
+        extraMember = null
+        introduced = false
+        primaryGone = false
+        timeout?.cancel()
+        requestedPeer = null
+        return leg
+    }
+
+    fun notifyDeparture(includePrimary: Boolean = false) {
+        if (!primaryGone && (introduced || includePrimary)) primary(msg("depart"))
         val leg = extra ?: return
-        if (introduced) {
-            if (!primaryGone) primary(msg("depart"))
-            leg.control.send(msg("depart"))
-        }
+        if (introduced) leg.control.send(msg("depart"))
         if (host) signal(leg.peer,CallSignal(callId=leg.id,kind=CallSignalKind.END))
     }
     private fun extraLeft(reason: String) {

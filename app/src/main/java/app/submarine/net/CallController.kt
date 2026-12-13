@@ -37,6 +37,8 @@ class CallController(private val context: Context,private val repo: Repository,p
     private val closedCalls = mutableMapOf<String,Long>()
     val contacts get()=repo.state.value.peers
     private var control:CallControl?=null
+    private var promotedLeg:ConferenceLeg?=null
+    private fun activeConnection() = promotedLeg?.pc ?: pc
     private var room:CallRoom?=null
     private var egl:EglBase?=null
     internal var video:CallVideo?=null
@@ -311,7 +313,8 @@ class CallController(private val context: Context,private val repo: Repository,p
         if(repo.state.value.experimentalVideo && (!call.incoming || remoteOffer?.contains("m=video ")==true)) {
             video=egl?.let { CallVideo(context,it,factory!!) }
         }
-        val remoteFrames=video?.remote
+        val primaryVideo=video
+        val remoteFrames=primaryVideo?.remote
         val gathered=CompletableDeferred<Unit>()
         iceGathered=gathered
         pc = factory!!.createPeerConnection(config,object : PeerConnection.Observer {
@@ -342,7 +345,7 @@ class CallController(private val context: Context,private val repo: Repository,p
                 if(s==PeerConnection.IceGatheringState.COMPLETE) gathered.complete(Unit)
                 app.submarine.Diagnostics.info { "rtc gathering=$s" }
             }
-            override fun onIceCandidate(c: IceCandidate) { app.submarine.Diagnostics.info { "rtc local candidate type="+c.sdp.substringAfter(" typ ","unknown").substringBefore(" ") }; scope.launch { if(mutable.value?.id == call.id && mutable.value?.phase != CallPhase.ENDED) if(localAnnounced) send(CallSignalKind.ICE,c.sdp,c.sdpMid.orEmpty(),c.sdpMLineIndex) else if(localIce.size < 128) localIce.add(c) } }
+            override fun onIceCandidate(c: IceCandidate) { app.submarine.Diagnostics.info { "rtc local candidate type="+c.sdp.substringAfter(" typ ","unknown").substringBefore(" ") }; scope.launch { if(mutable.value?.id == call.id && mutable.value?.phase != CallPhase.ENDED && promotedLeg==null) if(localAnnounced) send(CallSignalKind.ICE,c.sdp,c.sdpMid.orEmpty(),c.sdpMLineIndex) else if(localIce.size < 128) localIce.add(c) } }
             override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) {}
             override fun onAddStream(stream: MediaStream) {}
             override fun onRemoveStream(stream: MediaStream) {}
@@ -356,33 +359,23 @@ class CallController(private val context: Context,private val repo: Repository,p
         track = factory!!.createAudioTrack("microphone",source)
         pc!!.addTrack(track,listOf("submarine"))
         video?.let { pc!!.addTrack(it.track,listOf("submarine")) }
-        fun hello(requestReply:Boolean) {
-            control?.send(org.json.JSONObject().put("t","hello").put("video",video!=null).put("requestReply",requestReply))
-        }
         control=CallControl(scope,pc!!,{
             scope.launch {
                 repeat(4) { attempt ->
                     val current=mutable.value
-                    if(current?.id!=call.id || current.phase==CallPhase.ENDED || attempt>0 && current.canInvite) return@launch
-                    hello(true)
+                    if(current?.id!=call.id || current.phase==CallPhase.ENDED || promotedLeg!=null || attempt>0 && current.canInvite) return@launch
+                    hello(primaryVideo!=null,true)
                     delay(1500)
                 }
             }
         },{ data ->
-            val current=mutable.value
-            if(current!=null && current.id==call.id && current.phase!=CallPhase.ENDED) when(data.optString("t")) {
-                "hello" -> {
-                    if(data.optBoolean("requestReply")) hello(false)
-                    peerVideo=data.optBoolean("video")
-                    mutable.value=current.copy(canInvite=true,videoAvailable=video!=null && peerVideo && current.member==null && !current.inviting)
-                }
-                "camera" -> if(current.videoAvailable) setRemoteCamera(data.optBoolean("on"))
-                "depart" -> if (!continueConference()) finish("Звонок завершён",false)
-                else -> room?.fromPrimary(data)
-            }
+            if(promotedLeg==null) receiveControl(call.id,data,primaryVideo!=null)
         })
         room=CallRoom(call,repo,scope,{ peer,id,emit,fail,open,message ->
-            ConferenceLeg(peer,id,scope,factory!!,config,track!!,emit,fail,open,message)
+            if (video == null && repo.state.value.experimentalVideo) {
+                video = egl?.let { CallVideo(context,it,factory!!) }
+            }
+            ConferenceLeg(peer,id,scope,factory!!,config,track!!,emit,fail,open,message,video)
         },{ control?.send(it)==true },{ peer,signal ->
             runCatching {
                 if(signal.kind==CallSignalKind.END) transport.discardCall(peer,signal.callId)
@@ -393,9 +386,28 @@ class CallController(private val context: Context,private val repo: Repository,p
             if(member!=null || pending) {
                 stopCamera(); setRemoteCamera(false)
             }
-            mutable.value=mutable.value?.copy(member=member,inviting=pending,videoAvailable=member==null && !pending && video!=null && peerVideo && mutable.value?.continuingWith==null)
+            mutable.value=mutable.value?.copy(member=member,inviting=pending,videoAvailable=member==null && !pending && peerVideo && (promotedLeg?.supportsVideo ?: (primaryVideo!=null)))
         },::notice,lastPeerLeft={ finish("Звонок завершён",false) })
     }
+    private fun hello(supportsVideo: Boolean, requestReply: Boolean) {
+        control?.send(org.json.JSONObject().put("t","hello").put("video",supportsVideo).put("requestReply",requestReply))
+    }
+
+    private fun receiveControl(id: String, data: org.json.JSONObject, supportsVideo: Boolean) {
+        val current = mutable.value ?: return
+        if (current.id != id || current.phase == CallPhase.ENDED) return
+        when (data.optString("t")) {
+            "hello" -> {
+                if (data.optBoolean("requestReply")) hello(supportsVideo,false)
+                peerVideo = data.optBoolean("video")
+                mutable.value = current.copy(canInvite=true,videoAvailable=supportsVideo && peerVideo && current.member==null && !current.inviting)
+            }
+            "camera" -> if (current.videoAvailable) setRemoteCamera(data.optBoolean("on"))
+            "depart" -> if (!continueConference()) finish("Звонок завершён",false)
+            else -> room?.fromPrimary(data)
+        }
+    }
+
     private fun observer(onCreated: (SessionDescription)->Unit = {},onSet: ()->Unit = {}): SdpObserver {
         val session = mutable.value?.id
         return object : SdpObserver {
@@ -503,7 +515,8 @@ class CallController(private val context: Context,private val repo: Repository,p
     private fun pollStats(id: String) {
         if(stats?.isActive == true) return
         stats = scope.launch { while(isActive && mutable.value?.id == id) {
-            pc?.getStats { report ->
+            val sampledConnection = activeConnection()
+            sampledConnection?.getStats { report ->
                 val items=report.statsMap
                 val selected=items.values.firstNotNullOfOrNull { stat ->
                     if(stat.type=="transport") (stat.members["selectedCandidatePairId"] as? String)?.let(items::get) else null
@@ -520,7 +533,7 @@ class CallController(private val context: Context,private val repo: Repository,p
                     val remote=candidate("remoteCandidateId")
                     if(local!=null && remote!=null) CallIceRoute(local,remote) else null
                 } else null
-                scope.launch { if(mutable.value?.id == id && mutable.value?.phase == CallPhase.ACTIVE) {
+                scope.launch { if(mutable.value?.id == id && mutable.value?.phase == CallPhase.ACTIVE && activeConnection() === sampledConnection) {
                     val milliseconds = rtt?.let { (it.toDouble()*1000).toLong() }
                     mutable.value = mutable.value?.copy(rttMs=milliseconds,iceRoute=route)
                     val now = SystemClock.elapsedRealtime()
@@ -653,8 +666,9 @@ class CallController(private val context: Context,private val repo: Repository,p
     fun toggleSpeaker() { val s = mutable.value ?: return; if(s.phase != CallPhase.ACTIVE) return; pendingVideoSpeaker?.cancel(); speakerBeforeVideo=null; setSpeaker(!s.speaker); mutable.value = s.copy(speaker = !s.speaker) }
     private fun continueConference(): Boolean {
         val call = mutable.value ?: return false
-        if (call.continuingWith != null) return true
-        val remaining = room?.continueWithoutPrimary() ?: return false
+        val currentRoom = room ?: return false
+        val remaining = currentRoom.continueWithoutPrimary() ?: return false
+        val survivor = currentRoom.promoteSurvivor() ?: return false
         stopCamera()
         setRemoteCamera(false)
         val current = mutable.value ?: call
@@ -665,12 +679,37 @@ class CallController(private val context: Context,private val repo: Repository,p
         stats?.cancel()
         stats=null
         transport.discardCall(call.peer,call.id)
-        control?.close()
-        control=null
-        pc?.close()
-        pc?.dispose()
-        pc=null
+        closeActiveConnection()
+        peerVideo = false
+        poorSince = 0
+        survivor.stopRelayedSignaling()
+        promotedLeg = survivor
+        control = survivor.control
+        survivor.control.received = { data -> receiveControl(call.id,data,survivor.supportsVideo) }
+        survivor.onFailure = { if(promotedLeg===survivor && !continueConference()) finish("Звонок завершён",false) }
+        pollStats(call.id)
+        scope.launch {
+            repeat(4) { attempt ->
+                if(promotedLeg!==survivor || mutable.value?.phase!=CallPhase.ACTIVE || attempt>0 && mutable.value?.canInvite==true) return@launch
+                hello(survivor.supportsVideo,true)
+                delay(1500)
+            }
+        }
         return true
+    }
+
+    private fun closeActiveConnection() {
+        val leg = promotedLeg
+        if (leg != null) {
+            promotedLeg = null
+            leg.close()
+        } else {
+            control?.close()
+            pc?.close()
+            pc?.dispose()
+        }
+        control = null
+        pc = null
     }
 
     fun end() = finish("Звонок завершён",true)
@@ -688,14 +727,13 @@ class CallController(private val context: Context,private val repo: Repository,p
         recorder?.stop(); recorder=null
         transport.discardCall(s.peer,s.id)
         if(s.connectedAt==0L) transport.disk?.cancelPendingInternetAfterCall(s.peer)
-        if (notify) room?.notifyDeparture()
+        if (notify) room?.notifyDeparture(includePrimary = promotedLeg!=null)
         if(notify && s.continuingWith==null && (s.phase != CallPhase.PERMISSION || s.incoming)) send(CallSignalKind.END)
         deadline?.cancel(); stats?.cancel(); stats = null
         room?.close(); room=null
-        control?.close(); control=null
+        closeActiveConnection()
         peerVideo=false; speakerBeforeVideo=null
-        video?.stop()
-        pc?.close(); pc?.dispose(); video?.release(); video=null; pc = null; track?.dispose(); track = null; source?.dispose(); source = null
+        video?.release(); video=null; track?.dispose(); track = null; source?.dispose(); source = null
         pendingIce.clear(); localIce.clear(); localAnnounced = false; remoteSet = false; remoteOffer = null; activeTurn=null
         releaseAudioRoute()
         serviceStart?.takeIf { it.first==s.id }?.second?.complete(false)

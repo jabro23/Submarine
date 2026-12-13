@@ -35,6 +35,8 @@ class ConferenceInviteTest {
         val opened=List(3){CompletableDeferred<Unit>()}
         val members=mutableMapOf<Int,String>()
         val lastPeerLeft=CompletableDeferred<Unit>()
+        val promotedHello=CompletableDeferred<Unit>()
+        val survivors=mutableListOf<ConferenceLeg>()
         val errors=mutableListOf<String>()
         val pendingIce=mutableListOf<CallSignal>()
         var incoming:ConferenceLeg?=null
@@ -84,11 +86,25 @@ class ConferenceInviteTest {
                 rooms.getValue(1).close()
                 assertTrue(rooms.getValue(0).canContinue)
                 assertTrue(rooms.getValue(2).canContinue)
-                rooms.getValue(0).notifyDeparture()
+                val left=checkNotNull(rooms.getValue(0).promoteSurvivor()).also(survivors::add)
+                val right=checkNotNull(rooms.getValue(2).promoteSurvivor()).also(survivors::add)
+                assertFalse(rooms.getValue(0).canContinue)
+                assertFalse(rooms.getValue(2).canContinue)
+                right.control.received={ message ->
+                    when(message.optString("t")) {
+                        "hello" -> promotedHello.complete(Unit)
+                        "depart" -> lastPeerLeft.complete(Unit)
+                    }
+                }
+                assertTrue(left.control.send(JSONObject().put("t","hello")))
+            }
+            withTimeout(5000) { promotedHello.await() }
+            withContext(Dispatchers.Main) {
+                assertTrue(survivors.first().control.send(JSONObject().put("t","depart")))
             }
             withTimeout(5000) { lastPeerLeft.await() }
         } finally {
-            withContext(Dispatchers.Main) {scope.cancel(); rooms.values.forEach {it.close()}; incoming?.close()}
+            withContext(Dispatchers.Main) {scope.cancel(); rooms.values.forEach {it.close()}; survivors.forEach {it.close()}; incoming?.close()}
             tracks.forEach { it.dispose() }; source.dispose(); factory.dispose()
             check(root.canonicalFile.parentFile==app.cacheDir.canonicalFile); root.deleteRecursively()
         }

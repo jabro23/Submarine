@@ -76,7 +76,7 @@ import kotlinx.coroutines.launch
         else if(!granted) android.widget.Toast.makeText(context,"Для передачи видео разрешите доступ к камере",android.widget.Toast.LENGTH_SHORT).show()
     }
     var videoHelp by remember(call.id) { mutableStateOf(false) }
-    val showVideoButton=call.continuingWith==null && videoEnabled && call.phase==CallPhase.ACTIVE && !call.conferenceInvite && call.member==null && !call.inviting
+    val showVideoButton=videoEnabled && call.phase==CallPhase.ACTIVE && (!call.conferenceInvite || call.videoAvailable || call.continuingWith!=null) && call.member==null && !call.inviting
     fun enableCamera() {
         if(!call.videoAvailable) { videoHelp=true; return }
         if(ContextCompat.checkSelfPermission(context,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED) controller.startCamera(call.id)
@@ -253,7 +253,7 @@ import kotlinx.coroutines.launch
                         Text(if(call.recording) stringResource(LocalizedStrings.ui_stop_recording) else stringResource(LocalizedStrings.ui_record_the_conversation))
                     }
                     BoxWithConstraints(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
-                        val showInvite=call.member==null && call.continuingWith==null
+                        val showInvite=call.member==null
                         val count=2+(if(showInvite) 1 else 0)+(if(showVideoButton) 1 else 0)
                         val diameter by androidx.compose.animation.core.animateDpAsState(
                             minOf(64.dp,(maxWidth-6.dp*(count-1))/count),label="callButtonSize")
@@ -316,7 +316,7 @@ import kotlinx.coroutines.launch
         }
         LaunchedEffect(showVideoButton,call.videoAvailable) { if(!showVideoButton || call.videoAvailable) videoHelp=false }
         if(inviting && call.phase==CallPhase.ACTIVE && call.member==null && !call.inviting) {
-            CallInviteSheet(controller.contacts.filter { it.id!=call.peer },onDismiss={ inviting=false }) { id ->
+            CallInviteSheet(controller.contacts.filter { it.id!=(call.continuingWith?.id ?: call.peer) },onDismiss={ inviting=false }) { id ->
                 inviting=false
                 controller.invite(id)
             }
