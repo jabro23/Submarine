@@ -36,13 +36,22 @@ internal fun searchMatches(query: String, vararg fields: String): Boolean {
 }
 
 @Composable
-internal fun AppSearchField(value: String, change: (String) -> Unit, label: String, modifier: Modifier = Modifier) {
+internal fun AppSearchField(
+    value: String,
+    change: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    inDialog: Boolean = false
+) {
     val shape = RoundedCornerShape(24.dp)
     val colors = MaterialTheme.colorScheme
-    val hasGlass = LocalBlurRadius.current > 0f &&
+    val hasGlass = !inDialog && LocalBlurRadius.current > 0f &&
         (LocalCardBackdrop.current != null || LocalScrolledBackdrop.current != null)
-    val fill = if (hasGlass) frostedTint(colors.surfaceContainerHigh, .82f)
-        else paletteGlassColor(colors.surfaceContainerHigh).copy(alpha = .92f)
+    val fill = when {
+        inDialog -> paletteGlassColor(colors.surfaceContainerHighest)
+        hasGlass -> frostedTint(colors.surfaceContainerHigh, .82f)
+        else -> paletteGlassColor(colors.surfaceContainerHigh).copy(alpha = .92f)
+    }
     val coating = Brush.verticalGradient(listOf(
         androidx.compose.ui.graphics.lerp(fill, colors.onSurface.copy(alpha = fill.alpha), .08f),
         fill
@@ -84,12 +93,16 @@ internal fun ContactSearchDialog(contacts: List<Peer>, close: () -> Unit, select
     val results = remember(contacts, query) {
         contacts.filter { searchMatches(query, it.displayName, it.name) }.sortedBy { it.displayName.lowercase() }
     }
+    // The window blur is independent of the dialog size. Do not capture the chat wallpaper
+    // inside the dialog or recalculate a card backdrop for each animated height.
+    CompositionLocalProvider(LocalCardBackdrop provides null, LocalScrolledBackdrop provides null) {
     FrostedAlertDialog(
         onDismissRequest = close,
+        minimumContainerOpacity = .96f,
         title = { Text(stringResource(R.string.search_contacts)) },
         text = {
-            Column(Modifier.fillMaxWidth().animateContentSize(tween(180)), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                AppSearchField(query, { query = it }, stringResource(R.string.search_contact_name))
+            Column(Modifier.fillMaxWidth().animateContentSize(tween(135)), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                AppSearchField(query, { query = it }, stringResource(R.string.search_contact_name), inDialog = true)
                 val list = rememberLazyListState()
                 LaunchedEffect(query) { list.scrollToItem(0) }
                 LazyColumn(
@@ -121,4 +134,5 @@ internal fun ContactSearchDialog(contacts: List<Peer>, close: () -> Unit, select
         },
         confirmButton = { SettingsActionButton(stringResource(R.string.ui_close), useGlass = false, onClick = close) }
     )
+    }
 }

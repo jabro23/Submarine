@@ -291,15 +291,21 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
     fun closeSearch() {
         focusManager.clearFocus()
         keyboard?.hide()
-        query = ""
         searchOpen = false
     }
     BackHandler(enabled = searchOpen, onBack = ::closeSearch)
     Column(Modifier.fillMaxSize().scrollDecoration(scroll).verticalScroll(scroll).padding(24.dp),verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(LocalizedStrings.ui_settings), Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge)
             FilledTonalIconButton(
-                onClick = { if (searchOpen) closeSearch() else searchOpen = true },
+                onClick = {
+                    if (searchOpen) closeSearch()
+                    else {
+                        query = ""
+                        searchOpen = true
+                    }
+                },
                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer
@@ -318,12 +324,14 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             enter = expandVertically(animationSpec = tween(180), expandFrom = Alignment.Top) + fadeIn(tween(130)),
             exit = shrinkVertically(animationSpec = tween(150), shrinkTowards = Alignment.Top) + fadeOut(tween(105))
         ) {
-            AppSearchField(query, { query = it }, stringResource(LocalizedStrings.search_settings), Modifier.focusRequester(focusRequester))
+            AppSearchField(query, { query = it }, stringResource(LocalizedStrings.search_settings),
+                Modifier.padding(top = 16.dp).focusRequester(focusRequester))
             LaunchedEffect(Unit) {
                 withFrameNanos { }
                 focusRequester.requestFocus()
                 keyboard?.show()
             }
+        }
         }
         val sections = listOf(Triple("quick",stringResource(LocalizedStrings.ui_quick_setup),stringResource(LocalizedStrings.ui_connection_and_permissions)),Triple("profile",stringResource(LocalizedStrings.ui_profile),stringResource(LocalizedStrings.ui_photo_name_and_status)),Triple("general",stringResource(LocalizedStrings.ui_general),stringResource(LocalizedStrings.ui_chats_privacy_and_storage)),Triple("appearance",stringResource(LocalizedStrings.ui_appearance),stringResource(LocalizedStrings.ui_subject_fonts_and_background)),Triple("privacy",stringResource(LocalizedStrings.lock_privacy_settings),stringResource(LocalizedStrings.lock_privacy_subtitle)),Triple("notifications",stringResource(LocalizedStrings.ui_notifications),stringResource(LocalizedStrings.ui_messages_calls_and_work_in_the_background)),Triple("calls",stringResource(LocalizedStrings.ui_calls),stringResource(LocalizedStrings.ui_video_recording_and_incoming_calls)),Triple("network",stringResource(LocalizedStrings.ui_connection),stringResource(LocalizedStrings.ui_yandex_disk_and_the_queue_of_sending)),Triple("about",stringResource(LocalizedStrings.ui_about),stringResource(LocalizedStrings.ui_submarine_opportunities_and_authors)))
         val additional = listOf(
@@ -333,10 +341,14 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             Triple("security", stringResource(LocalizedStrings.ui_security), stringResource(LocalizedStrings.lock_privacy_settings)),
             Triple("profile", stringResource(LocalizedStrings.profile_forget), stringResource(LocalizedStrings.ui_profile))
         )
-        val results = if (query.isBlank()) sections else (sections + additional).filter { (_, title, subtitle) ->
+        val results = if (!searchOpen || query.isBlank()) sections else (sections + additional).filter { (_, title, subtitle) ->
             searchMatches(query, title, subtitle)
         }
-        Crossfade(results, animationSpec = tween(160), label = "Settings search results") { items ->
+        AnimatedContent(results, label = "Settings search results", transitionSpec = {
+            (fadeIn(tween(150)) togetherWith fadeOut(tween(100))).using(SizeTransform(clip = true) { _, _ ->
+                tween(150)
+            })
+        }) { items ->
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (items.isEmpty()) SettingsHint(stringResource(LocalizedStrings.search_no_results))
         items.forEach { (key,title,subtitle) ->
