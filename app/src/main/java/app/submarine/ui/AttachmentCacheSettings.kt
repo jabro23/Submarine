@@ -4,6 +4,8 @@ import androidx.compose.ui.res.stringResource
 import app.submarine.R.string as LocalizedStrings
 import android.text.format.Formatter
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -17,7 +19,14 @@ import app.submarine.data.attachmentCacheRetentionOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-@Composable fun AttachmentCacheSettings(repo: Repository) {
+@Composable fun AttachmentCacheSettings(repo: Repository, focusStorageMode: Boolean = false) {
+    val storageMode = remember { BringIntoViewRequester() }
+    LaunchedEffect(focusStorageMode) {
+        if (focusStorageMode) {
+            withFrameNanos { }
+            storageMode.bringIntoView()
+        }
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state by repo.state.collectAsState()
@@ -55,10 +64,12 @@ import kotlinx.coroutines.launch
         Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(stringResource(LocalizedStrings.ui_cash_of_investment),Modifier.padding(horizontal=settingsTextInset),style = MaterialTheme.typography.titleMedium)
             Text(sizes?.let { "На устройстве: ${Formatter.formatShortFileSize(context,it.first)}\nВ памяти: ${Formatter.formatShortFileSize(context,it.second)}" } ?: "Подсчитываем размер…")
-            Toggle(stringResource(LocalizedStrings.attachment_cache_plaintext),state.cacheDecryptedAttachments && allowed,enabled=!clearing && allowed) { enabled ->
-                changeCache(LocalizedStrings.attachment_cache_clear_failed) {
-                    repo.cacheDecryptedAttachments(enabled)
-                    if(!enabled) feedback(context.getString(LocalizedStrings.attachment_cache_plaintext_cleared),true)
+            Box(Modifier.bringIntoViewRequester(storageMode)) {
+                Toggle(stringResource(LocalizedStrings.attachment_cache_plaintext),state.cacheDecryptedAttachments && allowed,enabled=!clearing && allowed) { enabled ->
+                    changeCache(LocalizedStrings.attachment_cache_clear_failed) {
+                        repo.cacheDecryptedAttachments(enabled)
+                        if(!enabled) feedback(context.getString(LocalizedStrings.attachment_cache_plaintext_cleared),true)
+                    }
                 }
             }
             SettingsHint(stringResource(LocalizedStrings.attachment_cache_private_hint))

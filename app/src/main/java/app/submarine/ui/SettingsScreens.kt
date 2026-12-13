@@ -1,7 +1,6 @@
 package app.submarine.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
@@ -1039,14 +1038,7 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         RadioSetting(stringResource(LocalizedStrings.gif_library_title),state.saveGifInCache) { action { repo.saveGifInCache(true) } }
         SettingsHint(stringResource(LocalizedStrings.ui_cache_gifs_are_available_for_quick_selection))
         GifLibrarySettings(repo)
-        val attachmentSection = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
-        Box(Modifier.bringIntoViewRequester(attachmentSection)) { AttachmentCacheSettings(repo) }
-        LaunchedEffect(focusAttachmentStorage) {
-            if (focusAttachmentStorage) {
-                withFrameNanos { }
-                attachmentSection.bringIntoView()
-            }
-        }
+        AttachmentCacheSettings(repo, focusStorageMode = focusAttachmentStorage)
         SharedDiskSettings(repo)
         SettingsHeading(stringResource(LocalizedStrings.rotation_title))
         ExpandableSetting(state.autoRotateScreen,header={
@@ -1174,7 +1166,7 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
     }
 }
 
-@Composable internal fun PrivacySettings(repo:Repository) {
+@Composable internal fun PrivacySettings(repo: Repository, openAttachmentStorage: () -> Unit) {
     val state by repo.state.collectAsState()
     val scroll=rememberScrollState()
     val scope=rememberCoroutineScope()
@@ -1190,6 +1182,7 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         verticalArrangement=Arrangement.spacedBy(12.dp)) {
         Text(stringResource(LocalizedStrings.lock_privacy_settings),style=MaterialTheme.typography.headlineLarge)
         AppLockSettings()
+        SettingsActionButton(stringResource(LocalizedStrings.attachment_cache_plaintext), onClick = openAttachmentStorage)
         SettingsHeading(stringResource(LocalizedStrings.ui_communication_and_privacy))
         Toggle(stringResource(LocalizedStrings.ui_display_activity_status),state.showActivity) { save { repo.showActivity(it) } }
         SettingsHint(stringResource(LocalizedStrings.ui_messages_and_status_changes_indicate_activity_the))
