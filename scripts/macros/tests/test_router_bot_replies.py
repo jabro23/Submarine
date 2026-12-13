@@ -4,16 +4,84 @@ from pathlib import Path
 import sqlite3
 import sys
 import unittest
+from unittest.mock import patch
 import uuid
 import urllib.error
 
 BOT = Path(__file__).resolve().parents[1] / "group_bot"
 sys.path.insert(0, str(BOT))
 from meshcore_data import MSK, PingBotReplies
-from router_bot import HELP_TEXT, flush_outbox, millis, process, response_for
+from router_bot import GroupMesh, HELP_TEXT, exchange_group, flush_outbox, millis, process, response_for
 
 
 class RouterOutbox(unittest.TestCase):
+    def test_direct_command_reaches_group_when_admin_mailbox_is_unavailable(self):
+        now = millis()
+        group_id = str(uuid.uuid4())
+        line_id = str(uuid.uuid4())
+        members = ["admin", "bot", "other", "s22"]
+        event_id = str(uuid.uuid4())
+        profile = {"identity": "bot", "admin": {"id": "admin"}, "exportedAt": now-1000,
+                   "group": {"id": group_id, "version": 1, "members": members},
+                   "directInvitation": "bot-link", "name": "Bot", "status": "", "icon": ""}
+
+        class FakeDisk:
+            incoming = "/test"
+            sent = {}
+            def __init__(self, _profile, peer=None):
+                self.id = "admin" if peer is None else peer["id"]
+                self.messages = {}
+            def listing(self, _):
+                if self.id == "admin":
+                    raise urllib.error.HTTPError("", 404, "", {}, None)
+                return [{"name": name, "modified": datetime.now(MSK).isoformat()} for name in self.messages]
+            def read_packet(self, name):
+                return self.messages[name]
+            def send(self, name, payload):
+                self.sent[self.id, name] = json.loads(payload)
+
+        class FakeEnvelope:
+            def __init__(self, *_): pass
+            decode = staticmethod(lambda payload: payload)
+            encode = staticmethod(json.dumps)
+
+        with sqlite3.connect(":memory:") as db:
+            db.executescript("CREATE TABLE received(name TEXT PRIMARY KEY, at INTEGER);"
+                             "CREATE TABLE outbox(name TEXT PRIMARY KEY, packet BLOB);"
+                             "CREATE TABLE setting(key TEXT PRIMARY KEY, value TEXT);")
+            with patch("router_bot.Disk", FakeDisk), patch("router_bot.Envelope", FakeEnvelope), \
+                    patch("router_bot.peer_from_invitation", side_effect=lambda _link, author: {"id": author}):
+                admin_disk, admin_envelope = FakeDisk(profile), FakeEnvelope()
+                mesh = GroupMesh(profile, admin_disk, admin_envelope, db)
+                with db:
+                    mesh.reconcile()
+                    for peer in ("s22", "other"):
+                        mesh.receive_control({"op": "meshRouteRelay", "members": members, "version": now,
+                                              "author": peer, "value": "test-invitation"})
+                    mesh.receive_control({"op": "meshRoster", "members": members, "version": 2})
+                    mesh.reconcile()
+                    self.assertFalse(mesh.active)
+                    mesh.receive_control({"op": "meshActive", "members": members, "version": 2})
+                # Restart before the administrator disconnects and the direct command is sent.
+                mesh = GroupMesh(profile, admin_disk, admin_envelope, db)
+                with db:
+                    mesh.reconcile()
+                self.assertTrue(mesh.active)
+                command = {"group": group_id, "op": "meshLine", "version": 2, "line": {
+                    "id": line_id, "author": "s22", "name": "S22", "text": "/help", "time": now}}
+                mesh.channels["s22"][0].messages[event_id+".bin"] = {"packet": {"event": {
+                    "id": event_id, "origin": "s22", "chatId": "bot", "kind": "GROUP", "text": json.dumps(command)}}}
+                exchange_group(profile, admin_disk, admin_envelope, db, {}, {}, None, PingBotReplies(), mesh)
+                reply_id = str(uuid.uuid5(uuid.UUID(line_id), "bot"))
+                for recipient in ("s22", "other"):
+                    response = FakeDisk.sent[recipient, reply_id+".bin"]["packet"]["event"]
+                    self.assertEqual(response["chatId"], recipient)
+                    wire = json.loads(response["text"])
+                    self.assertEqual(wire["op"], "meshLine")
+                    self.assertEqual(wire["author"], line_id)
+                    self.assertEqual(wire["line"]["text"], HELP_TEXT)
+                self.assertEqual(FakeDisk.sent["s22", "ack-"+event_id+".bin"], {"ack": event_id})
+
     def test_failed_object_does_not_block_independent_ack(self):
         class Disk:
             sent = []
@@ -175,6 +243,49 @@ class RouterReplies(unittest.TestCase):
                 actual = response_for(self, definition, cache, None, replies, self.now)
                 self.assertTrue(actual.startswith(title))
                 self.assertEqual(1, actual.count(title))
+
+    def test_new_member_command_waits_for_roster_and_has_its_own_cooldown(self):
+        now = millis()
+        profile = {"identity": "bot", "name": "Bot", "status": "", "icon": "", "admin": {"id": "admin"},
+                   "group": {"id": "group", "members": ["bot", "known"], "version": 1}, "exportedAt": now-1000}
+        outgoing = {}
+        packets = {}
+
+        class FakeDisk:
+            incoming = "in"
+            def listing(self, _):
+                return [{"name": name, "modified": datetime.now(MSK).isoformat()} for name in packets]
+            def read_packet(self, name):
+                return packets[name]
+            def send(self, name, payload):
+                outgoing[name] = payload
+
+        class FakeEnvelope:
+            decode = staticmethod(lambda payload: payload)
+            encode = staticmethod(json.dumps)
+
+        def add(kind, **fields):
+            event_id = str(uuid.uuid4())
+            wire = {"group": "group", "op": kind, "version": 2, **fields}
+            packets[event_id+".bin"] = {"packet": {"event": {"kind": "GROUP", "id": event_id, "text": json.dumps(wire)}}}
+            return event_id
+
+        new_line, known_line = str(uuid.uuid4()), str(uuid.uuid4())
+        new_event = add("line", line={"id": new_line, "text": "/help.", "author": "new", "time": now})
+        add("line", line={"id": known_line, "text": "/help", "author": "known", "time": now})
+        with sqlite3.connect(":memory:") as db:
+            db.executescript("CREATE TABLE received(name TEXT PRIMARY KEY, at INTEGER);"
+                             "CREATE TABLE outbox(name TEXT PRIMARY KEY, packet BLOB);"
+                             "CREATE TABLE cooldown(command TEXT PRIMARY KEY, at INTEGER);"
+                             "CREATE TABLE setting(key TEXT PRIMARY KEY, value TEXT);")
+            process(profile, FakeDisk(), FakeEnvelope(), db, {}, {})
+            self.assertNotIn("ack-"+new_event+".bin", outgoing)
+            self.assertIn(str(uuid.uuid5(uuid.UUID(known_line), "bot"))+".bin", outgoing)
+            add("roster", members=["bot", "known", "new"])
+            process(profile, FakeDisk(), FakeEnvelope(), db, {}, {})
+            process(profile, FakeDisk(), FakeEnvelope(), db, {}, {})
+            self.assertIn("ack-"+new_event+".bin", outgoing)
+            self.assertIn(str(uuid.uuid5(uuid.UUID(new_line), "bot"))+".bin", outgoing)
 
     def test_queued_reply_targets_the_original_group_line(self):
         event_id, line_id = str(uuid.uuid4()), str(uuid.uuid4())

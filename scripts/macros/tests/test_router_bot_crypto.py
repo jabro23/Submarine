@@ -21,7 +21,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "group_bot"))
-from router_bot import MAGIC, Envelope, cloud_decrypt, cloud_encrypt, fingerprint, load_profile, millis, process, read_cloud_keyset
+from router_bot import MAGIC, Envelope, cloud_decrypt, cloud_encrypt, fingerprint, load_profile, millis, peer_from_invitation, process, read_cloud_keyset
 
 
 class CloudCompatibility(unittest.TestCase):
@@ -56,6 +56,32 @@ class CloudCompatibility(unittest.TestCase):
         public, _ = read_cloud_keyset((self.dir / "public.bin").read_bytes(), private=False)
         _, private = read_cloud_keyset((self.dir / "private.bin").read_bytes(), private=True)
         return public, private
+
+    def test_direct_group_invitation_authenticates_the_members_mailbox(self):
+        self.java_op("generate")
+        key = ec.generate_private_key(ec.SECP256R1())
+        author = fingerprint(key.public_key())
+        invitation = {"version": 2, "fingerprint": author, "name": 'Участник "S22"', "hosts": [],
+                      "port": 47473, "diskUrl": "https://disk.yandex.ru/d/test",
+                      "signingKey": base64.b64encode(key.public_key().public_bytes(
+                          serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).decode(),
+                      "encryptionKey": base64.b64encode((self.dir / "public.bin").read_bytes()).decode(),
+                      "signature": ""}
+
+        def encoded():
+            return json.dumps(invitation, ensure_ascii=False, separators=(",", ":")).encode()
+
+        def link():
+            return "submarine://invite/" + base64.urlsafe_b64encode(encoded()).decode().rstrip("=")
+
+        invitation["signature"] = base64.b64encode(key.sign(encoded(), ec.ECDSA(hashes.SHA256()))).decode()
+        self.assertEqual(peer_from_invitation(link(), author)["diskUrl"], invitation["diskUrl"])
+        with self.assertRaises(ValueError):
+            peer_from_invitation(link(), "0"*64)
+        invitation["diskUrl"] = "https://disk.yandex.ru/d/replaced"
+        from cryptography.exceptions import InvalidSignature
+        with self.assertRaises(InvalidSignature):
+            peer_from_invitation(link(), author)
 
     def test_round_trip_in_both_directions(self):
         for variant in (None, "RAW", "CRUNCHY", "LEGACY"):

@@ -688,7 +688,7 @@ class MainActivity : ComponentActivity() {
             groupPage=null
             tab="network"
         }
-        val remindDiskSignIn=rememberDiskSignInReminder(::openDiskSignIn)
+        val remindDiskSignIn=rememberDiskSignInReminder(::openDiskSignIn, state.diskUrl.isNotEmpty())
         val helmAngle=rememberHelmAngle(tab=="chats" && forwarding==null && shownChat==null && groupPage==null)
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         val listWallpaperBackdrop=listBackdrop.takeIf { listWallpaperKey.isNotEmpty() && blurStrength>0f }
@@ -873,7 +873,7 @@ class MainActivity : ComponentActivity() {
                                 busy=true
                                 preparing=attachments.isNotEmpty()
                                 action {
-                                    if(peer!=null) remindDiskSignIn()
+                                    if(peer!=null && edit==null) remindDiskSignIn()
                                     peer?.id?.let { transport.noteTyping(it,false) }
                                     try {
                                         when {
@@ -1004,7 +1004,7 @@ class MainActivity : ComponentActivity() {
         }
         if(invite) key(invitationInput,addingToFolder) { InviteDialog(repo,invitationInput,addingToFolder==null,onClose = { invite = false; invitationInput=null; addingToFolder=null },copy = ::copy,share = {
             context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT,repo.invitation()) },"Пригласить в Submarine"))
-        },add={value,host -> repo.addPeer(value,host,addingToFolder)},requestViaGroup={group,target,accept ->
+        },add={value,host -> repo.addPeer(value,host,addingToFolder)},openDiskSetup=::openDiskSignIn,requestViaGroup={group,target,accept ->
             repo.groupContact(group,target,accept)
         },openGroupLink={url ->
             invite=false; invitationInput=null; addingToFolder=null
@@ -2034,8 +2034,10 @@ private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun InviteDialog(repo: Repository,initialInvitation:String?,shareFirst:Boolean,onClose: ()->Unit,copy: (String)->Unit,share: ()->Unit,
-    add:suspend (Invitation,String)->Unit,requestViaGroup:suspend (String,String,Boolean)->Unit,openGroupLink:((String)->Unit)?=null) {
+    add:suspend (Invitation,String)->Unit,requestViaGroup:suspend (String,String,Boolean)->Unit,openGroupLink:((String)->Unit)?=null,openDiskSetup:(()->Unit)?=null) {
     val inviteShareContext=LocalContext.current
+    val diskAccount=remember(inviteShareContext) { app.submarine.net.YandexAccount(inviteShareContext) }
+    var diskWarning by remember { mutableStateOf<Int?>(null) }
     val inviteState by repo.state.collectAsStateWithLifecycle()
     var input by remember { mutableStateOf(initialInvitation.orEmpty()) }
     var parsed by remember { mutableStateOf<Invitation?>(null) }
@@ -2059,6 +2061,7 @@ private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val
         error=null
         scope.launch {
             try {
+                diskWarning=diskExchangeWarning(diskAccount,inviteState.diskUrl.isNotEmpty())
                 work()
                 parsed=null
                 input=""
@@ -2132,6 +2135,7 @@ private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val
         }
     }
     val inviteScroll = rememberScrollState()
+    LaunchedEffect(diskWarning) { if(diskWarning!=null) inviteScroll.animateScrollTo(0) }
     val showingQr=shareTab && (!BuildConfig.GROUP_BOT || inviteState.diskUrl.isNotEmpty())
     val controlsPadding=if(showingQr) Modifier.padding(horizontal=16.dp) else Modifier
     val sheetContent=if(showingQr) Modifier.fillMaxHeight() else Modifier
@@ -2144,6 +2148,20 @@ private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val
             Row(Modifier.fillMaxWidth().then(controlsPadding),horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 FilterChip(selected=shareTab,onClick={shareTab=true},enabled=!saving,label={Text(stringResource(LocalizedStrings.ui_my_qr))},modifier=Modifier.weight(1f))
                 FilterChip(selected=!shareTab,onClick={shareTab=false},enabled=!saving,label={Text(stringResource(LocalizedStrings.ui_add_a_friend))},modifier=Modifier.weight(1f))
+            }
+            if(!shareTab) diskWarning?.let { warning ->
+                Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),
+                    color=MaterialTheme.colorScheme.errorContainer,contentColor=MaterialTheme.colorScheme.onErrorContainer) {
+                    Column(Modifier.padding(12.dp).semantics { liveRegion=LiveRegionMode.Polite }) {
+                        Text(stringResource(warning),style=MaterialTheme.typography.bodyMedium)
+                        openDiskSetup?.let { open ->
+                            TextButton(onClick={onClose(); open()},enabled=!saving) {
+                                Text(stringResource(if(warning==LocalizedStrings.disk_sign_in_missing_notice)
+                                    LocalizedStrings.disk_sign_in_open_action else LocalizedStrings.disk_exchange_setup_open_action))
+                            }
+                        }
+                    }
+                }
             }
             if(!shareTab) AnimatedContent(feedback,transitionSpec={(fadeIn(tween(190)) togetherWith fadeOut(tween(150)))},
                 label="Invitation feedback") { message ->

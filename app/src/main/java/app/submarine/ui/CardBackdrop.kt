@@ -422,7 +422,7 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
     preferContent:Boolean=false,border:BorderStroke?=null,keepAnchorFocus:Boolean=false,
     content:@Composable ColumnScope.()->Unit) {
     val contentBackdrop=scrolledBackdrop.takeIf { preferContent || LocalPopupGlassSource.current==app.submarine.core.PopupGlassSource.SCREEN }
-    val blur=LocalCardBackdrop.current!=null || contentBackdrop!=null
+    val blur=supportsLiquidGlass && (LocalCardBackdrop.current!=null || contentBackdrop!=null)
     val color=MaterialTheme.colorScheme.surfaceContainerHigh
     val scrollHeight=if(fadeScrollEdges) {
         val density=LocalDensity.current

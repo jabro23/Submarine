@@ -28,9 +28,9 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
@@ -68,6 +68,28 @@ private val trainLightColors=lightColorScheme(
     outlineVariant=Color(0xFFC5D0D6)
 )
 
+@Composable private fun TrainPopupStyle(backdrop: ScrolledBackdrop?, content: @Composable () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val background = colors.surface.copy(alpha = 1f)
+    val accent = colors.primary.copy(alpha = 1f)
+    MaterialTheme(colorScheme = colors.copy(
+        surface = background,
+        surfaceContainerHigh = lerp(background, accent, .15f),
+        primaryContainer = lerp(background, accent, .34f),
+        onPrimaryContainer = colors.onSurface,
+        secondaryContainer = lerp(background, accent, .26f),
+        onSecondaryContainer = colors.onSurface
+    )) {
+        if (supportsLiquidGlass) MacroPopupBackdrop(backdrop, content)
+        else CompositionLocalProvider(
+            LocalBlurRadius provides 0f,
+            LocalCardBackdrop provides null,
+            LocalScrolledBackdrop provides null,
+            content = content
+        )
+    }
+}
+
 @Composable private fun TrainScheduleAlert(whiteBackground:Boolean,onDismissRequest:()->Unit,
     title:@Composable ()->Unit,text:@Composable ()->Unit,confirmButton:@Composable ()->Unit) {
     if(whiteBackground) MaterialTheme(colorScheme=trainLightColors) {
@@ -75,13 +97,18 @@ private val trainLightColors=lightColorScheme(
             FrostedAlertDialog(onDismissRequest=onDismissRequest,title=title,text=text,confirmButton=confirmButton,
                 containerColor=Color.White,minimumContainerOpacity=1f,useWindowFrost=false)
         }
-    } else FrostedAlertDialog(onDismissRequest=onDismissRequest,title=title,text=text,confirmButton=confirmButton)
+    } else if (supportsLiquidGlass) {
+        FrostedAlertDialog(onDismissRequest=onDismissRequest,title=title,text=text,confirmButton=confirmButton)
+    } else {
+        FrostedAlertDialog(onDismissRequest=onDismissRequest,title=title,text=text,confirmButton=confirmButton,
+            containerColor=MaterialTheme.colorScheme.surface,minimumContainerOpacity=1f,useWindowFrost=false)
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class,ExperimentalLayoutApi::class)
 @Composable internal fun TrainMacroDialog(repo:Repository,options:TrainMacroOptions,command:TrainCommand,close:()->Unit,
     screenBackdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current,promptForSetup:Boolean=true,
-    sendToChat:(suspend (String)->Unit)?=null) = MacroPopupBackdrop(screenBackdrop) {
+    sendToChat:(suspend (String)->Unit)?=null) = TrainPopupStyle(screenBackdrop) {
     val context=LocalContext.current
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     val scope=rememberCoroutineScope()
@@ -513,7 +540,8 @@ private enum class TrainPicker(val title:String,val level:Int=-1) {
     val remaining=trip.departureInstant?.toEpochMilli()?.let { (it-now+999)/1000 }?.takeIf { it>=0L }
     val tint=if(nearest || tracking) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
     val shape=RoundedCornerShape(20.dp)
-    val modifier=Modifier.fillMaxWidth().clip(shape).cardBackdrop(shape)
+    val modifier=Modifier.fillMaxWidth()
+    val cardColor=if(supportsLiquidGlass) macroResultTint(tint) else tint.copy(alpha=1f)
     val card:@Composable ()->Unit={
         Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -544,8 +572,8 @@ private enum class TrainPicker(val title:String,val level:Int=-1) {
             trip.arrivalPlatform?.let { Text("Прибытие · путь / платформа: $it",style=MaterialTheme.typography.labelMedium) }
         }
     }
-    if(onOpen==null) Surface(modifier,shape=shape,color=macroResultTint(tint),content=card)
-    else Surface(onClick=onOpen,modifier=modifier,shape=shape,color=macroResultTint(tint),content=card)
+    if(onOpen==null) Surface(modifier,shape=shape,color=cardColor,content=card)
+    else Surface(onClick=onOpen,modifier=modifier,shape=shape,color=cardColor,content=card)
 }
 
 @Composable private fun TrainTimeColumn(label:String,time:String?,station:String?,modifier:Modifier) {

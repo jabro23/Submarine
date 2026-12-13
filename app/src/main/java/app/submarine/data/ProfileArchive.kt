@@ -51,7 +51,8 @@ import kotlinx.serialization.encodeToString
 @Serializable internal data class RouterBotProfile(
     val identity:String,val signer:SignerRecord,val cloud:ByteArray,
     val name:String,val status:String,val icon:String,val admin:Peer,val group:ProfileGroup,
-    val diskPath:String,val token:String,val exportedAt:Long,val avatar:String="",val diskUrl:String=""
+    val diskPath:String,val token:String,val exportedAt:Long,val avatar:String="",val diskUrl:String="",
+    val directInvitation:String=""
 )
 internal object ProfileArchive {
     // Version 1 fixes both the KDF cost and authenticated header format.

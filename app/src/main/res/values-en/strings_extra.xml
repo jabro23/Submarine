@@ -135,6 +135,8 @@
     <string name="send_typing_status">"Send typing status"</string>
     <string name="send_typing_status_hint">"The other person can see when you type on a direct connection. Typing status is never sent through Yandex Disk."</string>
     <string name="disk_sign_in_missing_notice">"You’re not signed in to Yandex Disk."</string>
+    <string name="disk_exchange_setup_missing_notice">"You are signed in to Yandex. Set up the exchange folder to deliver messages."</string>
+    <string name="disk_exchange_setup_open_action">"Set up exchange"</string>
     <string name="disk_sign_in_open_action">"Go to sign-in"</string>
     <string name="attachment_cache_plaintext">"Keep decrypted copies"</string>
     <string name="attachment_cache_private_hint">"Originals are always encrypted. Keeping decrypted copies off is safer. After you restart Submarine, it decrypts each attachment the first time it is needed in a chat.\n\nTurn this on to reopen files faster. Unencrypted copies stay in the private cache until cleared and do not appear in your gallery. This option is unavailable when app lock is on."</string>

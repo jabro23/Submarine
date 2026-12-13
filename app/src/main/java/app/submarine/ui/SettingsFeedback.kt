@@ -15,7 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
+
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import app.submarine.R.string as Strings
@@ -84,20 +84,32 @@ private class Notice(val text:String,val success:Boolean,val actionLabel:String?
     }
 }
 
-@Composable internal fun rememberDiskSignInReminder(openSignIn: (() -> Unit)?): () -> Unit {
+internal suspend fun diskExchangeWarning(account: YandexAccount, diskConfigured: Boolean): Int? {
+    val signedIn = try { account.isSignedIn() }
+    catch (e: CancellationException) { throw e }
+    catch (_: Exception) { false }
+    return when {
+        !signedIn -> Strings.disk_sign_in_missing_notice
+        !diskConfigured -> Strings.disk_exchange_setup_missing_notice
+        else -> null
+    }
+}
+
+@Composable internal fun rememberDiskSignInReminder(openSignIn: (() -> Unit)?, diskConfigured: Boolean = true): () -> Unit {
     val context=LocalContext.current
     val account=remember(context) { YandexAccount(context) }
     val scope=rememberCoroutineScope()
     val notice=LocalSettingsActionFeedback.current
-    val message=stringResource(Strings.disk_sign_in_missing_notice)
-    val actionLabel=stringResource(Strings.disk_sign_in_open_action)
+    val configured by rememberUpdatedState(diskConfigured)
     val open by rememberUpdatedState(openSignIn)
     return {
         if(open!=null) scope.launch {
-            val signedIn=try { account.isSignedIn() }
-            catch(e: CancellationException) { throw e }
-            catch(_: Exception) { false }
-            if(!signedIn) open?.let { notice(message,actionLabel,it) }
+            val warning=diskExchangeWarning(account,configured)
+            if(warning!=null) open?.let { action ->
+                val label=if(warning==Strings.disk_sign_in_missing_notice) Strings.disk_sign_in_open_action
+                    else Strings.disk_exchange_setup_open_action
+                notice(context.getString(warning),context.getString(label),action)
+            }
         }
     }
 }

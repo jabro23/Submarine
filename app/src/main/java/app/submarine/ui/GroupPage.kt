@@ -330,7 +330,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
         }) {
             SettingsFeedbackHost(noticeModifier=Modifier.statusBarsPadding()) {
             val feedback=LocalSettingsFeedback.current
-            val remindDiskSignIn=rememberDiskSignInReminder(openDiskSignIn)
+            val remindDiskSignIn=rememberDiskSignInReminder(openDiskSignIn,state.diskUrl.isNotEmpty())
             LaunchedEffect(error) { if(error.isNotBlank()) { feedback(error,false); error="" } }
             Box(Modifier.fillMaxSize()) {
             val scrolledBackdrop=rememberScrolledBackdrop()
@@ -552,7 +552,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                         val ranges=remember(group.lines,group.forwardedLines,group.reactions,group.lineChanges,state.mergeMinuteMessages,measurements,fontScale) {
                             val widths=GroupingWidth(fontScale)
                             if(state.mergeMinuteMessages) MinuteLayoutIndex(group.lines,measurements,key={ it.id },author={ line ->
-                                line.author.takeIf { !line.system && line.album==null && line.attachment?.isVideoCircle!=true &&
+                                line.author.takeIf { !line.system && line.album==null && line.attachment?.isVideoCircle!=true && radiogramText(line.text)==null &&
                                     group.lineChanges[line.id]?.text==null && group.reactions[line.id].isNullOrEmpty() }
                             },time={ it.time },forwarded={ it.id in group.forwardedLines },groupingWidth={ widths.of(it.text,it.attachment!=null) }) else null
                         }
@@ -656,7 +656,10 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                         if(count==0) "Создать ссылку и управлять заявками" else "Ожидают рассмотрения: $count",
                                         {publicInvitationOpen=true},!busy)
                                 }
-                                val proposals=group.invitationProposals.filter { admin || it.proposer==repo.identity.id }.asReversed()
+                                val proposals=group.invitationProposals.filter {
+                                    (admin || it.proposer==repo.identity.id) &&
+                                        (it.status==GroupProposalStatus.WAITING || it.status==GroupProposalStatus.SENT)
+                                }.asReversed()
                                 if(proposals.isNotEmpty()) item("invite-proposals") {
                                     Text(stringResource(LocalizedStrings.group_proposals),style=MaterialTheme.typography.titleMedium)
                                 }
@@ -776,6 +779,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                                 FilledTonalButton(onClick={
                                                     if(!sending) {
                                                         sending=true
+                                                        remindDiskSignIn()
                                                         scope.launch {
                                                             try { repo.resendGroupInvitation(group.id,actor,uploads) }
                                                             catch(e:kotlinx.coroutines.CancellationException) { throw e }
@@ -821,6 +825,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 val remaining=(GROUP_SIZE_LIMIT-group.members.size-group.pending.size).coerceAtLeast(0)
                                 GroupInviteDialog(eligible,if(admin) remaining else minOf(remaining,(10-waiting.size).coerceAtLeast(0)),
                                     {inviteMembers=false},propose=!admin,backdrop=headerBackdrop) { ids ->
+                                    remindDiskSignIn()
                                     run {
                                         if(admin) repo.inviteGroupMembers(group.id,ids) else repo.proposeGroupInvite(group.id,ids)
                                     }

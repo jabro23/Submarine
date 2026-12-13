@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Receive signed Submarine group traffic via the administrator's Disk mailbox."""
+"""Receive signed Submarine group traffic over Yandex Disk."""
 import argparse
 import base64
 from datetime import datetime
@@ -34,7 +34,7 @@ LIMIT = 21 * 1024 * 1024
 MESSAGE_ID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 COMMAND_FILES = ("weather", "weather_hourly", "weather_daily", "radiation", "radiation_history")
 SOURCE_FILES = {"weather.json": "weather_cache.json", "radiation.json": "rad_history.json"}
-BOT_VERSION = "detailed-format-4"
+BOT_VERSION = "detailed-format-6"
 HELP_TEXT = (
     "/w погода\n"
     "/wh прогноз 3ч\n"
@@ -221,10 +221,19 @@ def cloud_decrypt(keys, ciphertext, info):
     raise InvalidTag("Пакет HPKE не прошёл проверку")
 
 
+def proof_key(proof, root):
+    if len(proof) <= 128:
+        return root, proof
+    magic, length = struct.unpack(">4sH", proof[:6])
+    if magic != b"SMT1" or not 1 <= length <= 1536 or not 8 <= len(proof)-6-length <= 128:
+        raise ValueError("Неверная подпись пакета")
+    return checked_delegate(proof[6:6+length], root), proof[6+length:]
+
+
 class Envelope:
-    def __init__(self, profile):
+    def __init__(self, profile, peer=None):
         self.own = profile["identity"]
-        admin = profile["admin"]
+        admin = profile["admin"] if peer is None else peer
         self.peer = admin["id"]
         self.peer_key = serialization.load_der_public_key(base64.b64decode(admin["signingKey"], validate=True))
         signer = profile["signer"]
@@ -248,13 +257,7 @@ class Envelope:
             raise ValueError("Неизвестный формат пакета")
         proof, ciphertext = raw[4:4+size], raw[4+size:]
         context = self.binding(self.peer, self.own)
-        key = self.peer_key
-        if size > 128:
-            magic, length = struct.unpack(">4sH", proof[:6])
-            if magic != b"SMT1" or not 1 <= length <= 1536 or not 8 <= size-6-length <= 128:
-                raise ValueError("Неверная подпись пакета")
-            key = checked_delegate(proof[6:6+length], key)
-            proof = proof[6+length:]
+        key, proof = proof_key(proof, self.peer_key)
         key.verify(proof, context+ciphertext, ec.ECDSA(hashes.SHA256()))
         inflater = zlib.decompressobj()
         plain = inflater.decompress(cloud_decrypt(self.cloud_private, ciphertext, context), LIMIT+1)
@@ -288,10 +291,10 @@ def mailbox(sender, recipient):
 
 
 class Disk:
-    def __init__(self, profile):
+    def __init__(self, profile, peer=None):
         self.opener = urllib.request.build_opener(NoRedirect())
         self.token = profile["token"]
-        admin = profile["admin"]
+        admin = profile["admin"] if peer is None else peer
         self.public = admin["diskUrl"]
         self.incoming = "/" + mailbox(admin["id"], profile["identity"])
         self.outgoing = profile["diskPath"] + "/" + mailbox(profile["identity"], admin["id"])
@@ -425,14 +428,18 @@ def response_for(disk, definition, cache, source_dir, replies, now=None):
     return (value if meshcore_format else definition["reply"].replace("{value}", value))[:3000]
 
 
+def packet_for(profile, recipient, wire, event_id):
+    event = {"id": event_id, "messageId": event_id, "origin": profile["identity"], "chatId": recipient,
+             "kind": "GROUP", "timestamp": millis(), "text": json.dumps(wire, ensure_ascii=False)}
+    return {"packet": {"name": profile["name"], "status": profile["status"],
+                       "avatar": profile.get("avatar") or profile["icon"], "event": event}}
+
+
 def send_response(profile, text, event_id, reply_to=None):
     wire = {"op": "say", "group": profile["group"]["id"], "value": text}
     if reply_to is not None:
         wire["author"] = reply_to
-    event = {"id": event_id, "messageId": event_id, "origin": profile["identity"], "chatId": profile["admin"]["id"],
-             "kind": "GROUP", "timestamp": millis(), "text": json.dumps(wire, ensure_ascii=False)}
-    return {"packet": {"name": profile["name"], "status": profile["status"],
-                       "avatar": profile.get("avatar") or profile["icon"], "event": event}}
+    return packet_for(profile, profile["admin"]["id"], wire, event_id)
 
 
 def queue_response(db, envelope, profile, text, response_id, reply_to=None):
@@ -451,17 +458,161 @@ def welcome_member(db, envelope, profile, event, wire, row):
         return
     name = " ".join(row["name"].split())[:80] if isinstance(row.get("name"), str) else ""
     greeting = f"👋 Добро пожаловать, {name}!" if name else "👋 Добро пожаловать в группу!"
-    message = greeting + "\n\nЯ Submarine Bot. Могу показать текущую погоду, прогноз и историю измерений радиации.\n\nДля списка команд отправьте /help."
+    message = greeting + "\n\nЯ Submarine Bot. Могу показать текущую погоду, прогноз и историю измерений радиации.\n\nДля списка команд отправьте /help"
     queue_response(db, envelope, profile, message, response_id)
 
 
-def process(profile, disk, envelope, db, commands, cache, source_dir=None, replies=None):
+def peer_from_invitation(link, author):
+    prefix = "submarine://invite/"
+    if not isinstance(link, str) or not link.startswith(prefix) or len(link) >= 10000:
+        raise ValueError("Неизвестный формат ключей группы")
+    encoded = link[len(prefix):]
+    invitation = json.loads(base64.b64decode(encoded + "="*(-len(encoded)%4), altchars=b"-_", validate=True))
+    fields = ("version", "fingerprint", "name", "hosts", "port", "diskUrl", "signingKey", "encryptionKey", "signature")
+    if not isinstance(invitation, dict) or set(invitation) != set(fields):
+        raise ValueError("Некорректные поля ключей группы")
+    if invitation["version"] != 2 or invitation["fingerprint"] != author or invitation["hosts"] != []:
+        raise ValueError("Отпечаток участника не совпадает")
+    url = urllib.parse.urlsplit(invitation["diskUrl"])
+    if (url.scheme != "https" or url.netloc not in ("disk.yandex.ru", "disk.yandex.com", "disk.yandex.com.tr", "yadi.sk")
+            or not url.path.startswith("/d/") or len(invitation["diskUrl"]) > 2048):
+        raise ValueError("Недопустимый адрес Диска участника")
+    root = serialization.load_der_public_key(base64.b64decode(invitation["signingKey"], validate=True))
+    if not isinstance(root, ec.EllipticCurvePublicKey) or fingerprint(root) != author:
+        raise ValueError("Ключ участника не совпадает")
+    signed = {k: invitation[k] for k in fields}
+    signed["signature"] = ""
+    key, proof = proof_key(base64.b64decode(invitation["signature"], validate=True), root)
+    key.verify(proof, json.dumps(signed, ensure_ascii=False, separators=(",", ":")).encode(), ec.ECDSA(hashes.SHA256()))
+    read_cloud_keyset(base64.b64decode(invitation["encryptionKey"], validate=True), private=False)
+    return {"id": author, **{k: invitation[k] for k in ("name", "diskUrl", "signingKey", "encryptionKey")}}
+
+
+class GroupMesh:
+    def __init__(self, profile, disk, envelope, db):
+        self.profile, self.disk, self.envelope, self.db = profile, disk, envelope, db
+        self.members = frozenset()
+        self.channels = {}
+        saved = db.execute("SELECT value FROM setting WHERE key='direct_group'").fetchone()
+        self.state = json.loads(saved[0]) if saved else {}
+
+    @property
+    def group(self):
+        return self.profile["group"]
+
+    @property
+    def active(self):
+        return bool(self.state.get("active") and self.members == frozenset(self.group["members"])
+                    and self.state.get("ready") == self.state.get("epoch"))
+
+    def save(self):
+        self.db.execute("REPLACE INTO setting VALUES ('direct_group',?)", (json.dumps(self.state),))
+
+    def reconcile(self):
+        members = frozenset(self.group["members"])
+        if members != self.members:
+            if members != frozenset(self.state.get("members", [])):
+                self.state = {"members": sorted(members)}
+                self.channels.clear()
+            self.members = members
+            for peer, route in self.state.get("routes", {}).items():
+                if peer in members and peer not in self.channels:
+                    self.channels[peer] = (Disk(self.profile, route), Envelope(self.profile, route))
+        if self.profile["identity"] not in members:
+            self.save()
+            return
+        targets = members - {self.profile["identity"], self.profile["admin"]["id"]}
+        now = millis()
+        if ((not self.state.get("epoch") or targets - self.channels.keys()) and
+                now-self.state.get("advertised", 0) >= 60_000):
+            self.control("meshRoute", now, value=self.profile["directInvitation"], author="requestRoutes")
+            self.state["advertised"] = now
+        epoch = self.state.get("epoch")
+        if epoch and self.state.get("ready") != epoch and targets <= self.channels.keys():
+            self.control("meshReady", epoch)
+            self.state["ready"] = epoch
+        self.save()
+
+    def control(self, op, version, **fields):
+        wire = {"op": op, "group": self.group["id"], "members": sorted(self.members),
+                "version": version, **fields}
+        event_id = str(uuid.uuid4())
+        self.queue(self.profile["admin"]["id"], event_id, packet_for(self.profile, self.profile["admin"]["id"], wire, event_id))
+
+    def receive_control(self, wire):
+        op = wire.get("op")
+        if op not in ("meshRouteRelay", "meshRoster", "meshActive"):
+            return True
+        version = wire.get("version")
+        members = wire.get("members")
+        if (type(version) is not int or version <= 0 or not isinstance(members, list)
+                or not all(isinstance(item, str) for item in members)):
+            return True
+        if frozenset(members) != frozenset(self.group["members"]):
+            return not frozenset(members) - frozenset(self.group["members"])
+        if self.members != frozenset(members):
+            self.reconcile()
+        if op == "meshRouteRelay":
+            author = wire.get("author")
+            if author not in self.members - {self.profile["identity"], self.profile["admin"]["id"]}:
+                return True
+            revisions = self.state.setdefault("route_versions", {})
+            if version <= revisions.get(author, 0):
+                return True
+            try:
+                route = peer_from_invitation(wire.get("value"), author)
+                self.channels[author] = (Disk(self.profile, route), Envelope(self.profile, route))
+            except (ValueError, KeyError, TypeError, InvalidSignature):
+                return True
+            self.state.setdefault("routes", {})[author] = route
+            revisions[author] = version
+        elif op == "meshRoster" and version >= self.group["version"] and version > self.state.get("epoch", 0):
+            self.state.update(epoch=version, active=False)
+        elif op == "meshActive":
+            if version > self.state.get("epoch", 0):
+                return False
+            if version == self.state.get("epoch"):
+                self.state["active"] = True
+        self.save()
+        return True
+
+    def queue(self, recipient, file_id, packet):
+        is_admin = recipient == self.profile["admin"]["id"]
+        envelope = self.envelope if is_admin else self.channels[recipient][1]
+        filename = file_id + ".bin" + ("" if is_admin else ":" + recipient)
+        self.db.execute("INSERT OR IGNORE INTO outbox VALUES (?,?)", (filename, envelope.encode(packet)))
+
+    def send(self, name, payload):
+        filename, sep, peer = name.partition(":")
+        if not sep:
+            return self.disk.send(filename, payload)
+        if peer not in self.group["members"] or self.profile["identity"] not in self.group["members"]:
+            raise ValueError("Участник больше не входит в группу")
+        if peer not in self.channels:
+            raise OSError("Маршрут участника пока недоступен")
+        return self.channels[peer][0].send(filename, payload)
+
+    def response(self, row, text):
+        reply_id = str(uuid.uuid5(uuid.UUID(row["id"]), self.profile["identity"]))
+        reply = {"messageId": row["id"], "author": row["author"], "excerpt": row["text"][:500], "attachmentName": ""}
+        wire = {"op": "meshLine", "group": self.group["id"], "version": self.state["epoch"],
+                "author": row["id"], "value": json.dumps(reply, ensure_ascii=False),
+                "line": {"id": reply_id, "author": self.profile["identity"], "name": self.profile["name"],
+                         "text": text, "time": millis()}}
+        for peer in sorted(self.members - {self.profile["identity"]}):
+            self.queue(peer, reply_id, packet_for(self.profile, peer, wire, reply_id))
+
+
+def process(profile, disk, envelope, db, commands, cache, source_dir=None, replies=None, mesh=None, sender=None):
     replies = replies if replies is not None else PingBotReplies()
     group = profile["group"]
     cutoff = max(profile["exportedAt"] - 30_000, millis() - 172_800_000)
     with db:
         db.execute("""CREATE TABLE IF NOT EXISTS received_events(
             id TEXT PRIMARY KEY, digest TEXT NOT NULL, received_at INTEGER NOT NULL)""")
+        db.execute("CREATE TABLE IF NOT EXISTS cooldown(command TEXT PRIMARY KEY,at INTEGER)")
+        db.execute("""CREATE TABLE IF NOT EXISTS foreign_group_packets(
+            group_id TEXT, file_id TEXT, modified INTEGER, PRIMARY KEY(group_id,file_id))""")
     candidates = []
     for row in disk.listing(disk.incoming):
         modified = int(datetime.fromisoformat(row["modified"].replace("Z", "+00:00")).timestamp() * 1000)
@@ -470,9 +621,13 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
         name = row["name"]
         if not name.startswith("00000000-") and name.endswith((".bin", ".meta")) and MESSAGE_ID.fullmatch(name.rsplit(".", 1)[0]):
             candidates.append((modified, name))
-    for _, name in sorted(candidates):
+    for modified, name in sorted(candidates):
         file_id = name.rsplit(".", 1)[0]
-        if db.execute("SELECT 1 FROM received WHERE name=?", (file_id,)).fetchone():
+        file_key = file_id if sender is None else sender + ":" + file_id
+        if db.execute("SELECT 1 FROM received WHERE name=?", (file_key,)).fetchone():
+            continue
+        if db.execute("SELECT 1 FROM foreign_group_packets WHERE group_id=? AND file_id=? AND modified=?",
+                      (group.get("id"), file_key, modified)).fetchone():
             continue
         try:
             raw = disk.read_packet(name)
@@ -499,55 +654,90 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
                 wire = json.loads(event["text"])
             except (KeyError, TypeError, ValueError):
                 continue
-            if not isinstance(wire, dict) or wire.get("group") != group["id"]:
-                # Another group export can share this mailbox. Only its own worker acknowledges it.
+            if not isinstance(wire, dict):
                 continue
+            if wire.get("group") != group["id"]:
+                # Remember authenticated objects that belong to another group without acknowledging them.
+                with db:
+                    db.execute("INSERT OR REPLACE INTO foreign_group_packets VALUES (?,?,?)",
+                               (group["id"], file_key, modified))
+                continue
+            row = wire.get("line")
+            version = wire.get("version")
+            if (wire.get("op") == "line" and isinstance(row, dict) and type(version) is int
+                    and version > group["version"] and row.get("author") not in group["members"]
+                    and isinstance(row.get("time"), int) and row["time"] >= millis()-300_000):
+                # The administrator's roster may arrive after a new member's command.
+                continue
+        row = wire.get("line") if wire is not None else None
+        direct = wire is not None and wire.get("op") == "meshLine"
+        if sender is not None and not direct:
+            continue
+        if direct:
+            author = sender or profile["admin"]["id"]
+            if (mesh is None or not mesh.active or wire.get("version") != mesh.state.get("epoch")
+                    or event.get("origin") != author or event.get("chatId") != profile["identity"]
+                    or not isinstance(row, dict) or row.get("author") != author
+                    or not isinstance(row.get("id"), str) or not MESSAGE_ID.fullmatch(row["id"])
+                    or not isinstance(row.get("text"), str) or len(row["text"]) > 3000
+                    or type(row.get("time")) is not int):
+                continue
+        event_key = event_id if sender is None else sender + ":" + event_id
         fingerprint = hashlib.sha256(json.dumps(event, sort_keys=True, separators=(",",":")).encode()).hexdigest()
-        ack_name = "ack-" + file_id + ".bin"
+        ack_name = "ack-" + file_id + ".bin" + ("" if sender is None else ":" + sender)
         with db:
-            original = db.execute("SELECT digest FROM received_events WHERE id=?", (event_id,)).fetchone()
+            original = db.execute("SELECT digest FROM received_events WHERE id=?", (event_key,)).fetchone()
             if original:
-                db.execute("INSERT OR IGNORE INTO received VALUES (?,?)", (file_id, millis()))
+                db.execute("INSERT OR IGNORE INTO received VALUES (?,?)", (file_key, millis()))
                 if original[0] == fingerprint:
                     db.execute("INSERT OR IGNORE INTO outbox VALUES (?,?)", (ack_name,envelope.encode({"ack":event_id})))
                 continue
-            if event_id != file_id and db.execute("SELECT 1 FROM received WHERE name=?", (event_id,)).fetchone():
+            if event_id != file_id and db.execute("SELECT 1 FROM received WHERE name=?", (event_key,)).fetchone():
                 # Legacy markers do not identify the original content.
                 continue
-            db.execute("INSERT INTO received_events VALUES (?,?,?)", (event_id,fingerprint,millis()))
-            db.execute("INSERT INTO received VALUES (?,?)", (file_id, millis()))
+            if sender is None and mesh is not None and wire is not None and not mesh.receive_control(wire):
+                continue
+            db.execute("INSERT INTO received_events VALUES (?,?,?)", (event_key,fingerprint,millis()))
+            db.execute("INSERT INTO received VALUES (?,?)", (file_key, millis()))
             if wire is not None:
                 if wire.get("group") == group["id"]:
-                    if wire.get("op") == "roster" and wire.get("version", 0) > group["version"]:
+                    if sender is None and wire.get("op") == "roster" and wire.get("version", 0) > group["version"]:
                         group.update(version=wire["version"], members=wire["members"])
-                    if wire.get("op") == "delete":
+                    if sender is None and wire.get("op") == "delete":
                         group["members"] = []
                     if profile["identity"] not in group["members"]:
                         db.execute("DELETE FROM outbox")
                     db.execute("REPLACE INTO setting VALUES ('roster',?)", (json.dumps(group),))
                     row = wire.get("line")
-                    if profile["identity"] in group["members"]:
+                    if sender is None and profile["identity"] in group["members"]:
                         welcome_member(db, envelope, profile, event, wire, row)
-                    if (profile["identity"] in group["members"] and wire.get("op") == "line" and wire.get("author") != "forwarded"
+                    if (profile["identity"] in group["members"] and (direct or wire.get("op") == "line") and wire.get("author") != "forwarded"
                             and isinstance(row, dict) and not row.get("attachment") and not event.get("attachment") and not row.get("system")
                             and row.get("author") != profile["identity"] and row.get("author") in group["members"]
                             and MESSAGE_ID.fullmatch(row.get("id", ""))
-                            and max(profile["exportedAt"], millis()-120_000) <= row.get("time", 0) <= millis()+30_000):
+                            and max(profile["exportedAt"], millis()-300_000) <= row.get("time", 0) <= millis()+30_000):
                         command = row.get("text", "").strip()
-                        if command == "/h":
+                        if command in ("/h", "/help."):
                             command = "/help"
-                        previous = db.execute("SELECT at FROM cooldown WHERE command=?", (command,)).fetchone()
-                        if (command == "/help" or command in commands) and (not previous or millis()-previous[0]>=60_000):
+                        cooldown_key = row["author"] + "/" + command
+                        previous = db.execute("SELECT at FROM cooldown WHERE command=?", (cooldown_key,)).fetchone()
+                        if (command == "/help" or command in commands) and (not previous or millis()-previous[0]>=10_000):
                             text = HELP_TEXT if command == "/help" else response_for(disk, commands[command], cache, source_dir, replies)
                             reply_id = str(uuid.uuid5(uuid.UUID(row["id"]), profile["identity"]))
-                            queue_response(db, envelope, profile, text, reply_id, reply_to=row["id"])
-                            db.execute("REPLACE INTO cooldown VALUES (?,?)", (command, millis()))
+                            if direct:
+                                mesh.response(row, text)
+                            else:
+                                queue_response(db, envelope, profile, text, reply_id, reply_to=row["id"])
+                            db.execute("REPLACE INTO cooldown VALUES (?,?)", (cooldown_key, millis()))
             db.execute("INSERT OR IGNORE INTO outbox VALUES (?,?)", (ack_name, envelope.encode({"ack": event_id})))
-    flush_outbox(disk, db)
+    if mesh is None:
+        flush_outbox(disk, db)
     with db:
         cutoff = millis()-259_200_000
         db.execute("DELETE FROM received WHERE at<?", (cutoff,))
         db.execute("DELETE FROM received_events WHERE received_at<?", (cutoff,))
+        db.execute("DELETE FROM foreign_group_packets WHERE modified<?", (cutoff,))
+        db.execute("DELETE FROM cooldown WHERE at<?", (cutoff,))
 
 
 def flush_outbox(disk, db):
@@ -560,14 +750,30 @@ def flush_outbox(disk, db):
     pause = db.execute("SELECT retry_at FROM outbox_retry WHERE name = ''").fetchone()
     if pause and pause[0] > now:
         return
-    ready = db.execute("""SELECT outbox.name, packet, COALESCE(attempts, 0)
+    queue = """SELECT outbox.name, packet, COALESCE(attempts, 0), COALESCE(retry_at, 0)
         FROM outbox LEFT JOIN outbox_retry USING (name)
-        WHERE COALESCE(retry_at, 0) <= ? AND COALESCE(permanent, 0) = 0
-          AND (outbox.name LIKE 'ack-%' OR outbox.rowid = (
-              SELECT min(q.rowid) FROM outbox q LEFT JOIN outbox_retry r USING(name)
-              WHERE q.name NOT LIKE 'ack-%' AND COALESCE(r.permanent,0)=0))
-        ORDER BY outbox.rowid LIMIT 20""", (now,)).fetchall()
-    for name, packet, attempts in ready:
+        WHERE COALESCE(permanent, 0) = 0 AND """
+    replies = db.execute("""SELECT name,packet,attempts,retry_at FROM (
+        SELECT outbox.name AS name, packet, COALESCE(attempts,0) AS attempts,
+               COALESCE(retry_at,0) AS retry_at, outbox.rowid AS sequence,
+               row_number() OVER (PARTITION BY CASE
+                   WHEN instr(outbox.name,':')=0 THEN '' ELSE substr(outbox.name,instr(outbox.name,':')+1) END
+                   ORDER BY outbox.rowid) AS destination_position
+        FROM outbox LEFT JOIN outbox_retry USING (name)
+        WHERE COALESCE(permanent,0)=0 AND outbox.name NOT LIKE 'ack-%'
+        ) WHERE destination_position<=8 ORDER BY destination_position,sequence""").fetchall()
+    acks = db.execute(queue + """outbox.name LIKE 'ack-%' AND COALESCE(retry_at, 0) <= ?
+        ORDER BY outbox.rowid LIMIT 12""", (now,)).fetchall()
+    blocked_destinations = set()
+    reply_attempts = 0
+    for name, packet, attempts, retry_at in replies + acks:
+        is_reply = not name.startswith("ack-")
+        destination = name.partition(":")[2]
+        if is_reply:
+            if destination in blocked_destinations or retry_at > now or reply_attempts >= 8:
+                blocked_destinations.add(destination)
+                continue
+            reply_attempts += 1
         try:
             disk.send(name, packet)
         except urllib.error.HTTPError as error:
@@ -581,6 +787,8 @@ def flush_outbox(disk, db):
                 return
             permanent = error.code in (400, 413, 414, 422)
             save_outbox_failure(db, name, attempts, permanent)
+            if is_reply and not permanent:
+                blocked_destinations.add(destination)
             print(f"Исходящий объект: Диск HTTP {error.code}", file=sys.stderr)
         except ValueError:
             # A conflicting immutable object must not disable the entire outbox.
@@ -588,6 +796,8 @@ def flush_outbox(disk, db):
             print("Исходящий объект: конфликт или ошибка формата", file=sys.stderr)
         except OSError as error:
             save_outbox_failure(db, name, attempts, False)
+            if is_reply:
+                blocked_destinations.add(destination)
             print(f"Исходящий объект: {type(error).__name__}", file=sys.stderr)
         else:
             with db:
@@ -604,6 +814,33 @@ def save_outbox_failure(db, name, attempts, permanent):
 
 def read_definition(data_dir, name):
     return json.loads((data_dir / (name+".json")).read_text(encoding="utf-8"))
+
+
+def exchange_group(profile, disk, envelope, db, commands, cache, source_dir, replies, mesh):
+    if mesh is None:
+        process(profile, disk, envelope, db, commands, cache, source_dir, replies)
+        return
+    with db:
+        mesh.reconcile()
+    mailboxes = [(None, disk, envelope)]
+    if mesh.active:
+        mailboxes.extend((peer, peer_disk, peer_envelope)
+                         for peer, (peer_disk, peer_envelope) in sorted(mesh.channels.items()))
+    for sender, peer_disk, peer_envelope in mailboxes:
+        if sender is not None and (not mesh.active or sender not in mesh.group["members"]):
+            continue
+        try:
+            process(profile, peer_disk, peer_envelope, db, commands, cache, source_dir, replies, mesh, sender)
+        except urllib.error.HTTPError as error:
+            if error.code == 429:
+                raise
+            if error.code != 404:
+                print(f"Входящий обмен: Диск HTTP {error.code}", file=sys.stderr)
+        except OSError as error:
+            print(f"Входящий обмен: {type(error).__name__}", file=sys.stderr)
+    with db:
+        mesh.reconcile()
+    flush_outbox(mesh, db)
 
 
 def main():
@@ -660,7 +897,6 @@ def main():
     db = sqlite3.connect(options.config.with_suffix(".sqlite"))
     db.executescript("CREATE TABLE IF NOT EXISTS received(name TEXT PRIMARY KEY, at INTEGER);"
                      "CREATE TABLE IF NOT EXISTS outbox(name TEXT PRIMARY KEY, packet BLOB);"
-                     "CREATE TABLE IF NOT EXISTS cooldown(command TEXT PRIMARY KEY,at INTEGER);"
                      "CREATE TABLE IF NOT EXISTS setting(key TEXT PRIMARY KEY,value TEXT);")
     marker = profile["identity"] + "/" + profile["group"]["id"]
     saved = db.execute("SELECT value FROM setting WHERE key='profile'").fetchone()
@@ -673,12 +909,18 @@ def main():
         group = json.loads(roster[0])
         if group["version"] >= profile["group"]["version"]:
             profile["group"] = group
+    mesh = None
+    if profile.get("directInvitation"):
+        own_route = peer_from_invitation(profile["directInvitation"], profile["identity"])
+        if own_route["diskUrl"] != profile.get("diskUrl"):
+            raise ValueError("Адрес прямого обмена не совпадает с профилем бота")
+        mesh = GroupMesh(profile, disk, envelope, db)
     print("Submarine Bot ожидает команды")
     cache, replies = {}, PingBotReplies()
     while True:
         try:
-            process(profile, disk, envelope, db, commands, cache,
-                    source_dir=None if options.disk_sources else options.source_dir, replies=replies)
+            exchange_group(profile, disk, envelope, db, commands, cache,
+                           None if options.disk_sources else options.source_dir, replies, mesh)
         except urllib.error.HTTPError as error:
             if error.code == 401:
                 raise ValueError("Срок входа Яндекс истёк. Выполните вход и экспорт заново.") from None

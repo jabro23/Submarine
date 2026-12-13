@@ -522,13 +522,26 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             transportRelays=g.transportRelays+(author to w.version))
         var next=putGroup(s,updated)
         if(w.op=="meshRoute") {
+            if(w.author=="requestRoutes") {
+                for((id,invitation) in g.transportInvitations) {
+                    val revision=g.transportRelays[id] ?: continue
+                    if(id in g.members && id!=author && id!=identity.id) {
+                        next=groupSend(next,author,GroupWire("meshRouteRelay",g.id,encodeInvitationLink(invitation),
+                            members=g.members,version=revision,author=id))
+                    }
+                }
+            }
             for(recipient in g.members-identity.id-author) {
                 if(s.peers.any { it.id==recipient } || g.scopedInvitationPeer(identity.id,recipient)!=null) {
                     next=groupSend(next,recipient,w.copy(op="meshRouteRelay",author=author))
                 }
             }
         }
-        return prepareGroupRoster(next,updated)
+        val negotiated=prepareGroupRoster(next,updated)
+        val roster=updated.deliveryRoster
+        if(w.op!="meshRoute" || w.author!="requestRoutes" || roster==null || roster.members!=updated.members) return negotiated
+        val restored=groupSend(negotiated,author,GroupWire("meshRoster",g.id,members=roster.members,version=roster.version))
+        return if(roster.active) groupSend(restored,author,GroupWire("meshActive",g.id,members=roster.members,version=roster.version)) else restored
     }
 
     private fun prepareGroupRoster(s:VaultState,g:SubGroup):VaultState {
@@ -1748,7 +1761,6 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                     "Для бота нужен обычный QR администратора"
                 }
                 check(s.profileComplete && s.diskUrl.isNotBlank() && s.diskPath.isNotBlank())
-                check(!directGroupReady(s,group)) { "Добавьте бота в группу заново, чтобы включить доставку через администратора" }
                 cloudCrypto.publicKey()
                 val bitmap=Bitmap.createBitmap(128,128,Bitmap.Config.ARGB_8888)
                 val icon=try {
@@ -1760,7 +1772,8 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                     Base64.encodeToString(encoded.toByteArray(),Base64.NO_WRAP)
                 } finally { bitmap.recycle() }
                 RouterBotProfile(identity.id,identity.transferable(),files.read("cloud-key-v1"),
-                    s.name,s.status,icon,admin.copy(avatar=""),ProfileGroup(group),s.diskPath,token,System.currentTimeMillis(),s.avatar,s.diskUrl)
+                    s.name,s.status,icon,admin.copy(avatar=""),ProfileGroup(group),s.diskPath,token,System.currentTimeMillis(),s.avatar,s.diskUrl,
+                    directInvitation=encodeInvitationLink(cloudCrypto.invitation(s.name,s.diskUrl)))
             }
             try {
                 checkNotNull(context.contentResolver.openOutputStream(uri,"wt")).use { ProfileArchive.writeBot(profile,password,it) }

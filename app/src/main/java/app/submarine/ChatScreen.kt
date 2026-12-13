@@ -98,7 +98,7 @@ import java.util.Locale
         val widths=GroupingWidth(fontScale)
         if(deliveryState.mergeMinuteMessages) MinuteLayoutIndex(timeline,measurements,key={ it.key },author={ entry ->
             entry.messages.firstOrNull()?.base?.origin?.takeIf {
-                entry.messages.none { it.deleted || it.edited || it.reactions.isNotEmpty() || it.base.attachment?.isVideoCircle==true }
+                entry.messages.none { it.deleted || it.edited || it.reactions.isNotEmpty() || it.base.attachment?.isVideoCircle==true || radiogramText(it.text)!=null }
             }
         },time={ it.timestamp },forwarded={ it.messages.firstOrNull()?.base?.forwarded==true },groupingWidth={ entry ->
             val message=entry.messages.firstOrNull()
