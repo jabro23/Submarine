@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import uuid
 import zlib
 from datetime import datetime, timedelta, timezone
@@ -21,7 +22,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "group_bot"))
-from router_bot import MAGIC, Envelope, cloud_decrypt, cloud_encrypt, fingerprint, load_profile, millis, peer_from_invitation, process, read_cloud_keyset
+from router_bot import MAGIC, Envelope, GroupMesh, cloud_decrypt, cloud_encrypt, fingerprint, load_profile, millis, peer_from_invitation, process, read_cloud_keyset
 
 
 class CloudCompatibility(unittest.TestCase):
@@ -96,6 +97,35 @@ class CloudCompatibility(unittest.TestCase):
                 (self.dir / "plain.bin").unlink()
                 self.java_op("decrypt")
                 self.assertEqual((self.dir / "plain.bin").read_bytes(), self.plain)
+
+    def test_group_membership_forwarded_by_an_existing_peer_requires_admin_signature(self):
+        key = ec.generate_private_key(ec.SECP256R1())
+        admin = fingerprint(key.public_key())
+        bot, sender, newcomer = "1"*64, "2"*64, "3"*64
+        group = {"id": str(uuid.uuid4()), "version": 1, "members": [bot, admin, sender]}
+        profile = {"identity": bot, "admin": {"id": admin, "signingKey": base64.b64encode(
+            key.public_key().public_bytes(serialization.Encoding.DER,
+                                          serialization.PublicFormat.SubjectPublicKeyInfo)).decode()},
+                   "group": group, "directInvitation": "test-invitation"}
+        names = json.dumps({newcomer: "Новый участник"}, ensure_ascii=False, separators=(",", ":"))
+        roster = {"op": "roster", "group": group["id"], "value": "", "line": None,
+                  "members": sorted(group["members"]+[newcomer]), "version": 2, "author": names}
+        payload = b"submarine/group-membership/v1\n" + json.dumps(
+            roster, ensure_ascii=False, separators=(",", ":")).encode()
+        signature = base64.b64encode(key.sign(payload, ec.ECDSA(hashes.SHA256()))).decode()
+        proof = dict(roster, op="meshMembership", author=signature+"\n"+names)
+        with sqlite3.connect(":memory:") as db:
+            db.execute("CREATE TABLE setting(key TEXT PRIMARY KEY, value TEXT)")
+            mesh = GroupMesh(profile, None, None, db)
+            mesh.state.update(epoch=1, ready=1, advertised=millis(), members=group["members"])
+            mesh.receive_membership(dict(proof, version=3), sender)
+            mesh.receive_membership(proof, newcomer)
+            self.assertEqual(group["version"], 1)
+            with patch.object(mesh, "control"):
+                mesh.receive_membership(proof, sender)
+            self.assertEqual(group["version"], 2)
+            self.assertIn(newcomer, group["members"])
+            self.assertEqual(mesh.state["membership_proof"], 2)
 
     def test_context_corruption_and_wrong_key(self):
         self.java_op("generate")

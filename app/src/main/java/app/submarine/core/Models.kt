@@ -411,7 +411,7 @@ fun validateEvent(event: Event) {
     require(validId(event.id) && validId(event.messageId)) { "Некорректный идентификатор" }
     require(event.revision in 0..1_000_000 && event.timestamp > 0) { "Некорректная версия" }
     if(event.kind==Kind.REACTION) require(event.text in reactionChoices || event.text.isEmpty())
-    val textLimit=if(event.isGroupWire("roster") && event.attachment==null) GROUP_ROSTER_TEXT_LIMIT else 16_000
+    val textLimit=if((event.isGroupWire("roster") || event.isGroupWire("meshMembership")) && event.attachment==null) GROUP_ROSTER_TEXT_LIMIT else 16_000
     require(event.text.length <= textLimit && event.quote.length <= 500) { "Слишком длинное сообщение" }
     require(event.kind == Kind.MESSAGE || event.kind == Kind.GROUP || (event.kind == Kind.EDIT && event.revision > 0) || event.attachment == null) { "Вложение допустимо только в сообщении" }
     require(event.kind != Kind.MESSAGE || event.revision == 0)

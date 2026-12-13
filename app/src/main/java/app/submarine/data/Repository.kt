@@ -470,6 +470,54 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         return GroupWire("roster",g.id,value=g.status,members=g.members,version=version,author=codec.encodeToString(names))
     }
 
+    private fun signGroupMembership(roster:GroupWire):GroupWire {
+        val signature=Base64.encodeToString(identity.sign(roster.membershipBytes()),Base64.NO_WRAP)
+        return roster.copy(op="meshMembership",author="$signature\n${roster.author}")
+    }
+
+    private fun validGroupMembership(g:SubGroup,w:GroupWire):Boolean =
+        w.version in 1 until Long.MAX_VALUE-1 && w.members.size in 1..GROUP_SIZE_LIMIT &&
+            g.admin in w.members && w.members.all { id ->
+                id.length==64 && id.all { it in 'a'..'f' || it in '0'..'9' }
+            }
+
+    private fun applyGroupMembership(s:VaultState,g:SubGroup,w:GroupWire):VaultState {
+        val updated=g.copy(status=if(w.version>=g.statusVersion) w.value.take(80) else g.status,
+            statusVersion=maxOf(w.version,g.statusVersion),
+            memberNames=runCatching { codec.decodeFromString<Map<String,String>>(w.author) }
+                .getOrDefault(g.memberNames).filter { (id,name) -> id in w.members && name.length in 1..32 },
+            requestedContacts=g.requestedContacts.intersect(w.members),
+            contactRequests=g.contactRequests.filterKeys { it in w.members },
+            members=w.members,invited=false,closed=identity.id !in w.members,version=w.version,
+            deliveryRoster=g.deliveryRoster?.takeIf { it.version>=w.version && it.members==w.members },
+            transportInvitations=g.transportInvitations.filterKeys { it in w.members },
+            transportAdvertisement=g.transportAdvertisement.takeIf { w.members==g.members }.orEmpty(),
+            transportRelays=g.transportRelays.filterKeys { it in w.members })
+        return prepareGroupDelivery(putGroup(discardQueuedMeshForRemoved(s,g,w.members),updated),updated)
+    }
+
+    private fun receiveGroupMembership(s:VaultState,g:SubGroup,peer:String,w:GroupWire):VaultState {
+        if(g.admin==identity.id || w.line!=null || w.version<=g.membershipProofVersion || w.version<g.version ||
+            !validGroupMembership(g,w) || (w.version==g.version && w.members!=g.members) ||
+            (peer!=g.admin && (g.invited || peer !in g.members || peer !in w.members))) return s
+        val roster=w.copy(op="roster",author=w.author.substringAfter('\n',""))
+        if(roster.author.isEmpty()) return s
+        val adminKey=s.peers.firstOrNull { it.id==g.admin }?.signingKey?.takeIf { it.isNotEmpty() }
+            ?: g.scopedInvitationKeys[g.admin]?.signingKey ?: return s
+        if(!app.submarine.net.verifyIdentitySignature(adminKey,g.admin,roster.membershipBytes(),
+                w.author.substringBefore('\n'))) return s
+        val certified=g.copy(membershipProofVersion=w.version)
+        val updated=if(w.version==g.version) putGroup(s,certified) else applyGroupMembership(s,certified,roster)
+        val group=updated.groups.first { it.id==g.id }
+        if(group.closed) return updated
+        val members=(group.members-group.admin).sorted()
+        val index=members.indexOf(identity.id)
+        // A bounded ring spreads the signed update without each member flooding the whole group.
+        val recipients=(1..minOf(3,members.size-1)).map { members[(index+it)%members.size] }
+            .filter { it!=peer && hasGroupLink(updated,group,it) }
+        return broadcastGroupEvent(updated,recipients,w)
+    }
+
     private fun hasGroupLinks(s:VaultState,g:SubGroup):Boolean =
         !g.closed && !g.invited && identity.id in g.members && g.members.size>1 && s.diskUrl.isNotEmpty() &&
             (g.members-identity.id).all { id -> hasGroupLink(s,g,id) }
@@ -523,13 +571,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         var next=putGroup(s,updated)
         if(w.op=="meshRoute") {
             if(w.author=="requestRoutes") {
-                for((id,invitation) in g.transportInvitations) {
-                    val revision=g.transportRelays[id] ?: continue
-                    if(id in g.members && id!=author && id!=identity.id) {
-                        next=groupSend(next,author,GroupWire("meshRouteRelay",g.id,encodeInvitationLink(invitation),
-                            members=g.members,version=revision,author=id))
-                    }
-                }
+                next=shareGroupRoutes(next,updated,author,updated.members)
             }
             for(recipient in g.members-identity.id-author) {
                 if(s.peers.any { it.id==recipient } || g.scopedInvitationPeer(identity.id,recipient)!=null) {
@@ -542,6 +584,14 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         if(w.op!="meshRoute" || w.author!="requestRoutes" || roster==null || roster.members!=updated.members) return negotiated
         val restored=groupSend(negotiated,author,GroupWire("meshRoster",g.id,members=roster.members,version=roster.version))
         return if(roster.active) groupSend(restored,author,GroupWire("meshActive",g.id,members=roster.members,version=roster.version)) else restored
+    }
+
+    private fun shareGroupRoutes(state:VaultState,group:SubGroup,recipient:String,authors:Set<String>):VaultState {
+        return (authors-recipient-identity.id).fold(state) { next,author ->
+            val invitation=group.transportInvitations[author] ?: return@fold next
+            groupSend(next,recipient,GroupWire("meshRouteRelay",group.id,encodeInvitationLink(invitation),
+                members=group.members,version=group.transportRelays[author] ?: 1L,author=author))
+        }
     }
 
     private fun prepareGroupRoster(s:VaultState,g:SubGroup):VaultState {
@@ -1456,8 +1506,9 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             GroupWire("memberEvent",g.id,value=w.op,line=row,version=v)
         } else null
         if(next.members!=g.members) next=next.copy(deliveryRoster=null,
-            transportInvitations=next.transportInvitations.filterKeys { it in next.members },
-            transportRelays=emptyMap(),transportAdvertisement="")
+            transportInvitations=(next.scopedInvitationKeys.filterValues { it.version==2 }+next.transportInvitations)
+                .filterKeys { it in next.members && it!=identity.id },
+            transportRelays=next.transportRelays.filterKeys { it in next.members },transportAdvertisement="")
         fun reachable(ids:Set<String>)=(ids-identity.id).filter { id ->
             s.peers.any { it.id==id } || next.scopedInvitationPeer(identity.id,id)!=null
         }
@@ -1465,7 +1516,16 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         var result=broadcastGroupEvent(updated,reachable(recipients),event,
             if(event.op in setOf("line","wallpaper","avatar")) file else null)
         if(notice!=null) result=broadcastGroupEvent(result,reachable(next.members),notice)
-        if(next.members!=g.members) result=prepareGroupDelivery(result,result.groups.first { it.id==g.id })
+        if(next.members!=g.members) {
+            val directory=result.groups.first { it.id==g.id }
+            result=broadcastGroupEvent(result,reachable(recipients),signGroupMembership(event))
+            val joined=directory.members-g.members
+            for(recipient in reachable(directory.members)) {
+                // New members need the full directory. Existing members already have the retained routes.
+                result=shareGroupRoutes(result,directory,recipient,if(recipient in joined) directory.members else joined)
+            }
+            result=prepareGroupDelivery(result,directory)
+        }
         if(w.op!="join") return result
         result=updateSentGroupProposals(result,g.id,actor,GroupProposalStatus.ACCEPTED)
         var joined=if(next.wallpaper!=null) groupSend(result,actor,GroupWire("wallpaper",g.id,version=next.wallpaperVersion),next.wallpaper) else result
@@ -1529,6 +1589,10 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                 .fold(invited) { acc,event -> receiveGroup(acc,peer,event,historyTime) }
         }
         if(g.closed) return s
+        if(w.op=="meshMembership") {
+            if(historyTime!=null || e.attachment!=null) return s
+            return receiveGroupMembership(s,g,peer,w)
+        }
         if(w.op in setOf("inviteSuggest","inviteWithdraw","inviteDecision")) {
             if(historyTime!=null || e.attachment!=null) return s
             return receiveGroupProposal(s,g,peer,w)
@@ -1598,16 +1662,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                 putGroup(s,g.copy(avatar=e.attachment,avatarVersion=w.version)) else s
             "wallpaper" -> if(w.version>g.wallpaperVersion && (e.attachment==null || e.attachment.mime=="image/jpeg")) putGroup(s,g.copy(wallpaper=e.attachment,wallpaperVersion=w.version)) else s
             "status" -> if(w.version>g.statusVersion && w.value.length<=80) putGroup(s,g.copy(status=w.value,statusVersion=w.version)) else s
-            "roster" -> if(w.version<=g.version || w.version>=Long.MAX_VALUE-1 ||
-                w.members.size !in 1..GROUP_SIZE_LIMIT || g.admin !in w.members ||
-                w.members.any { it.length!=64 || it.any { char -> char !in 'a'..'f' && char !in '0'..'9' } }) s else {
-                val updated=g.copy(status=if(w.version>=g.statusVersion) w.value.take(80) else g.status,statusVersion=maxOf(w.version,g.statusVersion),memberNames=runCatching { codec.decodeFromString<Map<String,String>>(w.author) }.getOrDefault(g.memberNames).filter { (id,name) -> id in w.members && name.length in 1..32 },requestedContacts=g.requestedContacts.intersect(w.members),contactRequests=g.contactRequests.filterKeys { it in w.members },members=w.members,invited=false,closed=identity.id !in w.members,version=w.version,
-                    deliveryRoster=g.deliveryRoster?.takeIf { it.version>=w.version && it.members==w.members },
-                    transportInvitations=g.transportInvitations.filterKeys { it in w.members },
-                    transportAdvertisement=g.transportAdvertisement.takeIf { w.members==g.members }.orEmpty(),
-                    transportRelays=if(w.members==g.members) g.transportRelays else emptyMap())
-                prepareGroupDelivery(putGroup(discardQueuedMeshForRemoved(s,g,w.members),updated),updated)
-            }
+            "roster" -> if(w.version<=g.version || !validGroupMembership(g,w)) s else applyGroupMembership(s,g,w)
             "delete" -> putGroup(s,g.copy(closed=true,lines=emptyList(),reactions=emptyMap()))
             "editLine","removeLine" -> putGroup(s,changeGroupLine(g,w.author,GroupLineChange(w.version,w.value.takeIf { w.op=="editLine" })))
             "line" -> w.line?.takeIf { validId(it.id) && it.attachment==e.attachment && it.text.length<=3000 && (it.id in g.pendingLineIds || g.lines.none { l->l.id==it.id }) }?.let {

@@ -493,6 +493,7 @@ class GroupMesh:
         self.profile, self.disk, self.envelope, self.db = profile, disk, envelope, db
         self.members = frozenset()
         self.channels = {}
+        self.poll_cursor = 0
         saved = db.execute("SELECT value FROM setting WHERE key='direct_group'").fetchone()
         self.state = json.loads(saved[0]) if saved else {}
 
@@ -512,8 +513,12 @@ class GroupMesh:
         members = frozenset(self.group["members"])
         if members != self.members:
             if members != frozenset(self.state.get("members", [])):
-                self.state = {"members": sorted(members)}
-                self.channels.clear()
+                routes = {peer: route for peer, route in self.state.get("routes", {}).items() if peer in members}
+                revisions = {peer: version for peer, version in self.state.get("route_versions", {}).items()
+                             if peer in routes}
+                self.state = {"members": sorted(members), "routes": routes, "route_versions": revisions,
+                              "membership_proof": self.state.get("membership_proof", 0)}
+                self.channels = {peer: channel for peer, channel in self.channels.items() if peer in routes}
             self.members = members
             for peer, route in self.state.get("routes", {}).items():
                 if peer in members and peer not in self.channels:
@@ -575,6 +580,56 @@ class GroupMesh:
                 self.state["active"] = True
         self.save()
         return True
+
+    def receive_membership(self, wire, sender):
+        admin = self.profile["admin"]
+        identity = self.profile["identity"]
+        members, version = wire.get("members"), wire.get("version")
+        author, status = wire.get("author"), wire.get("value", "")
+        if (type(version) is not int or not self.group["version"] <= version < 2**63-2
+                or version <= self.state.get("membership_proof", 0)
+                or not isinstance(members, list) or not 1 <= len(members) <= 100
+                or not all(isinstance(item, str) and re.fullmatch(r"[a-f0-9]{64}", item) for item in members)
+                or len(set(members)) != len(members) or admin["id"] not in members
+                or (sender != admin["id"] and (sender not in self.group["members"] or sender not in members))
+                or (version == self.group["version"] and set(members) != set(self.group["members"]))
+                or wire.get("line") is not None or not isinstance(status, str) or len(status) > 80
+                or not isinstance(author, str) or "\n" not in author or len(author) > 40000):
+            return
+        signature, names = author.split("\n", 1)
+        if not 1 <= len(signature) <= 3072 or not names:
+            return
+        roster = {"op": "roster", "group": self.group["id"], "value": status, "line": None,
+                  "members": sorted(members), "version": version, "author": names}
+        payload = b"submarine/group-membership/v1\n" + json.dumps(
+            roster, ensure_ascii=False, separators=(",", ":")).encode()
+        try:
+            root = serialization.load_der_public_key(base64.b64decode(admin["signingKey"], validate=True))
+            if not isinstance(root, ec.EllipticCurvePublicKey) or fingerprint(root) != admin["id"]:
+                return
+            key, proof = proof_key(base64.b64decode(signature, validate=True), root)
+            key.verify(proof, payload, ec.ECDSA(hashes.SHA256()))
+        except (ValueError, KeyError, TypeError, InvalidSignature):
+            return
+        self.group.update(version=version, members=members)
+        self.state["membership_proof"] = version
+        self.reconcile()
+        if identity in members:
+            peers = sorted(set(members) - {admin["id"]})
+            position = peers.index(identity)
+            for offset in range(1, min(4, len(peers))):
+                recipient = peers[(position+offset) % len(peers)]
+                if recipient != sender and recipient in self.channels:
+                    event_id = str(uuid.uuid4())
+                    self.queue(recipient, event_id, packet_for(self.profile, recipient, wire, event_id))
+
+    def incoming_routes(self):
+        peers = sorted(self.channels.items())
+        if not peers:
+            return []
+        cursor = self.poll_cursor % len(peers)
+        self.poll_cursor = (cursor+min(8, len(peers))) % len(peers)
+        return (peers[cursor:] + peers[:cursor])[:8]
 
     def queue(self, recipient, file_id, packet):
         is_admin = recipient == self.profile["admin"]["id"]
@@ -671,7 +726,11 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
                 continue
         row = wire.get("line") if wire is not None else None
         direct = wire is not None and wire.get("op") == "meshLine"
-        if sender is not None and not direct:
+        membership = wire is not None and wire.get("op") == "meshMembership"
+        if sender is not None and not (direct or membership):
+            continue
+        if membership and (event.get("origin") != (sender or profile["admin"]["id"])
+                           or event.get("chatId") != profile["identity"] or event.get("attachment")):
             continue
         if direct:
             author = sender or profile["admin"]["id"]
@@ -701,6 +760,8 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
             db.execute("INSERT INTO received VALUES (?,?)", (file_key, millis()))
             if wire is not None:
                 if wire.get("group") == group["id"]:
+                    if membership and mesh is not None:
+                        mesh.receive_membership(wire, sender or profile["admin"]["id"])
                     if sender is None and wire.get("op") == "roster" and wire.get("version", 0) > group["version"]:
                         group.update(version=wire["version"], members=wire["members"])
                     if sender is None and wire.get("op") == "delete":
@@ -823,11 +884,11 @@ def exchange_group(profile, disk, envelope, db, commands, cache, source_dir, rep
     with db:
         mesh.reconcile()
     mailboxes = [(None, disk, envelope)]
-    if mesh.active:
+    if profile["identity"] in mesh.group["members"]:
         mailboxes.extend((peer, peer_disk, peer_envelope)
-                         for peer, (peer_disk, peer_envelope) in sorted(mesh.channels.items()))
+                         for peer, (peer_disk, peer_envelope) in mesh.incoming_routes())
     for sender, peer_disk, peer_envelope in mailboxes:
-        if sender is not None and (not mesh.active or sender not in mesh.group["members"]):
+        if sender is not None and (sender not in mesh.group["members"] or profile["identity"] not in mesh.group["members"]):
             continue
         try:
             process(profile, peer_disk, peer_envelope, db, commands, cache, source_dir, replies, mesh, sender)

@@ -253,8 +253,34 @@ class GroupExchangeTest {
             deliver(bob,alice,"meshReaction")
             assertEquals("👍",alice.state.value.groups.single().reactions[lineId]?.get(bob.identity.id))
 
+            val newcomer=client("Newcomer")
+            admin.addPeer(admin.parseInvitation(newcomer.invitation()),"")
+            newcomer.addPeer(newcomer.parseInvitation(admin.invitation()),"")
+            admin.inviteGroupMembers(group,setOf(newcomer.identity.id))
+            deliver(admin,newcomer,"invite")
+            newcomer.groupAction(group,"join")
+            deliver(newcomer,admin,"join")
+            val directory=admin.state.value.events.filter {
+                it.chatId==newcomer.identity.id && it.isGroupWire("meshRouteRelay")
+            }
+            assertEquals(setOf(alice.identity.id,bob.identity.id),
+                directory.map { codec.decodeFromString<GroupWire>(it.text).author }.toSet())
+            deliver(admin,alice,"meshMembership")
+            val forwarded=outgoing(alice,bob,"meshMembership")
+            val certified=codec.decodeFromString<GroupWire>(forwarded.text)
+            val forged=certified.copy(version=certified.version+1)
+            bob.receive(alice.identity.id,Packet(name="Alice",status="",event=forwarded.copy(
+                id=newId(),text=codec.encodeToString(GroupWire.serializer(),forged))))
+            assertFalse(newcomer.identity.id in bob.state.value.groups.single().members)
+            assertEquals(forwarded.id,deliver(alice,bob,"meshMembership"))
+            assertTrue(newcomer.identity.id in bob.state.value.groups.single().members)
+            deliver(admin,newcomer,"meshMembership")
+            for(route in directory) newcomer.receive(admin.identity.id,Packet(name="Admin",status="",event=route))
+            assertNotNull(newcomer.state.value.groups.single().groupDiskPeer(newcomer.identity.id,alice.identity.id))
+            assertNotNull(newcomer.state.value.groups.single().groupDiskPeer(newcomer.identity.id,bob.identity.id))
+
             admin.groupAction(group,"kick",bob.identity.id)
-            deliver(admin,alice,"roster")
+            deliver(admin,alice,"meshMembership")
             assertFalse(toBob.id in alice.state.value.outbox)
             assertFalse(alice.state.value.groupDiskPeers(alice.identity.id).any { it.id==bob.identity.id })
             alice.sendGroup(group,"Fallback during roster change",emptyList())

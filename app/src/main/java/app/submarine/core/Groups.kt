@@ -95,6 +95,7 @@ val id:String,val admin:String,val title:String,val members:Set<String>,val pend
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val transportInvitations:Map<String,Invitation> = emptyMap(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val transportAdvertisement:String = "",
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val transportRelays:Map<String,Long> = emptyMap(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val membershipProofVersion:Long=0,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val invitationEventId:String?=null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val invitationVersion:Long=0,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val revokedInvitations:Map<String,Long> = emptyMap(),
@@ -106,6 +107,10 @@ val id:String,val admin:String,val title:String,val members:Set<String>,val pend
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val relayAccepted:Boolean=false
 )
 @Serializable data class GroupWire(val op:String,val group:String,val value:String="",val line:GroupLine?=null,val members:Set<String> = emptySet(),val version:Long=0,val author:String="")
+
+internal fun GroupWire.membershipBytes():ByteArray =
+    ("submarine/group-membership/v1\n"+codec.encodeToString(GroupWire.serializer(),
+        copy(op="roster",members=members.sorted().toSet()))).encodeToByteArray()
 
 internal fun Event.isGroupWire(op:String):Boolean = kind==Kind.GROUP && text.startsWith("{\"op\":\"$op\"")
 
@@ -144,6 +149,7 @@ internal fun VaultState.allowsScopedGroupEvent(self:String,peer:String,event:Eve
     val wire=runCatching { codec.decodeFromString<GroupWire>(event.text) }.getOrNull() ?: return false
     val group=groups.find { it.id==wire.group } ?: return false
     if(wire.op in setOf("meshLine","meshReaction")) return group.groupDiskPeer(self,peer)!=null
+    if(wire.op=="meshMembership" && group.groupDiskPeer(self,peer)!=null) return true
     if(group.scopedInvitationPeer(self,peer)==null) return false
     if(self==group.admin) {
         if(event.origin==self) return wire.op in groupAdminScopedOps
@@ -156,7 +162,7 @@ internal fun VaultState.allowsScopedGroupEvent(self:String,peer:String,event:Eve
 
 internal fun Event.isGroupRoutingControl():Boolean =
     isGroupWire("meshRoute") || isGroupWire("meshRouteRelay") || isGroupWire("meshRoster") ||
-        isGroupWire("meshReady") || isGroupWire("meshActive") || isGroupWire("roster") ||
+        isGroupWire("meshReady") || isGroupWire("meshActive") || isGroupWire("roster") || isGroupWire("meshMembership") ||
         isGroupWire("contactAsk") || isGroupWire("contactAccept") || isGroupWire("contactDecline") ||
         isGroupWire("revokeInvite") || isGroupWire("inviteSuggest") || isGroupWire("inviteWithdraw") ||
         isGroupWire("inviteDecision") || isGroupWire("inviteGrant") || isGroupWire("inviteRelay") ||

@@ -87,8 +87,12 @@ fun verifyCloudInvitation(invitation: Invitation): Boolean = runCatching {
 }.getOrDefault(false)
 
 internal fun verifyInvitationIdentitySignature(invitation:Invitation,bytes:ByteArray,signature:String):Boolean =
-    signature.length in 1..3072 && verifyCloudInvitation(invitation) && runCatching {
-        verify(invitation.signingKey,invitation.fingerprint,bytes,unb64(signature))
+    signature.length in 1..3072 && verifyCloudInvitation(invitation) &&
+        verifyIdentitySignature(invitation.signingKey,invitation.fingerprint,bytes,signature)
+
+internal fun verifyIdentitySignature(key:String,fingerprint:String,bytes:ByteArray,signature:String):Boolean =
+    key.length in 1..2048 && signature.length in 1..3072 && runCatching {
+        verify(key,fingerprint,bytes,unb64(signature))
     }.getOrDefault(false)
 
 /**
