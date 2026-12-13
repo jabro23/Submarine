@@ -538,9 +538,13 @@ class GroupExchangeTest {
                     for(i in 0 until node.childCount) yieldAll(nodes(node.getChild(i)))
                 }
             }
-            fun awaitLabel(label:String):android.view.accessibility.AccessibilityNodeInfo {
+            fun awaitLabel(label:String,bounds:android.graphics.Rect?=null):android.view.accessibility.AccessibilityNodeInfo {
                 repeat(80) {
-                    nodes(automation.rootInActiveWindow).firstOrNull { it.text?.contains(label)==true }?.let { return it }
+                    if(android.os.Build.VERSION.SDK_INT>=33) automation.clearCache()
+                    nodes(automation.rootInActiveWindow).firstOrNull {
+                        it.text?.contains(label)==true &&
+                            (bounds==null || android.graphics.Rect().also(it::getBoundsInScreen)==bounds)
+                    }?.let { return it }
                     android.os.SystemClock.sleep(100)
                 }
                 error("Missing group request label: $label. Visible labels: "+
@@ -554,13 +558,15 @@ class GroupExchangeTest {
                     }
                 } }
                 val requestTitle=app.getString(R.string.group_contact_request_from,"alice")
+                awaitLabel(requestTitle)
+                automation.waitForIdle(350,5_000)
                 val beforeEdit=android.graphics.Rect().also(awaitLabel(requestTitle)::getBoundsInScreen)
                 scenario.onActivity { composer.startEdit(editable) }
                 awaitLabel(app.getString(R.string.ui_modify_the_communication))
                 val cancel=awaitLabel(app.getString(R.string.ui_cancellation))
                 assertTrue(generateSequence(cancel) { it.parent }.first { it.isClickable }
                     .performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
-                val label=awaitLabel(requestTitle)
+                val label=awaitLabel(requestTitle,beforeEdit)
                 assertEquals(beforeEdit,android.graphics.Rect().also(label::getBoundsInScreen))
                 val clickable=generateSequence(label) { it.parent }.first { it.isClickable }
                 assertTrue(clickable.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))

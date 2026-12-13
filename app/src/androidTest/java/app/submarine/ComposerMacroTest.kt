@@ -107,6 +107,7 @@ class ComposerMacroTest {
         fun bounds(label:String)=Rect().also(checkNotNull(node(label),{label})::getBoundsInScreen)
         try {
             val repo=Repository(context).also { it.load() }
+            repo.showComposerServiceCommands(true)
             for((command,direct) in listOf("private" to true,"group" to false)) {
                 val json=root.resolve("$command.json")
                 json.writeText("""{"name":"$command","command":"/$command","reply":"OK","direct":$direct,"groups":${!direct}}""")
