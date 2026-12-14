@@ -318,6 +318,7 @@ class MainActivity : ComponentActivity() {
     var editHost by remember { mutableStateOf<Peer?>(null) }
     var attachmentLibrary by remember { mutableStateOf<String?>(null) }
     var attachmentJump by remember { mutableStateOf<Pair<String,String>?>(null) }
+    var contactMarksRequest by remember { mutableStateOf<Pair<String,Boolean>?>(null) }
     val profileId=repo.identity.id
     val recentChatHistories=remember(repo,profileId) { RecentChatHistories() }
     val chatComposers=remember(repo,profileId) { mutableMapOf<String,ChatComposeState>() }
@@ -849,6 +850,8 @@ class MainActivity : ComponentActivity() {
                         sharedHistoryBackdrop=menuHistoryBackdrop.takeIf { isCurrentChat },preparedHistory=history,
                         attachmentJump=attachmentJump?.takeIf { isCurrentChat && it.first==chat }?.second,
                         onAttachmentJump={ attachmentJump=null },
+                        showContactMarks=contactMarksRequest?.takeIf { isCurrentChat && requestedHistory!=null && it.first==chat }?.second,
+                        onContactMarksShown={ contactMarksRequest=null },
                         showAudioPlayer=dialogSettled && isCurrentChat && groupPage==null,
                         readingVisible=isCurrentChat && groupPage==null && media==null && callState==null && messageMenu==null && !attachmentSheet && editHost==null && attachmentLibrary==null && confirmDelete==null,
                         preparing=preparing && oversized==null,clearAttachments={selectedFiles=emptyList()},discardAttachment={ voice -> selectedFiles=selectedFiles.filterNot { it.id==voice.id } },
@@ -1015,40 +1018,45 @@ class MainActivity : ComponentActivity() {
                 val shape=RoundedCornerShape(28.dp)
                 Surface(Modifier.padding(24.dp).widthIn(max=420.dp).popupBackdrop(shape,menuHistoryBackdrop,10.dp),
                     shape=shape,color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh,.9f)) {
-                Column(Modifier.verticalScroll(rememberScrollState()).padding(24.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
-                Text(stringResource(LocalizedStrings.ui_contact_information),style=MaterialTheme.typography.titleLarge)
-                val activeLink=links[peer.id]?.takeIf { it.connected }
-                Avatar(peer.displayName,photo=peer.avatar,actor=peer.id,
-                    directLink=activeLink!=null && activeLink.internetDetails?.relayed!=true)
-                Text(peer.displayName,Modifier.nickShimmer(peer.id,MaterialTheme.colorScheme.surfaceContainerHigh),color=nickColor(peer.id,MaterialTheme.colorScheme.surfaceContainerHigh),style = MaterialTheme.typography.titleLarge)
-                MacroStatusPreview(state.peerMacroStatus(state.peers.find { it.id==peer.id } ?: peer,
-                    macroClock(state.macroProfiles[peer.id]?.text?.isNotEmpty()==true)))
-                val presence=contactPresenceLabel(state.contactPresence[peer.id].takeIf { state.showActivity })
-                if(presence.isNotEmpty()) Text(presence,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                if(activeLink!=null) {
-                    var expanded by remember(peer.id) { mutableStateOf(false) }
-                    ConnectionInformation(activeLink,expanded,onToggle={expanded=!expanded}) {
-                        submarineApp.disk.inspectInternetChat(peer.id)
+                    val contact=state.peers.firstOrNull { it.id==peer.id } ?: peer
+                    val status=state.peerMacroStatus(contact,macroClock(state.macroProfiles[peer.id]?.text?.isNotEmpty()==true))
+                    val pins=state.chatPins[peer.id].orEmpty()
+                    val favorites=state.chatFavorites[peer.id].orEmpty()
+                    val markedHistory=when {
+                        pins.values.none { it.active } && favorites.isEmpty() -> null
+                        chat==peer.id -> requestedHistory
+                        else -> rememberPreparedChatHistory(state,peer.id,repo.identity.id,recentChatHistories)
                     }
+                    val counts=key(peer.id) {
+                        produceState(0 to 0,pins,favorites,markedHistory) {
+                            value=if(markedHistory==null) 0 to 0 else withContext(Dispatchers.Default) {
+                                val favoriteIds=favorites.toHashSet()
+                                var pinned=0
+                                var bookmarked=0
+                                for(message in markedHistory.messages) {
+                                    if(message.deleted) continue
+                                    val id=message.base.id
+                                    if(pins[id]?.active==true) pinned++
+                                    if(id in favoriteIds) bookmarked++
+                                }
+                                pinned to bookmarked
+                            }
+                        }.value
+                    }
+                    ContactProfileContent(
+                        contact,status,contactPresenceLabel(state.contactPresence[peer.id].takeIf { state.showActivity }),
+                        links[peer.id]?.takeIf { it.connected },
+                        inspect={ submarineApp.disk.inspectInternetChat(peer.id) },
+                        pinCount=counts.first,bookmarkCount=counts.second,
+                        showMarks={ bookmarks -> dismiss {
+                            tab="chats"
+                            contactMarksRequest=peer.id to bookmarks
+                            openChat(peer.id)
+                        } },
+                        attachments={ dismiss { attachmentLibrary=peer.id } },
+                        close={ dismiss(null) }
+                    )
                 }
-                Text(stringResource(LocalizedStrings.ui_contact_key),style = MaterialTheme.typography.labelLarge)
-                Text(peer.id.chunked(8).joinToString(" "),style = MaterialTheme.typography.bodySmall)
-                Text(stringResource(LocalizedStrings.ui_check_this_key_with_the_interlocutor_through),style = MaterialTheme.typography.bodySmall)
-                val colors=MaterialTheme.colorScheme
-                Button(
-                    onClick={dismiss { attachmentLibrary=peer.id }},
-                    modifier=Modifier.fillMaxWidth()
-                ) { Text(stringResource(LocalizedStrings.conversation_attachments)) }
-                OutlinedButton(
-                    onClick={dismiss(null)},
-                    modifier=Modifier.align(Alignment.End),
-                    colors=ButtonDefaults.outlinedButtonColors(
-                        containerColor=popupControlFill(colors.surfaceContainerHigh,colors.onSurface),
-                        contentColor=colors.onSurface
-                    ),
-                    border=androidx.compose.foundation.BorderStroke(1.dp,colors.outline)
-                ) { Text(stringResource(LocalizedStrings.ui_close)) }
-                } }
             }
         }
         attachmentLibrary?.let { peerId ->
@@ -1205,6 +1213,101 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
             }.getOrNull()?.also { avatarImages.put(cacheKey,it) })?.asImageBitmap()
         }
     }.value
+}
+
+@Composable private fun ContactProfileContent(
+    peer:Peer,status:RenderedMacroText,presence:String,link:LinkState?,
+    inspect:()->Unit,pinCount:Int,bookmarkCount:Int,showMarks:(Boolean)->Unit,
+    attachments:()->Unit,close:()->Unit
+) {
+    val colors=MaterialTheme.colorScheme
+    val identityBackground=lerp(colors.surfaceContainerHigh,colors.primary,.12f)
+    val scroll=rememberScrollState()
+    Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+        Text(stringResource(LocalizedStrings.ui_contact_information),style=MaterialTheme.typography.titleLarge)
+        Column(
+            Modifier.weight(1f,fill=false).verticalEdgeFade(scroll).verticalScroll(scroll),
+            verticalArrangement=Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(shape=RoundedCornerShape(22.dp),color=identityBackground,contentColor=colors.onSurface) {
+                Column(Modifier.fillMaxWidth().padding(14.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
+                        Avatar(peer.displayName,photo=peer.avatar,size=62.dp,actor=peer.id,
+                            directLink=link!=null && link.internetDetails?.relayed!=true)
+                        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                            Text(peer.displayName,Modifier.nickShimmer(peer.id,identityBackground),
+                                color=nickColor(peer.id,identityBackground),style=MaterialTheme.typography.headlineSmall)
+                            if(presence.isNotEmpty()) Text(presence,style=MaterialTheme.typography.labelMedium,
+                                color=colors.onSurfaceVariant)
+                        }
+                    }
+                    if(macroStatusLabel(status).isNotBlank()) {
+                        HorizontalDivider(color=colors.outlineVariant)
+                        MacroStatusPreview(status)
+                    }
+                }
+            }
+            if(link!=null) {
+                var expanded by remember(peer.id) { mutableStateOf(false) }
+                PopupControlTheme(colors.surfaceContainerHigh) {
+                    ConnectionInformation(link,expanded,onToggle={ expanded=!expanded },refresh=inspect)
+                }
+            }
+            if(pinCount>0 || bookmarkCount>0) {
+                Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    if(pinCount>0) ContactProfileMarkButton(
+                        stringResource(LocalizedStrings.ui_fixtures),pinCount,Icons.Outlined.PushPin
+                    ) { showMarks(false) }
+                    if(bookmarkCount>0) ContactProfileMarkButton(
+                        stringResource(LocalizedStrings.contact_profile_bookmarks),bookmarkCount,Icons.Outlined.StarOutline
+                    ) { showMarks(true) }
+                }
+            }
+            Surface(shape=RoundedCornerShape(18.dp),color=colors.surfaceContainer,contentColor=colors.onSurface) {
+                Column(Modifier.fillMaxWidth().padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Outlined.Key,null,Modifier.size(18.dp),tint=colors.primary)
+                        Text(stringResource(LocalizedStrings.ui_contact_key),style=MaterialTheme.typography.titleSmall)
+                    }
+                    androidx.compose.foundation.text.selection.SelectionContainer {
+                        Text(peer.id.chunked(8).joinToString(" "),style=MaterialTheme.typography.bodySmall,
+                            fontFamily=androidx.compose.ui.text.font.FontFamily.Monospace)
+                    }
+                    Text(stringResource(LocalizedStrings.ui_check_this_key_with_the_interlocutor_through),
+                        style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
+                }
+            }
+        }
+        HorizontalDivider(color=colors.outlineVariant)
+        Button(onClick=attachments,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {
+            Icon(Icons.Outlined.FolderOpen,null,Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(stringResource(LocalizedStrings.conversation_attachments))
+        }
+        OutlinedButton(
+            onClick=close,modifier=Modifier.align(Alignment.End),
+            colors=ButtonDefaults.outlinedButtonColors(
+                containerColor=popupControlFill(colors.surfaceContainerHigh,colors.onSurface),
+                contentColor=colors.onSurface
+            ),
+            border=BorderStroke(1.dp,colors.outline)
+        ) { Text(stringResource(LocalizedStrings.ui_close)) }
+    }
+}
+
+@Composable private fun ContactProfileMarkButton(label:String,count:Int,icon:ImageVector,open:()->Unit) {
+    FilledTonalButton(
+        onClick=open,modifier=Modifier.fillMaxWidth(),
+        contentPadding=PaddingValues(horizontal=14.dp,vertical=8.dp),
+        colors=popupButtonColors()
+    ) {
+        Icon(icon,null,Modifier.size(18.dp))
+        Spacer(Modifier.width(10.dp))
+        Text(label,Modifier.weight(1f))
+        Text(count.toString(),style=MaterialTheme.typography.labelMedium)
+        Spacer(Modifier.width(8.dp))
+        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight,null,Modifier.size(18.dp))
+    }
 }
 
 @Composable internal fun Avatar(name: String,saved: Boolean = false,photo: String = "",size: androidx.compose.ui.unit.Dp = 50.dp, actor:String?=null,previewEnabled:Boolean=false,alert:ConversationAlert?=null,
