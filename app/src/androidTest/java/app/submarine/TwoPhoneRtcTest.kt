@@ -30,6 +30,7 @@ class TwoPhoneRtcTest {
         }
         val caller=role=="offer"
         val previous=BackgroundConnection.visible
+        val previousDiagnostics=Diagnostics.enabled.value
         val scenario=ActivityScenario.launch(MainActivity::class.java)
         val repo=Repository(context,Identity(alias))
         var transport:InternetMessages?=null
@@ -39,6 +40,7 @@ class TwoPhoneRtcTest {
             repo.configureDisk("app:/rtc-"+newId(),"https://disk.yandex.ru/d/rtc-"+newId())
             repo.internetMessages(true)
             BackgroundConnection.visible=true
+            Diagnostics.enabled.value=true
             val loop=InetAddress.getByName("127.0.0.1")
             val socket=withContext(Dispatchers.IO) {
                 if(caller) ServerSocket(39643,1,loop).use { it.soTimeout=45000; it.accept() }
@@ -95,6 +97,7 @@ class TwoPhoneRtcTest {
             transport?.stop()?.join()
             scenario.close()
             BackgroundConnection.visible=previous
+            Diagnostics.enabled.value=previousDiagnostics
             check(dir.canonicalFile.parentFile==ctx.cacheDir.canonicalFile)
             dir.deleteRecursively()
             KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(alias) }

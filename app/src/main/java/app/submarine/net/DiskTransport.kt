@@ -140,7 +140,14 @@ class DiskTransport internal constructor(
     internal val diskInTransit=sendingToDisk.asStateFlow()
     private val transferProgress=MutableStateFlow<Map<String,Float>>(emptyMap())
     internal val attachmentProgress=transferProgress.asStateFlow()
-    internal fun focusInternetChat(peer:String?) { internet?.focus(peer) }
+    @Volatile private var focusedInternetPeer:String?=null
+    internal fun focusInternetChat(peer:String?) {
+        if(focusedInternetPeer!=peer) {
+            focusedInternetPeer=peer
+            if(peer!=null) receiveWake.trySend(Unit)
+        }
+        internet?.focus(peer)
+    }
     internal fun inspectInternetChat(peer:String) { internet?.inspect(peer) }
     internal fun noteInternetTyping(peer:String,active:Boolean) { internet?.typing(peer,active) }
     internal fun cancelPendingInternetAfterCall(peer:String) {
@@ -787,8 +794,22 @@ class DiskTransport internal constructor(
                 saved.copy(uploaded=uploaded,batchFallback=deadlines,retryAttempts=saved.retryAttempts.filterKeys(outbox::contains))
             }
             val callingPeers=signalQueue.mapTo(hashSetOf()) { it.first }
-            val peers=repo.state.value.groupDiskPeers(repo.identity.id)
-                .sortedByDescending { it.id in callingPeers }
+            val state=repo.state.value
+            val focus=focusedInternetPeer
+            val recent=System.currentTimeMillis()-90_000L
+            val freshPeers=state.outbox.asSequence().filterNot(progress!!.uploaded::contains)
+                .mapNotNull(state.events::eventById).filter {
+                    it.kind==Kind.MESSAGE && it.timestamp>=recent && !it.isGroupInvitationNotice()
+                }.mapTo(hashSetOf()) { it.chatId }
+            val peers=state.groupDiskPeers(repo.identity.id).sortedByDescending {
+                when(it.id) {
+                    in callingPeers -> 3
+                    focus -> 2
+                    in freshPeers -> 1
+                    else -> if(internetSignals.containsKey(it.id) || internetProofRequests.containsKey(it.id) ||
+                        internetProbes.containsKey(it.id)) 1 else 0
+                }
+            }
             exchangeDiskPeers(peers) { peer ->
                 if(api.rateLimitRemainingMillis()>0 ||
                     (retryAfter[peer.id] ?: 0L)>android.os.SystemClock.elapsedRealtime()) return@exchangeDiskPeers
@@ -806,7 +827,8 @@ class DiskTransport internal constructor(
     private suspend fun receiveOnce() = receiveMutex.withLock { withContext(Dispatchers.IO) {
         if(!repo.ready.value || repo.state.value.diskUrl.isEmpty() || api.rateLimitRemainingMillis() > 0) return@withContext
         try { loadProgress() } catch(e: Exception) { status.value = safeError(e); return@withContext }
-        exchangeDiskPeers(repo.state.value.groupDiskPeers(repo.identity.id)) { peer ->
+        val focus=focusedInternetPeer
+        exchangeDiskPeers(repo.state.value.groupDiskPeers(repo.identity.id).sortedByDescending { it.id==focus }) { peer ->
             if(api.rateLimitRemainingMillis()>0) return@exchangeDiskPeers
             try { receivePeer(peer) }
             catch(e: CancellationException) { throw e }

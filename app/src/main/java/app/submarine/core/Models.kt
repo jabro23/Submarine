@@ -199,6 +199,10 @@ internal fun parseNickTint(data:String?):NickTint? {
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val contactSubmarineRelief:Boolean=true,
     val conversationWallpaperAccent:Boolean=true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val outgoingBubbleTint:Int=-1,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val incomingBubbleTint:Int=-1,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val scrollMediaMode:ScrollMediaMode=ScrollMediaMode.AUTO,
     val autoNextAudio: Boolean = false,
     val repeatAudio: Boolean = false,

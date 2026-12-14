@@ -153,6 +153,10 @@
     <string name="attachment_cache_clear_failed">"Не удалось полностью очистить кэш. Повторите попытку."</string>
     <string name="audio_playhead_toggle">"Показывать ползунок на эквалайзере"</string>
     <string name="audio_header_equalizer">Эквалайзер в шапке списка чатов</string>
+    <string name="message_bubble_colors">Оттенки сообщений</string>
+    <string name="outgoing_message_bubble_color">Мои сообщения</string>
+    <string name="incoming_message_bubble_color">Сообщения собеседников</string>
+    <string name="message_bubble_theme_color">Вернуть цвет темы</string>
     <string name="audio_header_equalizer_color">Цвет эквалайзера</string>
     <string name="audio_header_equalizer_palette_color">Цвет палитры</string>
     <string name="audio_header_equalizer_intensity">Интенсивность · %1$d%%</string>

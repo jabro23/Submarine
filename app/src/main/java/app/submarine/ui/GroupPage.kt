@@ -989,7 +989,8 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                             deliveryFor={ stages[it.base.id]?.label },sendingFor={ sending(it.base.id) },
                                             commonDelivery=row.mapNotNull { stages[it.id] }.minOrNull()?.label,
                                             reactionAction={ message,emoji -> run { repo.groupAction(group.id,"react",emoji,message.base.id) } },
-                                            actorName=::name,captionMessageId=row.firstOrNull { it.album?.position==0 }?.id,headerEdge=bubbleShadeEdge,header={
+                                            actorName=::name,captionMessageId=row.firstOrNull { it.album?.position==0 }?.id,headerEdge=bubbleShadeEdge,
+                                            bubbleTint=if(mine) state.outgoingBubbleTint else state.incomingBubbleTint,header={
                                                 if(!mine) Text(name(line.author),style=MaterialTheme.typography.labelMedium,
                                                     color=nickColor(line.author,MaterialTheme.colorScheme.surfaceContainer,MaterialTheme.colorScheme.primary))
                                                 if(reply!=null) GroupQuotedMessage(reply,name(reply.author)) { jumpTo(reply.messageId) }
@@ -1028,8 +1029,10 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 val background=when {
                                     bareCircle -> androidx.compose.ui.graphics.Color.Transparent
                                     line.id in selected -> MaterialTheme.colorScheme.primaryContainer
-                                    mine -> MaterialTheme.colorScheme.secondaryContainer
-                                    else -> MaterialTheme.colorScheme.surfaceContainer
+                                    else -> messageBubbleColor(
+                                        if(mine) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                                        if(mine) state.outgoingBubbleTint else state.incomingBubbleTint
+                                    )
                                 }
                                 val bubbleBackdrop=if(bareCircle) Modifier else Modifier.messageHeaderShade(bubbleShadeEdge,shape).messageBackdrop(shape,joinAbove,joinBelow,joinedBubble)
                                 Surface(modifier=measure.then(bubbleBackdrop).clip(shape).flashPin(pins.highlight==line.id),shape=shape,border=if(line.id in selected) BorderStroke(1.5.dp,MaterialTheme.colorScheme.primary) else null,color=messageTint(background)) {

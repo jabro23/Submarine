@@ -337,6 +337,7 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         }
         val sections = listOf(Triple("quick",stringResource(LocalizedStrings.ui_quick_setup),stringResource(LocalizedStrings.ui_connection_and_permissions)),Triple("profile",stringResource(LocalizedStrings.ui_profile),stringResource(LocalizedStrings.ui_photo_name_and_status)),Triple("general",stringResource(LocalizedStrings.ui_general),stringResource(LocalizedStrings.ui_chats_privacy_and_storage)),Triple("appearance",stringResource(LocalizedStrings.ui_appearance),stringResource(LocalizedStrings.ui_subject_fonts_and_background)),Triple("privacy",stringResource(LocalizedStrings.lock_privacy_settings),stringResource(LocalizedStrings.lock_privacy_subtitle)),Triple("notifications",stringResource(LocalizedStrings.ui_notifications),stringResource(LocalizedStrings.ui_messages_calls_and_work_in_the_background)),Triple("calls",stringResource(LocalizedStrings.ui_calls),stringResource(LocalizedStrings.ui_video_recording_and_incoming_calls)),Triple("network",stringResource(LocalizedStrings.ui_connection),stringResource(LocalizedStrings.ui_yandex_disk_and_the_queue_of_sending)),Triple("about",stringResource(LocalizedStrings.ui_about),stringResource(LocalizedStrings.ui_submarine_opportunities_and_authors)))
         val additional = listOf(
+            Triple("appearance", stringResource(LocalizedStrings.message_bubble_colors), stringResource(LocalizedStrings.ui_appearance)),
             Triple("attachment-storage-search", stringResource(LocalizedStrings.attachment_storage_settings), stringResource(LocalizedStrings.attachment_cache_plaintext)),
             Triple("general", stringResource(LocalizedStrings.close_voice_player_on_end), stringResource(LocalizedStrings.ui_general)),
             Triple("general", stringResource(LocalizedStrings.gif_library_title), stringResource(LocalizedStrings.ui_preserving_gifs)),
@@ -838,6 +839,17 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                 Slider(transparency,{transparency=it},onValueChangeFinished={ action { repo.conversationPanelOpacity(1f-transparency) } })
             }
         }
+        Surface(shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.surfaceContainer) {
+            Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(LocalizedStrings.message_bubble_colors),style=MaterialTheme.typography.titleSmall)
+                MessageBubbleColorSetting(true,state.outgoingBubbleTint) { rgb ->
+                    action { repo.messageBubbleTint(true,rgb) }
+                }
+                MessageBubbleColorSetting(false,state.incomingBubbleTint) { rgb ->
+                    action { repo.messageBubbleTint(false,rgb) }
+                }
+            }
+        }
         AnimatedVisibility(state.chatWallpaper.isNotEmpty() || state.groups.any { !it.closed && it.wallpaper!=null }) {
             Toggle(stringResource(LocalizedStrings.ui_wallpaper_accent),state.conversationWallpaperAccent) { enabled ->
                 action { repo.conversationWallpaperAccent(enabled) }
@@ -1207,6 +1219,35 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         Toggle(stringResource(LocalizedStrings.ui_maintain_online_status_while_the_application_is),state.keepOnline) { save { repo.keepOnline(it) } }
         SettingsHint(stringResource(LocalizedStrings.ui_once_every_three_minutes_the_contacts_receive))
         NotificationPrivacyPreferences()
+    }
+}
+
+@Composable private fun MessageBubbleColorSetting(outgoing:Boolean,tint:Int,save:(Int)->Unit) {
+    var editing by remember { mutableStateOf(false) }
+    val colors=MaterialTheme.colorScheme
+    val base=if(outgoing) colors.secondaryContainer else colors.surfaceContainer
+    val label=stringResource(if(outgoing) LocalizedStrings.outgoing_message_bubble_color else LocalizedStrings.incoming_message_bubble_color)
+    OutlinedButton(
+        onClick={ editing=true },
+        modifier=Modifier.fillMaxWidth(),
+        colors=ButtonDefaults.outlinedButtonColors(
+            containerColor=messageBubbleColor(base,tint),
+            contentColor=colors.onSurface
+        )
+    ) { Text(label) }
+    if(tint>=0) TextButton(onClick={ save(-1) }) { Text(stringResource(LocalizedStrings.message_bubble_theme_color)) }
+    if(editing) {
+        val initial=tint.takeIf { it>=0 } ?: colors.primary.toArgb()
+        AppearanceColorDialog(label,initial,close={ editing=false },apply={ rgb ->
+            editing=false
+            save(rgb)
+        }) { rgb ->
+            Surface(
+                shape=RoundedCornerShape(18.dp),
+                color=messageBubbleColor(base,rgb),
+                contentColor=colors.onSurface
+            ) { Text(label,Modifier.padding(horizontal=14.dp,vertical=10.dp)) }
+        }
     }
 }
 

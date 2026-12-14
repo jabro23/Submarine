@@ -209,6 +209,11 @@ internal fun joinedWallpaperSampleOrigin(bounds:Rect,wallpaperOrigin:Offset):Off
     return cardBackdrop(shape,null,true,joinAbove,joinBelow,joined=group,joinedRow=joinedBubble?.row)
 }
 
+internal fun messageBubbleColor(base:Color,rgb:Int):Color {
+    if(rgb !in 0..0xffffff) return base
+    return androidx.compose.ui.graphics.lerp(base,Color(rgb or 0xff000000.toInt()),.26f)
+}
+
 @Composable internal fun messageTint(base:Color,alpha:Float=.82f):Color =
     if(LocalBlurMessageBubbles.current) frostedTint(base,alpha) else base
 

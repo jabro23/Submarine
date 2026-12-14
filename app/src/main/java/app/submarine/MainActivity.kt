@@ -1034,11 +1034,24 @@ class MainActivity : ComponentActivity() {
                 Text(stringResource(LocalizedStrings.ui_contact_key),style = MaterialTheme.typography.labelLarge)
                 Text(peer.id.chunked(8).joinToString(" "),style = MaterialTheme.typography.bodySmall)
                 Text(stringResource(LocalizedStrings.ui_check_this_key_with_the_interlocutor_through),style = MaterialTheme.typography.bodySmall)
-                FilledTonalButton(onClick={dismiss { attachmentLibrary=peer.id }},
-                    modifier=Modifier.fillMaxWidth()) { Text(stringResource(LocalizedStrings.conversation_attachments)) }
-                FilledTonalButton(onClick={dismiss(null)},modifier=Modifier.align(Alignment.End)) {
-                    Text(stringResource(LocalizedStrings.ui_close))
-                }
+                val colors=MaterialTheme.colorScheme
+                FilledTonalButton(
+                    onClick={dismiss { attachmentLibrary=peer.id }},
+                    modifier=Modifier.fillMaxWidth(),
+                    colors=ButtonDefaults.filledTonalButtonColors(
+                        containerColor=colors.primaryContainer,
+                        contentColor=colors.onPrimaryContainer
+                    )
+                ) { Text(stringResource(LocalizedStrings.conversation_attachments)) }
+                OutlinedButton(
+                    onClick={dismiss(null)},
+                    modifier=Modifier.align(Alignment.End),
+                    colors=ButtonDefaults.outlinedButtonColors(
+                        containerColor=colors.surfaceContainerHighest,
+                        contentColor=colors.onSurface
+                    ),
+                    border=androidx.compose.foundation.BorderStroke(1.dp,colors.outline)
+                ) { Text(stringResource(LocalizedStrings.ui_close)) }
                 } }
             }
         }

@@ -57,7 +57,7 @@ import androidx.compose.ui.text.style.TextAlign
     mine:Boolean=group.first().base.origin==repo.identity.id,deliveryFor:((Message)->String?)?=null,reactionAction:((Message,String)->Unit)?=null,
     actorName:((String)->String)?=null,captionMessageId:String?=group.first().base.id,
     joinAbove:Boolean=false,joinBelow:Boolean=false,joinedBubble:JoinedBubble?=null,headerEdge:ConversationHeaderEdge?=null,
-    sendingFor:((Message)->AttachmentSending?)?=null,header:(@Composable ()->Unit)?=null) {
+    sendingFor:((Message)->AttachmentSending?)?=null,bubbleTint:Int=-1,header:(@Composable ()->Unit)?=null) {
     val scope=rememberCoroutineScope()
     val sharedTime=mode=="Расширенный"
     val formatter=remember(androidx.compose.ui.platform.LocalConfiguration.current) { java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault()) }
@@ -79,7 +79,12 @@ import androidx.compose.ui.text.style.TextAlign
         }
     },horizontalArrangement = if(mine) Arrangement.End else Arrangement.Start) {
         val forwarded=group.all { it.base.forwarded && !it.deleted }
-        Surface(shape = shape,color = messageTint(if(forwarded) forwardedBackground() else if(mine) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer),modifier = modifier.widthIn(max = 290.dp).messageHeaderShade(headerEdge,shape).messageBackdrop(shape,joinAbove,joinBelow,joinedBubble)) {
+        val base=when {
+            forwarded -> forwardedBackground()
+            mine -> MaterialTheme.colorScheme.secondaryContainer
+            else -> MaterialTheme.colorScheme.surfaceContainer
+        }
+        Surface(shape = shape,color = messageTint(messageBubbleColor(base,bubbleTint)),modifier = modifier.widthIn(max = 290.dp).messageHeaderShade(headerEdge,shape).messageBackdrop(shape,joinAbove,joinBelow,joinedBubble)) {
             val widthModifier=if(naturalWidth==null) Modifier else Modifier.widthIn(min=with(LocalDensity.current) {runWidth.toDp()}).wrapContentWidth(if(mine) Alignment.End else Alignment.Start).onSizeChanged {naturalWidth(it.width)}
             Column(widthModifier.padding(horizontal=10.dp,vertical=7.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if(forwarded) ForwardedLabel()

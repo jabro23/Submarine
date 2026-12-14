@@ -305,6 +305,11 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     suspend fun directProbeOnOpen(enabled:Boolean)=change { it.copy(directProbeOnOpen=enabled) }
     suspend fun showAudioPlayhead(enabled:Boolean)=change { it.copy(showAudioPlayhead=enabled) }
     suspend fun showHeaderEqualizer(enabled:Boolean)=change { it.copy(showHeaderEqualizer=enabled) }
+    suspend fun messageBubbleTint(outgoing:Boolean,rgb:Int)=change { state ->
+        val tint=rgb.coerceIn(-1,0xffffff)
+        if(outgoing) state.copy(outgoingBubbleTint=tint) else state.copy(incomingBubbleTint=tint)
+    }
+
     suspend fun headerEqualizerColor(rgb:Int)=change { it.copy(headerEqualizerColor=rgb.coerceIn(-1,0xffffff)) }
     suspend fun headerEqualizerIntensity(value:Float)=change { it.copy(headerEqualizerIntensity=value.coerceIn(0f,1f)) }
     suspend fun headerEqualizerBlur(value:Float)=change { it.copy(headerEqualizerBlur=value.coerceIn(0f,MAX_HEADER_EQUALIZER_BLUR_DP)) }

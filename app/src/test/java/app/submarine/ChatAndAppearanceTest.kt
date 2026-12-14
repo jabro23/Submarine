@@ -34,6 +34,18 @@ import java.time.LocalDate
 import java.util.Locale
 
 class ChatAndAppearanceTest {
+    @Test fun messageTintsKeepLegacyDefaultsAndPersistIndependently() {
+        val legacy=codec.decodeFromString<VaultState>("{}")
+        assertEquals(-1,legacy.outgoingBubbleTint)
+        assertEquals(-1,legacy.incomingBubbleTint)
+        val custom=legacy.copy(outgoingBubbleTint=0x3177dc,incomingBubbleTint=0xcc527b)
+        val saved=codec.encodeToString(VaultState.serializer(),custom)
+        val restored=codec.decodeFromString<VaultState>(saved)
+        assertEquals(custom.outgoingBubbleTint,restored.outgoingBubbleTint)
+        assertEquals(custom.incomingBubbleTint,restored.incomingBubbleTint)
+        assertFalse(codec.encodeToString(VaultState.serializer(),legacy).contains("BubbleTint"))
+    }
+
     @Test fun scrollThumbCountsTheSpaceAfterTheLastChatRow() {
         val edgePositions=listOf(301,321,361,381).map { edge ->
             lazyScrollItemCoordinate(index=19,offset=300,size=1,viewportEdge=edge,before=0,after=80)

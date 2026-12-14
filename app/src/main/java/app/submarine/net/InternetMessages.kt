@@ -22,7 +22,7 @@ private const val PROBE_RETRY_INTERVAL=60_000L
 private const val NEGATIVE_RETRY_INTERVAL=45_000L
 private const val RECOVERY_RETRY_INTERVAL=5_000L
 private const val MAX_RETRY_INTERVAL=5*60_000L
-private const val RECENT_DIRECT_PEER=15*60_000L
+private const val DIRECT_CONNECT_TIMEOUT=45_000L
 private const val BACKGROUND_GRACE=15_000L
 private const val ICE_DISCONNECT_GRACE=12_000L
 private const val DIRECT_KEEPALIVE=45_000L
@@ -138,7 +138,7 @@ internal class InternetMessages(
         if(probe.available!=null || !probe.valid()) return@withContext null
         val available=if(BackgroundConnection.visible && configured(peer)) localReadiness() ?: return@withContext null else false
         val answer=DirectReadiness(probe.nonce,System.currentTimeMillis(),available)
-        if(answer.available==true) { servers.warmUp(scope); answeredProbes[peer]=probe }
+        if(answer.available==true) { servers.warmUp(scope); answeredProbes[peer]=answer }
         answer
     }
 
@@ -187,11 +187,11 @@ internal class InternetMessages(
     suspend fun dispatch(peer:String,event:Event):Boolean = withContext(Dispatchers.Main.immediate) {
         if(!BackgroundConnection.visible || !configured(peer)) return@withContext false
         val recentMessage=event.kind==Kind.MESSAGE && System.currentTimeMillis()-event.timestamp in 0..SIGNAL_LIFETIME
-        if(recentMessage) rememberRecoveryPeer(peer)
+        if(recentMessage && event.canUseInternetMessages()) rememberRecoveryPeer(peer,event.timestamp)
         if(localReadiness()!=true) return@withContext false
         val session=sessions[peer]
         if(session==null) {
-            if(recentMessage) offer(peer)
+            if(recentMessage && event.canUseInternetMessages()) offer(peer)
             return@withContext false
         }
         if(!event.canUseInternetMessages()) return@withContext false
@@ -223,7 +223,10 @@ internal class InternetMessages(
             when {
                 !enabled(session.peer) || backgroundExpired -> session.close()
                 session.disconnectedAt?.let { now-it>=ICE_DISCONNECT_GRACE }==true -> session.close()
-                now-session.activityAt>(if(session.open) IDLE_TIMEOUT else 35_000) -> session.close()
+                now-session.activityAt>(if(session.open) IDLE_TIMEOUT else DIRECT_CONNECT_TIMEOUT) -> {
+                    if(!session.open) Diagnostics.info { "direct messages: signaling or ICE timed out" }
+                    session.close()
+                }
                 session.open && session.peer==focus && BackgroundConnection.visible -> session.keepAlive(now)
             }
         }
@@ -281,9 +284,10 @@ internal class InternetMessages(
         }
     }
 
-    private fun rememberRecoveryPeer(peer:String) {
+    private fun rememberRecoveryPeer(peer:String,timestamp:Long) {
+        val remaining=(SIGNAL_LIFETIME-(System.currentTimeMillis()-timestamp)).coerceIn(0L,SIGNAL_LIFETIME)
         recoveryPeers.remove(peer)
-        recoveryPeers[peer]=elapsedNow()+RECENT_DIRECT_PEER
+        recoveryPeers[peer]=elapsedNow()+remaining
         if(recoveryPeers.size>6) {
             val oldest=recoveryPeers.keys.first()
             recoveryPeers.remove(oldest)
@@ -300,6 +304,7 @@ internal class InternetMessages(
         val probe=DirectReadiness(newId(),System.currentTimeMillis())
         pendingProbes[peer]=probe
         servers.warmUp(scope)
+        Diagnostics.info { "direct messages: requested peer readiness" }
         probePeer(peer,probe)
     }
 
@@ -375,7 +380,6 @@ internal class InternetMessages(
                 activityAt=elapsedNow()
                 connectedAt=activityAt
                 keepAliveAt=activityAt
-                if(peer in recoveryPeers) rememberRecoveryPeer(peer)
                 retryRounds.remove(peer)
                 Diagnostics.info { "direct messages: data channel opened" }
                 online(peer,false)
@@ -416,7 +420,7 @@ internal class InternetMessages(
                 connection.setLocalDescription(observer(set={
                     localSet=true
                     if(connection.iceGatheringState()==PeerConnection.IceGatheringState.COMPLETE) publish()
-                    else scope.launch { delay(3_000); if(live) publish() }
+                    else scope.launch { delay(7_000); if(live) publish() }
                 }),sdp)
             })
             if(initiator) connection.createOffer(observer,MediaConstraints()) else connection.createAnswer(observer,MediaConstraints())

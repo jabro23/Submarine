@@ -153,6 +153,10 @@
     <string name="attachment_cache_clear_failed">"Could not clear the entire cache. Try again."</string>
     <string name="audio_playhead_toggle">"Show playback marker on the waveform"</string>
     <string name="audio_header_equalizer">Equalizer in the chat list header</string>
+    <string name="message_bubble_colors">Message colors</string>
+    <string name="outgoing_message_bubble_color">My messages</string>
+    <string name="incoming_message_bubble_color">Incoming messages</string>
+    <string name="message_bubble_theme_color">Use theme color</string>
     <string name="audio_header_equalizer_color">Equalizer color</string>
     <string name="audio_header_equalizer_palette_color">Use palette color</string>
     <string name="audio_header_equalizer_intensity">Intensity · %1$d%%</string>
