@@ -91,6 +91,7 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
                     rateLimitedUntil.accumulateAndGet(retryAt, ::maxOf)
                     throw rateLimitError()
                 }
+                if(code==401 && token!=null) account.rejectToken(token)
                 if(allowConflict && code == 409) return@withContext JSONObject()
                 if(code !in 200..299) throw DiskHttpException(code, when(code) { 401 -> "Диск: войдите в аккаунт заново"; 403 -> "Диск: недостаточно прав для этой операции"; else -> "Диск: HTTP $code" })
                 connection.inputStream.use { input -> val bytes = bounded(input,1_048_576); if(bytes.isEmpty()) JSONObject() else JSONObject(bytes.toString(Charsets.UTF_8)) }

@@ -34,6 +34,7 @@ class SubmarineApp : Application() {
         }
     }
     private val incomingScope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+    internal val diskSignInBlocked=kotlinx.coroutines.flow.MutableStateFlow(false)
     internal val pendingIncoming=app.submarine.core.PendingIncomingMessages(incomingScope)
     internal var connectionUptime by mutableStateOf(ConnectionUptime())
     internal var connectionBezelResetAt by mutableStateOf<Long?>(null)
@@ -145,6 +146,23 @@ class SubmarineApp : Application() {
             repository.load()
             disk.restoreStatus()
             DiskSyncJob.schedule(this@SubmarineApp)
+            launch {
+                val account=app.submarine.net.YandexAccount(this@SubmarineApp)
+                BackgroundConnection.visibleState.collect {
+                    try { account.isSignedIn() }
+                    catch(e:CancellationException) { throw e }
+                    catch(_:Exception) { Diagnostics.warning { "Could not read Disk authorization state" } }
+                }
+            }
+            launch {
+                combine(repository.state,disk.uploaded,profileSession.signedOut,
+                    app.submarine.net.YandexAccount.reauthenticationRequired) { state,uploaded,signedOut,required ->
+                    required && !signedOut && state.hasUnsentDiskMessages(uploaded,repository.identity.id)
+                }.distinctUntilChanged().collect { needed ->
+                    diskSignInBlocked.value=needed
+                    updateDiskSignInNotification(this@SubmarineApp,needed)
+                }
+            }
             combine(repository.state,appLock.state,BackgroundConnection.visibleState) { _,_,_ -> Unit }.collectLatest {
                 while(isActive) {
                     MessageNotifications.update(this@SubmarineApp,repository)

@@ -10,6 +10,18 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class DiskQueuePriorityTest {
+    @Test fun reauthenticationNoticeRequiresAnUnsentMessage() {
+        val message=app.submarine.core.Event(chatId="peer",origin="me",text="queued")
+        val ownNote=app.submarine.core.Event(chatId="me",origin="me",text="note")
+        val control=app.submarine.core.Event(chatId="peer",origin="me",kind=app.submarine.core.Kind.GROUP,
+            text="""{"op":"meshRoster"}""")
+        val events=listOf(message,ownNote,control)
+        val state=app.submarine.core.VaultState(diskUrl="configured",events=events,outbox=events.map { it.id })
+        org.junit.Assert.assertTrue(state.hasUnsentDiskMessages(emptySet(),"me"))
+        org.junit.Assert.assertFalse(state.hasUnsentDiskMessages(setOf(message.id),"me"))
+        org.junit.Assert.assertFalse(state.copy(diskUrl="").hasUnsentDiskMessages(emptySet(),"me"))
+    }
+
     @Test fun recentPersonalMessageGetsSlotDuringOldGroupBacklog() {
         val now=1_000_000L
         val old=List(12) {

@@ -15,26 +15,53 @@ import javax.net.ssl.HttpsURLConnection
 /** Pending PKCE state and tokens never reach UI or diagnostic logs. */
 class YandexAccount(context: Context) {
     private val context=context.applicationContext
-    companion object { private val lock=Mutex() }
+    companion object {
+        private val lock=Mutex()
+        private val reauthentication=kotlinx.coroutines.flow.MutableStateFlow(false)
+        internal val reauthenticationRequired:kotlinx.coroutines.flow.StateFlow<Boolean> = reauthentication
+    }
     private val record="yandex-account"
     private val scope=YandexAuthorization.SCOPE
     private fun read(files: EncryptedFiles) = if(files.exists(record)) JSONObject(files.read(record).toString(Charsets.UTF_8)) else JSONObject()
     private fun save(files: EncryptedFiles, value: JSONObject) = files.write(record,value.toString().toByteArray())
-    internal suspend fun accessToken(): String = withContext(Dispatchers.IO) { lock.withLock {
-        val state = read(EncryptedFiles(context))
-        val token = state.optString("access_token")
+    private fun needsSignIn(state:JSONObject):Boolean {
+        val indicator=state.optString("access_token").isNotEmpty() &&
+            (state.optBoolean("rejected") || state.optLong("expires_in")>0 &&
+                (System.currentTimeMillis()-state.optLong("received_at"))/1000>=state.optLong("expires_in"))
+        reauthentication.value=indicator
+        return indicator
+    }
+
+    private fun requiredToken(state:JSONObject):String {
+        val requiresSignIn=needsSignIn(state)
+        val token=state.optString("access_token")
         check(token.isNotEmpty()) { "Сначала войдите через Яндекс" }
-        check(state.optLong("expires_in") <= 0 || (System.currentTimeMillis()-state.optLong("received_at"))/1000 < state.optLong("expires_in")) { "Срок входа истёк. Войдите заново." }
-        token
+        check(!requiresSignIn) { "Диск: войдите в аккаунт заново" }
+        return token
+    }
+
+    internal suspend fun accessToken():String = withContext(Dispatchers.IO) { lock.withLock {
+        requiredToken(read(EncryptedFiles(context)))
     } }
-    suspend fun isSignedIn(): Boolean = withContext(Dispatchers.IO) { lock.withLock {
-        val state = read(EncryptedFiles(context))
-        state.optString("access_token").isNotEmpty() && (state.optLong("expires_in") <= 0 ||
-            (System.currentTimeMillis()-state.optLong("received_at"))/1000 < state.optLong("expires_in"))
+
+    internal suspend fun rejectToken(token:String) = withContext(Dispatchers.IO) { lock.withLock {
+        val files=EncryptedFiles(context)
+        val state=read(files)
+        if(token!=state.optString("access_token") || state.optBoolean("rejected")) return@withLock
+        save(files,state.put("rejected",true))
+        needsSignIn(state)
+        Unit
+    } }
+
+    suspend fun isSignedIn():Boolean = withContext(Dispatchers.IO) { lock.withLock {
+        val state=read(EncryptedFiles(context))
+        val requiresSignIn=needsSignIn(state)
+        state.optString("access_token").isNotEmpty() && !requiresSignIn
     } }
     suspend fun status(): String = withContext(Dispatchers.IO) { lock.withLock {
         val state = read(EncryptedFiles(context))
         when {
+            needsSignIn(state) -> context.getString(LocalizedStrings.disk_reauth_title)
             state.optString("access_token").isNotEmpty() -> context.getString(LocalizedStrings.ui_signed_in_check_access_to_the_app)
             state.optLong("pending_until") > System.currentTimeMillis() -> "Ожидаем код со страницы Яндекса"
             else -> context.getString(LocalizedStrings.ui_yandex_is_not_connected)
@@ -101,17 +128,28 @@ class YandexAccount(context: Context) {
         val authorized=JSONObject().put("access_token",token)
             .put("received_at",System.currentTimeMillis()).put("expires_in",reply.optLong("expires_in",0))
         save(files,authorized)
+        reauthentication.value=false
     } }
     suspend fun checkFolder(): String = withContext(Dispatchers.IO) { lock.withLock {
-        val state = read(EncryptedFiles(context)); val token = state.optString("access_token")
-        check(token.isNotEmpty()) { "Сначала войдите через Яндекс" }
-        val seconds = state.optLong("expires_in")
-        check(seconds <= 0 || (System.currentTimeMillis()-state.optLong("received_at"))/1000 < seconds) { "Срок входа истёк. Войдите заново." }
-        val result = request("https://cloud-api.yandex.net/v1/disk/resources?path=app%3A%2F&fields=type",token = token)
+        val files=EncryptedFiles(context)
+        val state=read(files)
+        val token=requiredToken(state)
+        val result=try {
+            request("https://cloud-api.yandex.net/v1/disk/resources?path=app%3A%2F&fields=type",token=token)
+        } catch(e:DiskHttpException) {
+            if(e.status==401) {
+                save(files,state.put("rejected",true))
+                needsSignIn(state)
+            }
+            throw e
+        }
         check(result.optString("type") == "dir") { "Папка приложения не подтверждена" }
         "Доступ к папке приложения подтверждён. Загрузка и обмен сообщениями ещё не проверены."
     } }
-    suspend fun disconnect() = withContext(Dispatchers.IO) { lock.withLock { save(EncryptedFiles(context),JSONObject()) } }
+    suspend fun disconnect() = withContext(Dispatchers.IO) { lock.withLock {
+        save(EncryptedFiles(context),JSONObject())
+        reauthentication.value=false
+    } }
 
     internal fun botDiskUrl(path:String,token:String):String {
         val resource=botDiskResource(path,token)
@@ -139,6 +177,7 @@ class YandexAccount(context: Context) {
             }
             val status = connection.responseCode
             if(status !in 200..299) {
+                if(token!=null && status==401) throw DiskHttpException(status,"Диск: войдите в аккаунт заново")
                 val error = runCatching {
                     connection.errorStream?.use { stream ->
                         val buffer = ByteArray(4096); val count = stream.read(buffer)

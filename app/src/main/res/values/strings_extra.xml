@@ -153,6 +153,9 @@
     <string name="attachment_cache_clear_failed">"Не удалось полностью очистить кэш. Повторите попытку."</string>
     <string name="audio_playhead_toggle">"Показывать ползунок на эквалайзере"</string>
     <string name="audio_header_equalizer">Эквалайзер в шапке списка чатов</string>
+    <string name="disk_reauth_title">Войдите в Яндекс Диск заново</string>
+    <string name="disk_reauth_message">Нужно повторить вход в Яндекс Диск. Сообщения сохранены в очереди.</string>
+    <string name="disk_reauth_channel">Доступ к Яндекс Диску</string>
     <string name="contact_profile_bookmarks">Закладки</string>
     <string name="message_bubble_colors">Оттенки сообщений</string>
     <string name="outgoing_message_bubble_color">Мои сообщения</string>

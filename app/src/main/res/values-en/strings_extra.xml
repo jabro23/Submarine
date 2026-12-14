@@ -153,6 +153,9 @@
     <string name="attachment_cache_clear_failed">"Could not clear the entire cache. Try again."</string>
     <string name="audio_playhead_toggle">"Show playback marker on the waveform"</string>
     <string name="audio_header_equalizer">Equalizer in the chat list header</string>
+    <string name="disk_reauth_title">Sign in to Yandex Disk again</string>
+    <string name="disk_reauth_message">Sign in to Yandex Disk again. Your messages are saved in the queue.</string>
+    <string name="disk_reauth_channel">Yandex Disk access</string>
     <string name="contact_profile_bookmarks">Bookmarks</string>
     <string name="message_bubble_colors">Message colors</string>
     <string name="outgoing_message_bubble_color">My messages</string>

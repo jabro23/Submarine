@@ -123,6 +123,7 @@ class MainActivity : ComponentActivity() {
                     it.startsWith(GROUP_JOIN_SCHEME) && groupJoinAddress(it)!=null ||
                     !BuildConfig.GROUP_BOT && it.startsWith(CONTACT_JOIN_SCHEME) && contactJoinAddress(it)!=null) }
     private val requestedChat = mutableStateOf<String?>(null)
+    private val requestedDiskSignIn=mutableStateOf(false)
     private val requestedCall = mutableStateOf<String?>(null)
     private fun acceptRequestedCallIfUnlocked() {
         val app = application as SubmarineApp
@@ -158,6 +159,7 @@ class MainActivity : ComponentActivity() {
         requestedInvitation.value=invitationFrom(intent)
         if(BuildConfig.GROUP_BOT) return
         notificationChat(intent)?.let { requestedChat.value=it }
+        if(intent.getBooleanExtra(OPEN_DISK_SIGN_IN,false)) requestedDiskSignIn.value=true
         requestedCall.value=(application as SubmarineApp).incomingCalls.takeAnswer(intent)
         acceptRequestedCallIfUnlocked()
     }
@@ -173,6 +175,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         requestedChat.value = notificationChat(intent)
+        requestedDiskSignIn.value=intent.getBooleanExtra(OPEN_DISK_SIGN_IN,false)
         requestedCall.value = app.incomingCalls.takeAnswer(intent) ?: savedInstanceState?.getString("verifiedPendingAnswer")
         acceptRequestedCallIfUnlocked()
         val initialOrientation=app.repository.state.value.requestedScreenOrientation
@@ -194,7 +197,11 @@ class MainActivity : ComponentActivity() {
                         requestedChat.value=null
                         this@MainActivity.intent.removeExtra("chat")
                         this@MainActivity.intent.removeExtra("group-applications")
-                    },requestedGroupApplications=this@MainActivity.intent.hasExtra("group-applications"))
+                    },requestedGroupApplications=this@MainActivity.intent.hasExtra("group-applications"),
+                    requestedDiskSignIn=requestedDiskSignIn.value,handledDiskSignIn={
+                        requestedDiskSignIn.value=false
+                        this@MainActivity.intent.removeExtra(OPEN_DISK_SIGN_IN)
+                    })
             } else {
                 Surface(Modifier.fillMaxSize()) {}
             }
@@ -234,7 +241,8 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class,ExperimentalLayoutApi::class)
 @Composable internal fun Submarine(repo: Repository, transport: DirectTransport,requestedChat: String?,requestedInvitation:String?,invitationHandled:()->Unit,handledChat: () -> Unit,requestedGroupApplications:Boolean=false,
-    sidebarWallpaperInPanel:Boolean=true,sidebarScrollState:LazyListState?=null) {
+    sidebarWallpaperInPanel:Boolean=true,sidebarScrollState:LazyListState?=null,
+    requestedDiskSignIn:Boolean=false,handledDiskSignIn:()->Unit={}) {
     val state by repo.state.collectAsStateWithLifecycle()
     var updateRequest by remember { mutableIntStateOf(0) }
     val ready by repo.ready.collectAsStateWithLifecycle()
@@ -358,6 +366,22 @@ class MainActivity : ComponentActivity() {
         groupPage=null
         openChatList()
         tab="quick"
+    }
+    val diskSignInBlocked by submarineApp.diskSignInBlocked.collectAsStateWithLifecycle()
+    LaunchedEffect(ready,requestedDiskSignIn) {
+        if(ready && requestedDiskSignIn) {
+            openDiskSignIn()
+            handledDiskSignIn()
+        }
+    }
+    LaunchedEffect(ready,diskSignInBlocked,requestedDiskSignIn) {
+        if(ready && diskSignInBlocked && !requestedDiskSignIn && tab!="quick" &&
+            snack.showSnackbar(
+                context.getString(LocalizedStrings.disk_reauth_message),
+                actionLabel=context.getString(LocalizedStrings.disk_sign_in_open_action),
+                withDismissAction=true,duration=SnackbarDuration.Long
+            )==SnackbarResult.ActionPerformed
+        ) openDiskSignIn()
     }
     fun beginForward(message: List<Message>) { forwardingGroup = groupPage; groupPage = null; forwardingFrom = chat; forwarding = message; selectedMessages = emptySet(); chat = null; tab = "chats" }
     fun cancelForward() { if(!forwardingBusy) { forwardRecipient=null; forwarding = null; chat = forwardingFrom; groupPage = forwardingGroup; forwardingGroup = null; forwardingFrom = null } }
