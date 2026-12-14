@@ -25,7 +25,9 @@ class VkLinkKeyboardTest {
 
     private fun verify(quick:Boolean) {
         assumeTrue(Build.VERSION.SDK_INT>=30)
-        val automation=InstrumentationRegistry.getInstrumentation().uiAutomation
+        val instrumentation=InstrumentationRegistry.getInstrumentation()
+        val automation=instrumentation.uiAutomation
+        val linkLabel=instrumentation.targetContext.getString(R.string.ui_link_to_vk_call)
         fun nodes(root:AccessibilityNodeInfo?):Sequence<AccessibilityNodeInfo> = sequence {
             if(root!=null) {
                 yield(root)
@@ -49,13 +51,18 @@ class VkLinkKeyboardTest {
             }
             var field:AccessibilityNodeInfo?=null
             var didEdit=false
+            var sawVkSection=false
             var diagnostic=""
             for(i in 0 until 24) {
                 val visible=current()
-                val vk=visible.any { it.text?.toString()=="VK TURN" || it.text?.contains("пройти CAPTCHA")==true }
-                if(vk) {
-                    val edit=visible.firstOrNull {it.text?.toString()=="Изменить"}
-                    field=visible.lastOrNull {it.className?.toString()=="android.widget.EditText" && it.isEnabled}
+                sawVkSection=sawVkSection || visible.any { it.text?.toString()=="VK TURN" }
+                val fields=visible.filter { it.isEditable && it.isEnabled && it.isVisibleToUser }
+                val labelled=fields.firstOrNull { node ->
+                    sequenceOf(node.hintText,node.text,node.contentDescription).any { it?.contains(linkLabel)==true }
+                }
+                if(sawVkSection || labelled!=null) {
+                    val edit=visible.firstOrNull { it.text?.toString()==instrumentation.targetContext.getString(R.string.ui_change) }
+                    field=labelled ?: fields.singleOrNull()
                     if(field!=null) break
                     if(edit!=null) {
                         val button=generateSequence(edit){it.parent}.firstOrNull {it.isClickable}
@@ -63,24 +70,36 @@ class VkLinkKeyboardTest {
                         if(didEdit) { SystemClock.sleep(300);continue }
                     }
                 }
-                diagnostic="nodes="+visible.size+" vk="+vk+" edits="+visible.count {it.className?.toString()=="android.widget.EditText"}+" editMode="+didEdit
+                diagnostic="nodes="+visible.size+" vk="+sawVkSection+" edits="+fields.size+" editMode="+didEdit+
+                    " labels="+visible.mapNotNull { it.text?.toString()?.take(50) }.takeLast(10)
                 val r=Rect().also {automation.rootInActiveWindow?.getBoundsInScreen(it)}
                 automation.executeShellCommand("input swipe "+r.centerX()+" "+(r.bottom-r.height()/5)+" "+r.centerX()+" "+(r.top+r.height()/4)+" 260").use { android.os.ParcelFileDescriptor.AutoCloseInputStream(it).readBytes() }
                 SystemClock.sleep(180)
             }
             assertTrue("VK link input is available ($diagnostic)",field!=null)
-            touch(checkNotNull(field))
             var imeTop=0
-            for(i in 0 until 30) {
-                scenario.onActivity {
-                    val decor=it.window.decorView
-                    val insets=decor.rootWindowInsets
-                    if(insets.isVisible(WindowInsets.Type.ime())) imeTop=decor.height-insets.getInsets(WindowInsets.Type.ime()).bottom
+            var inputBounds=Rect()
+            repeat(3) {
+                if(imeTop>0) return@repeat
+                SystemClock.sleep(300)
+                val visible=current().filter { it.isEditable && it.isEnabled && it.isVisibleToUser }
+                val input=visible.firstOrNull { node ->
+                    sequenceOf(node.hintText,node.text,node.contentDescription).any { it?.contains(linkLabel)==true }
+                } ?: visible.singleOrNull() ?: return@repeat
+                inputBounds=Rect().also(input::getBoundsInScreen)
+                if(!input.performAction(AccessibilityNodeInfo.ACTION_CLICK)) touch(input)
+                for(i in 0 until 20) {
+                    scenario.onActivity {
+                        val decor=it.window.decorView
+                        val insets=decor.rootWindowInsets
+                        if(insets.isVisible(WindowInsets.Type.ime())) imeTop=decor.height-insets.getInsets(WindowInsets.Type.ime()).bottom
+                    }
+                    if(imeTop>0) break
+                    SystemClock.sleep(100)
                 }
-                if(imeTop>0) break
-                SystemClock.sleep(100)
             }
-            assertTrue("Keyboard opened",imeTop>0)
+            assertTrue("Keyboard opened (field=$inputBounds, editable nodes="+current().filter { it.isEditable }
+                .map { "focused=${it.isFocused}, hint=${it.hintText}" }+")",imeTop>0)
             SystemClock.sleep(500)
             scenario.onActivity {
                 val decor=it.window.decorView

@@ -65,7 +65,8 @@ private fun vkLoginHint(context: android.content.Context, stage: String): String
     onAuthorized: (app.submarine.core.TurnConfiguration) -> Unit = {},
     onAuthorizationError: (String) -> Unit = {},
     onLoginRequired: ((String) -> Unit)? = null,
-    onClose: () -> Unit = {}
+    onClose: () -> Unit = {},
+    openAuthorizationPage: Boolean = false
 ) {
     val context=LocalContext.current
     val store=(context.applicationContext as SubmarineApp).vkTurn
@@ -85,7 +86,7 @@ private fun vkLoginHint(context: android.content.Context, stage: String): String
     var link by remember(state.link) { mutableStateOf(state.link) }
     var open by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
-    var manual by remember { mutableStateOf(false) }
+    var manual by remember { mutableStateOf(openAuthorizationPage) }
     var challenge by remember { mutableStateOf(false) }
     var loginHint by remember { mutableStateOf("") }
     var sessionLink by remember { mutableStateOf("") }
@@ -283,7 +284,7 @@ private fun vkLoginHint(context: android.content.Context, stage: String): String
     if(open) {
         val showPage=manual || challenge
         LaunchedEffect(sessionLink,showPage) {
-            if(!showPage && vkSignedIn) {
+            if(!showPage && (vkSignedIn || authorizationPage != null)) {
                 kotlinx.coroutines.delay(11_000)
                 manual=true
             }
@@ -395,11 +396,21 @@ private fun vkLoginHint(context: android.content.Context, stage: String): String
             onDispose { if(web.parent===root) root.removeView(web) }
         }
         val focused=challenge && !fullPage
+        val offerSignIn=authorizationPage!=null && !vkSignedIn && !challenge && onLoginRequired!=null
+        val actionLabel=when {
+            challenge && fullPage -> stringResource(LocalizedStrings.ui_vk_check)
+            challenge -> stringResource(LocalizedStrings.ui_vk_full_page)
+            offerSignIn -> stringResource(LocalizedStrings.ui_vk_sign_in)
+            else -> stringResource(LocalizedStrings.ui_start_over)
+        }
         if(showPage) VkPageDialog(focused,{open=false; if(authorizationPage != null) onClose()},
-            if(challenge && fullPage) stringResource(LocalizedStrings.ui_vk_check) else if(challenge) stringResource(LocalizedStrings.ui_vk_full_page) else stringResource(LocalizedStrings.ui_start_over),
+            actionLabel,
             {
                 manual=true
-                if(challenge) fullPage=!fullPage else {
+                if(challenge) fullPage=!fullPage else if(offerSignIn) {
+                    open=false
+                    onLoginRequired?.invoke(app.submarine.net.VK_MOBILE_LOGIN)
+                } else {
                     webGeneration++
                     manual=true
                     challenge=false

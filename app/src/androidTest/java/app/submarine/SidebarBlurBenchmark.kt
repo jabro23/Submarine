@@ -1,6 +1,5 @@
 package app.submarine
 
-import android.app.UiAutomation
 import android.content.ContextWrapper
 import android.graphics.Point
 import android.hardware.display.DisplayManager
@@ -9,7 +8,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
-import android.provider.Settings
 import android.view.Display
 import android.view.FrameMetrics
 import android.view.Window
@@ -46,8 +44,6 @@ class SidebarBlurBenchmark {
         val context=instrumentation.targetContext
         val automation=instrumentation.uiAutomation
         val display=checkNotNull(context.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY))
-        val initialRotation=display.rotation
-        val autoRotation=Settings.System.getInt(context.contentResolver,Settings.System.ACCELEROMETER_ROTATION,0)==1
         val directory=kotlin.io.path.createTempDirectory(context.cacheDir.toPath(),"sidebar-benchmark-").toFile()
         val alias="sidebar-benchmark-${newId()}"
         val recorder=HandlerThread("Sidebar frame recorder").apply { start() }
@@ -71,14 +67,7 @@ class SidebarBlurBenchmark {
                 repo.addPeer(Invitation(fingerprint=fingerprint,name="Benchmark contact ${index+1}",
                     hosts=listOf("127.0.0.1")),"127.0.0.1")
             }
-            assertTrue(automation.setRotation(UiAutomation.ROTATION_FREEZE_90))
-            val size=Point().also(display::getRealSize)
-            val rotationDeadline=SystemClock.uptimeMillis()+6_000
-            while(size.x<=size.y && SystemClock.uptimeMillis()<rotationDeadline) {
-                SystemClock.sleep(100)
-                display.getRealSize(size)
-            }
-            assertTrue("The display entered landscape",size.x>size.y)
+            val size=Point()
             val wallpaperInPanel=mutableStateOf(true)
             val requested=mutableStateOf<String?>(repo.state.value.peers.first().id)
             val frames=mapOf(true to ConcurrentLinkedQueue<Frame>(),false to ConcurrentLinkedQueue<Frame>())
@@ -91,6 +80,17 @@ class SidebarBlurBenchmark {
             }
 
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    activity.setContent {}
+                    activity.requestedOrientation=android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                }
+                val rotationDeadline=SystemClock.uptimeMillis()+6_000
+                do {
+                    display.getRealSize(size)
+                    if(size.x>size.y) break
+                    SystemClock.sleep(100)
+                } while(SystemClock.uptimeMillis()<rotationDeadline)
+                assertTrue("The display entered landscape",size.x>size.y)
                 scenario.onActivity { activity ->
                     activity.setContent {
                         SubmarineTheme {
@@ -144,8 +144,6 @@ class SidebarBlurBenchmark {
             }
         } finally {
             recorder.quitSafely()
-            automation.setRotation(initialRotation)
-            if(autoRotation) automation.setRotation(UiAutomation.ROTATION_UNFREEZE)
             check(directory.canonicalFile.parentFile==context.cacheDir.canonicalFile)
             directory.deleteRecursively()
             KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(alias) }

@@ -20,7 +20,8 @@ data class IceEndpoint(val type:String,val address:String?,val port:Int?,val pro
 data class CallIceRoute(val local:IceEndpoint,val remote:IceEndpoint)
 
 data class CallState(val id: String,val peer: String,val phase: CallPhase,val incoming: Boolean = false,val connectedAt: Long = 0,val rttMs: Long? = null,val muted: Boolean = false,val speaker: Boolean = false,val detail: String = "",val startedAt: Long = System.currentTimeMillis(),val recording:Boolean=false,val canInvite:Boolean=false,val inviting:Boolean=false,val member:RoomMember?=null,val videoAvailable:Boolean=false,val localVideo:Boolean=false,val remoteVideo:Boolean=false,val frontCamera:Boolean=true,val conferenceInvite:Boolean=false,val videoRequest:Boolean=false,val turnFailure:Boolean=false,val verificationPage:String?=null,val awaitingVk:Boolean=false,val needsVkSetup:Boolean=false,val needsVkLogin:Boolean=false,val authorizationAttempt:String?=null,val automaticVkAttempted:Boolean=false,val iceRoute:CallIceRoute?=null,
-    val automaticVkLoginAttempted:Boolean=false,val vkLoginSilently:Boolean=false, val continuingWith:RoomMember?=null)
+    val automaticVkLoginAttempted:Boolean=false,val vkLoginSilently:Boolean=false,
+    val continuingWith:RoomMember?=null,val vkAuthorizationInteractive:Boolean=false)
 
 /** Audio never starts before an explicit user action and RECORD_AUDIO grant. */
 class CallController(private val context: Context,private val repo: Repository,private val transport: DirectTransport,
@@ -84,7 +85,8 @@ class CallController(private val context: Context,private val repo: Repository,p
     internal fun openAuthorization(id:String,page:String) {
         val call=mutable.value ?: return
         if(call.id!=id || !call.awaitingVk || call.authorizationAttempt!=null || !trustedVkPage(page)) return
-        mutable.value=call.copy(verificationPage=page,authorizationAttempt=newId(),vkLoginSilently=false,detail="Ожидаем подтверждения VK")
+        mutable.value=call.copy(verificationPage=page,authorizationAttempt=newId(),vkLoginSilently=false,
+            vkAuthorizationInteractive=true,detail="Ожидаем подтверждения VK")
     }
     private fun authorizing(id:String,attempt:String)=mutable.value?.takeIf {
         it.id==id && it.awaitingVk && it.phase==CallPhase.PERMISSION && it.authorizationAttempt==attempt
@@ -95,8 +97,12 @@ class CallController(private val context: Context,private val repo: Repository,p
     }
     internal fun authorizationNeedsVkLogin(id: String, attempt: String, page: String) {
         val call = authorizing(id, attempt) ?: return
-        pauseForVk(call, context.getString(app.submarine.R.string.vk_call_manual_login),
-            page.takeIf(::trustedVkPage), needsLogin = true)
+        val loginPage=page.takeIf(::trustedVkPage) ?: VK_MOBILE_LOGIN
+        val detail=context.getString(app.submarine.R.string.vk_call_manual_login)
+        if(call.vkAuthorizationInteractive) {
+            mutable.value=call.copy(needsVkLogin=true,verificationPage=loginPage,
+                authorizationAttempt=newId(),vkLoginSilently=false,detail=detail)
+        } else pauseForVk(call,detail,loginPage,needsLogin=true)
     }
     internal fun authorizationFailed(id:String,attempt:String,reason:String) {
         val call=authorizing(id,attempt) ?: return
@@ -130,7 +136,7 @@ class CallController(private val context: Context,private val repo: Repository,p
             ?: receivedVkLink(call)
         if(link==null) continuePendingCall(call,false)
         else mutable.value=call.copy(verificationPage=link,authorizationAttempt=newId(),needsVkLogin=false,
-            vkLoginSilently=false,detail=context.getString(app.submarine.R.string.vk_call_resume_turn))
+            vkLoginSilently=false,vkAuthorizationInteractive=false,detail=context.getString(app.submarine.R.string.vk_call_resume_turn))
         return true
     }
 
@@ -265,6 +271,7 @@ class CallController(private val context: Context,private val repo: Repository,p
             automaticVkAttempted=call.automaticVkAttempted || automatic,
             automaticVkLoginAttempted=call.automaticVkLoginAttempted || automaticLogin,
             vkLoginSilently=automaticLogin,
+            vkAuthorizationInteractive=false,
             detail=when {
                 automaticLogin -> context.getString(app.submarine.R.string.vk_call_try_login)
                 automatic -> "Подключаемся к VK…"

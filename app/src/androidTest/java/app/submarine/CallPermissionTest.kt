@@ -46,6 +46,8 @@ class CallPermissionTest {
                 assertEquals(2,attempts)
                 assertEquals("https://vk.ru/",controller.state.value!!.verificationPage)
                 assertFalse(controller.state.value!!.needsVkSetup)
+                assertNull(controller.state.value!!.authorizationAttempt)
+                controller.openAuthorization(id,"https://vk.ru/")
                 val first=controller.state.value!!.authorizationAttempt!!
                 controller.authorizationFailed(id,first,"Ошибка загрузки VK")
                 assertNull(controller.state.value!!.authorizationAttempt)

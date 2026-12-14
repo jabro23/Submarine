@@ -29,9 +29,18 @@ class ProfileSetupDeviceTest {
         val skipLabel=context.getString(R.string.ui_set_up_later)
         val titleLabel=context.getString(R.string.ui_profile_ready)
 
-        fun find(label:String):AccessibilityNodeInfo? =
-            automation.rootInActiveWindow?.findAccessibilityNodeInfosByText(label)
-                ?.firstOrNull { it.isVisibleToUser && it.text?.toString()==label }
+        fun nodes(root:AccessibilityNodeInfo?):Sequence<AccessibilityNodeInfo> = sequence {
+            if(root!=null) {
+                yield(root)
+                for(i in 0 until root.childCount) yieldAll(nodes(root.getChild(i)))
+            }
+        }
+        fun find(label:String):AccessibilityNodeInfo? {
+            if(android.os.Build.VERSION.SDK_INT>=33) automation.clearCache()
+            return nodes(automation.rootInActiveWindow).firstOrNull {
+                it.isVisibleToUser && (it.text?.toString()==label || it.contentDescription?.toString()==label)
+            }
+        }
         fun bounds(node:AccessibilityNodeInfo)=Rect().also(node::getBoundsInScreen)
         fun await(condition:()->Boolean):Boolean {
             val deadline=SystemClock.uptimeMillis()+6_000
@@ -54,8 +63,9 @@ class ProfileSetupDeviceTest {
                     }
                 }
             }
-            assertTrue("Both actions are visible before scrolling",
-                await { find(openLabel)!=null && find(skipLabel)!=null && find(titleLabel)!=null })
+            val actionsVisible=await { find(openLabel)!=null && find(skipLabel)!=null && find(titleLabel)!=null }
+            assertTrue("Both actions are visible before scrolling. Visible text: "+
+                nodes(automation.rootInActiveWindow).mapNotNull { it.text?.toString()?.take(70) }.take(18).toList(),actionsVisible)
             val openBounds=bounds(checkNotNull(find(openLabel)))
             val skipBounds=bounds(checkNotNull(find(skipLabel)))
             val title=checkNotNull(find(titleLabel))

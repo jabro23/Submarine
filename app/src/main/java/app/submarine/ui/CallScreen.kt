@@ -142,6 +142,7 @@ import kotlinx.coroutines.launch
             }
         } else if(attempt!=null && call.verificationPage!=null) {
             key(attempt) { VkTurnSettings(authorizationPage=call.verificationPage,
+                openAuthorizationPage=call.vkAuthorizationInteractive,
                 onAuthorized={
                     controller.authorizationSucceeded(call.id,attempt,it)
                     feedback(vkReadyMessage,true)

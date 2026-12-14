@@ -654,7 +654,7 @@ class MainActivity : ComponentActivity() {
             "loading" -> {
                 Surface(Modifier.fillMaxSize(),color=if(showEntryWallpaper) Color.Transparent else MaterialTheme.colorScheme.surface, contentColor=MaterialTheme.colorScheme.onSurface) { Column(Modifier.fillMaxSize().padding(30.dp),
                     horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
-                    Image(rememberLauncherIcon(84.dp),null,Modifier.size(84.dp))
+                    Image(rememberLauncherIcon(84.dp),null,Modifier.sizeIn(maxWidth=84.dp,maxHeight=84.dp).aspectRatio(1f))
                     Text(failure ?: "Открываем защищённую историю…",Modifier.padding(top=16.dp),style=MaterialTheme.typography.bodyLarge)
                     if(failure == null) LinearProgressIndicator(Modifier.padding(top=24.dp))
                 } }
@@ -2302,7 +2302,7 @@ private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val
     }
 }
 
-@Composable private fun DiveScreen(rounded:Boolean,showEntryBackdrop:Boolean,close:()->Unit) {
+@Composable internal fun DiveScreen(rounded:Boolean,showEntryBackdrop:Boolean,close:()->Unit) {
     LaunchedEffect(Unit) { delay(2400); close() }
     Surface(Modifier.fillMaxSize(),color=if(showEntryBackdrop) Color.Transparent else MaterialTheme.colorScheme.surface, contentColor=MaterialTheme.colorScheme.onSurface) {
             Column(Modifier.fillMaxSize().systemBarsPadding().padding(28.dp),horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.Center) {
@@ -2311,7 +2311,8 @@ private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val
                 Text(stringResource(LocalizedStrings.ui_on_your_own_wavelength),style = MaterialTheme.typography.headlineLarge)
 
                 Spacer(Modifier.height(36.dp))
-                ConnectionSubmarine(ServiceAccess.GOOGLE,Modifier.size(260.dp),rounded=rounded)
+                ConnectionSubmarine(ServiceAccess.GOOGLE,
+                    Modifier.sizeIn(maxWidth=260.dp,maxHeight=260.dp).aspectRatio(1f),rounded=rounded)
                 Spacer(Modifier.height(28.dp))
                 Text(stringResource(LocalizedStrings.app_slogan),modifier = Modifier.fillMaxWidth(),textAlign = androidx.compose.ui.text.style.TextAlign.Center,color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(16.dp))

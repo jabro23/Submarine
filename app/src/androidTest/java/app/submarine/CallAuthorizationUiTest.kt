@@ -12,6 +12,7 @@ import app.submarine.core.*
 import app.submarine.data.Repository
 import app.submarine.net.*
 import app.submarine.ui.CallScreen
+import app.submarine.ui.VkWebSession
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -131,15 +132,23 @@ class CallAuthorizationUiTest {
             }
             SystemClock.sleep(80)
         }
-        fail("Кнопка не появилась: $text")
+        fun visibleLabels(node:AccessibilityNodeInfo?):List<String> = if(node==null) emptyList() else
+            listOfNotNull(node.text?.toString()?.take(100),node.contentDescription?.toString()?.take(100))+
+                (0 until node.childCount).flatMap { visibleLabels(node.getChild(it)) }
+        fail("Кнопка не появилась: $text. Видимые подписи: "+
+            visibleLabels(instrumentation.uiAutomation.rootInActiveWindow).distinct().take(20))
     }
 
     @Test fun openAndCloseVerificationWithoutLeavingOutgoingCall(): Unit = runBlocking {
         val app=instrumentation.targetContext
         val directory=File(app.cacheDir,"auth-ui-${newId()}").apply { mkdirs() }
+        var foregroundCallId:String?=null
         val context=object:ContextWrapper(app) {
             // The production service observes the application controller, not this isolated test controller.
-            override fun startForegroundService(service: android.content.Intent) = service.component
+            override fun startForegroundService(service: android.content.Intent):android.content.ComponentName? {
+                foregroundCallId=service.getStringExtra(CallService.EXTRA_CALL_ID)
+                return service.component
+            }
             override fun stopService(service: android.content.Intent) = true
             override fun getFilesDir()=directory
             override fun checkPermission(permission:String,pid:Int,uid:Int)=
@@ -151,21 +160,18 @@ class CallAuthorizationUiTest {
             val peer="c".repeat(64)
             val link="https://vk.ru/call/join/test_fixture"
             repo.addPeer(Invitation(fingerprint=peer,name="UI test",hosts=listOf("127.0.0.1")),"127.0.0.1")
-            val controller=CallController(context,repo,DirectTransport(repo)) { throw VkSessionMissing(true) }
+            val controller=CallController(context,repo,DirectTransport(repo)) { throw VkVerificationRequired(link) }
             ActivityScenario.launch(MainActivity::class.java).use { screen ->
                 screen.onActivity { activity ->
                     controller.start(peer,true)
                     controller.microphoneGranted()
-                    val pending=controller.state.value!!
-                    controller.openAuthorization(pending.id,link)
-                    controller.cancelAuthorization(pending.id,controller.state.value!!.authorizationAttempt!!)
                     activity.setContent {
                         val call=controller.state.collectAsState().value
                         if(call!=null) MaterialTheme { CallScreen(call,null,controller,false,false) {} }
                     }
                 }
                 val before=controller.state.value!!
-                click("Открыть проверку VK")
+                click(app.getString(R.string.ui_open_the_vk_check))
                 click(app.getString(R.string.ui_close))
                 val deadline=SystemClock.elapsedRealtime()+4000
                 while(controller.state.value?.authorizationAttempt!=null && SystemClock.elapsedRealtime()<deadline) SystemClock.sleep(50)
@@ -178,6 +184,35 @@ class CallAuthorizationUiTest {
                 assertEquals(before.videoRequest,after.videoRequest)
                 assertEquals(before.startedAt,after.startedAt)
                 assertTrue(repo.state.value.callHistory.isEmpty())
+                if(InstrumentationRegistry.getArguments().getString("liveVkSignIn")=="true") {
+                    try {
+                        assertFalse("The isolated WebView must start signed out",VkWebSession.signedIn.value)
+                        click(app.getString(R.string.ui_open_the_vk_check))
+                        click(app.getString(R.string.ui_vk_sign_in))
+                        val activityDeadline=SystemClock.elapsedRealtime()+5_000
+                        while(controller.state.value?.needsVkLogin!=true && SystemClock.elapsedRealtime()<activityDeadline) {
+                            SystemClock.sleep(50)
+                        }
+                        val signingIn=checkNotNull(controller.state.value)
+                        assertTrue(signingIn.needsVkLogin)
+                        assertFalse(signingIn.vkLoginSilently)
+                        val signInDeadline=SystemClock.elapsedRealtime()+240_000
+                        while(SystemClock.elapsedRealtime()<signInDeadline) {
+                            val current=controller.state.value
+                            if(VkWebSession.signedIn.value && current?.needsVkLogin==false) break
+                            SystemClock.sleep(250)
+                        }
+                        assertTrue("VK did not confirm the WebView session",VkWebSession.signedIn.value)
+                        val resumed=checkNotNull(controller.state.value)
+                        assertEquals(before.id,resumed.id)
+                        assertFalse("The call still asks for VK sign-in",resumed.needsVkLogin)
+                        assertTrue("The call ended during VK sign-in",resumed.phase!=CallPhase.ENDED)
+                        assertTrue(repo.state.value.callHistory.isEmpty())
+                    } finally {
+                        instrumentation.runOnMainSync { controller.end();controller.dismiss() }
+                    }
+                    return@use
+                }
                 screen.onActivity {
                     controller.openAuthorization(after.id,link)
                     val attempt=controller.state.value!!.authorizationAttempt!!
@@ -186,7 +221,8 @@ class CallAuthorizationUiTest {
                     controller.authorizationSucceeded(after.id,attempt,fixture)
                     try {
                         assertEquals(after.id,controller.state.value!!.id)
-                        assertEquals(CallPhase.OUTGOING,controller.state.value!!.phase)
+                        assertEquals(after.id,foregroundCallId)
+                        assertFalse(controller.state.value!!.awaitingVk)
                         assertNull(controller.state.value!!.authorizationAttempt)
                     } finally { controller.end();controller.dismiss() }
                 }

@@ -1,21 +1,19 @@
 package app.submarine
 
-import android.app.UiAutomation
 
 import android.content.ContextWrapper
 import android.graphics.Point
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.os.SystemClock
-import android.provider.Settings
 import android.view.Display
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.Surface
-import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
-import android.view.inspector.WindowInspector
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlurEffect
@@ -31,7 +29,9 @@ import app.submarine.net.Identity
 import app.submarine.ui.SubmarineTheme
 import app.submarine.ui.panelBackdropPass
 import app.submarine.ui.supportsLiquidGlass
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
 import org.junit.Assume.assumeTrue
@@ -53,8 +53,6 @@ class LandscapeConversationsDeviceTest {
         val automation=instrumentation.uiAutomation
         val displays=checkNotNull(context.getSystemService(DisplayManager::class.java))
         val display=checkNotNull(displays.getDisplay(Display.DEFAULT_DISPLAY))
-        val initialRotation=display.rotation
-        val autoRotation=Settings.System.getInt(context.contentResolver,Settings.System.ACCELEROMETER_ROTATION,0)==1
         val root=kotlin.io.path.createTempDirectory(context.cacheDir.toPath(),"landscape-").toFile()
         val aliases=mutableListOf<String>()
         val monitor=ActivityLifecycleMonitorRegistry.getInstance()
@@ -72,6 +70,7 @@ class LandscapeConversationsDeviceTest {
             }
         }
         fun positions(label:String):List<Rect> {
+            if(android.os.Build.VERSION.SDK_INT>=33) automation.clearCache()
             val nodes=automation.rootInActiveWindow ?: return emptyList()
             return textPositions(nodes,label)
         }
@@ -82,17 +81,6 @@ class LandscapeConversationsDeviceTest {
                 SystemClock.sleep(120)
             }
             assertTrue(description,condition())
-        }
-        fun portraitGroupVisible():Boolean {
-            if(display.rotation!=Surface.ROTATION_0) return false
-            var visible=false
-            instrumentation.runOnMainSync {
-                visible=WindowInspector.getGlobalWindowViews().any { window ->
-                    val type=(window.layoutParams as? WindowManager.LayoutParams)?.type
-                    type==WindowManager.LayoutParams.TYPE_APPLICATION && window.isShown && window.width>0
-                }
-            }
-            return visible
         }
         fun tap(bounds:Rect) {
             val start=SystemClock.uptimeMillis()
@@ -115,30 +103,56 @@ class LandscapeConversationsDeviceTest {
             // Keep the group name exclusive to the group UI, away from the invitation card in the private chat.
             owner.clearHistory(contact.identity.id)
             val requested=mutableStateOf<String?>(contact.identity.id)
+            val sidebar=LazyListState()
             // Android can recreate the Activity on a display change. Reattach the same fixture.
-            val attachFixture=ActivityLifecycleCallback { activity,stage ->
-                if(activity is MainActivity && stage==Stage.CREATED) {
+            var mounted:MainActivity?=null
+            fun attach(activity:MainActivity) {
+                if(mounted!==activity) {
+                    mounted=activity
                     activity.setContent {
                         SubmarineTheme {
                             Submarine(owner,(activity.application as SubmarineApp).transport,requested.value,null,
-                                invitationHandled={},handledChat={requested.value=null})
+                                invitationHandled={},handledChat={requested.value=null},sidebarScrollState=sidebar)
                         }
                     }
                 }
             }
+            val attachFixture=ActivityLifecycleCallback { activity,stage ->
+                if(activity is MainActivity && stage==Stage.RESUMED && mounted!=null) attach(activity)
+            }
             fixture=attachFixture
             instrumentation.runOnMainSync { monitor.addLifecycleCallback(attachFixture) }
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                assertTrue(automation.setRotation(UiAutomation.ROTATION_FREEZE_90))
+                scenario.onActivity { activity ->
+                    activity.setContent {}
+                    activity.requestedOrientation=android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                }
                 var middle=0
                 await("Tablet is in landscape") {
                     val size=Point().also(display::getRealSize)
                     middle=if(size.x>size.y) size.x/2 else 0
                     middle>0
                 }
-                await("The contact is visible on the left and the private chat is on the right") {
-                    val bounds=positions(contactName)
-                    bounds.any { it.centerX()<middle } && bounds.any { it.centerX()>middle }
+                scenario.onActivity(::attach)
+                await("The chat and the group entry occupy opposite panes") {
+                    positions(contactName).any { it.centerX()>middle } && positions(groupName).any { it.centerX()<middle }
+                }
+                if(positions(contactName).none { it.centerX()<middle }) {
+                    val screenHeight=Point().also(display::getRealSize).y
+                    withContext(Dispatchers.Main) { sidebar.scrollBy(screenHeight*.35f) }
+                }
+                try {
+                    await("The contact is visible on the left and the private chat is on the right") {
+                        val bounds=positions(contactName)
+                        bounds.any { it.centerX()<middle } && bounds.any { it.centerX()>middle }
+                    }
+                } catch(e:AssertionError) {
+                    var configuration=""
+                    scenario.onActivity {
+                        val config=it.resources.configuration
+                        configuration="orientation=${config.orientation}, widthDp=${config.screenWidthDp}"
+                    }
+                    throw AssertionError("$configuration, middle=$middle, contact=${positions(contactName)}, group=${positions(groupName)}",e)
                 }
                 // Let the initial entrance settle before comparing titles during conversation switches.
                 SystemClock.sleep(250)
@@ -169,17 +183,24 @@ class LandscapeConversationsDeviceTest {
                 await("The group remains selected after a blocked tap and closing settings") {
                     positions(groupName).any { it.centerX()>middle } && positions(contactName).any { it.centerX()<middle }
                 }
-                assertTrue(automation.setRotation(UiAutomation.ROTATION_FREEZE_0))
-                await("The group stays open after rotating to portrait",::portraitGroupVisible)
-                assertTrue(automation.setRotation(UiAutomation.ROTATION_FREEZE_90))
-                await("Landscape layout restores the selected group beside the contact list") {
-                    positions(groupName).any { it.centerX()>middle } && positions(contactName).any { it.centerX()<middle }
+                scenario.onActivity { it.requestedOrientation=android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
+                await("The group stays open after rotating to portrait") {
+                    display.rotation==Surface.ROTATION_0 && positions(groupName).isNotEmpty() &&
+                        positions(context.getString(R.string.ui_get_back)).isNotEmpty()
+                }
+                scenario.onActivity { it.requestedOrientation=android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+                val settingsLabel=context.getString(R.string.ui_settings)
+                try {
+                    await("Landscape layout restores the selected group beside the contact list") {
+                        positions(groupName).any { it.centerX()>middle } && positions(settingsLabel).any { it.centerX()<middle }
+                    }
+                } catch(e:AssertionError) {
+                    throw AssertionError("rotation=${display.rotation}, group=${positions(groupName)}, " +
+                        "sidebar settings=${positions(settingsLabel)}, contact=${positions(contactName)}",e)
                 }
             }
         } finally {
             fixture?.let { callback -> instrumentation.runOnMainSync { monitor.removeLifecycleCallback(callback) } }
-            automation.setRotation(initialRotation)
-            if(autoRotation) automation.setRotation(UiAutomation.ROTATION_UNFREEZE)
             check(root.canonicalFile.parentFile==context.cacheDir.canonicalFile)
             root.deleteRecursively()
             KeyStore.getInstance("AndroidKeyStore").apply { load(null); aliases.forEach(::deleteEntry) }

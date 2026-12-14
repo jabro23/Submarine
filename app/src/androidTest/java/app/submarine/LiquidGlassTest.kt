@@ -701,7 +701,7 @@ class LiquidGlassTest {
                 SystemClock.sleep(300)
                 val plain=sample()
                 assertTrue("The original highlight brightens the lower-right rim",original[4]>plain[4]+3)
-                assertTrue("The new highlight is brighter at the upper left",volume[0]>volume[1]+10)
+                assertTrue("The new highlight is brighter at the upper left (original=$original volume=$volume plain=$plain)",volume[0]>volume[1]+10)
                 assertTrue("Both sides catch different amounts of light",volume[2]>volume[3]+10 && volume[3]>plain[3]+2)
                 assertTrue("The lower rim is shaded",volume[4]<plain[4]-10)
             }
@@ -872,10 +872,14 @@ class LiquidGlassTest {
         val blur=mutableStateOf(0f)
         val style=mutableStateOf(GlassStyle.CLASSIC)
         val held=mutableStateOf(true)
-        fun sample():IntArray {
+        fun sample():Pair<IntArray,IntArray> {
             val screen=ins.uiAutomation.takeScreenshot()
             return try {
-                IntArray(screen.width/4) { x -> Color.red(screen.getPixel(screen.width/16+x,screen.height/5)) }
+                val y=screen.height/5
+                val center=IntArray(screen.width/4) { x -> Color.red(screen.getPixel(screen.width/16+x,y)) }
+                // Strong glass bends the scene along the edge. The center only shows smoothing.
+                val edge=IntArray(minOf(104,screen.width/4)) { x -> Color.red(screen.getPixel(x,y)) }
+                center to edge
             } finally { screen.recycle() }
         }
         fun IntArray.contrast()=maxOrNull()!!-minOrNull()!!
@@ -886,9 +890,9 @@ class LiquidGlassTest {
                         HeldCircleHost {
                             Canvas(Modifier.fillMaxSize()) {
                                 drawRect(androidx.compose.ui.graphics.Color.Black)
-                                for(x in 0 until size.width.toInt() step 8) {
-                                    if(x/8%2==0) drawRect(androidx.compose.ui.graphics.Color.White,
-                                        Offset(x.toFloat(),0f),Size(8f,size.height))
+                                for(x in 0 until size.width.toInt() step 32) {
+                                    if(x/32%2==0) drawRect(androidx.compose.ui.graphics.Color.White,
+                                        Offset(x.toFloat(),0f),Size(32f,size.height))
                                 }
                             }
                             VideoCircleRecording(VideoPortholeStyle.entries.first(),VideoCircleControls(),emptyList(),held.value,
@@ -898,22 +902,25 @@ class LiquidGlassTest {
                     }
                 }
             } }
+            val failures=mutableListOf<String>()
             for(useHold in listOf(true,false)) {
                 scenario.onActivity { held.value=useHold; blur.value=0f; style.value=GlassStyle.CLASSIC }
                 SystemClock.sleep(650)
-                val plain=sample()
+                val (plain,_)=sample()
                 scenario.onActivity { blur.value=12f }
                 SystemClock.sleep(500)
-                val blurred=sample()
+                val (blurred,blurredEdge)=sample()
                 scenario.onActivity { style.value=GlassStyle.STRONG }
                 SystemClock.sleep(500)
-                val glass=sample()
-                assertTrue("The dark scrim must leave the stripes visible in hold=$useHold",plain.contrast()>30)
-                assertTrue("Classic blur must smooth the stripes in hold=$useHold (${plain.contrast()} → ${blurred.contrast()})",
-                    blurred.contrast()<plain.contrast()*.65)
-                assertTrue("Glass must render a different background in hold=$useHold",
-                    glass.indices.count { kotlin.math.abs(glass[it]-blurred[it])>6 }>glass.size/10)
+                val (_,glassEdge)=sample()
+                if(plain.contrast()<=30) failures+="Stripes too dark in hold=$useHold"
+                if(blurred.contrast()>=plain.contrast()*.65) {
+                    failures+="Insufficient blur in hold=$useHold (${plain.contrast()} → ${blurred.contrast()})"
+                }
+                val changed=glassEdge.indices.count { kotlin.math.abs(glassEdge[it]-blurredEdge[it])>6 }
+                if(changed<=glassEdge.size/10) failures+="Glass edge in hold=$useHold ($changed/${glassEdge.size} samples)"
             }
+            assertTrue(failures.joinToString("\n"),failures.isEmpty())
         }
     }
 

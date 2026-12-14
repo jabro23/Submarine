@@ -2,8 +2,10 @@ package app.submarine
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Rect as ScreenRect
 import android.content.Intent
 import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -50,6 +52,35 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicReference
 
 class CompactSubmarineTest {
+    @Test fun startupSubmarineStaysRoundOnANarrowPortraitScreen() {
+        val instrumentation=InstrumentationRegistry.getInstrumentation()
+        val automation=instrumentation.uiAutomation
+        val description="Субмарина на поверхности, свет выключен"
+        fun findSubmarine(node:AccessibilityNodeInfo?):AccessibilityNodeInfo? {
+            if(node==null || node.contentDescription?.toString()==description) return node
+            for(index in 0 until node.childCount) findSubmarine(node.getChild(index))?.let { return it }
+            return null
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                MaterialTheme {
+                    Box(Modifier.size(280.dp,560.dp)) {
+                        DiveScreen(rounded=true,showEntryBackdrop=false) {}
+                    }
+                }
+            } }
+            val deadline=SystemClock.uptimeMillis()+5_000
+            val bounds=ScreenRect()
+            while(bounds.isEmpty && SystemClock.uptimeMillis()<deadline) {
+                if(android.os.Build.VERSION.SDK_INT>=33) automation.clearCache()
+                findSubmarine(automation.rootInActiveWindow)?.getBoundsInScreen(bounds)
+                if(bounds.isEmpty) SystemClock.sleep(50)
+            }
+            assertFalse("The startup submarine is visible",bounds.isEmpty)
+            assertEquals("The startup porthole stays square",bounds.width(),bounds.height())
+        }
+    }
+
     @Test fun fullSizeBezelCoversTheOutsideOfThePorthole() {
         val instrumentation=InstrumentationRegistry.getInstrumentation()
         val area=AtomicReference<Rect>()
