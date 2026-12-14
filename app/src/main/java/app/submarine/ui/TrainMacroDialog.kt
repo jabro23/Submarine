@@ -537,9 +537,9 @@ private enum class TrainPicker(val title:String,val level:Int=-1) {
     val remaining=trip.departureInstant?.toEpochMilli()?.let { (it-now+999)/1000 }?.takeIf { it>=0L }
     val colors=MaterialTheme.colorScheme
     val shape=RoundedCornerShape(20.dp)
-    val modifier=Modifier.fillMaxWidth()
     val cardColor=macroResultColor(nearest || tracking)
-    val border=androidx.compose.foundation.BorderStroke(1.dp,lerp(cardColor,colors.onSurface,.15f))
+    val modifier=Modifier.fillMaxWidth().then(if(cardColor.alpha<1f) Modifier.popupBackdrop(shape) else Modifier)
+    val border=androidx.compose.foundation.BorderStroke(1.dp,lerp(cardColor.copy(alpha=1f),colors.onSurface,.15f))
     val cardButtons=IconButtonDefaults.filledTonalIconButtonColors(
         containerColor=popupControlFill(cardColor,colors.onSurface),contentColor=colors.onSurface
     )

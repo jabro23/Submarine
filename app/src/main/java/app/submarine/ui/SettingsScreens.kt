@@ -1552,6 +1552,7 @@ private val LocalSelectionActionLabels=compositionLocalOf { true }
                             contentAlignment=Alignment.Center) {
                             val colors=MaterialTheme.colorScheme
                             val counterFill=popupControlFill(panelColor,colors.onSurface)
+                                .copy(alpha=if(useLightControlTransparency()) .90f else 1f)
                             Row(Modifier.offset(y=(-3).dp).background(counterFill,RoundedCornerShape(50))
                                 .padding(horizontal=10.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically,
                                 horizontalArrangement=Arrangement.spacedBy(4.dp)) {

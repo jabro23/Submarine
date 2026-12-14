@@ -456,10 +456,13 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
     return paletteGlassColor(base).copy(alpha=minOf(base.alpha,alpha,maxAlpha))
 }
 
+@Composable internal fun useLightControlTransparency():Boolean =
+    supportsLiquidGlass && LocalGlassStyle.current!=GlassStyle.CLASSIC && LocalBlurRadius.current>0f
+
 @Composable internal fun macroResultColor(featured:Boolean):Color {
     val colors=MaterialTheme.colorScheme
     val fill=lerp(colors.surfaceContainerHigh,colors.onSurface,.15f)
-    return (if(featured) lerp(fill,colors.primary,.18f) else fill).copy(alpha=1f)
+    return (if(featured) lerp(fill,colors.primary,.18f) else fill).copy(alpha=if(useLightControlTransparency()) .92f else 1f)
 }
 
 @Composable internal fun FrostedDropdownMenu(expanded:Boolean,onDismissRequest:()->Unit,
