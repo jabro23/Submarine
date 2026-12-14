@@ -185,7 +185,12 @@ class VkTurn(context: Context) {
             record=record.copy(configuration=config); save("✓ Параметры VK TURN обновлены")
             return config
         } catch(e: Exception) {
-            if(e is VkLinkExpired || e is VkVerificationRequired || e is VkLoginRequired) throw e
+            if(e is VkLoginRequired) {
+                record=record.copy(configuration=null)
+                save("Повторите вход в VK")
+                throw e
+            }
+            if(e is VkLinkExpired || e is VkVerificationRequired) throw e
             if (!force && (e is java.net.SocketTimeoutException || e is java.net.SocketException || e is java.net.UnknownHostException)) {
                 record.configuration?.takeIf { validTurnConfiguration(it) }?.let { cached ->
                     publish("Сеть недоступна для обновления. Используем действующие параметры звонка.")

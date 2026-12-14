@@ -245,10 +245,10 @@ internal enum class GlassPanelEdge { TOP, BOTTOM }
     val panel=cardBackdrop(androidx.compose.ui.graphics.RectangleShape,edge,true,scroll=scroll)
     if(!boundaryShade) return panel
     return panel.drawWithCache {
-        val height=minOf(7.dp.toPx(),size.height)
         val top=edge==GlassPanelEdge.TOP
+        val height=minOf((if(top) 10.dp else 7.dp).toPx(),size.height)
         val y=if(top) 0f else size.height-height
-        val shade=Color.Black.copy(alpha=.14f)
+        val shade=Color.Black.copy(alpha=if(top) .22f else .14f)
         val gradient=Brush.verticalGradient(if(top) listOf(shade,Color.Transparent) else listOf(Color.Transparent,shade),
             startY=y,endY=y+height)
         onDrawWithContent {

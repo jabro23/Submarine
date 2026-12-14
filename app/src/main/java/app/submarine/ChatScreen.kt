@@ -85,6 +85,7 @@ import java.util.Locale
     val first=window.first.coerceAtMost((fullTimeline.size-1).coerceAtLeast(0))
     val timeline=remember(fullTimeline,first) { fullTimeline.subList(first,fullTimeline.size) }
     val incomingHints=rememberIncomingHints(chat)
+    val initialHints=remember(chat) { incomingHints.filter { it.confirmed || fullTimeline.any { row -> row.messages.any { m -> m.base.id==it.id } } }.map { it.id }.toSet() }
     val waitingRows=if(incomingHints.isEmpty()) emptyList() else {
         val messageIds=preparedHistory?.messageIds ?: remember(fullTimeline) {
             fullTimeline.flatMapTo(hashSetOf()) { row -> row.messages.map { it.base.id } }
@@ -106,7 +107,7 @@ import java.util.Locale
         }) else null
     }
     var lastBounds by remember(chat,timeline.lastOrNull()?.key) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-    val runDeliveries=remember(timeline,uploaded,repo.identity.id) { mutableMapOf<IntRange,String?>() }
+    val runDeliveries=remember(timeline,uploaded,directInTransit,diskInTransit,repo.identity.id) { mutableMapOf<IntRange,String?>() }
     val appended=rememberAppendedTail(chat,timeline) { it.key }
     val circleBubbleVisits=remember(chat) { mutableSetOf<String>() }
     fun seamAt(index:Int):Boolean=ranges?.get(index)?.let { index>it.rows.first }==true
@@ -140,7 +141,7 @@ import java.util.Locale
     }}) {Text(stringResource(LocalizedStrings.ui_save))}},dismissButton={TextButton(onClick={aliasDraft=null}) {Text(stringResource(LocalizedStrings.ui_cancellation))}})
     var recordingVoice by remember(chat) { mutableStateOf(false) }
      var recordingCircle by remember(chat) { mutableStateOf(false) }
-    val position = rememberChatScrollPosition(scrollKey, remember(timeline) { timeline.map { it.key } })
+    val position = rememberChatScrollPosition(scrollKey, remember(timeline) { timeline.map { it.key } },timeline.size+waitingRows.size)
     val list = position.list
     LoadOlderHistory(window,list)
     val mediaWork=rememberHistoryMediaWork(list,deliveryState.scrollMediaMode)
@@ -149,7 +150,7 @@ import java.util.Locale
     val headerEdge=remember(chat) { ConversationHeaderEdge() }
     val floating=deliveryState.conversationChrome==ConversationChrome.FLOATING
     val topOverlap=conversationHeaderOverlap(overlap,floating,headerEdge)
-    val bubbleShadeEdge=headerEdge.takeIf { overlap>0.dp }
+    val bubbleShadeEdge=headerEdge.takeIf { overlap>=52.dp }
     val obscuredTop=with(LocalDensity.current) { topOverlap.roundToPx() }
     val obscuredBottom=with(LocalDensity.current) { bottomOverlap.roundToPx() }
     val pins=remember(chat) { PinBrowser() }
@@ -273,16 +274,18 @@ import java.util.Locale
         pendingNew = pendingNew.intersect(messageIds)
         if(added.isNotEmpty()) {
             if(followingLatest || added.any { it.origin == repo.identity.id }) {
-                followingLatest = true; pendingNew = emptySet(); scrollRequest++
+                if(!followingLatest) scrollRequest++
+                followingLatest = true; pendingNew = emptySet()
             } else pendingNew = pendingNew + added.map { it.id }
         }
     }
     // Status text and decoded previews can change item heights after the first scroll.
     // Keep the end anchored only while the user is following the latest messages.
-    LaunchedEffect(list,scrollRequest,timeline.size,timeline.lastOrNull()?.key) {
+    LaunchedEffect(list,scrollRequest) {
+        if(scrollRequest==0) return@LaunchedEffect
         if(pins.selected==null && !pins.listing && followingLatest && list.canScrollForward && timeline.isNotEmpty() && !list.isScrollInProgress && !autoScrolling) {
             autoScrolling = true
-            try { withFrameNanos { }; list.scrollToItem(timeline.size) }
+            try { withFrameNanos { }; list.scrollToItem(timeline.size+waitingRows.size) }
             finally { autoScrolling = false }
         }
     }
@@ -422,7 +425,7 @@ import java.util.Locale
                 val joinBelow=seamAt(index+1)
                 val tightBottom=joinBelow && !deliveryState.showEachMessageTime
                 val gap by androidx.compose.animation.core.animateDpAsState(if(index==0 || joinAbove) 0.dp else 12.dp,tween(220),label="Message spacing")
-                val hint=incomingHints.firstOrNull { hint -> entry.messages.any { it.base.id==hint.id } }
+                val hint=incomingHints.firstOrNull { hint -> hint.id !in initialHints && entry.messages.any { it.base.id==hint.id } }
                 IncomingBubbleHandoff(hint,deliveryState) {
                 val reveal=if(hint==null) Modifier.expandNewRow(entry.key,appended) else Modifier
                 Column(Modifier.fillMaxWidth().then(reveal).padding(top=gap)) {

@@ -155,6 +155,7 @@ class DiskTransport internal constructor(
     private val directOffers=ConcurrentHashMap<Pair<String,String>,Job>()
     private val packetFailures = ConcurrentHashMap<String,Int>()
     private val packetRetryAfter = ConcurrentHashMap<String,Long>()
+    private val nextAckRetry=ConcurrentHashMap<String,Long>()
     private val retryAfter = ConcurrentHashMap<String,Long>()
     private val failures = ConcurrentHashMap<String,Int>()
     private val profileUploaded = java.util.concurrent.ConcurrentHashMap<String,String>()
@@ -528,9 +529,8 @@ class DiskTransport internal constructor(
                     val now=android.os.SystemClock.elapsedRealtime()
                     val pending=progress
                     val state=repo.state.value
-                    val retryable=state.outbox.isNotEmpty() && state.events.any { event ->
-                        event.id in state.outbox && event.id !in pending?.uploaded.orEmpty() &&
-                            (attachmentRetry[event.id] ?: 0L)<=now
+                    val retryable=state.outbox.any { id ->
+                        id !in pending?.uploaded.orEmpty() && (attachmentRetry[id] ?: 0L)<=now
                     } || pending?.pendingAcks?.keys?.any { (attachmentRetry[it] ?: 0L)<=now }==true
                     val interval=when {
                         signalQueue.isNotEmpty() || app.submarine.BackgroundConnection.visible -> 2_000L
@@ -774,19 +774,17 @@ class DiskTransport internal constructor(
         if(!repo.ready.value || repo.state.value.diskUrl.isEmpty() || api.rateLimitRemainingMillis() > 0) return@withContext
         try {
             loadProgress()
-            val outbox=repo.state.value.outbox
+            val outbox=repo.state.value.outbox.toHashSet()
             val now=ackClock()
             val progressBefore=progress!!
             if(progressBefore.uploaded.isNotEmpty() || progressBefore.retryAttempts.isNotEmpty()) updateProgress { saved ->
-                val uploaded=saved.uploaded.intersect(outbox)
+                // A retry counter is written only after a successful publication.
+                // Recover the status of retries already queued by older clients.
+                val uploaded=(saved.uploaded+saved.retryAttempts.keys).intersect(outbox)
                 val deadlines=saved.batchFallback.filterKeys(outbox::contains).toMutableMap()
                 // Older progress stored no deadline for single-file uploads.
                 for(id in uploaded) if((deadlines[id] ?: 0L)<=0L) deadlines[id]=nextDiskAckCheck(now,0)
-                val due=uploaded.asSequence().filter { (deadlines[it] ?: Long.MAX_VALUE)<=now }
-                    .sortedBy { deadlines[it] }.take(DISK_BATCH_EVENTS).toList()
-                val attempts=saved.retryAttempts.filterKeys(outbox::contains).toMutableMap()
-                for(id in due) attempts[id]=((attempts[id] ?: 0)+1).coerceAtMost(Int.MAX_VALUE-1)
-                saved.copy(uploaded=uploaded-due.toSet(),batchFallback=deadlines,retryAttempts=attempts)
+                saved.copy(uploaded=uploaded,batchFallback=deadlines,retryAttempts=saved.retryAttempts.filterKeys(outbox::contains))
             }
             val callingPeers=signalQueue.mapTo(hashSetOf()) { it.first }
             val peers=repo.state.value.groupDiskPeers(repo.identity.id)
@@ -1025,7 +1023,7 @@ class DiskTransport internal constructor(
                 else GroupBlobUpload(GroupBlobKey.create()).also { files.write(record,codec.encodeToString(it).encodeToByteArray()) }
             val path="$root/${line.id}.bin"
             val now=System.currentTimeMillis()
-            val retry=progress?.retryAttempts?.containsKey(event.id)==true
+            val retry=event.id in progress?.uploaded.orEmpty() || progress?.retryAttempts?.containsKey(event.id)==true
             val checkRemote=saved.uploaded && retry && now-saved.checkedAt !in 0L..60_000L
             val intact=if(checkRemote && saved.ciphertextHash.isNotEmpty()) {
                 try {
@@ -1361,30 +1359,48 @@ class DiskTransport internal constructor(
         val publishedStatus=if(contact) own.publishedStatus() else ""
         val root=ensurePeerMailbox(peer,own)
         if(contact) publishCallSignals(peer,own)
+        if(contact) publishDirectReadiness(peer)
+        if(contact) internetSignals[peer.id]?.let { signal ->
+            if(!own.internetMessages || app.submarine.BackgroundConnection.directRestrictedNow() || !signal.valid())
+                internetSignals.remove(peer.id,signal)
+            else if((internetRetryAt[peer.id] ?: 0L)<=android.os.SystemClock.elapsedRealtime()) try {
+                upload(peer,INTERNET_SIGNAL_FILE,CloudPayload(internet=signal))
+                app.submarine.Diagnostics.info { "direct messages: sent ${if(signal.offer) "offer" else "answer"} via Disk" }
+                internetSignals.remove(peer.id,signal)
+                internetRetryAt.remove(peer.id)
+            } catch(e:CancellationException) { throw e }
+            catch(e:Exception) {
+                app.submarine.Diagnostics.warning { "direct messages: signaling upload failed (${(e as? DiskHttpException)?.status ?: e.javaClass.simpleName})" }
+                internetRetryAt[peer.id]=android.os.SystemClock.elapsedRealtime()+15_000
+            }
+        }
         val now=android.os.SystemClock.elapsedRealtime()
         val batchSupported=(batchCapUntil[peer.id] ?: 0L)>now
-        val eligible=own.events.filter { it.chatId==peer.id && it.id in own.outbox && it.id !in progress!!.uploaded &&
-            (contact || own.allowsScopedGroupEvent(repo.identity.id,peer.id,it)) }
+        val saved=progress!!
+        val pending=own.outbox.asSequence().mapNotNull { own.events.eventById(it) }
+            .filter { it.chatId==peer.id && (contact || own.allowsScopedGroupEvent(repo.identity.id,peer.id,it)) }.toList()
+        val fresh=pending.filter { it.id !in saved.uploaded }
+        val retry=nextUnconfirmed(pending,saved.uploaded,saved.batchFallback,ackClock(),nextAckRetry[peer.id] ?: 0L)
+        val eligible=if(retry==null) fresh else fresh+retry
         if(contact && own.internetMessages) {
             eligible.lastOrNull { it.attachment!=null && it.kind==Kind.MESSAGE }?.let { internet?.dispatch(peer.id,it) }
         }
         val pendingTexts=eligible.filter { it.attachment==null && (attachmentRetry[it.id] ?: 0L)<=now }
         val shared=hashSetOf<String>()
-        for(event in pendingTexts.asSequence().filter { it.isGroupWire("meshLine") }.take(4)) {
+        for(event in pendingTexts.asSequence().filter { it!=retry && it.isGroupWire("meshLine") }.take(4)) {
             try { if(publishSharedGroupText(own,event)) shared+=event.id }
             catch(e:CancellationException) { throw e }
             catch(e:Exception) {
                 app.submarine.Diagnostics.warning { "shared group post failed (${e.javaClass.simpleName}); using individual mailbox" }
             }
         }
-        val texts=pendingTexts.filterNot { it.id in shared || it.id in progress!!.uploaded }
+        val texts=pendingTexts.filterNot { it.id in shared || it!=retry && it.id in progress!!.uploaded }
         val urgent=urgentDiskText(texts,System.currentTimeMillis())
         if(urgent!=null && signalQueue.none { it.first==peer.id } && urgent.id in repo.state.value.outbox &&
             !(contact && own.internetMessages &&
                 internet?.dispatch(peer.id,urgent)==true)) {
             uploadTextBatch(peer,listOf(Packet(name=own.name,status=publishedStatus,event=urgent)))
         }
-        if(contact) publishDirectReadiness(peer)
         if((peer.id in pendingBatchHello || !batchSupported && texts.size>=3) &&
             (batchHelloSent[peer.id] ?: 0L)<=now && (batchHelloAttempt[peer.id] ?: 0L)<=now) {
             val interval=DISK_BATCH_LEASE_MS/3
@@ -1453,20 +1469,6 @@ class DiskTransport internal constructor(
                     pairing.sent(peer.id,delivery)
                 } catch(e:CancellationException) { throw e }
                 catch(_:Exception) { /* Preserve the encrypted local record for the next sync. */ }
-            }
-        }
-        if(contact) internetSignals[peer.id]?.let { signal ->
-            if(!own.internetMessages || app.submarine.BackgroundConnection.directRestrictedNow() || !signal.valid())
-                internetSignals.remove(peer.id,signal)
-            else if((internetRetryAt[peer.id] ?: 0L)<=android.os.SystemClock.elapsedRealtime()) try {
-                upload(peer,INTERNET_SIGNAL_FILE,CloudPayload(internet=signal))
-                app.submarine.Diagnostics.info { "direct messages: sent ${if(signal.offer) "offer" else "answer"} via Disk" }
-                internetSignals.remove(peer.id,signal)
-                internetRetryAt.remove(peer.id)
-            } catch(e:CancellationException) { throw e }
-            catch(e:Exception) {
-                app.submarine.Diagnostics.warning { "direct messages: signaling upload failed (${(e as? DiskHttpException)?.status ?: e.javaClass.simpleName})" }
-                internetRetryAt[peer.id]=android.os.SystemClock.elapsedRealtime()+15_000
             }
         }
         // Receive messages/call offers before attempting a potentially blocked large upload.
@@ -1549,7 +1551,7 @@ class DiskTransport internal constructor(
             val report:((Float)->Unit)?=if(payload.packet?.event?.attachment!=null) ({ fraction ->
                 transferProgress.update { progress -> progress+(id to maxOf(fraction,progress[id] ?: 0f)) }
             }) else null
-            upload(peer,"${diskAttemptName(id)}.bin",payload,report,attachmentBytes)
+            upload(peer,"${diskAttemptName(peer.id,id)}.bin",payload,report,attachmentBytes)
             updateProgress { markUploaded(it,setOf(id)) }
             receiveWake.trySend(Unit)
         } finally {
@@ -1557,8 +1559,20 @@ class DiskTransport internal constructor(
         }
     }
 
-    private fun diskAttemptName(id:String):String =
-        progress?.retryAttempts?.get(id)?.let { diskBatchId("retry",listOf(id,it.toString())) } ?: id
+    private fun diskAttemptName(peer:String,id:String):String {
+        val now=ackClock()
+        var attempt:Int?=null
+        if(id !in progress!!.uploaded) return id
+        updateProgress { saved ->
+            if(id !in saved.uploaded) return@updateProgress saved
+            val count=((saved.retryAttempts[id] ?: 0)+1).coerceAtMost(Int.MAX_VALUE-1)
+            attempt=count
+            saved.copy(retryAttempts=saved.retryAttempts+(id to count),
+                batchFallback=saved.batchFallback+(id to nextDiskAckCheck(now,count)))
+        }
+        nextAckRetry[peer]=now+60_000L
+        return attempt?.let { diskBatchId("retry",listOf(id,it.toString())) } ?: id
+    }
 
     private fun markUploaded(saved:CloudProgress,ids:Set<String>):CloudProgress {
         val pending=ids.intersect(repo.state.value.outbox)
@@ -1570,7 +1584,7 @@ class DiskTransport internal constructor(
     private suspend fun uploadTextBatch(peer:Peer,packets:List<Packet>) {
         val orderedIds=packets.map { requireNotNull(it.event).id }
         val ids=orderedIds.toSet()
-        val name=if(packets.size==1) diskAttemptName(orderedIds.single()) else diskBatchId("texts",orderedIds)
+        val name=if(packets.size==1) diskAttemptName(peer.id,orderedIds.single()) else diskBatchId("texts",orderedIds)
         val payload=if(packets.size==1) CloudPayload(packet=packets.single()) else CloudPayload(packets=packets)
         sendingToDisk.update { it+ids }
         try {
@@ -1589,8 +1603,14 @@ class DiskTransport internal constructor(
     }
 }
 
+internal fun nextUnconfirmed(pending:List<Event>,uploaded:Set<String>,deadlines:Map<String,Long>,now:Long,allowedAt:Long):Event? {
+    if(now<allowedAt) return null
+    return pending.asSequence().filter { it.id in uploaded && (deadlines[it.id] ?: Long.MAX_VALUE)<=now }
+        .minByOrNull { deadlines.getValue(it.id) }
+}
+
 private fun nextDiskAckCheck(now:Long,attempt:Int):Long =
-    now+(DISK_ACK_RETRY_MS shl attempt.coerceIn(0,4))+Random.nextLong(0L,30_000L)
+    now+(DISK_ACK_RETRY_MS shl attempt.coerceIn(0,9))+Random.nextLong(0L,30_000L)
 
 private fun diskBatchId(kind:String,ids:List<String>):String =
     java.util.UUID.nameUUIDFromBytes(("$kind/"+ids.joinToString("/")).encodeToByteArray()).toString()

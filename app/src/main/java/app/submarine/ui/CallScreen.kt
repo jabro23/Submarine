@@ -244,6 +244,7 @@ import kotlinx.coroutines.launch
                     val seconds = ((now-call.connectedAt)/1000).coerceAtLeast(0)
                     Text("%02d:%02d".format(seconds/60,seconds%60),style = MaterialTheme.typography.headlineLarge)
                     Row(pingModifier.align(Alignment.CenterHorizontally),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
+                        CallRouteIcon(call.viaRelay,16.dp)
                         Text(stringResource(LocalizedStrings.ui_delay),maxLines=1,softWrap=false)
                         Text(call.rttMs?.let { "$it мс" } ?: "—",Modifier.wrapContentWidth(),maxLines=1,softWrap=false,fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
                         Box(Modifier.size(9.dp).background(when { call.rttMs == null -> Color.Gray; call.rttMs < 200 -> Color(0xFF56C98B); call.rttMs < 700 -> Color(0xFFFFBF57); else -> Color(0xFFEF6B73) },CircleShape))

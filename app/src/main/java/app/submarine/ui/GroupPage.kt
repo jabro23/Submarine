@@ -360,15 +360,15 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
             var requestNoticeHeight by remember(id) { mutableIntStateOf(0) }
             var requestNoticeBounds by remember(id) { mutableStateOf<Rect?>(null) }
             val noticeVisible=showRequestNotice || requestNoticeVisibility.currentState || !requestNoticeVisibility.isIdle
-            val noticeOverlap=if(scrolledBackdrop!=null && noticeVisible) with(LocalDensity.current) { requestNoticeHeight.toDp() } else 0.dp
+            val noticeOverlap=if(overlap>0.dp && noticeVisible) with(LocalDensity.current) { requestNoticeHeight.toDp() } else 0.dp
             val headerEdge=remember(id) { ConversationHeaderEdge() }
             val floating=state.conversationChrome==ConversationChrome.FLOATING
             val headerOverlap=conversationHeaderOverlap(overlap,floating,headerEdge)
             val deepFloatingHeader=floating && overlap>=52.dp
-            val historyTopOverlap=if(!noticeVisible || scrolledBackdrop!=null) headerOverlap+noticeOverlap else 0.dp
+            val historyTopOverlap=headerOverlap+noticeOverlap
             val menuTopOverlap=if(noticeVisible) 0.dp else headerOverlap
             val historyHeaderBackdrop=scrolledBackdrop.takeIf { overlap>0.dp }
-            val bubbleShadeEdge=headerEdge.takeIf { overlap>0.dp }
+            val bubbleShadeEdge=headerEdge.takeIf { overlap>=52.dp }
             val groupStatus=group?.let { state.groupStatus(it,repo.identity.id,macroClock(it.status.macroNames().isNotEmpty())) }
             val groupStatusText=groupStatus?.let { macroStatusLabel(it) }.orEmpty()
             val safeInsets=WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
@@ -535,7 +535,11 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                         val waitingRows=remember(incomingHints,timelineIndexes) {
                             incomingHints.filterNot { it.id in timelineIndexes }
                         }
-                        val position=rememberChatScrollPosition(scrollKey,remember(timeline){ timeline.map(::groupTimelineKey) })
+                        val firstApplicationIndex=timeline.size+waitingRows.size
+                        val tailIndex=firstApplicationIndex+applications.size
+                        val openingIndex=if(openApplications) firstApplicationIndex else tailIndex
+                        val position=rememberChatScrollPosition(scrollKey,
+                            remember(timeline){ timeline.map(::groupTimelineKey) },openingIndex)
                         val chatList=position.list
                         val measurements=rememberChatMeasurements(repo.identity.id,group.id,"group",state.showEachMessageTime)
                         val displayedWidths=measurements.displayed
@@ -842,8 +846,6 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                             )
                         } else {
                             val scroll=chatList
-                            val firstApplicationIndex=timeline.size+waitingRows.size
-                            val tailIndex=firstApplicationIndex+applications.size
                             LaunchedEffect(openApplications,section) {
                                 if(!openApplications || !canReviewApplications || section!=GroupSection.Chat) return@LaunchedEffect
                                 autoScrolling=true
@@ -867,28 +869,28 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 section==GroupSection.Chat && !leaving && !pins.listing,historyTopOverlap,bottomOverlap) { key ->
                                 reactionRows[key].orEmpty().map { it.id }
                             }
-                            val unread=state.groupUnread[group.id].orEmpty()
-                            val currentUnread by rememberUpdatedState(unread)
-                            val tailKey=timeline.lastOrNull()?.let(::groupTimelineKey)
-                            LaunchedEffect(group.id,scroll,tailKey,section,leaving,lifecycle) {
-                                if(section!=GroupSection.Chat || leaving || tailKey==null) return@LaunchedEffect
+                            val currentUnread by rememberUpdatedState(state.groupUnread[group.id].orEmpty())
+                            val currentTimeline by rememberUpdatedState(timeline)
+                            val readingVisible=active && groupEntered && !leaving && section==GroupSection.Chat
+                            LaunchedEffect(group.id,scroll,readingVisible,lifecycle) {
+                                if(!readingVisible) return@LaunchedEffect
                                 lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
                                     snapshotFlow {
-                                        !scroll.isScrollInProgress && !scroll.canScrollForward &&
-                                            scroll.layoutInfo.visibleItemsInfo.any { it.key==tailKey }
-                                    }.collect { atEnd ->
-                                        if(atEnd) {
-                                            val reached=currentUnread
-                                            if(reached.isNotEmpty()) repo.seeGroupMessages(group.id,reached)
+                                        val unread=currentUnread
+                                        if(unread.isEmpty()) return@snapshotFlow emptySet()
+                                        val rows=currentTimeline
+                                        val visible=scroll.layoutInfo.visibleItemsInfo
+                                        val tailKey=rows.lastOrNull()?.let(::groupTimelineKey)
+                                        if(!scroll.isScrollInProgress && !scroll.canScrollForward &&
+                                            visible.any { it.key==tailKey }) unread
+                                        else buildSet {
+                                            for(item in visible) {
+                                                val row=rows.getOrNull(item.index) ?: continue
+                                                if(groupTimelineKey(row)==item.key) {
+                                                    row.forEach { if(it.id in unread) add(it.id) }
+                                                }
+                                            }
                                         }
-                                    }
-                                }
-                            }
-                            LaunchedEffect(unread,timeline,visibleRows,lifecycle) {
-                                if(unread.isNotEmpty()) lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
-                                    snapshotFlow {
-                                        visibleRows.value.flatMap { index -> timeline.getOrNull(index).orEmpty().map { it.id } }
-                                            .filterTo(hashSetOf()) { it in unread }
                                     }.collect { ids -> if(ids.isNotEmpty()) repo.seeGroupMessages(group.id,ids) }
                                 }
                             }
@@ -927,10 +929,10 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 pendingNew=if(follow && pins.selected==null && !pins.listing) emptySet()
                                     else pendingNew.intersect(knownIds)+incoming
                             }
-                            LaunchedEffect(group.lines.lastOrNull()?.id,follow) {
+                            LaunchedEffect(group.lines.lastOrNull()?.id) {
                                 val tail=group.lines.lastOrNull()
-                                if(!openApplications && pins.selected==null && !pins.listing && tail!=null && ((follow && scroll.canScrollForward) || (tail.id!=previousTail && tail.author==repo.identity.id))) {
-                                    previousTail=tail.id
+                                if(!openApplications && pins.selected==null && !pins.listing &&
+                                    tail!=null && tail.id!=previousTail && tail.author==repo.identity.id && !follow) {
                                     follow=true
                                     autoScrolling=true
                                     try { scroll.scrollToItem(tailIndex) }
@@ -948,7 +950,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 LocalCircleScrollSelection provides circleScrollSelection,LocalJoinedMessageBackdrop provides joinedBackdrop) {
                              LazyColumn(Modifier.fillMaxSize().underlapScrollPanels(overlap,topOverlap=historyTopOverlap,bottomOverlap=bottomOverlap)
                                 .placeBackdropOverscroll(historyOverscroll).recordJoinedMessageBackdrop(joinedBackdrop)
-                                .captureScrolledBackdrop(scrolledBackdrop,header=headerEdge.takeIf { overlap>0.dp && !deepFloatingHeader }) {
+                                .captureScrolledBackdrop(scrolledBackdrop,header=headerEdge.takeIf { overlap>=52.dp && !deepFloatingHeader }) {
                                     requestNoticeBounds.takeIf { noticeVisible }
                                 }
                                 .trackCircleScrollSelection(circleScrollSelection).revealMeasuredHistory(scroll).followComposer(scroll)

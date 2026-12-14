@@ -73,6 +73,7 @@ internal class InternetMessages(
     private val elapsedNow:()->Long=SystemClock::elapsedRealtime
 ) {
     private val context=context.applicationContext
+    private val servers=RtcServers(context)
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private val sessions=linkedMapOf<String,Session>()
     private val attempts=mutableMapOf<String,Long>()
@@ -87,6 +88,7 @@ internal class InternetMessages(
     private var factory:PeerConnectionFactory?=null
     private var focus:String?=null
     private var focusProbePending=false
+    private var retryUnansweredFocus=false
     private var typingUntil=0L
     private var backgroundSince:Long?=null
     private var nextRecoveryAt=0L
@@ -96,6 +98,7 @@ internal class InternetMessages(
             focus?.let { sessions[it]?.sendTyping(false) }
             focus=peer
             focusProbePending=peer!=null && repo.state.value.directProbeOnOpen
+            retryUnansweredFocus=focusProbePending
             typingUntil=0
             probeFocusedChat()
         }
@@ -135,7 +138,7 @@ internal class InternetMessages(
         if(probe.available!=null || !probe.valid()) return@withContext null
         val available=if(BackgroundConnection.visible && configured(peer)) localReadiness() ?: return@withContext null else false
         val answer=DirectReadiness(probe.nonce,System.currentTimeMillis(),available)
-        if(answer.available==true) answeredProbes[peer]=probe
+        if(answer.available==true) { servers.warmUp(scope); answeredProbes[peer]=probe }
         answer
     }
 
@@ -208,6 +211,11 @@ internal class InternetMessages(
         attempts.entries.removeAll { it.value<=now }
         recoveryPeers.entries.removeAll { it.value<=now || !configured(it.key) }
         retryRounds.keys.retainAll(recoveryPeers.keys)
+        // Retry one lost probe on an open chat. An explicit negative answer stays idle.
+        if(retryUnansweredFocus && pendingProbes[focus]?.valid()==false) {
+            retryUnansweredFocus=false
+            focusProbePending=true
+        }
         pendingProbes.entries.removeAll { !it.value.valid() }
         answeredProbes.entries.removeAll { !it.value.valid() }
         for(session in sessions.values.toList()) {
@@ -233,7 +241,7 @@ internal class InternetMessages(
         diskFallback.entries.removeAll { it.key !in state.outbox || it.value<=now }
         if(state.outbox.isEmpty() || sessions.values.none { it.open }) return@withContext
         val directSessions=sessions.values.filter { it.open }.associateBy { it.peer }
-        for(event in state.events.asSequence().filter { it.id in state.outbox && it.id !in uploaded && it.canUseInternetMessages() }) {
+        for(event in state.outbox.asSequence().filterNot { it in uploaded }.mapNotNull { state.events.eventById(it) }.filter { it.canUseInternetMessages() }) {
             directSessions[event.chatId]?.sendEvent(event)
         }
     }
@@ -291,6 +299,7 @@ internal class InternetMessages(
         attempts[peer]=now+minOf(MAX_RETRY_INTERVAL,PROBE_RETRY_INTERVAL shl (round-1))
         val probe=DirectReadiness(newId(),System.currentTimeMillis())
         pendingProbes[peer]=probe
+        servers.warmUp(scope)
         probePeer(peer,probe)
     }
 
@@ -331,9 +340,9 @@ internal class InternetMessages(
         private val waiting=linkedMapOf<String,Long>()
         private val waitingCalls=linkedMapOf<String,CompletableDeferred<Boolean>>()
         private val connection=checkNotNull(factory.createPeerConnection(
-            PeerConnection.RTCConfiguration(listOf(
-                PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer()
-            )).apply { sdpSemantics=PeerConnection.SdpSemantics.UNIFIED_PLAN },
+            PeerConnection.RTCConfiguration(servers.ordered().map {
+                PeerConnection.IceServer.builder(it).createIceServer()
+            }).apply { sdpSemantics=PeerConnection.SdpSemantics.UNIFIED_PLAN },
             object:PeerConnection.Observer {
                 override fun onIceGatheringChange(state:PeerConnection.IceGatheringState) {
                     if(state==PeerConnection.IceGatheringState.COMPLETE) post(::publish)
@@ -353,7 +362,7 @@ internal class InternetMessages(
                 }
                 override fun onSignalingChange(state:PeerConnection.SignalingState) {}
                 override fun onIceConnectionReceivingChange(receiving:Boolean) {}
-                override fun onIceCandidate(candidate:IceCandidate) {}
+                override fun onIceCandidate(candidate:IceCandidate) { servers.candidate(candidate) }
                 override fun onIceCandidatesRemoved(candidates:Array<out IceCandidate>) {}
                 override fun onAddStream(stream:MediaStream) {}
                 override fun onRemoveStream(stream:MediaStream) {}

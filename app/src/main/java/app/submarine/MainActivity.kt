@@ -1513,11 +1513,28 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
         val overflow=Modifier.bezelOverflow(dialogPortholeBounds.takeIf { state.contactSubmarineTimer },
             uptime,submarineApp.connectionBezelResetAt,state.connectionBezelRange)
         FrostedAlertDialog(onDismissRequest = { scene = false },title = {
-            Text(
-                stringResource(LocalizedStrings.ui_status_of_the_network),
-                modifier=Modifier.fillMaxWidth(),
-                textAlign=androidx.compose.ui.text.style.TextAlign.Center
-            )
+            var requested by remember { mutableStateOf<Long?>(null) }
+            LaunchedEffect(requested) {
+                val previous=requested ?: return@LaunchedEffect
+                val result=kotlinx.coroutines.withTimeoutOrNull(15000L) {
+                    val current=BackgroundConnection.reachability
+                    val snapshot=app.submarine.net.ServiceReachability(submarineApp).snapshot(previous)
+                    val old=current.value
+                    if(snapshot!=null && old.generation==previous && old.network==snapshot.network &&
+                        current.compareAndSet(old,snapshot)) snapshot else null
+                }
+                android.widget.Toast.makeText(submarineApp,if(result==null) "Не удалось обновить статус сети" else "Статус сети обновлён",android.widget.Toast.LENGTH_SHORT).show()
+                requested=null
+            }
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                Text(stringResource(LocalizedStrings.ui_status_of_the_network),Modifier.weight(1f))
+                FilledTonalIconButton(enabled=requested==null,onClick={
+                    requested=BackgroundConnection.reachability.value.generation
+                }) {
+                    if(requested!=null) CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
+                    else Icon(Icons.Outlined.Refresh,"Обновить статус сети")
+                }
+            }
         },
         shape=shape,modifier=overflow.then(
             if(useGlass) Modifier.cardBackdrop(shape,listContentBackdrop,minimumBlur=10.dp) else Modifier),
@@ -1910,7 +1927,7 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
 @Composable private fun NetworkScreen(repo: Repository,transport: DirectTransport,state: VaultState,links: Map<String,LinkState>,add: ()->Unit,edit: (Peer)->Unit,dive: ()->Unit) {
     val disk = (LocalContext.current.applicationContext as SubmarineApp).disk
     val uploaded by disk.uploaded.collectAsStateWithLifecycle()
-    val pending = remember(state.events, state.outbox) { state.events.filter { it.id in state.outbox } }
+    val pending = remember(state.events, state.outbox) { state.outbox.mapNotNull { state.events.eventById(it) } }
     val awaitingReceipt = pending.count { it.id in uploaded }
     val waiting = pending.size - awaitingReceipt
     var showDetails by rememberSaveable { mutableStateOf(false) }

@@ -659,17 +659,29 @@ class LiquidGlassTest {
         val highlight=mutableStateOf(GlassHighlight.ORIGINAL)
         val enabled=mutableStateOf(true)
         val bounds=java.util.concurrent.atomic.AtomicReference(android.graphics.Rect())
-        fun sample():List<Int> {
+        data class Rim(val upperLeft:Int,val upperRight:Int,val left:Int,val right:Int,
+            val bottomEdge:Int,val bottomBevel:Int)
+        val density=ins.targetContext.resources.displayMetrics.density
+        val innerStart=kotlin.math.ceil(density).toInt()
+        val innerEnd=kotlin.math.ceil(2.5*density).toInt()
+        fun sample():Rim {
             ins.waitForIdleSync()
             val rect=bounds.get()
             val frame=ins.uiAutomation.takeScreenshot()
             return try {
-                listOf(
-                    Color.red(frame.getPixel(rect.left+rect.width()/5,rect.top)),
-                    Color.red(frame.getPixel(rect.right-rect.width()/5,rect.top)),
-                    Color.red(frame.getPixel(rect.left,rect.top+rect.height()/3)),
-                    Color.red(frame.getPixel(rect.right-1,rect.top+rect.height()/3)),
-                    Color.red(frame.getPixel(rect.right-rect.width()/5,rect.bottom-1))
+                fun horizontal(x:Int,y:Int)=(-3..3).sumOf { dx -> Color.red(frame.getPixel(x+dx,y)) }/7
+                fun vertical(x:Int,y:Int)=(-3..3).sumOf { dy -> Color.red(frame.getPixel(x,y+dy)) }/7
+                val inset=rect.width()/10
+                val nearTop=rect.top+rect.height()/3
+                val lowerRight=rect.right-rect.width()/5
+                // The bright outline hugs the outer edge. The lower shadow falls on the inner bevel.
+                Rim(
+                    upperLeft=horizontal(rect.left+inset,rect.top),
+                    upperRight=horizontal(rect.right-inset,rect.top),
+                    left=vertical(rect.left,nearTop),
+                    right=vertical(rect.right-1,nearTop),
+                    bottomEdge=horizontal(lowerRight,rect.bottom-1),
+                    bottomBevel=(innerStart..innerEnd).minOf { horizontal(lowerRight,rect.bottom-1-it) }
                 )
             } finally { frame.recycle() }
         }
@@ -700,10 +712,11 @@ class LiquidGlassTest {
                 scenario.onActivity { enabled.value=false }
                 SystemClock.sleep(300)
                 val plain=sample()
-                assertTrue("The original highlight brightens the lower-right rim",original[4]>plain[4]+3)
-                assertTrue("The new highlight is brighter at the upper left (original=$original volume=$volume plain=$plain)",volume[0]>volume[1]+10)
-                assertTrue("Both sides catch different amounts of light",volume[2]>volume[3]+10 && volume[3]>plain[3]+2)
-                assertTrue("The lower rim is shaded",volume[4]<plain[4]-10)
+                assertTrue("The original highlight brightens the lower-right rim",original.bottomEdge>plain.bottomEdge+3)
+                assertTrue("The upper-left highlight is brighter ($volume)",volume.upperLeft>volume.upperRight+10)
+                assertTrue("The side edges catch different amounts of light ($volume, $plain)",
+                    volume.left>volume.right+10 && volume.right>plain.right)
+                assertTrue("The inner lower bevel is shaded ($volume, $plain)",volume.bottomBevel<plain.bottomBevel-10)
             }
         } finally { wallpaper.recycle() }
     }

@@ -94,7 +94,7 @@ private class CallTexture(context:Context,egl:EglBase.Context,private val frames
         }
           AnimatedVisibility(controls,Modifier.align(Alignment.TopCenter).padding(12.dp),enter=fadeIn()+slideInVertically { -it/3 },exit=fadeOut()) {
             Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                VideoPingBadge(call.id,call.rttMs,pingModifier)
+                VideoPingBadge(call.id,call.rttMs,pingModifier,call.viaRelay)
                 call.iceRoute?.let { CallRouteDetails(it) }
             }
         }
@@ -102,7 +102,7 @@ private class CallTexture(context:Context,egl:EglBase.Context,private val frames
         cameraHint.targetState=controls && call.remoteVideo && !call.localVideo && call.videoAvailable
         AnimatedVisibility(
             visibleState=cameraHint,
-            modifier=Modifier.align(Alignment.BottomCenter).padding(bottom=84.dp),
+            modifier=Modifier.align(Alignment.BottomCenter).padding(bottom=96.dp),
             enter=fadeIn(tween(330,120))+slideInVertically(tween(330,120)) { it/6 },
             exit=fadeOut(tween(160))
         ) {
@@ -117,22 +117,32 @@ private class CallTexture(context:Context,egl:EglBase.Context,private val frames
             }
         }
         AnimatedVisibility(controls,Modifier.align(Alignment.BottomCenter).padding(bottom=24.dp),enter=fadeIn()+slideInVertically { it/2 },exit=fadeOut()) {
+            BoxWithConstraints(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
+            val count=if(call.canInvite && !call.inviting && call.member==null) 5 else 4
+            val button=Modifier.size(((maxWidth-8.dp*count)/count).coerceIn(40.dp,60.dp))
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                if(call.canInvite && !call.inviting && call.member==null) FilledTonalIconButton(onClick=invite) { Icon(Icons.Outlined.PersonAdd,stringResource(LocalizedStrings.ui_invite_a_participant)) }
-                FilledTonalIconButton(onClick=controller::toggleMute) { Icon(if(call.muted) Icons.Outlined.MicOff else Icons.Outlined.Mic,stringResource(LocalizedStrings.ui_microphone)) }
-                if(!call.localVideo) FilledTonalIconButton(onClick=controller::toggleSpeaker) { Icon(if(call.speaker) Icons.Outlined.VolumeUp else Icons.Outlined.Hearing,stringResource(LocalizedStrings.ui_high_pitched)) }
-                FilledTonalIconButton(onClick={ if(call.localVideo) controller.stopCamera() else enable() }) {
+                if(call.canInvite && !call.inviting && call.member==null) FilledTonalIconButton(modifier=button,onClick=invite) { Icon(Icons.Outlined.PersonAdd,stringResource(LocalizedStrings.ui_invite_a_participant)) }
+                FilledTonalIconButton(modifier=button,onClick=controller::toggleMute) { Icon(if(call.muted) Icons.Outlined.MicOff else Icons.Outlined.Mic,stringResource(LocalizedStrings.ui_microphone)) }
+                if(!call.localVideo) FilledTonalIconButton(modifier=button,onClick=controller::toggleSpeaker) { Icon(if(call.speaker) Icons.Outlined.VolumeUp else Icons.Outlined.Hearing,stringResource(LocalizedStrings.ui_high_pitched)) }
+                FilledTonalIconButton(modifier=button,onClick={ if(call.localVideo) controller.stopCamera() else enable() }) {
                     Icon(if(call.localVideo) Icons.Outlined.VideocamOff else Icons.Outlined.Videocam,if(call.localVideo) stringResource(LocalizedStrings.ui_turn_off_the_camera) else stringResource(LocalizedStrings.ui_turn_on_the_camera))
                 }
-                if(call.localVideo) FilledTonalIconButton(onClick=controller::switchCamera) { Icon(Icons.Outlined.Cameraswitch,stringResource(LocalizedStrings.ui_change_the_camera)) }
-                FilledIconButton(onClick=controller::end,colors=IconButtonDefaults.filledIconButtonColors(containerColor=Color(0xffc84050))) { Icon(Icons.Outlined.CallEnd,stringResource(LocalizedStrings.ui_complete),tint=Color.White) }
+                if(call.localVideo) FilledTonalIconButton(modifier=button,onClick=controller::switchCamera) { Icon(Icons.Outlined.Cameraswitch,stringResource(LocalizedStrings.ui_change_the_camera)) }
+                FilledIconButton(modifier=button,onClick=controller::end,colors=IconButtonDefaults.filledIconButtonColors(containerColor=Color(0xffc84050))) { Icon(Icons.Outlined.CallEnd,stringResource(LocalizedStrings.ui_complete),tint=Color.White) }
+            }
             }
         }
         }
     }
 }
 
-@Composable internal fun VideoPingBadge(callId:String,milliseconds:Long?,modifier:Modifier=Modifier) {
+@Composable internal fun CallRouteIcon(relay:Boolean?,size:androidx.compose.ui.unit.Dp,tint:Color=LocalContentColor.current) {
+    if(relay==null) return
+    if(!relay) Icon(Icons.Outlined.Public,"Напрямую",Modifier.size(size),tint=tint)
+    else Icon(androidx.compose.ui.res.painterResource(app.submarine.R.drawable.ic_call_vk),"VK TURN",Modifier.size(size),tint=Color.Unspecified)
+}
+
+@Composable internal fun VideoPingBadge(callId:String,milliseconds:Long?,modifier:Modifier=Modifier,viaRelay:Boolean?=null) {
     val style=MaterialTheme.typography.labelSmall.copy(fontFeatureSettings="tnum")
     val measurer=androidx.compose.ui.text.rememberTextMeasurer()
     var reservedDigits by remember(callId) {mutableIntStateOf(4)}
@@ -143,9 +153,10 @@ private class CallTexture(context:Context,egl:EglBase.Context,private val frames
     }
     val width=with(LocalDensity.current) {pixels.toDp()}
     Surface(modifier=modifier,shape=CircleShape,color=Color.Black.copy(alpha=.44f)) {
-        Box(Modifier.padding(horizontal=8.dp,vertical=3.dp).width(width),contentAlignment=Alignment.Center) {
+        Row(Modifier.padding(horizontal=8.dp,vertical=3.dp),verticalAlignment=Alignment.CenterVertically) {
+            CallRouteIcon(viaRelay,12.dp,Color.White)
             Crossfade(milliseconds,animationSpec=tween(150),label="videoLatency") { value ->
-                Text(value?.let {"$it мс"} ?: "—",Modifier.fillMaxWidth(),textAlign=androidx.compose.ui.text.style.TextAlign.Center,
+                Text(value?.let {"$it мс"} ?: "—",Modifier.width(width),textAlign=androidx.compose.ui.text.style.TextAlign.Center,
                     maxLines=1,softWrap=false,style=style,color=Color.White.copy(alpha=.82f))
             }
         }

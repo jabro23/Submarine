@@ -86,14 +86,14 @@ internal suspend fun LazyListState.animateNearbyHistoryJump(index:Int) {
     }
 }
 
-@Composable internal fun rememberChatScrollPosition(id: String, keys: List<String>): ChatScrollPosition = key(id) {
+@Composable internal fun rememberChatScrollPosition(id:String,keys:List<String>,endIndex:Int=keys.size):ChatScrollPosition = key(id) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("chat-scroll", Context.MODE_PRIVATE) }
     val anchor = remember { prefs.getString("$id.key", null) }
     val index = remember {
         val found = keys.indexOf(anchor)
         when {
-            anchor==null -> keys.size
+            anchor==null -> endIndex
             found>=0 -> found
             else -> prefs.getInt("$id.index",0).coerceIn(0,keys.lastIndex.coerceAtLeast(0))
         }

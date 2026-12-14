@@ -125,6 +125,16 @@ class ServiceReachability(context: Context) {
         }
     }
 
+    internal suspend fun snapshot(generation:Long):NetworkStatus?=coroutineScope {
+        val network=connectivity.activeNetwork
+        val google=async(Dispatchers.IO) { probe(true,network) }
+        val disk=async(Dispatchers.IO) { probe(false,network) }
+        val a=google.await()
+        val b=disk.await()
+        if(network!=connectivity.activeNetwork) null
+        else NetworkStatus(probeAccess(a,b),a,b,network,generation)
+    }
+
     suspend fun checkOnce():ServiceAccess=coroutineScope {
         val google=async(Dispatchers.IO) { probe(true).available }
         val disk=async(Dispatchers.IO) { probe(false).available }

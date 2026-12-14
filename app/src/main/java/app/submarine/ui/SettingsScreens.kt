@@ -419,6 +419,7 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             Toggle(stringResource(LocalizedStrings.call_route_details),state.showCallRoute) { enabled -> action { repo.showCallRoute(enabled) } }
             IncomingCallSettings()
             VkTurnSettings()
+            RtcServerSettings()
         }
     }
 }

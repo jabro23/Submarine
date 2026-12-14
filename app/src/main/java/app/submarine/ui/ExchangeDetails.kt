@@ -117,6 +117,11 @@ internal fun ExchangeDetails(state: VaultState, pending: List<Event>, uploaded: 
                         Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             QueueCount(stringResource(LocalizedStrings.ui_waiting_to_send), pending.size - deliveredToDisk)
                             QueueCount(stringResource(LocalizedStrings.ui_waiting_for_delivery), deliveredToDisk)
+                            if(pending.size>=10) {
+                                val largest=remember(pending) { pending.groupingBy { it.chatId }.eachCount().maxByOrNull { it.value } }
+                                largest?.let { Text("Больше всего пакетов · ${recipient(it.key)} · ${it.value}",
+                                    style=MaterialTheme.typography.bodySmall,maxLines=2,overflow=TextOverflow.Ellipsis) }
+                            }
                         }
                         val list = rememberLazyListState()
                         LazyColumn(state = list, modifier = Modifier.verticalEdgeFade(list)) {

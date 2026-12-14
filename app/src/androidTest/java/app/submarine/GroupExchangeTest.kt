@@ -6,11 +6,14 @@ import android.util.Base64
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.FileProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.*
 import app.submarine.data.Repository
+import app.submarine.data.EncryptedFiles
+import app.submarine.data.HistoryStore
 import app.submarine.data.ProfileArchive
 import app.submarine.data.ProfileGroup
 import app.submarine.data.RouterBotProfile
@@ -27,11 +30,72 @@ import app.submarine.net.digest
 import app.submarine.ui.GroupPage
 import app.submarine.ui.GroupComposeState
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 
 class GroupExchangeTest {
+    @Test fun inactiveGroupPreservesUnreadUntilOpeningAndKeepsHistoryInPlace() = runBlocking {
+        val instrumentation=InstrumentationRegistry.getInstrumentation()
+        val app=instrumentation.targetContext
+        val root=kotlin.io.path.createTempDirectory(app.cacheDir.toPath(),"group-entry-").toFile()
+        val alias="group-entry-${newId()}"
+        val context=object:ContextWrapper(app) {
+            override fun getFilesDir()=root
+            override fun getDatabasePath(name:String)=File(root,name)
+        }
+        try {
+            val seed=Repository(context,Identity(alias)).also { it.load(); it.finishProfile("Reader","",null) }
+            val admin="a".repeat(64)
+            val groupId=newId()
+            val rows=List(24) { GroupLine(newId(),admin,"Admin","Group entry sample $it",1_000L+it) }
+            val tail=rows.last()
+            val history=HistoryStore(context,EncryptedFiles(context))
+            val group=SubGroup(groupId,admin,"Group entry",setOf(admin,seed.identity.id),lines=rows)
+            history.save(checkNotNull(history.load()).copy(groups=listOf(group),groupUnread=mapOf(groupId to setOf(tail.id))))
+            val repo=Repository(context,Identity(alias)).also { it.load() }
+            val active=mutableStateOf(false)
+            val automation=instrumentation.uiAutomation
+            fun find(node:android.view.accessibility.AccessibilityNodeInfo?):android.graphics.Rect? {
+                if(node==null) return null
+                if(node.isVisibleToUser && node.text?.toString()?.contains(tail.text)==true) {
+                    return android.graphics.Rect().also(node::getBoundsInScreen)
+                }
+                for(i in 0 until node.childCount) find(node.getChild(i))?.let { return it }
+                return null
+            }
+            fun tailBounds():android.graphics.Rect {
+                repeat(80) {
+                    if(android.os.Build.VERSION.SDK_INT>=33) automation.clearCache()
+                    find(automation.rootInActiveWindow)?.let { return it }
+                    android.os.SystemClock.sleep(50)
+                }
+                error("The last group message is missing")
+            }
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent {
+                    MaterialTheme {
+                        val state=repo.state.collectAsState().value
+                        GroupPage(repo,state,groupId,open={},save={},forward={},embedded=true,active=active.value,close={})
+                    }
+                } }
+                val before=tailBounds()
+                automation.waitForIdle(400,5_000)
+                assertEquals("A group behind another panel must keep its unread messages",
+                    setOf(tail.id),repo.state.value.groupUnread[groupId])
+                scenario.onActivity { active.value=true }
+                withTimeout(5_000) { repo.state.first { tail.id !in it.groupUnread[groupId].orEmpty() } }
+                assertEquals("Marking the last message as read must not move it",before,tailBounds())
+            }
+        } finally {
+            check(root.canonicalFile.parentFile==app.cacheDir.canonicalFile)
+            root.deleteRecursively()
+            java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(alias) }
+        }
+    }
+
     @Test fun groupAllowsOneHundredMembersAndRejectsAnExtraInvitation() = runBlocking {
         val app=InstrumentationRegistry.getInstrumentation().targetContext
         val root=kotlin.io.path.createTempDirectory(app.cacheDir.toPath(),"group-capacity-").toFile()

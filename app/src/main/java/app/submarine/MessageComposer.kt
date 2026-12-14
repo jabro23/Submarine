@@ -141,7 +141,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
         }
         val panel=if(floating) Modifier.padding(start=8.dp,end=8.dp,bottom=navigationInPanel+6.dp)
             .floatingConversationPanel(RoundedCornerShape(34.dp),scrolledBackdrop,panelOpacity,presses=editorPresses)
-        else Modifier.glassConversationPanel(GlassPanelEdge.TOP,scrolledBackdrop,boundaryShade=conversationWallpaper && panelOpacity<1f)
+        else Modifier.glassConversationPanel(GlassPanelEdge.TOP,scrolledBackdrop,boundaryShade=true)
             .background(conversationPanelColor(panelOpacity)).padding(bottom=navigationInPanel)
         var modeChange by remember(chat) { mutableStateOf<RecordingModeChange?>(null) }
         Box(Modifier.fillMaxWidth().zIndex(if(scrolledBackdrop==null) 0f else 1f)) {

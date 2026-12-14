@@ -21,7 +21,7 @@ data class CallIceRoute(val local:IceEndpoint,val remote:IceEndpoint)
 
 data class CallState(val id: String,val peer: String,val phase: CallPhase,val incoming: Boolean = false,val connectedAt: Long = 0,val rttMs: Long? = null,val muted: Boolean = false,val speaker: Boolean = false,val detail: String = "",val startedAt: Long = System.currentTimeMillis(),val recording:Boolean=false,val canInvite:Boolean=false,val inviting:Boolean=false,val member:RoomMember?=null,val videoAvailable:Boolean=false,val localVideo:Boolean=false,val remoteVideo:Boolean=false,val frontCamera:Boolean=true,val conferenceInvite:Boolean=false,val videoRequest:Boolean=false,val turnFailure:Boolean=false,val verificationPage:String?=null,val awaitingVk:Boolean=false,val needsVkSetup:Boolean=false,val needsVkLogin:Boolean=false,val authorizationAttempt:String?=null,val automaticVkAttempted:Boolean=false,val iceRoute:CallIceRoute?=null,
     val automaticVkLoginAttempted:Boolean=false,val vkLoginSilently:Boolean=false,
-    val continuingWith:RoomMember?=null,val vkAuthorizationInteractive:Boolean=false)
+    val continuingWith:RoomMember?=null,val vkAuthorizationInteractive:Boolean=false,val viaRelay:Boolean?=null)
 
 /** Audio never starts before an explicit user action and RECORD_AUDIO grant. */
 class CallController(private val context: Context,private val repo: Repository,private val transport: DirectTransport,
@@ -46,6 +46,8 @@ class CallController(private val context: Context,private val repo: Repository,p
         private set
     private var peerVideo=false
     private var speakerBeforeVideo:Boolean?=null
+    private val servers=RtcServers(context)
+    private var offeredStun=emptyList<String>()
     private var activeTurn: TurnConfiguration? = null
     private val turnStore get() = (context.applicationContext as app.submarine.SubmarineApp).vkTurn
     private var preparing: String? = null
@@ -77,7 +79,8 @@ class CallController(private val context: Context,private val repo: Repository,p
         if(!repo.state.value.callsEnabled) return
         if(mutable.value?.phase?.let { it != CallPhase.ENDED } == true) return
         if(repo.state.value.peers.none { it.id == peer }) return
-        activeTurn = null; remoteOffer = null
+        activeTurn = null; remoteOffer = null; offeredStun=emptyList()
+        if(!app.submarine.BackgroundConnection.directRestrictedNow()) servers.warmUp(scope)
         mutable.value = CallState(newId(),peer,CallPhase.PERMISSION,videoRequest=videoRequest,detail = "Для звонка нужен доступ к микрофону")
     }
     fun accept() { if(!repo.state.value.callsEnabled) return; val s = mutable.value ?: return; if(s.phase == CallPhase.INCOMING) mutable.value = s.copy(phase = CallPhase.PERMISSION,detail = "Для ответа нужен доступ к микрофону") }
@@ -158,14 +161,23 @@ class CallController(private val context: Context,private val repo: Repository,p
             try {
                 if(preparing == s.id) return@launch
                 preparing = s.id
+                if(!app.submarine.BackgroundConnection.directRestrictedNow()) servers.warmUp(scope)
                 if(!s.incoming && runCatching { prepareAudioRoute(s) }.isSuccess) {
                     proximity.start()
                 }
                 val config = try {
                     if(s.incoming) {
                         val enabled=turnStore.enabled()
-                        activeTurn?.takeIf { enabled && validTurnConfiguration(it) }
-                            ?: if(enabled && app.submarine.BackgroundConnection.directRestrictedNow()) outgoingTurn() else null
+                        val restricted=app.submarine.BackgroundConnection.directRestrictedNow()
+                        val preference=servers.preferVk && enabled && !restricted &&
+                            runCatching { app.submarine.ui.VkWebSession.refresh() }.getOrDefault(false)
+                        when(incomingIce(restricted,enabled,turnStore.state.value.prepared,preference)) {
+                            IncomingIce.DIRECT -> null
+                            IncomingIce.RESTRICTED -> if(enabled) activeTurn?.takeIf { validTurnConfiguration(it) } ?: outgoingTurn() else null
+                            IncomingIce.LOCAL_VK -> try { outgoingTurn() }
+                                catch(e:CancellationException) { throw e }
+                                catch(_:Exception) { null }
+                        }
                     } else if(direct) null else authorizedTurn ?: outgoingTurn()
                 } catch(e: CancellationException) {
                     throw e
@@ -309,12 +321,12 @@ class CallController(private val context: Context,private val repo: Repository,p
         }
         prepareAudioRoute(call)
         val restricted=app.submarine.BackgroundConnection.directRestrictedNow()
-        val config = PeerConnection.RTCConfiguration(activeTurn?.servers?.map { server ->
+        val relays=activeTurn?.servers?.map { server ->
             PeerConnection.IceServer.builder(server.connectionUrls()).setUsername(server.username)
                 .setPassword(server.credential).createIceServer()
-        } ?: if(restricted) emptyList() else listOf(
-            PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer(),
-            PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer()))
+        }.orEmpty()
+        val discovery=if(restricted) emptyList() else servers.ordered(offeredStun).map { PeerConnection.IceServer.builder(it).createIceServer() }
+        val config=PeerConnection.RTCConfiguration(relays+discovery)
         if(activeTurn!=null || restricted) config.iceTransportsType=PeerConnection.IceTransportsType.RELAY
         config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
         if(repo.state.value.experimentalVideo && (!call.incoming || remoteOffer?.contains("m=video ")==true)) {
@@ -352,7 +364,7 @@ class CallController(private val context: Context,private val repo: Repository,p
                 if(s==PeerConnection.IceGatheringState.COMPLETE) gathered.complete(Unit)
                 app.submarine.Diagnostics.info { "rtc gathering=$s" }
             }
-            override fun onIceCandidate(c: IceCandidate) { app.submarine.Diagnostics.info { "rtc local candidate type="+c.sdp.substringAfter(" typ ","unknown").substringBefore(" ") }; scope.launch { if(mutable.value?.id == call.id && mutable.value?.phase != CallPhase.ENDED && promotedLeg==null) if(localAnnounced) send(CallSignalKind.ICE,c.sdp,c.sdpMid.orEmpty(),c.sdpMLineIndex) else if(localIce.size < 128) localIce.add(c) } }
+            override fun onIceCandidate(c: IceCandidate) { servers.candidate(c); app.submarine.Diagnostics.info { "rtc local candidate type="+c.sdp.substringAfter(" typ ","unknown").substringBefore(" ") }; scope.launch { if(mutable.value?.id == call.id && mutable.value?.phase != CallPhase.ENDED && promotedLeg==null) if(localAnnounced) send(CallSignalKind.ICE,c.sdp,c.sdpMid.orEmpty(),c.sdpMLineIndex) else if(localIce.size < 128) localIce.add(c) } }
             override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) {}
             override fun onAddStream(stream: MediaStream) {}
             override fun onRemoveStream(stream: MediaStream) {}
@@ -387,7 +399,7 @@ class CallController(private val context: Context,private val repo: Repository,p
             runCatching {
                 if(signal.kind==CallSignalKind.END) transport.discardCall(peer,signal.callId)
                 val shareTurn = turnStore.state.value.sharesOnOffer(peer,signal.kind,call.incoming)
-                transport.signal(peer,signal.copy(turn=activeTurn.takeIf { shareTurn }))
+                transport.signal(peer,signal.copy(turn=activeTurn.takeIf { shareTurn },body=if(signal.kind==CallSignalKind.OFFER) withStunHints(signal.body) else signal.body))
             }.isSuccess
         },{ member,pending ->
             if(member!=null || pending) {
@@ -449,7 +461,7 @@ class CallController(private val context: Context,private val repo: Repository,p
         val turnStatus = turnStore.state.value
         val shareVk = turnStatus.sharesOnOffer(s.peer,kind,s.incoming)
         val invite = turnStatus.invite.takeIf { shareVk && it.revision>0 }
-        runCatching { transport.signal(s.peer,CallSignal(callId = s.id,kind = kind,body = body,mid = mid,line = line,turn=activeTurn.takeIf { shareVk },sharedInvite=invite)) }
+        runCatching { transport.signal(s.peer,CallSignal(callId = s.id,kind = kind,body = if(kind==CallSignalKind.OFFER) withStunHints(body) else body,mid = mid,line = line,turn=activeTurn.takeIf { shareVk },sharedInvite=invite)) }
             .onFailure { error ->
                 app.submarine.Diagnostics.warning { "rtc enqueue failed kind=$kind type=${error.javaClass.simpleName} at=${error.stackTrace.firstOrNull()}" }
                 if(kind == CallSignalKind.OFFER || kind == CallSignalKind.ANSWER) finish("Не удалось передать сигнал вызова",true)
@@ -489,7 +501,7 @@ class CallController(private val context: Context,private val repo: Repository,p
                 pendingIce.add(IceCandidate(it.second.mid,it.second.line,it.second.body))
             }
             earlyIce.removeAll { it.first == peer && it.second.callId == signal.callId }
-            activeTurn = signal.turn; remoteOffer = signal.body
+            activeTurn = signal.turn; remoteOffer = signal.body; offeredStun=readStunHints(signal.body)
             mutable.value = CallState(signal.callId,peer,CallPhase.INCOMING,true,detail = if(signal.conference) "Приглашение в групповой звонок" else "Входящий звонок",startedAt = signal.createdAt,conferenceInvite=signal.conference,videoRequest=!signal.conference && signal.body.lineSequence().any {it=="a=x-submarine-video-call:1"})
             timeout(signal.callId,remaining.coerceAtMost(CALL_RING_TIMEOUT_MS)); return
         }
@@ -529,7 +541,7 @@ class CallController(private val context: Context,private val repo: Repository,p
                     if(stat.type=="transport") (stat.members["selectedCandidatePairId"] as? String)?.let(items::get) else null
                 } ?: items.values.firstOrNull { it.type=="candidate-pair" && it.members["state"]=="succeeded" && it.members["nominated"]==true }
                 val rtt=selected?.members?.get("currentRoundTripTime") as? Number
-                val route=if(repo.state.value.showCallRoute && selected!=null) {
+                val route=if(selected!=null) {
                     fun candidate(key:String):IceEndpoint? {
                         val fields=(selected.members[key] as? String)?.let(items::get)?.members ?: return null
                         return IceEndpoint(fields["candidateType"] as? String ?: return null,
@@ -542,7 +554,8 @@ class CallController(private val context: Context,private val repo: Repository,p
                 } else null
                 scope.launch { if(mutable.value?.id == id && mutable.value?.phase == CallPhase.ACTIVE && activeConnection() === sampledConnection) {
                     val milliseconds = rtt?.let { (it.toDouble()*1000).toLong() }
-                    mutable.value = mutable.value?.copy(rttMs=milliseconds,iceRoute=route)
+                    mutable.value = mutable.value?.copy(rttMs=milliseconds,iceRoute=route.takeIf { repo.state.value.showCallRoute },
+                        viaRelay=route?.let { it.local.type=="relay" || it.remote.type=="relay" })
                     val now = SystemClock.elapsedRealtime()
                     if(milliseconds != null && milliseconds >= 700) {
                         if(poorSince == 0L) poorSince = now
@@ -680,7 +693,7 @@ class CallController(private val context: Context,private val repo: Repository,p
         setRemoteCamera(false)
         val current = mutable.value ?: call
         mutable.value = current.copy(phase=CallPhase.ACTIVE, continuingWith=remaining,
-            member=null, inviting=false, canInvite=false, videoAvailable=false, rttMs=null, iceRoute=null,
+            member=null, inviting=false, canInvite=false, videoAvailable=false, rttMs=null, iceRoute=null, viaRelay=null,
             detail="Защищённый голосовой канал")
         deadline?.cancel()
         stats?.cancel()
