@@ -2,6 +2,19 @@ package app.submarine.core
 import org.junit.Assert.*
 import org.junit.Test
 class ChatTimelineTest {
+    @Test fun coalesceOnlySupersededRoutePackets() {
+        fun packet(version:Long,peer:String="bot",group:String="g",op:String="meshRouteRelay")=
+            Event(chatId=peer,origin="me",kind=Kind.GROUP,text=codec.encodeToString(GroupWire.serializer(),
+                GroupWire(op,group,author="a",members=setOf("a","me","bot"),version=version)))
+        val keep=listOf(packet(9),packet(1,"other"),packet(1,group="other"),packet(1,op="meshRoster"),
+            packet(2,op="meshRoster"),Event(chatId="bot",origin="me",text="msg"))
+        val all=listOf(packet(3))+keep+packet(8)+packet(2,op="meshRoster")
+        val state=VaultState(events=all,outbox=all.map { it.id }).coalesceRouteUpdates("me")
+        assertEquals(keep.map { it.id },state.outbox)
+        assertSame(all,state.events)
+        assertSame(state,state.coalesceRouteUpdates("me"))
+    }
+
     @Test fun groupUploadTracksMemberAndAdminPacketsSeparatelyFromReactions() {
         fun packet(op:String,to:String,line:GroupLine?=null)=Event(chatId=to,origin="me",kind=Kind.GROUP,
             text=codec.encodeToString(GroupWire.serializer(),GroupWire(op,"group",line=line)))

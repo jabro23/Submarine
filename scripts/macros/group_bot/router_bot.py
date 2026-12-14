@@ -34,7 +34,7 @@ LIMIT = 21 * 1024 * 1024
 MESSAGE_ID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 COMMAND_FILES = ("weather", "weather_hourly", "weather_daily", "radiation", "radiation_history")
 SOURCE_FILES = {"weather.json": "weather_cache.json", "radiation.json": "rad_history.json"}
-BOT_VERSION = "detailed-format-7"
+BOT_VERSION = "detailed-format-8"
 PROGRESSIVE_GROUP_EPOCH = 1
 SHARED_FEED_CAPABILITY = "shared-feed-v1"
 SHARED_FEED_PATH = "/group-feed"
@@ -592,10 +592,17 @@ class GroupMesh:
             return
         targets = members - {self.profile["identity"], self.profile["admin"]["id"]}
         now = millis()
-        if ((not self.state.get("epoch") or targets - self.channels.keys()) and
-                now-self.state.get("advertised", 0) >= 60_000):
+        # A missing offline member should not trigger a full directory broadcast every minute.
+        missing = sorted(targets - self.channels.keys())
+        pending = [not bool(self.state.get("epoch")), missing]
+        if self.state.get("advertise_pending") != pending:
+            self.state.update(advertise_pending=pending, advertise_attempt=0)
+        attempt = min(6, max(0, int(self.state.get("advertise_attempt", 0))))
+        interval = min(3_600_000, 60_000 * (2 ** attempt))
+        if (pending[0] or missing) and now-self.state.get("advertised", 0) >= interval:
             self.control("meshRoute", now, value=self.profile["directInvitation"], author="requestRoutes")
             self.state["advertised"] = now
+            self.state["advertise_attempt"] = min(6, attempt + 1)
         epoch = self.state.get("epoch")
         if epoch and self.state.get("ready") != epoch and targets <= self.channels.keys():
             self.control("meshReady", epoch)

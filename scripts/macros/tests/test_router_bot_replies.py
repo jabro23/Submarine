@@ -16,6 +16,26 @@ from router_bot import Envelope, GroupMesh, HELP_TEXT, exchange_group, flush_out
 
 
 class RouterOutbox(unittest.TestCase):
+    def test_incomplete_routes_back_off_and_resume_when_progress_is_made(self):
+        profile = {"identity": "bot", "admin": {"id": "admin"}, "directInvitation": "test",
+                   "group": {"id": str(uuid.uuid4()), "members": ["admin","bot","a","b"]}}
+        with sqlite3.connect(":memory:") as db:
+            db.execute("CREATE TABLE setting(key TEXT PRIMARY KEY, value TEXT)")
+            mesh = GroupMesh(profile, None, None, db)
+            mesh.members = frozenset(mesh.group["members"])
+            mesh.state["epoch"] = 1
+            with patch.object(mesh, "control") as send, patch("router_bot.millis") as clock:
+                for minute in range(60):
+                    clock.return_value = 10000000 + minute * 60000
+                    mesh.reconcile()
+                self.assertEqual(send.call_count, 5)
+                mesh.channels["a"] = (None, None)
+                mesh.reconcile()
+                self.assertEqual(send.call_count, 6)
+                mesh.channels["b"] = (None, None)
+                mesh.reconcile()
+                send.assert_called_with("meshReady", 1)
+
     def test_large_group_publishes_one_body_with_individual_tickets(self):
         members = ["admin", "bot", "ready1", "ready2"] + [f"waiting{i}" for i in range(6)]
         profile = {"identity": "bot", "admin": {"id": "admin"}, "name": "Bot", "status": "", "icon": "",

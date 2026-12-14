@@ -542,7 +542,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     }
 
     internal suspend fun prepareGroupDeliveries()=change { state ->
-        state.groups.fold(state) { next,group -> prepareGroupDelivery(next,group) }
+        state.groups.fold(state.coalesceRouteUpdates(identity.id)) { next,group -> prepareGroupDelivery(next,group) }
     }
 
     private fun prepareGroupDelivery(s:VaultState,g:SubGroup):VaultState {
@@ -588,7 +588,8 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             if(w.author=="requestRoutes") {
                 next=shareGroupRoutes(next,updated,author,updated.members)
             }
-            for(recipient in g.members-identity.id-author) {
+            // A directory refresh from a returning peer does not change its own route.
+            if(g.transportInvitations[author]!=signed) for(recipient in g.members-identity.id-author) {
                 if(s.peers.any { it.id==recipient } || g.scopedInvitationPeer(identity.id,recipient)!=null) {
                     next=groupSend(next,recipient,w.copy(op="meshRouteRelay",author=author))
                 }
@@ -597,9 +598,11 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         next=announceProgressiveRoutes(next,updated)
         val negotiated=prepareGroupRoster(next,next.groups.first { it.id==g.id })
         val roster=updated.deliveryRoster
-        if(w.op!="meshRoute" || w.author!="requestRoutes" || roster==null || roster.members!=updated.members) return negotiated
+        if(w.op!="meshRoute" || w.author!="requestRoutes") return negotiated
+        if(roster==null || roster.members!=updated.members) return negotiated.coalesceRouteUpdates(identity.id)
         val restored=groupSend(negotiated,author,GroupWire("meshRoster",g.id,members=roster.members,version=roster.version))
-        return if(roster.active) groupSend(restored,author,GroupWire("meshActive",g.id,members=roster.members,version=roster.version)) else restored
+        val result=if(roster.active) groupSend(restored,author,GroupWire("meshActive",g.id,members=roster.members,version=roster.version)) else restored
+        return result.coalesceRouteUpdates(identity.id)
     }
 
     private fun shareGroupRoutes(state:VaultState,group:SubGroup,recipient:String,authors:Set<String>):VaultState {

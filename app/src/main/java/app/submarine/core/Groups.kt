@@ -116,6 +116,30 @@ internal fun GroupWire.membershipBytes():ByteArray =
     ("submarine/group-membership/v1\n"+codec.encodeToString(GroupWire.serializer(),
         copy(op="roster",members=members.sorted().toSet()))).encodeToByteArray()
 
+// Keep the newest pending directory entry per destination and membership.
+// Do not alter the event log, message receipts, invitation or membership events.
+internal fun VaultState.coalesceRouteUpdates(self:String):VaultState {
+    if(outbox.size<2) return this
+    data class Key(val peer:String,val group:String,val members:Set<String>,val op:String,val author:String,val epoch:Long)
+    val latest=hashMapOf<Key,Pair<Long,String>>()
+    val obsolete=hashSetOf<String>()
+    for(id in outbox) {
+        val event=events.eventById(id) ?: continue
+        if(event.origin!=self || event.attachment!=null || !(event.isGroupWire("meshRouteRelay") ||
+                event.isGroupWire("meshRoster") || event.isGroupWire("meshActive"))) continue
+        val wire=runCatching { codec.decodeFromString(GroupWire.serializer(),event.text) }.getOrNull() ?: continue
+        if(wire.line!=null || wire.members.isEmpty()) continue
+        val key=Key(event.chatId,wire.group,wire.members,wire.op,wire.author,
+            if(wire.op=="meshRouteRelay") 0L else wire.version)
+        val old=latest[key]
+        if(old==null || old.first<wire.version) {
+            if(old!=null) obsolete+=old.second
+            latest[key]=wire.version to id
+        } else if(old.second!=id) obsolete+=id
+    }
+    return if(obsolete.isEmpty()) this else copy(outbox=outbox-obsolete)
+}
+
 internal fun Event.isGroupWire(op:String):Boolean = kind==Kind.GROUP && text.startsWith("{\"op\":\"$op\"")
 
 internal fun Peer.hasGroupDiskKeys() = diskUrl.isNotEmpty() && signingKey.isNotEmpty() && encryptionKey.isNotEmpty()
