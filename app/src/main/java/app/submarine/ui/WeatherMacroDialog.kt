@@ -12,6 +12,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -157,7 +159,7 @@ private val weatherRefreshIntervals=listOf(0,5,10,15,30,60)
             if(selected!=null) {
                 (diskMonth?.takeIf { showMonth } ?: entry?.forecast)?.let { cached ->
                     val viaDisk=entry?.fromDisk==true || showMonth && diskMonth!=null
-                    Surface(shape=RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.secondaryContainer) {
+                    WeatherCard {
                         Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=7.dp),
                             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                             Icon(if(viaDisk) Icons.Outlined.CloudDownload else Icons.Outlined.Schedule,null,Modifier.size(18.dp))
@@ -349,9 +351,16 @@ private val weatherRefreshIntervals=listOf(0,5,10,15,30,60)
 }
 
 @Composable private fun WeatherCard(featured:Boolean=false,content:@Composable ColumnScope.()->Unit) {
-    val tint=if(featured) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
-    val shape=RoundedCornerShape(18.dp)
-    Surface(Modifier.fillMaxWidth().cardBackdrop(shape),shape=shape,color=macroResultTint(tint)) {
+    val colors=MaterialTheme.colorScheme
+    val tint=lerp(colors.surfaceContainerHigh,colors.onSurface,.15f)
+    val fill=if(featured) lerp(tint,colors.primary,.18f) else tint
+    Surface(
+        modifier=Modifier.fillMaxWidth(),
+        shape=RoundedCornerShape(18.dp),
+        color=fill.copy(alpha=1f),
+        contentColor=colors.onSurface,
+        border=BorderStroke(1.dp,lerp(fill,colors.onSurface,.15f))
+    ) {
         Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp),content=content)
     }
 }
