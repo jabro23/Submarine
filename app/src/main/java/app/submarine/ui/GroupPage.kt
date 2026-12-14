@@ -1222,17 +1222,25 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                             var text by composeState.editText
                             FrostedAlertDialog(onDismissRequest={leaving=true},properties=DialogProperties(dismissOnClickOutside=false),title={Text(stringResource(LocalizedStrings.ui_modify_the_communication))},
                                 text={OutlinedTextField(value=text,onValueChange={text=it.take(3000)},label={Text(stringResource(LocalizedStrings.ui_text_of_the_communication))})},
-                                confirmButton={TextButton(enabled=!busy && text!=line.text && (text.isNotBlank() || line.attachment!=null),onClick={
-                                    run {repo.groupAction(group.id,"editLine",text,line.id); selected=emptySet(); composeState.cancelEdit()}
-                                }) {Text(stringResource(LocalizedStrings.ui_save))}},dismissButton={TextButton(onClick=composeState::cancelEdit) {Text(stringResource(LocalizedStrings.ui_cancellation))}})
+                                confirmButton={
+                                    val colors=MaterialTheme.colorScheme
+                                    Button(enabled=!busy && text!=line.text && (text.isNotBlank() || line.attachment!=null),onClick={
+                                        run {repo.groupAction(group.id,"editLine",text,line.id); selected=emptySet(); composeState.cancelEdit()}
+                                    },colors=ButtonDefaults.buttonColors(
+                                        disabledContainerColor=popupControlFill(colors.surfaceContainerHigh,colors.onSurface).copy(alpha=.72f),
+                                        disabledContentColor=colors.onSurface.copy(alpha=.65f)
+                                    )) { Text(stringResource(LocalizedStrings.ui_save)) }
+                                },dismissButton={FilledTonalButton(onClick=composeState::cancelEdit) {Text(stringResource(LocalizedStrings.ui_cancellation))}})
                         }
                         if(removingLines.isNotEmpty()) {
                             FrostedAlertDialog(onDismissRequest={removingLines=emptyList()},title={Text(if(removingLines.size==1) stringResource(LocalizedStrings.group_remove_message) else stringResource(LocalizedStrings.group_remove_selected))},
                                 text={Column { Text(if(everyone) "Сообщения исчезнут у всех участников." else "Сообщения исчезнут только у вас.")
                                     if(removingLines.all {it.author==repo.identity.id}) Row(Modifier.clickable {everyone=!everyone},verticalAlignment=Alignment.CenterVertically) {Checkbox(everyone,null); Text(stringResource(LocalizedStrings.ui_remove_from_all_participants))}
                                 }},
-                                confirmButton={TextButton(enabled=!busy,onClick={run {repo.removeGroupLines(group.id,removingLines.map {it.id}.toSet(),everyone); selected=emptySet(); removingLines=emptyList()}}) {Text(stringResource(LocalizedStrings.ui_delete_2))}},
-                                dismissButton={TextButton(onClick={removingLines=emptyList()}) {Text(stringResource(LocalizedStrings.ui_cancellation))}})
+                                confirmButton={Button(enabled=!busy,onClick={run {repo.removeGroupLines(group.id,removingLines.map {it.id}.toSet(),everyone); selected=emptySet(); removingLines=emptyList()}},
+                                    colors=ButtonDefaults.buttonColors(containerColor=MaterialTheme.colorScheme.error,
+                                        contentColor=MaterialTheme.colorScheme.onError)) {Text(stringResource(LocalizedStrings.ui_delete_2))}},
+                                dismissButton={FilledTonalButton(onClick={removingLines=emptyList()}) {Text(stringResource(LocalizedStrings.ui_cancellation))}})
                         }
                         confirmation?.let { (op,actor) -> if(op=="contactAsk" || op=="contactAccept") {
                             val accepting=op=="contactAccept"

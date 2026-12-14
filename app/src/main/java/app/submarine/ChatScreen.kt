@@ -567,7 +567,14 @@ import java.util.Locale
             },shape=shape,color=frostedTint(MaterialTheme.colorScheme.floatingSurface),contentColor=MaterialTheme.colorScheme.onSurface) {
                 Row(Modifier.padding(start=16.dp,end=4.dp),verticalAlignment=Alignment.CenterVertically) {
                     Text(stringResource(LocalizedStrings.ui_editing),style=MaterialTheme.typography.labelMedium)
-                    IconButton(onClick=cancel){Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_cancel_editing))}
+                    val colors=MaterialTheme.colorScheme
+                    FilledTonalIconButton(
+                        onClick=cancel,
+                        colors=IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor=popupControlFill(colors.floatingSurface,colors.onSurface),
+                            contentColor=colors.onSurface
+                        )
+                    ) { Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_cancel_editing)) }
                 }
             }
         }

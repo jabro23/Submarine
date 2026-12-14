@@ -267,7 +267,24 @@ import kotlinx.coroutines.flow.MutableSharedFlow
                     (!sendRadio || draft.length<=limit-RADIOGRAM_PREFIX.length)
                 val canRecord=!editing && voice==null && files.none { it.isVideoCircle } && files.size<10
                 ConversationPanelIndication(floating) {
-                if(repo!=null && (allowVoice || allowCircle) && onGif!=null)
+                if(editing) {
+                    val colors=MaterialTheme.colorScheme
+                    Box(Modifier.padding(start=6.dp).width(48.dp+extraWidth).height(inputHeight),
+                        contentAlignment=Alignment.CenterEnd) {
+                        FilledIconButton(
+                            onClick=::sendOrOpenMacro,enabled=!busy && canSend,
+                            modifier=Modifier.size(44.dp),
+                            colors=IconButtonDefaults.filledIconButtonColors(
+                                containerColor=colors.primary,contentColor=colors.onPrimary,
+                                disabledContainerColor=popupControlFill(colors.surfaceContainerHigh,colors.onSurface),
+                                disabledContentColor=colors.onSurface.copy(alpha=.65f)
+                            )
+                        ) {
+                            if(busy) CircularProgressIndicator(Modifier.size(22.dp),color=LocalContentColor.current)
+                            else Icon(Icons.Outlined.Check,stringResource(LocalizedStrings.ui_save))
+                        }
+                    }
+                } else if(repo!=null && (allowVoice || allowCircle) && onGif!=null)
                     key(chat) { VoiceRecordButton(repo,allowVoice,allowCircle,canSend,::sendOrOpenMacro,onGif,extraWidth,inputHeight,
                         sendCircle=sendCircle,onVideoRecording=onVideoRecordingChanged,
                         enabled=!busy && (canSend || canRecord),canRecord=canRecord,floating=floating,
