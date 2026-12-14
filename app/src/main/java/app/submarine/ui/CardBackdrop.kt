@@ -18,6 +18,9 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AlertDialogDefaults
@@ -49,6 +52,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalGraphicsContext
@@ -229,14 +233,51 @@ internal fun messageBubbleColor(base:Color,rgb:Int):Color {
     clip(shape).cardBackdrop(shape,null,true,scroll=backdrop,roundUnevenCorners=true)
 
 internal val LocalPopupGlassSource=staticCompositionLocalOf { app.submarine.core.PopupGlassSource.SCREEN }
+internal fun popupControlFill(panel:Color,ink:Color):Color =
+    lerp(panel.copy(alpha=1f),ink.copy(alpha=1f),.27f)
+
+@Composable internal fun popupButtonColors(panel:Color=MaterialTheme.colorScheme.surfaceContainerHigh) =
+    ButtonDefaults.filledTonalButtonColors(
+        containerColor=popupControlFill(panel,MaterialTheme.colorScheme.onSurface),
+        contentColor=MaterialTheme.colorScheme.onSurface
+    )
+
+@Composable internal fun PopupControlTheme(panel:Color,content:@Composable ()->Unit) {
+    val colors=MaterialTheme.colorScheme
+    MaterialTheme(
+        colorScheme=colors.copy(
+            secondaryContainer=popupControlFill(panel,colors.onSurface),
+            onSecondaryContainer=colors.onSurface
+        ),
+        content=content
+    )
+}
+
+@Composable internal fun MacroFilterChip(
+    selected:Boolean,onClick:()->Unit,label:@Composable ()->Unit,leadingIcon:(@Composable ()->Unit)?=null,
+    enabled:Boolean=true
+) {
+    val colors=MaterialTheme.colorScheme
+    FilterChip(
+        selected=selected,onClick=onClick,label=label,leadingIcon=leadingIcon,enabled=enabled,
+        colors=FilterChipDefaults.filterChipColors(
+            containerColor=colors.secondaryContainer,labelColor=colors.onSecondaryContainer,
+            selectedContainerColor=colors.primary,selectedLabelColor=colors.onPrimary,
+            selectedLeadingIconColor=colors.onPrimary
+        )
+    )
+}
+
 private val LocalMacroDialogOpacity=staticCompositionLocalOf { 0f }
 internal val LocalWidgetMacroTransition=staticCompositionLocalOf { false }
 
 @Composable internal fun MacroPopupBackdrop(screen:ScrolledBackdrop?=LocalScrolledBackdrop.current,content:@Composable ()->Unit) {
     CompositionLocalProvider(LocalMacroDialogOpacity provides .86f) {
-        if(LocalPopupGlassSource.current==app.submarine.core.PopupGlassSource.SCREEN) {
-            CompositionLocalProvider(LocalCardBackdrop provides null,LocalScrolledBackdrop provides screen,content=content)
-        } else content()
+        PopupControlTheme(MaterialTheme.colorScheme.surfaceContainerHigh) {
+            if(LocalPopupGlassSource.current==app.submarine.core.PopupGlassSource.SCREEN) {
+                CompositionLocalProvider(LocalCardBackdrop provides null,LocalScrolledBackdrop provides screen,content=content)
+            } else content()
+        }
     }
 }
 
@@ -502,10 +543,10 @@ internal val LocalDialogBackdropDim=staticCompositionLocalOf { true }
             } else if(widgetTransition || !useWindowFrost || wallpaperOnly || LocalBlurRadius.current<=0f) {
                 SideEffect { window?.setWindowAnimations(app.submarine.R.style.SubmarineDialogFade) }
             }
-            confirmButton()
+            PopupControlTheme(tinted,confirmButton)
         },
         modifier=surfaceModifier,
-        dismissButton=dismissButton,
+        dismissButton=dismissButton?.let { action -> { PopupControlTheme(tinted,action) } },
         icon=icon,
         title=title,
         text=if(text!=null) {

@@ -172,7 +172,7 @@ private val weatherRefreshIntervals=listOf(0,5,10,15,30,60)
                 }
                 FlowRow(horizontalArrangement=Arrangement.spacedBy(5.dp)) {
                     WeatherView.entries.forEach { period ->
-                        FilterChip(selected=view==period,onClick={view=period},label={Text(period.label,maxLines=1)})
+                        MacroFilterChip(selected=view==period,onClick={view=period},label={Text(period.label,maxLines=1)})
                     }
                 }
                 LazyColumn(Modifier.fillMaxWidth().weight(1f,fill=false).verticalEdgeFade(scroll),state=scroll,
@@ -214,7 +214,7 @@ private val weatherRefreshIntervals=listOf(0,5,10,15,30,60)
             }
         }
     },confirmButton={FilledTonalButton(onClick=close) { Text(stringResource(R.string.ui_close)) }},
-        dismissButton={TextButton(onClick={handler.openUri("https://open-meteo.com/")}) { Text("Open-Meteo") }})
+        dismissButton={FilledTonalButton(onClick={handler.openUri("https://open-meteo.com/")}) { Text("Open-Meteo") }})
     if(choosing) WeatherCityDialog(api,selected?.name.orEmpty(),
         fromDisk={ query -> parseDiskWeatherCities(disk.weatherBackup("cities.json"),query) },close={choosing=false}) { place ->
         city=place
@@ -235,7 +235,7 @@ private val weatherRefreshIntervals=listOf(0,5,10,15,30,60)
             Text("Проверять прогноз, пока открыт макрос",style=MaterialTheme.typography.titleSmall)
             FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                 weatherRefreshIntervals.forEach { minute ->
-                    FilterChip(current==minute,onClick={onSaved(minute)},label={Text(if(minute==0) "Вручную" else "$minute мин")})
+                    MacroFilterChip(current==minute,onClick={onSaved(minute)},label={Text(if(minute==0) "Вручную" else "$minute мин")})
                 }
             }
             HorizontalDivider()

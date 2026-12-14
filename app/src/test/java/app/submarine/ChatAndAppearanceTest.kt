@@ -2,6 +2,7 @@ package app.submarine
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.luminance
 import app.submarine.core.HolidayMode
 import app.submarine.core.GlassHighlight
 import app.submarine.core.ConversationChrome
@@ -34,6 +35,21 @@ import java.time.LocalDate
 import java.util.Locale
 
 class ChatAndAppearanceTest {
+    @Test fun popupButtonFillSeparatesFromBothLightAndDarkPanels() {
+        val samples=listOf(
+            androidx.compose.ui.graphics.Color(0xff1d3035) to androidx.compose.ui.graphics.Color(0xffedf5f7),
+            androidx.compose.ui.graphics.Color(0xfff0f4f6) to androidx.compose.ui.graphics.Color(0xff181e24)
+        )
+        for((panel,ink) in samples) {
+            val fill=app.submarine.ui.popupControlFill(panel.copy(alpha=.86f),ink)
+            assertEquals(1f,fill.alpha,0f)
+            assertTrue(kotlin.math.abs(fill.luminance()-panel.luminance())>.035f)
+            val lighter=maxOf(fill.luminance(),ink.luminance())
+            val darker=minOf(fill.luminance(),ink.luminance())
+            assertTrue((lighter+.05f)/(darker+.05f)>=4.5f)
+        }
+    }
+
     @Test fun messageTintsKeepLegacyDefaultsAndPersistIndependently() {
         val legacy=codec.decodeFromString<VaultState>("{}")
         assertEquals(-1,legacy.outgoingBubbleTint)

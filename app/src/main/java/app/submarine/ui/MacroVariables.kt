@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DataObject
 import androidx.compose.material.icons.outlined.Refresh
@@ -59,10 +60,12 @@ import kotlinx.coroutines.delay
         else -> Strings.macro_insert_command_or_variable })
     val indicatorDescription=stringResource(Strings.train_countdown_active)
     Box(modifier,contentAlignment=Alignment.Center) {
-        if(compact) IconButton(enabled=enabled,onClick=::openMenu,modifier=Modifier.size(42.dp)
+        if(compact) FilledTonalIconButton(enabled=enabled,onClick=::openMenu,
+            colors=IconButtonDefaults.filledTonalIconButtonColors(containerColor=popupControlFill(
+                MaterialTheme.colorScheme.surfaceContainerHigh,MaterialTheme.colorScheme.onSurface)),modifier=Modifier.size(42.dp)
             .then(if(activeIndicator) Modifier.semantics { stateDescription=indicatorDescription } else Modifier)) {
             Icon(Icons.Outlined.DataObject,label,Modifier.size(19.dp))
-        } else FilledTonalButton(enabled=enabled,onClick=::openMenu) {
+        } else FilledTonalButton(enabled=enabled,onClick=::openMenu,colors=popupButtonColors()) {
             Icon(Icons.Outlined.DataObject,null,Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
             Text(label)
@@ -74,24 +77,37 @@ import kotlinx.coroutines.delay
         MacroPopupBackdrop(scrolledBackdrop) {
             FrostedDropdownMenu(expanded,{expanded=false},fadeScrollEdges=true,scrolledBackdrop=scrolledBackdrop,
                 keepAnchorFocus=keepAnchorFocus,minimumContainerOpacity=if(compact) .94f else 0f) {
-                if(radioAction!=null) DropdownMenuItem(
+                if(radioAction!=null) MacroMenuItem(
                     text={ Text(if(radioSelected) "Отключить радиограмму" else "Отправить радиограмму") },
                     leadingIcon={ Text("· − ·") },onClick={ expanded=false; radioAction() })
-                if(openTrains!=null) DropdownMenuItem(text={ Text(stringResource(Strings.train_macro_title)) },
+                if(openTrains!=null) MacroMenuItem(text={ Text(stringResource(Strings.train_macro_title)) },
                     leadingIcon={ Icon(Icons.Outlined.Train,null) },onClick={ expanded=false; openTrains() })
-                if(openWeather!=null) DropdownMenuItem(text={ Text(stringResource(Strings.weather_macro_title)) },
+                if(openWeather!=null) MacroMenuItem(text={ Text(stringResource(Strings.weather_macro_title)) },
                     leadingIcon={ Icon(Icons.Outlined.WbSunny,null) },onClick={ expanded=false; openWeather() })
-                for(command in commands) DropdownMenuItem(
+                for(command in commands) MacroMenuItem(
                     text={ Text("${command.command} · ${command.name}") },
                     onClick={ expanded=false; insert(command.command) }
                 )
-                for((name,value) in values.toSortedMap()) DropdownMenuItem(
+                for((name,value) in values.toSortedMap()) MacroMenuItem(
                     text={ Text("${macroToken(name)} · ${value.render() ?: "—"}",maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
                     onClick={ expanded=false; insert(macroToken(name)) }
                 )
             }
         }
     }
+}
+
+@Composable private fun MacroMenuItem(
+    text:@Composable ()->Unit,onClick:()->Unit,leadingIcon:(@Composable ()->Unit)?=null
+) {
+    val colors=MaterialTheme.colorScheme
+    DropdownMenuItem(
+        text=text,onClick=onClick,leadingIcon=leadingIcon,
+        modifier=Modifier.padding(horizontal=6.dp,vertical=2.dp)
+            .background(colors.secondaryContainer,RoundedCornerShape(12.dp)),
+        colors=MenuDefaults.itemColors(textColor=colors.onSecondaryContainer,
+            leadingIconColor=colors.onSecondaryContainer)
+    )
 }
 
 @Composable internal fun macroClock(enabled:Boolean):Long {

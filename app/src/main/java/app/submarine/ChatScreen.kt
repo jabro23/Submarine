@@ -136,9 +136,9 @@ import java.util.Locale
             Text(stringResource(LocalizedStrings.ui_leave_the_field_blank_to_use_the),style=MaterialTheme.typography.bodySmall)
             aliasError?.let {Text(it,color=MaterialTheme.colorScheme.error)}
         }
-    },confirmButton={TextButton(onClick={val name=aliasDraft.orEmpty(); chatScope.launch {
+    },confirmButton={Button(onClick={val name=aliasDraft.orEmpty(); chatScope.launch {
         try { repo.renamePeer(peer.id,name); aliasDraft=null } catch(e:CancellationException) {throw e} catch(e:Exception) {aliasError=e.localizedMessage ?: "Не удалось сохранить имя"}
-    }}) {Text(stringResource(LocalizedStrings.ui_save))}},dismissButton={TextButton(onClick={aliasDraft=null}) {Text(stringResource(LocalizedStrings.ui_cancellation))}})
+    }}) {Text(stringResource(LocalizedStrings.ui_save))}},dismissButton={FilledTonalButton(onClick={aliasDraft=null}) {Text(stringResource(LocalizedStrings.ui_cancellation))}})
     var recordingVoice by remember(chat) { mutableStateOf(false) }
      var recordingCircle by remember(chat) { mutableStateOf(false) }
     val position = rememberChatScrollPosition(scrollKey, remember(timeline) { timeline.map { it.key } },timeline.size+waitingRows.size)

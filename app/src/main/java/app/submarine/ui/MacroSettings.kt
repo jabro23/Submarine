@@ -29,7 +29,7 @@ import app.submarine.data.Repository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-@Composable internal fun MacroSettings(repo:Repository) {
+@Composable internal fun MacroSettings(repo:Repository) = PopupControlTheme(MaterialTheme.colorScheme.surface) {
     val context=LocalContext.current
     val disk=(context.applicationContext as SubmarineApp).disk
     val scope=rememberCoroutineScope()

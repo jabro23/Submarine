@@ -80,7 +80,9 @@ internal const val DESTRUCTIVE_CONFIRMATION_SECONDS=5
                 FlowRow(Modifier.fillMaxWidth(),
                     horizontalArrangement=Arrangement.spacedBy(8.dp,if(centered) Alignment.CenterHorizontally else Alignment.End),
                     verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(onClick={dismiss(null)}) { Text(stringResource(R.string.ui_cancellation)) }
+                    FilledTonalButton(onClick={dismiss(null)},colors=popupButtonColors()) {
+                        Text(stringResource(R.string.ui_cancellation))
+                    }
                     Button(enabled=enabled && remaining==0,onClick={
                         if(interactive && SystemClock.elapsedRealtime()>=deadline) dismiss(confirm)
                     },colors=if(destructive) ButtonDefaults.buttonColors(containerColor=colors.error,

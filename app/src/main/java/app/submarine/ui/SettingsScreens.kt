@@ -1488,7 +1488,7 @@ private fun DrawScope.drawWallpaper(image:ImageBitmap,alpha:Float=1f) {
                     }
                 }
                 FilledTonalButton(onClick={ dismiss(null) },enabled=active,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp),
-                    shape=RoundedCornerShape(16.dp)) { Text(stringResource(LocalizedStrings.ui_cancellation)) }
+                    shape=RoundedCornerShape(16.dp),colors=popupButtonColors(surface)) { Text(stringResource(LocalizedStrings.ui_cancellation)) }
             }
         }
     }

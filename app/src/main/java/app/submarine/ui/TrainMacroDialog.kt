@@ -74,7 +74,7 @@ private val trainLightColors=lightColorScheme(
     val accent = colors.primary.copy(alpha = 1f)
     MaterialTheme(colorScheme = colors.copy(
         surface = background,
-        surfaceContainerHigh = lerp(background, accent, .15f),
+        surfaceContainerHigh = lerp(background, accent, .22f),
         primaryContainer = lerp(background, accent, .34f),
         onPrimaryContainer = colors.onSurface,
         secondaryContainer = lerp(background, accent, .26f),
@@ -85,7 +85,7 @@ private val trainLightColors=lightColorScheme(
             LocalBlurRadius provides 0f,
             LocalCardBackdrop provides null,
             LocalScrolledBackdrop provides null,
-            content = content
+            content = { PopupControlTheme(background,content) }
         )
     }
 }
@@ -94,7 +94,7 @@ private val trainLightColors=lightColorScheme(
     title:@Composable ()->Unit,text:@Composable ()->Unit,confirmButton:@Composable ()->Unit) {
     if(whiteBackground) MaterialTheme(colorScheme=trainLightColors) {
         CompositionLocalProvider(LocalBlurRadius provides 0f,LocalCardBackdrop provides null,LocalScrolledBackdrop provides null) {
-            FrostedAlertDialog(onDismissRequest=onDismissRequest,title=title,text=text,confirmButton=confirmButton,
+            FrostedAlertDialog(onDismissRequest=onDismissRequest,title=title,text={ PopupControlTheme(Color.White,text) },confirmButton=confirmButton,
                 containerColor=Color.White,minimumContainerOpacity=1f,useWindowFrost=false)
         }
     } else if (supportsLiquidGlass) {
@@ -263,7 +263,7 @@ private val trainLightColors=lightColorScheme(
     if(calendar) {
         val initial=date.atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli()
         val pickerState=rememberDatePickerState(initialSelectedDateMillis=initial)
-        DatePickerDialog(onDismissRequest={calendar=false},confirmButton={ TextButton(onClick={
+        DatePickerDialog(onDismissRequest={calendar=false},confirmButton={ FilledTonalButton(onClick={
             pickerState.selectedDateMillis?.let { date=Instant.ofEpochMilli(it).atOffset(ZoneOffset.UTC).toLocalDate(); nextOnly=false }
             calendar=false
         }) { Text("Выбрать") } },dismissButton={ FilledTonalButton(onClick={calendar=false}) { Text(stringResource(android.R.string.cancel)) } }) {
@@ -391,7 +391,7 @@ private val trainLightColors=lightColorScheme(
             notificationHelp=false
             context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,context.packageName))
         }) { Text(stringResource(R.string.train_countdown_notification_settings)) }},
-        dismissButton={TextButton(onClick={notificationHelp=false}) { Text(stringResource(R.string.ui_close)) }})
+        dismissButton={FilledTonalButton(onClick={notificationHelp=false}) { Text(stringResource(R.string.ui_close)) }})
     if(settings) TrainMacroPreferences(repo,options,store,api,key,close={settings=false},onKey={key=it},onClear={cache=null})
     picker?.let { entry -> TrainPickDialog(entry,store,api,key,options,onDismiss={picker=null},chooseStation={ station ->
         val recent=(listOf(station)+options.recent.filterNot { it.code==station.code }).take(12)
@@ -454,10 +454,7 @@ private fun trackableTrain(trip:TrainTrip,profile:String,from:TrainStation?,to:T
 }
 
 @Composable private fun TrainFilterChip(selected:Boolean,onClick:()->Unit,label:String,leadingIcon:(@Composable ()->Unit)?=null) {
-    val colors=MaterialTheme.colorScheme
-    FilterChip(selected,onClick,label={Text(label,maxLines=1)},border=null,leadingIcon=leadingIcon,
-        colors=FilterChipDefaults.filterChipColors(containerColor=colors.surfaceContainerHigh,
-            selectedContainerColor=colors.primaryContainer,selectedLabelColor=colors.onPrimaryContainer))
+    MacroFilterChip(selected,onClick,label={Text(label,maxLines=1)},leadingIcon=leadingIcon)
 }
 
 private enum class TrainPicker(val title:String,val level:Int=-1) {
@@ -504,24 +501,24 @@ private enum class TrainPicker(val title:String,val level:Int=-1) {
         Column(Modifier.fillMaxWidth().heightIn(max=460.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
             if(picker.level<0) FlowRow(horizontalArrangement=Arrangement.spacedBy(5.dp)) {
                 for((entry,value) in listOf(TrainPicker.COUNTRY to options.country,TrainPicker.REGION to options.region,TrainPicker.CITY to options.city)) {
-                    FilterChip(value.isNotEmpty(),{browse(entry)},label={Text(value.ifEmpty { entry.title },maxLines=1)})
+                    MacroFilterChip(value.isNotEmpty(),{browse(entry)},label={Text(value.ifEmpty { entry.title },maxLines=1)})
                 }
-                FilterChip(everywhere,{everywhere=!everywhere},label={Text("Вне выбранного города")})
+                MacroFilterChip(everywhere,{everywhere=!everywhere},label={Text("Вне выбранного города")})
             }
             OutlinedTextField(filter,{filter=it.take(100)},Modifier.fillMaxWidth(),singleLine=true,
                 leadingIcon={Icon(Icons.Outlined.Search,null)},placeholder={Text("Поиск")},shape=RoundedCornerShape(18.dp))
             if(loading) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text("Загрузка каталога станций…") }
-            if(error!=null) { Text(error.orEmpty(),color=MaterialTheme.colorScheme.error); TextButton(onClick={retry++}) { Text("Повторить") } }
+            if(error!=null) { Text(error.orEmpty(),color=MaterialTheme.colorScheme.error); FilledTonalButton(onClick={retry++}) { Text("Повторить") } }
             if(!catalog && !loading && key.isBlank()) Text("Сначала укажите ключ Яндекс Расписаний")
             LazyColumn(Modifier.fillMaxWidth().weight(1f,fill=false).verticalEdgeFade(scroll),state=scroll,
                 contentPadding=PaddingValues(vertical=6.dp)) {
                 if(picker.level>=0) {
-                    item { TextButton(onClick={choosePlace("")}) { Text("Все") } }
-                    itemsIndexed(places) { _,place -> TextButton(onClick={choosePlace(place)},modifier=Modifier.fillMaxWidth()) { Text(place) } }
+                    item { FilledTonalButton(onClick={choosePlace("")}) { Text("Все") } }
+                    itemsIndexed(places) { _,place -> FilledTonalButton(onClick={choosePlace(place)},modifier=Modifier.fillMaxWidth()) { Text(place) } }
                 } else {
                     val stations=(if(filter.isBlank()) recent+found else found+recent).distinctBy { it.code }
                     itemsIndexed(stations,key={_,station -> station.code}) { _,station ->
-                        TextButton(onClick={chooseStation(station)},modifier=Modifier.fillMaxWidth()) {
+                        FilledTonalButton(onClick={chooseStation(station)},modifier=Modifier.fillMaxWidth()) {
                             Column(Modifier.fillMaxWidth()) {
                                 Text(station.name)
                                 if(station.place.isNotBlank()) Text(station.place,style=MaterialTheme.typography.labelSmall)
@@ -538,21 +535,25 @@ private enum class TrainPicker(val title:String,val level:Int=-1) {
 @Composable private fun TrainTripCard(trip:TrainTrip,nearest:Boolean,now:Long,from:TrainStation?,to:TrainStation?,
     onOpen:(()->Unit)?=null,onShare:(()->Unit)?=null,tracking:Boolean=false,onTrack:(()->Unit)?=null) {
     val remaining=trip.departureInstant?.toEpochMilli()?.let { (it-now+999)/1000 }?.takeIf { it>=0L }
-    val tint=if(nearest || tracking) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
+    val colors=MaterialTheme.colorScheme
+    val tint=if(nearest || tracking) colors.primaryContainer else colors.surfaceContainerHigh
     val shape=RoundedCornerShape(20.dp)
     val modifier=Modifier.fillMaxWidth()
     val cardColor=if(supportsLiquidGlass) macroResultTint(tint) else tint.copy(alpha=1f)
+    val cardButtons=IconButtonDefaults.filledTonalIconButtonColors(
+        containerColor=popupControlFill(tint,colors.onSurface),contentColor=colors.onSurface
+    )
     val card:@Composable ()->Unit={
         Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                 Text(trip.number?.let { "Электричка № $it" } ?: "Электричка",Modifier.weight(1f),
                     style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.Bold,maxLines=2)
-                if(onTrack!=null) FilledTonalIconButton(onClick=onTrack,modifier=Modifier.size(36.dp)) {
+                if(onTrack!=null) FilledTonalIconButton(onClick=onTrack,modifier=Modifier.size(36.dp),colors=cardButtons) {
                     Icon(if(tracking) Icons.Outlined.NotificationsActive else Icons.Outlined.NotificationsNone,
                         stringResource(if(tracking) R.string.train_stop_countdown else R.string.train_track_departure),Modifier.size(18.dp),
                         tint=if(tracking) MaterialTheme.colorScheme.primary else LocalContentColor.current)
                 }
-                if(onShare!=null) FilledTonalIconButton(onClick=onShare,modifier=Modifier.size(36.dp)) {
+                if(onShare!=null) FilledTonalIconButton(onClick=onShare,modifier=Modifier.size(36.dp),colors=cardButtons) {
                     Icon(Icons.Outlined.Share,"Поделиться электричкой",Modifier.size(17.dp))
                 }
             }
@@ -627,11 +628,11 @@ private enum class TrainPicker(val title:String,val level:Int=-1) {
     TrainScheduleAlert(whiteBackground,onDismissRequest=close,title={Text(leg.title.ifBlank { "Маршрут электрички" },maxLines=3)},text={
         Column(Modifier.heightIn(max=490.dp)) {
             if(trip.legs.size>1) FlowRow(horizontalArrangement=Arrangement.spacedBy(5.dp)) {
-                trip.legs.forEachIndexed { index,item -> FilterChip(leg==item,{leg=item},label={Text(item.number ?: "Участок ${index+1}")}) }
+                trip.legs.forEachIndexed { index,item -> MacroFilterChip(leg==item,{leg=item},label={Text(item.number ?: "Участок ${index+1}")}) }
             }
             if(first>=0 && last>=first) Row(horizontalArrangement=Arrangement.spacedBy(5.dp)) {
-                FilterChip(!all,{all=false},label={Text("Участок")})
-                FilterChip(all,{all=true},label={Text("Весь маршрут")})
+                MacroFilterChip(!all,{all=false},label={Text("Участок")})
+                MacroFilterChip(all,{all=true},label={Text("Весь маршрут")})
             }
             if(loading) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(it,color=MaterialTheme.colorScheme.error) }

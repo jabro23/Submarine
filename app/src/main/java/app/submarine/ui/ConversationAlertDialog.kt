@@ -60,10 +60,10 @@ import kotlinx.coroutines.delay
                 Toggle(stringResource(R.string.conversation_mute),policy.disabled) { enabled -> change { it.copy(disabled=enabled) } }
                 if(!policy.disabled) {
                     if(remaining>0) {
-                        FilledTonalButton(onClick={ change { it.copy(mutedUntil=0) } }) {
+                        FilledTonalButton(onClick={ change { it.copy(mutedUntil=0) } },colors=popupButtonColors()) {
                             Text(stringResource(R.string.conversation_resume_notifications,(remaining+59_999)/60_000))
                         }
-                    } else FilledTonalButton(onClick={ timer=!timer }) { Text(stringResource(R.string.conversation_mute_for)) }
+                    } else FilledTonalButton(onClick={ timer=!timer },colors=popupButtonColors()) { Text(stringResource(R.string.conversation_mute_for)) }
                 }
                 androidx.compose.animation.AnimatedVisibility(timer && !policy.disabled) {
                     Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.fillMaxWidth()) {
@@ -85,6 +85,6 @@ import kotlinx.coroutines.delay
                 }
             }
         },
-        confirmButton={ FilledTonalButton(onClick=close,shape=RoundedCornerShape(18.dp)) { Text(stringResource(android.R.string.ok)) } }
+        confirmButton={ Button(onClick=close,shape=RoundedCornerShape(18.dp)) { Text(stringResource(android.R.string.ok)) } }
     )
 }

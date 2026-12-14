@@ -168,7 +168,7 @@ import kotlinx.serialization.json.Json
             FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                 trainWarningMinutes.forEach { minute ->
                     val selected=minute in options.reminders.minutes
-                    FilterChip(selected,onClick={
+                    MacroFilterChip(selected,onClick={
                         val minutes=if(selected) options.reminders.minutes-minute else options.reminders.minutes+minute
                         perform { repo.updateTrainMacro(options.copy(reminders=options.reminders.copy(minutes=minutes))) }
                     },enabled=!working,label={Text(stringResource(R.string.train_warning_minutes,minute))})
@@ -190,7 +190,7 @@ import kotlinx.serialization.json.Json
             HorizontalDivider()
             Text("Обновление расписания",style=MaterialTheme.typography.titleSmall)
             FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                TRAIN_REFRESH_RATES.forEach { rate -> FilterChip(rate==options.refreshMinutes,
+                TRAIN_REFRESH_RATES.forEach { rate -> MacroFilterChip(rate==options.refreshMinutes,
                     onClick={perform { repo.updateTrainMacro(options.copy(refreshMinutes=rate)) }},enabled=!working,
                     label={Text(when(rate) { -1 -> "Вручную"; 0 -> "При открытии"; 60 -> "Каждый час"; else -> "$rate мин" })}) }
             }

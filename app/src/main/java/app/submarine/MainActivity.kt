@@ -1035,19 +1035,15 @@ class MainActivity : ComponentActivity() {
                 Text(peer.id.chunked(8).joinToString(" "),style = MaterialTheme.typography.bodySmall)
                 Text(stringResource(LocalizedStrings.ui_check_this_key_with_the_interlocutor_through),style = MaterialTheme.typography.bodySmall)
                 val colors=MaterialTheme.colorScheme
-                FilledTonalButton(
+                Button(
                     onClick={dismiss { attachmentLibrary=peer.id }},
-                    modifier=Modifier.fillMaxWidth(),
-                    colors=ButtonDefaults.filledTonalButtonColors(
-                        containerColor=colors.primaryContainer,
-                        contentColor=colors.onPrimaryContainer
-                    )
+                    modifier=Modifier.fillMaxWidth()
                 ) { Text(stringResource(LocalizedStrings.conversation_attachments)) }
                 OutlinedButton(
                     onClick={dismiss(null)},
                     modifier=Modifier.align(Alignment.End),
                     colors=ButtonDefaults.outlinedButtonColors(
-                        containerColor=colors.surfaceContainerHighest,
+                        containerColor=popupControlFill(colors.surfaceContainerHigh,colors.onSurface),
                         contentColor=colors.onSurface
                     ),
                     border=androidx.compose.foundation.BorderStroke(1.dp,colors.outline)
@@ -1145,7 +1141,7 @@ class MainActivity : ComponentActivity() {
             FrostedAlertDialog(onDismissRequest = { confirmDelete = null },title = { Text(stringResource(LocalizedStrings.ui_delete_messages_1_s, chosen.size)) },text = { Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Text(stringResource(LocalizedStrings.ui_deleting_itself_hides_messages_only_on_this))
             DialogAction(stringResource(LocalizedStrings.extra_it_s_mine),Icons.Outlined.DeleteOutline,
-                ButtonDefaults.filledTonalButtonColors()) { action { delete(false) } }
+                popupButtonColors()) { action { delete(false) } }
             if(chosen.all { author(it)==repo.identity.id && !it.deleted } && chosen.any { it.base.chatId != repo.identity.id }) {
                 DialogAction(stringResource(LocalizedStrings.extra_everyone),Icons.Outlined.DeleteForever,
                     ButtonDefaults.filledTonalButtonColors(containerColor=MaterialTheme.colorScheme.errorContainer,
