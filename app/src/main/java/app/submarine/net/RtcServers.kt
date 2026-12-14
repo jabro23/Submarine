@@ -8,6 +8,10 @@ import java.nio.ByteBuffer
 import java.security.SecureRandom
 import kotlinx.coroutines.*
 
+// A caller cannot know the receiver's relay policy until the answer arrives.
+// Keep host and server-reflexive candidates in normal networks for mixed calls.
+internal fun relayOnly(restricted:Boolean,incoming:Boolean,hasTurn:Boolean)=restricted || incoming && hasTurn
+
 internal enum class IncomingIce { DIRECT, LOCAL_VK, RESTRICTED }
 internal fun incomingIce(restricted:Boolean,enabled:Boolean,prepared:Boolean,preferVk:Boolean) = when {
     restricted -> IncomingIce.RESTRICTED

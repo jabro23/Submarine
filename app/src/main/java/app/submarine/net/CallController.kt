@@ -327,7 +327,7 @@ class CallController(private val context: Context,private val repo: Repository,p
         }.orEmpty()
         val discovery=if(restricted) emptyList() else servers.ordered(offeredStun).map { PeerConnection.IceServer.builder(it).createIceServer() }
         val config=PeerConnection.RTCConfiguration(relays+discovery)
-        if(activeTurn!=null || restricted) config.iceTransportsType=PeerConnection.IceTransportsType.RELAY
+        if(relayOnly(restricted,call.incoming,activeTurn!=null)) config.iceTransportsType=PeerConnection.IceTransportsType.RELAY
         config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
         if(repo.state.value.experimentalVideo && (!call.incoming || remoteOffer?.contains("m=video ")==true)) {
             video=egl?.let { CallVideo(context,it,factory!!) }

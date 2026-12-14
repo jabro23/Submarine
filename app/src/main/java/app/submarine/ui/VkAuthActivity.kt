@@ -100,6 +100,7 @@ open class VkAuthActivity : Activity() {
     private var currentUrl: String = VK_MOBILE_LOGIN
     private var settledPage:String?=null
     private var loginProbe=0
+    private var retriedSilentLanding=false
     protected open val automatic=false
     private val promoScript: String by lazy {
         assets.open("vk-promo.js").bufferedReader().use { it.readText() }
@@ -203,6 +204,19 @@ open class VkAuthActivity : Activity() {
         createWeb(currentUrl)
     }
 
+    private fun retrySilentLanding(view:WebView) {
+        if(web!==view || isFinishing || completeOnVerifiedPage(view)) return
+        if(retriedSilentLanding || !VkWebSession.refresh()) {
+            finish()
+            return
+        }
+        // A VK redirect can finish before the account landing page is ready.
+        // Reopen the ordinary VK page once, without submitting any form.
+        retriedSilentLanding=true
+        CookieManager.getInstance().flush()
+        recreateWeb(VK_MOBILE_LOGIN)
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun createWeb(url: String) {
         loginProbe++
@@ -254,7 +268,7 @@ open class VkAuthActivity : Activity() {
                     request: WebResourceRequest,
                     error: android.webkit.WebResourceError
                 ) {
-                    if(automatic && request.isForMainFrame) finish()
+                    if(automatic && request.isForMainFrame) view.post { retrySilentLanding(view) }
                 }
 
                 override fun onReceivedHttpError(
@@ -286,8 +300,8 @@ open class VkAuthActivity : Activity() {
             if (web === view) view.loadUrl(url)
         }, 250)
         if(automatic) view.postDelayed({
-            if(web===view && !isFinishing && !completeOnVerifiedPage(view)) finish()
-        },15_000)
+            retrySilentLanding(view)
+        },if(retriedSilentLanding) 7_000L else 15_000L)
     }
 
     private fun recreateWeb(url: String) {
@@ -312,7 +326,9 @@ open class VkAuthActivity : Activity() {
         if(web!==view || isFinishing || loginProbe!=probe || completeOnVerifiedPage(view)) return
         view.evaluateJavascript(settleScript) { result ->
             if(web!==view || isFinishing || loginProbe!=probe) return@evaluateJavascript
-            if(keepCheckingVkLogin(automatic,result?.trim()=="true",attempt)) {
+            if(automatic && attempt==12 && !retriedSilentLanding && VkWebSession.refresh() && result?.trim()!="true") {
+                retrySilentLanding(view)
+            } else if(keepCheckingVkLogin(automatic,result?.trim()=="true",attempt)) {
                 view.postDelayed({ settleLogin(view,probe,attempt+1) },250)
             } else loading?.visibility=View.GONE
         }

@@ -17,6 +17,10 @@ class RtcQueueTest {
     }
 
     @Test fun callerRelayDoesNotForceReceiverRelay() {
+        assertFalse(relayOnly(false,false,true))
+        assertFalse(relayOnly(false,true,false))
+        assertTrue(relayOnly(false,true,true))
+        assertTrue(relayOnly(true,false,true))
         assertEquals(IncomingIce.DIRECT,incomingIce(false,false,false,true))
         assertEquals(IncomingIce.DIRECT,incomingIce(false,true,false,true))
         assertEquals(IncomingIce.DIRECT,incomingIce(false,true,true,false))
