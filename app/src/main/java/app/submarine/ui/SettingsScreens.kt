@@ -1550,7 +1550,9 @@ private val LocalSelectionActionLabels=compositionLocalOf { true }
                             .clickable(enabled=count>0,role=Role.Button,onClick=close)
                             .semantics { contentDescription="Отменить выделение"; stateDescription="Выбрано: $visibleCount" },
                             contentAlignment=Alignment.Center) {
-                            Row(Modifier.offset(y=(-3).dp).background(frostedTint(MaterialTheme.colorScheme.secondaryContainer),RoundedCornerShape(50))
+                            val colors=MaterialTheme.colorScheme
+                            val counterFill=popupControlFill(panelColor,colors.onSurface)
+                            Row(Modifier.offset(y=(-3).dp).background(counterFill,RoundedCornerShape(50))
                                 .padding(horizontal=10.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically,
                                 horizontalArrangement=Arrangement.spacedBy(4.dp)) {
                                 val labelStyle=MaterialTheme.typography.labelLarge.copy(fontFeatureSettings="tnum")
@@ -1561,8 +1563,8 @@ private val LocalSelectionActionLabels=compositionLocalOf { true }
                                     with(density) { measurer.measure("0".repeat(digits),labelStyle).size.width.toDp().coerceAtLeast(16.dp) }
                                 }
                                 Text(visibleCount.toString(),Modifier.width(counterWidth),style=labelStyle,maxLines=1,
-                                    textAlign=androidx.compose.ui.text.style.TextAlign.Center,color=MaterialTheme.colorScheme.onSecondaryContainer)
-                                Icon(Icons.Outlined.Close,null,Modifier.size(18.dp),tint=MaterialTheme.colorScheme.onSecondaryContainer)
+                                    textAlign=androidx.compose.ui.text.style.TextAlign.Center,color=colors.onSurface)
+                                Icon(Icons.Outlined.Close,null,Modifier.size(18.dp),tint=colors.onSurface)
                             }
                         }
                     }
