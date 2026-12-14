@@ -140,6 +140,11 @@ internal fun Modifier.viewerPagingFallback(swipe:((Int)->Unit)?):Modifier {
                 val removed=stringResource(R.string.image_bookmark_removed)
                 val saveFailed=stringResource(R.string.image_bookmark_failed)
                 AnimatedVisibility(controls,enter=fadeIn(tween(190)),exit=fadeOut(tween(170))) {
+                    Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha=.53f),
+                        .55f to Color.Black.copy(alpha=.28f),
+                        1f to Color.Transparent
+                    ))) {
                     Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top+WindowInsetsSides.Horizontal))
                         .padding(horizontal=10.dp,vertical=6.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),
                         verticalAlignment=Alignment.CenterVertically) {
@@ -199,6 +204,8 @@ internal fun Modifier.viewerPagingFallback(swipe:((Int)->Unit)?):Modifier {
                                 }
                             }
                         }
+                    }
+                    Spacer(Modifier.height(24.dp))
                     }
                 }
                 if(showingInfo) FrostedAlertDialog(onDismissRequest={showingInfo=false},

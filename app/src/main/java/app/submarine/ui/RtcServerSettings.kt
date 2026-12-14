@@ -1,6 +1,9 @@
 package app.submarine.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -17,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import app.submarine.SubmarineApp
 import app.submarine.net.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 
 @Composable internal fun RtcServerSettings() {
     val context=LocalContext.current
@@ -31,7 +35,14 @@ import kotlinx.coroutines.*
     var custom by remember { mutableStateOf(store.custom) }
     var first by remember { mutableStateOf(store.customFirst) }
     var input by remember { mutableStateOf(custom.orEmpty()) }
-    var expanded by remember { mutableStateOf(false) }
+    val expanded=remember { MutableTransitionState(false) }
+    val diagnosticAction=remember { BringIntoViewRequester() }
+    LaunchedEffect(expanded.targetState) {
+        if(expanded.targetState) {
+            snapshotFlow { expanded.isIdle && expanded.currentState }.first { it }
+            diagnosticAction.bringIntoView()
+        }
+    }
     var running by remember { mutableStateOf(false) }
     var lastPublic by remember { mutableStateOf(store.lastPublic) }
     val results=remember { mutableStateMapOf<String,Long?>() }
@@ -45,12 +56,12 @@ import kotlinx.coroutines.*
                 FilterChip(relay && ready,{ relay=true; store.preferVk=true },{ Text("VK TURN") },enabled=ready)
             }
             if(!ready) Text("Для приоритета VK TURN включите его и выполните вход в VK.",style=MaterialTheme.typography.bodySmall)
-            FilledTonalButton({ expanded=!expanded },Modifier.fillMaxWidth()) {
+            FilledTonalButton({ expanded.targetState=!expanded.targetState },Modifier.fillMaxWidth()) {
                 Icon(Icons.Outlined.NetworkCheck,null)
                 Spacer(Modifier.width(8.dp))
                 Text("Диагностика WebRTC")
             }
-            AnimatedVisibility(expanded) {
+            AnimatedVisibility(visibleState=expanded) {
                 Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
                     Text("Серверы STUN",style=MaterialTheme.typography.titleSmall)
                     Text("Проверяется отклик STUN по UDP. Время соединения с собеседником может отличаться.",style=MaterialTheme.typography.bodySmall)
@@ -82,7 +93,7 @@ import kotlinx.coroutines.*
                                 lastPublic=store.lastPublic
                             } finally { running=false }
                         }
-                    },enabled=!running,modifier=Modifier.fillMaxWidth()) {
+                    },enabled=!running,modifier=Modifier.fillMaxWidth().bringIntoViewRequester(diagnosticAction)) {
                         if(running) CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
                         else Icon(Icons.Outlined.Refresh,null)
                         Spacer(Modifier.width(8.dp))

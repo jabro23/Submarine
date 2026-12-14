@@ -8,7 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DataObject
 import androidx.compose.material.icons.outlined.Refresh
@@ -60,9 +60,7 @@ import kotlinx.coroutines.delay
         else -> Strings.macro_insert_command_or_variable })
     val indicatorDescription=stringResource(Strings.train_countdown_active)
     Box(modifier,contentAlignment=Alignment.Center) {
-        if(compact) FilledTonalIconButton(enabled=enabled,onClick=::openMenu,
-            colors=IconButtonDefaults.filledTonalIconButtonColors(containerColor=popupControlFill(
-                MaterialTheme.colorScheme.surfaceContainerHigh,MaterialTheme.colorScheme.onSurface)),modifier=Modifier.size(42.dp)
+        if(compact) IconButton(enabled=enabled,onClick=::openMenu,modifier=Modifier.size(42.dp)
             .then(if(activeIndicator) Modifier.semantics { stateDescription=indicatorDescription } else Modifier)) {
             Icon(Icons.Outlined.DataObject,label,Modifier.size(19.dp))
         } else FilledTonalButton(enabled=enabled,onClick=::openMenu,colors=popupButtonColors()) {
@@ -104,7 +102,7 @@ import kotlinx.coroutines.delay
     DropdownMenuItem(
         text=text,onClick=onClick,leadingIcon=leadingIcon,
         modifier=Modifier.padding(horizontal=6.dp,vertical=2.dp)
-            .background(colors.secondaryContainer,RoundedCornerShape(12.dp)),
+            .clip(CircleShape).background(colors.secondaryContainer),
         colors=MenuDefaults.itemColors(textColor=colors.onSecondaryContainer,
             leadingIconColor=colors.onSecondaryContainer)
     )

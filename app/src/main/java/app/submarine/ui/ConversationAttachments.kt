@@ -6,6 +6,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -88,12 +90,25 @@ private enum class AttachmentTab(val label: Int) {
         val animatedHeight=animateDpAsState(targetHeight,tween(260),label="Attachment viewport height")
         val latestTarget by rememberUpdatedState(targetHeight)
         val resizing by remember { derivedStateOf { animatedHeight.value!=latestTarget } }
-        val glassStyle=LocalGlassStyle.current
-        // The lens depends on the panel's dimensions. Reuse plain blur while the height is in motion.
-        CompositionLocalProvider(LocalGlassStyle provides if(resizing) GlassStyle.CLASSIC else glassStyle) {
-            Surface(Modifier.padding(20.dp).widthIn(max = 480.dp).fillMaxWidth()
-                .popupBackdrop(shape, scrolledBackdrop, 10.dp), shape = shape,
-                color = frostedTint(colors.surfaceContainerHigh, .88f)) {
+        val glass=useLightControlTransparency()
+        val glassReveal=remember { Animatable(1f) }
+        LaunchedEffect(resizing,glass) {
+            if(resizing || !glass) glassReveal.snapTo(0f)
+            else glassReveal.animateTo(1f,tween(220))
+        }
+        Surface(Modifier.padding(20.dp).widthIn(max = 480.dp).fillMaxWidth(),
+            shape=shape,color=Color.Transparent,contentColor=colors.onSurface) {
+            Box {
+                // Only plain blur tracks the changing size. Fade the lens in on a separate background layer.
+                CompositionLocalProvider(LocalGlassStyle provides GlassStyle.CLASSIC) {
+                    Box(Modifier.matchParentSize().popupBackdrop(shape,scrolledBackdrop,10.dp)
+                        .background(frostedTint(colors.surfaceContainerHigh,.88f)))
+                }
+                if(glass && !resizing) {
+                    Box(Modifier.matchParentSize().graphicsLayer { alpha=glassReveal.value }
+                        .popupBackdrop(shape,scrolledBackdrop,10.dp)
+                        .background(frostedTint(colors.surfaceContainerHigh,.88f)))
+                }
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(stringResource(R.string.conversation_attachments), style = MaterialTheme.typography.titleLarge)
                     val categoryScroll=rememberScrollState()

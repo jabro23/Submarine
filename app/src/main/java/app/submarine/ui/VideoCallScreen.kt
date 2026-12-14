@@ -12,6 +12,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,13 +20,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.submarine.net.*
@@ -73,7 +80,7 @@ private class CallTexture(context:Context,egl:EglBase.Context,private val frames
             if(!call.remoteVideo) avatar()
             AnimatedVisibility(call.remoteVideo,enter=fadeIn(),exit=fadeOut()) { Feed(media,media.remote,false,Modifier.fillMaxSize()) }
         }
-        BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding()) {
+        BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
         val density=LocalDensity.current.density
         val w=constraints.maxWidth.toFloat()
         val h=constraints.maxHeight.toFloat()
@@ -92,8 +99,33 @@ private class CallTexture(context:Context,egl:EglBase.Context,private val frames
                     dy=(dy+pan.y).coerceIn(-64*density,limitY-64*density)
                 } }) { Feed(media,media.preview,call.frontCamera,Modifier.fillMaxSize()) }
         }
-          AnimatedVisibility(controls,Modifier.align(Alignment.TopCenter).padding(12.dp),enter=fadeIn()+slideInVertically { -it/3 },exit=fadeOut()) {
-            Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(6.dp)) {
+        var pingX by rememberSaveable(call.id) { mutableFloatStateOf(1f) }
+        var pingY by rememberSaveable(call.id) { mutableFloatStateOf(0f) }
+        var pingSize by remember(call.id) { mutableStateOf(IntSize.Zero) }
+        val roomX=(w-pingSize.width).coerceAtLeast(0f)
+        val roomY=(h-pingSize.height).coerceAtLeast(0f)
+        val insetX=minOf(12*density,roomX/2)
+        val insetY=minOf(12*density,roomY/2)
+        val travelX=roomX-2*insetX
+        val travelY=roomY-2*insetY
+        AnimatedVisibility(
+            visible=controls,enter=fadeIn(),exit=fadeOut(),
+            modifier=Modifier.align(AbsoluteAlignment.TopLeft).zIndex(1f)
+                .absoluteOffset { IntOffset((insetX+travelX*pingX).roundToInt(),(insetY+travelY*pingY).roundToInt()) }
+                .graphicsLayer { alpha=if(pingSize==IntSize.Zero) 0f else 1f }
+        ) {
+            Column(
+                Modifier.onSizeChanged { pingSize=it }
+                    .pointerInput(travelX,travelY) {
+                        detectDragGestures { change,drag ->
+                            change.consume()
+                            if(travelX>0) pingX=(pingX+drag.x/travelX).coerceIn(0f,1f)
+                            if(travelY>0) pingY=(pingY+drag.y/travelY).coerceIn(0f,1f)
+                        }
+                    },
+                horizontalAlignment=AbsoluteAlignment.Right,
+                verticalArrangement=Arrangement.spacedBy(6.dp)
+            ) {
                 VideoPingBadge(call.id,call.rttMs,pingModifier,call.viaRelay)
                 call.iceRoute?.let { CallRouteDetails(it) }
             }
