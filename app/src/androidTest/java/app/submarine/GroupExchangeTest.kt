@@ -30,6 +30,7 @@ import app.submarine.net.digest
 import app.submarine.ui.GroupPage
 import app.submarine.ui.GroupComposeState
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
@@ -433,28 +434,58 @@ class GroupExchangeTest {
                 it.second.state.value.diskUrl to it.second.state.value.diskPath
             })
             val uploads=java.util.concurrent.atomic.AtomicInteger()
+            val groupUploadStarted=kotlinx.coroutines.CompletableDeferred<Unit>()
+            val allowGroupUpload=kotlinx.coroutines.CompletableDeferred<Unit>()
+            val groupReadStarted=kotlinx.coroutines.CompletableDeferred<Unit>()
+            val allowGroupRead=kotlinx.coroutines.CompletableDeferred<Unit>()
             val mailbox=object:DiskMailbox by memory {
                 override suspend fun upload(path:String,bytes:ByteArray) {
-                    if("/group-feed/" in path) uploads.incrementAndGet()
+                    if("/group-feed/" in path) {
+                        groupUploadStarted.complete(Unit)
+                        allowGroupUpload.await()
+                        uploads.incrementAndGet()
+                    }
                     memory.upload(path,bytes)
                 }
             }
-            val transports=clients.take(3).map { (context,repo) -> DiskTransport(context,repo,DirectTransport(repo),mailbox) }
+            val slowReader=object:DiskMailbox by mailbox {
+                override suspend fun listRecentGroupPosts(publicUrl:String,path:String,cutoff:Long,onFile:(String,String)->Unit):List<String> {
+                    if(publicUrl==admin.state.value.diskUrl) {
+                        groupReadStarted.complete(Unit)
+                        allowGroupRead.await()
+                    }
+                    return mailbox.listRecentGroupPosts(publicUrl,path,cutoff,onFile)
+                }
+            }
+            val transports=clients.take(3).mapIndexed { index,(context,repo) ->
+                DiskTransport(context,repo,DirectTransport(repo),if(index==1) slowReader else mailbox)
+            }
             try {
                 val text="Shared group message sent once"
                 admin.sendGroup(group,text,emptyList())
                 val directIds=admin.state.value.events.filter { it.origin==admin.identity.id && it.isGroupWire("meshLine") }
                     .mapTo(hashSetOf()) { it.id }
                 assertEquals(2,directIds.size)
-                kotlinx.coroutines.withTimeout(25_000) {
-                    repeat(10) { if(uploads.get()==0) transports.first().syncOnce() }
+                val receiver=ready.first()
+                val personal="Personal message while the shared feed is stalled"
+                admin.send(receiver.identity.id,personal)
+                val personalId=messages(admin.state.value,receiver.identity.id,admin.identity.id).single { it.text==personal }.base.id
+                kotlinx.coroutines.withTimeout(45_000) {
+                    kotlinx.coroutines.coroutineScope {
+                        val sending=launch { transports.first().syncOnce() }
+                        try {
+                            groupUploadStarted.await()
+                            withTimeout(5_000) { transports[0].uploaded.first { personalId in it } }
+                            assertFalse("Group publication is still blocked",sending.isCompleted)
+                        } finally { allowGroupUpload.complete(Unit) }
+                        sending.join()
+                    }
                     assertEquals(1,uploads.get())
                     val url=admin.state.value.diskUrl
                     val postName=memory.list(url,"/group-feed").single()
                     val posted=codec.decodeFromString<SharedGroupPost>(memory.download(url,"/group-feed/$postName").decodeToString())
                     assertEquals(2,posted.tickets.size)
                     assertFalse(posted.body.contains(text))
-                    val receiver=ready.first()
                     val senderForReceiver=receiver.state.value.peers.single()
                     val changedBody=(if(posted.body.first()=='A') "B" else "A")+posted.body.drop(1)
                     assertThrows(Exception::class.java) {
@@ -464,12 +495,29 @@ class GroupExchangeTest {
                     val outsider=members[2]
                     val sender=outsider.state.value.peers.single()
                     assertNull(SharedGroupFeed.open(outsider.cloudCrypto,sender,outsider.identity.id,postName.removeSuffix(".bin"),posted))
+                    kotlinx.coroutines.coroutineScope {
+                        val receiving=launch { transports[1].syncOnce() }
+                        try {
+                            groupReadStarted.await()
+                            withTimeout(5_000) {
+                                receiver.state.first { state ->
+                                    messages(state,admin.identity.id,receiver.identity.id).any { it.text==personal }
+                                }
+                            }
+                            assertFalse(receiver.state.value.groups.single().lines.any { it.text==text })
+                        } finally { allowGroupRead.complete(Unit) }
+                        receiving.join()
+                    }
                     repeat(6) { transports.forEach { it.syncOnce() } }
                     assertTrue(ready.all { member -> member.state.value.groups.single().lines.any { it.text==text } })
                     assertTrue(directIds.none { it in admin.state.value.outbox })
                     assertEquals(1,uploads.get())
                 }
-            } finally { transports.forEach { it.stopAndJoin() } }
+            } finally {
+                allowGroupUpload.complete(Unit)
+                allowGroupRead.complete(Unit)
+                transports.forEach { it.stopAndJoin() }
+            }
         } finally {
             check(root.canonicalFile.parentFile==app.cacheDir.canonicalFile)
             root.deleteRecursively()

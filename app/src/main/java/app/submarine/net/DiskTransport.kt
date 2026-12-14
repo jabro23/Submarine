@@ -103,6 +103,7 @@ class DiskTransport internal constructor(
     private val files = EncryptedFiles(context)
     private val mutex = Mutex()
     private val receiveMutex = Mutex()
+    private val sharedReceiveMutex = Mutex()
     private val quotaMutex = Mutex()
     private val macroMutex = Mutex()
     private val groupBlobRootMutex=Mutex()
@@ -522,6 +523,14 @@ class DiskTransport internal constructor(
                         }
                     }
                 }
+                val sharedReceiver = launch {
+                    while(isActive) {
+                        receiveSharedOnce()
+                        val interval=if(app.submarine.BackgroundConnection.visible) SHARED_FEED_POLL_MS
+                            else diskIdlePollLimit(false,repo.state.value.backgroundPollSeconds)
+                        delay(maxOf(interval,api.rateLimitRemainingMillis()))
+                    }
+                }
                 val observer = launch {
                     repo.state.distinctUntilChanged { old,new ->
                         old.outbox==new.outbox && old.name==new.name && old.status==new.status && old.avatar==new.avatar &&
@@ -547,7 +556,7 @@ class DiskTransport internal constructor(
                     val rateLimit=api.rateLimitRemainingMillis()
                     if(rateLimit>0) delay(maxOf(interval,rateLimit))
                     else withTimeoutOrNull(interval) { wake.receive() }
-                } } finally { observer.cancel(); receiver.cancel() }
+                } } finally { observer.cancel(); receiver.cancel(); sharedReceiver.cancel() }
             }
         }
     }
@@ -603,6 +612,7 @@ class DiskTransport internal constructor(
         pushRelay?.scheduleMaintenance()
         launch { sendOnce() }
         launch { receiveOnce() }
+        launch { receiveSharedOnce() }
         Unit
     }
 
@@ -838,6 +848,37 @@ class DiskTransport internal constructor(
             }
         }
     } }
+    private fun callHandshakeInProgress():Boolean {
+        if(signalQueue.isNotEmpty()) return true
+        val call=(context.applicationContext as? app.submarine.SubmarineApp)
+            ?.takeIf { !app.submarine.BuildConfig.GROUP_BOT && it.repository===repo }?.calls?.state?.value
+        return when(call?.phase) {
+            CallPhase.OUTGOING, CallPhase.INCOMING, CallPhase.CONNECTING -> true
+            else -> false
+        }
+    }
+
+    private suspend fun receiveSharedOnce() = sharedReceiveMutex.withLock { withContext(Dispatchers.IO) {
+        val state=repo.state.value
+        if(!repo.ready.value || state.diskUrl.isEmpty() || callHandshakeInProgress() ||
+            api.rateLimitRemainingMillis()>0L) return@withContext
+        val self=repo.identity.id
+        val groups=state.groups.filter { !it.closed && !it.invited && self in it.members &&
+            it.members.size>=SHARED_GROUP_MIN_SIZE && it.sharedFeedPeers.isNotEmpty() }
+        if(groups.isEmpty()) return@withContext
+        try { loadProgress() }
+        catch(e:CancellationException) { throw e }
+        catch(_:Exception) { return@withContext }
+        // One background worker. Slow shared publications must not hold the ordinary receive lock.
+        for(peer in state.groupDiskPeers(self)) {
+            if(callHandshakeInProgress() || api.rateLimitRemainingMillis()>0L) break
+            if(groups.none { it.canShareFeed(self,peer.id) }) continue
+            try { receiveSharedGroupText(peer) }
+            catch(e:CancellationException) { throw e }
+            catch(_:Exception) { /* The individual mailbox remains available as a fallback. */ }
+        }
+    } }
+
     private fun safeError(e: Exception) = when(e) {
         is java.net.SocketTimeoutException -> "Диск не ответил вовремя; очередь сохранена"
         is java.net.UnknownHostException -> "Нет доступа к Диску; очередь сохранена"
@@ -1124,11 +1165,6 @@ class DiskTransport internal constructor(
         val selected=state.diskHistoryContacts[peer.id]
         val cutoff=selected ?: state.diskHistoryCutoff
         val historyOnly=inventory!=null
-        if(!onlyCalls && !historyOnly) {
-            try { receiveSharedGroupText(peer) }
-            catch(e:CancellationException) { throw e }
-            catch(_:Exception) { /* The individual mailbox remains available as a fallback. */ }
-        }
         val timestamps=try {
             inventory ?: if(onlyCalls) buildMap {
                 mailbox.listRecentCalls(peer.diskUrl,remote,System.currentTimeMillis()-CALL_SIGNAL_TTL_MS) { name,modified ->
@@ -1177,10 +1213,10 @@ class DiskTransport internal constructor(
         }.sortedBy { when {
             it.startsWith("call-0-") -> 0
             it.startsWith("call-") -> 1
-            it==INTERNET_PROBE_FILE || it==INTERNET_PROOF_FILE || it==INTERNET_SIGNAL_FILE -> 2
+            it==INTERNET_PROBE_FILE || it==INTERNET_PROOF_FILE || it==INTERNET_SIGNAL_FILE -> 3
             it==MACRO_VALUES_FILE -> 4
             it.startsWith("00000000-") -> 5
-            else -> 3
+            else -> 2
         } }.take(16)
         val batch=if(historyOnly) historicalBatch else pendingNames+historicalBatch
         val prefetched=if(historyOnly && batch.isNotEmpty()) prefetchHistory(peer,remote,batch) else emptyMap()
@@ -1379,8 +1415,27 @@ class DiskTransport internal constructor(
         val own = repo.state.value
         val contact=own.peers.any { it.id==peer.id }
         val publishedStatus=if(contact) own.publishedStatus() else ""
+        val saved=progress!!
+        val pending=own.outbox.asSequence().mapNotNull { own.events.eventById(it) }
+            .filter { it.chatId==peer.id && (contact || own.allowsScopedGroupEvent(repo.identity.id,peer.id,it)) }.toList()
+        if(!contact && pending.isEmpty() && saved.pendingAcks.keys.none { it.startsWith(peer.id+":") }) return
         val root=ensurePeerMailbox(peer,own)
         if(contact) publishCallSignals(peer,own)
+        val now=android.os.SystemClock.elapsedRealtime()
+        val fresh=pending.filter { it.id !in saved.uploaded }
+        // One fresh personal text can leave before readiness checks, group work or old receipts.
+        val cutoff=System.currentTimeMillis()-90_000L
+        val queuedControl=internetSignals.containsKey(peer.id) || internetProofRequests.containsKey(peer.id) ||
+            internetProbes.containsKey(peer.id)
+        val workBeforeText=queuedControl || pending.any { it.kind==Kind.GROUP } ||
+            saved.pendingAcks.keys.any { it.startsWith(peer.id+":") }
+        val priorityText=fresh.firstOrNull { event ->
+            contact && workBeforeText && event.kind==Kind.MESSAGE && event.attachment==null && !event.isGroupInvitationNotice() &&
+                event.timestamp>=cutoff && (attachmentRetry[event.id] ?: 0L)<=now
+        }?.takeIf { event -> signalQueue.none { it.first==peer.id } && event.id in repo.state.value.outbox }
+        if(priorityText!=null && !(own.internetMessages && internet?.dispatch(peer.id,priorityText)==true)) {
+            uploadTextBatch(peer,listOf(Packet(name=own.name,status=publishedStatus,event=priorityText)))
+        }
         if(contact) publishDirectReadiness(peer)
         if(contact) internetSignals[peer.id]?.let { signal ->
             if(!own.internetMessages || app.submarine.BackgroundConnection.directRestrictedNow() || !signal.valid())
@@ -1396,14 +1451,10 @@ class DiskTransport internal constructor(
                 internetRetryAt[peer.id]=android.os.SystemClock.elapsedRealtime()+15_000
             }
         }
-        val now=android.os.SystemClock.elapsedRealtime()
         val batchSupported=(batchCapUntil[peer.id] ?: 0L)>now
-        val saved=progress!!
-        val pending=own.outbox.asSequence().mapNotNull { own.events.eventById(it) }
-            .filter { it.chatId==peer.id && (contact || own.allowsScopedGroupEvent(repo.identity.id,peer.id,it)) }.toList()
-        val fresh=pending.filter { it.id !in saved.uploaded }
         val retry=nextUnconfirmed(pending,saved.uploaded,saved.batchFallback,ackClock(),nextAckRetry[peer.id] ?: 0L)
-        val eligible=if(retry==null) fresh else fresh+retry
+        val remaining=fresh.filterNot { it.id==priorityText?.id }
+        val eligible=if(retry==null) remaining else remaining+retry
         if(contact && own.internetMessages) {
             eligible.lastOrNull { it.attachment!=null && it.kind==Kind.MESSAGE }?.let { internet?.dispatch(peer.id,it) }
         }
