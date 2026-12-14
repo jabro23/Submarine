@@ -376,11 +376,10 @@ class MainActivity : ComponentActivity() {
     }
     LaunchedEffect(ready,diskSignInBlocked,requestedDiskSignIn) {
         if(ready && diskSignInBlocked && !requestedDiskSignIn && tab!="quick" &&
-            snack.showSnackbar(
+            snack.showSnackbar(DiskSignInSnackbarVisuals(
                 context.getString(LocalizedStrings.disk_reauth_message),
-                actionLabel=context.getString(LocalizedStrings.disk_sign_in_open_action),
-                withDismissAction=true,duration=SnackbarDuration.Long
-            )==SnackbarResult.ActionPerformed
+                context.getString(LocalizedStrings.disk_sign_in_open_action)
+            ))==SnackbarResult.ActionPerformed
         ) openDiskSignIn()
     }
     fun beginForward(message: List<Message>) { forwardingGroup = groupPage; groupPage = null; forwardingFrom = chat; forwarding = message; selectedMessages = emptySet(); chat = null; tab = "chats" }
@@ -750,7 +749,21 @@ class MainActivity : ComponentActivity() {
         val screenInsets=if(screenId!=null) WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
             else ScaffoldDefaults.contentWindowInsets.union(WindowInsets.displayCutout)
         Scaffold(modifier = Modifier.fillMaxSize(),containerColor = Color.Transparent,contentColor = MaterialTheme.colorScheme.onBackground,
-            contentWindowInsets=screenInsets, snackbarHost = { if(!splitLayout || screenId==null) SnackbarHost(snack) { data -> Snackbar(snackbarData=data,modifier=Modifier.padding(horizontal=16.dp,vertical=8.dp),shape=RoundedCornerShape(20.dp),containerColor=MaterialTheme.colorScheme.secondaryContainer,contentColor=MaterialTheme.colorScheme.onSecondaryContainer) } },floatingActionButton = {
+            contentWindowInsets=screenInsets,
+            snackbarHost={
+                val diskNotice=snack.currentSnackbarData?.visuals is DiskSignInSnackbarVisuals
+                if(!splitLayout || screenId==null || diskNotice) SnackbarHost(snack) { data ->
+                    if(data.visuals is DiskSignInSnackbarVisuals) DiskSignInSnackbar(data)
+                    else Snackbar(
+                        snackbarData=data,
+                        modifier=Modifier.padding(horizontal=16.dp,vertical=8.dp),
+                        shape=RoundedCornerShape(20.dp),
+                        containerColor=MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor=MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
+            },
+            floatingActionButton = {
             val showHelm = screenId == null && tab == "chats" && forwarding == null
             val submarine=context.applicationContext as SubmarineApp
             val pairing by submarine.pushPairing.state.collectAsStateWithLifecycle()
@@ -1237,6 +1250,43 @@ private val avatarDecoder=Dispatchers.Default.limitedParallelism(1)
             }.getOrNull()?.also { avatarImages.put(cacheKey,it) })?.asImageBitmap()
         }
     }.value
+}
+
+private data class DiskSignInSnackbarVisuals(
+    override val message:String,
+    override val actionLabel:String
+):SnackbarVisuals {
+    override val withDismissAction=true
+    override val duration=SnackbarDuration.Long
+}
+
+@Composable private fun DiskSignInSnackbar(data:SnackbarData) {
+    val colors=MaterialTheme.colorScheme
+    val background=colors.surfaceContainerHigh
+    Surface(
+        modifier=Modifier.padding(horizontal=16.dp,vertical=8.dp).widthIn(max=420.dp),
+        shape=RoundedCornerShape(20.dp),
+        color=background,
+        contentColor=colors.onSurface,
+        shadowElevation=6.dp
+    ) {
+        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+            Row(verticalAlignment=Alignment.Top,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                Text(data.visuals.message,Modifier.weight(1f).padding(start=4.dp,top=6.dp),
+                    style=MaterialTheme.typography.bodyMedium)
+                FilledTonalIconButton(
+                    onClick=data::dismiss,
+                    colors=IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor=popupControlFill(background,colors.onSurface),
+                        contentColor=colors.onSurface
+                    )
+                ) { Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_close),Modifier.size(18.dp)) }
+            }
+            Button(onClick=data::performAction,modifier=Modifier.align(Alignment.End)) {
+                Text(checkNotNull(data.visuals.actionLabel))
+            }
+        }
+    }
 }
 
 @Composable private fun ContactProfileContent(
