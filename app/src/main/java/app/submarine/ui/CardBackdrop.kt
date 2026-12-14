@@ -456,10 +456,10 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
     return paletteGlassColor(base).copy(alpha=minOf(base.alpha,alpha,maxAlpha))
 }
 
-@Composable internal fun macroResultTint(base:Color):Color {
-    val tint=frostedTint(base)
-    return if(LocalPopupGlassSource.current==app.submarine.core.PopupGlassSource.SCREEN)
-        tint.copy(alpha=maxOf(.87f,tint.alpha)) else tint
+@Composable internal fun macroResultColor(featured:Boolean):Color {
+    val colors=MaterialTheme.colorScheme
+    val fill=lerp(colors.surfaceContainerHigh,colors.onSurface,.15f)
+    return (if(featured) lerp(fill,colors.primary,.18f) else fill).copy(alpha=1f)
 }
 
 @Composable internal fun FrostedDropdownMenu(expanded:Boolean,onDismissRequest:()->Unit,

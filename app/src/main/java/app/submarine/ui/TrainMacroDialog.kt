@@ -536,12 +536,12 @@ private enum class TrainPicker(val title:String,val level:Int=-1) {
     onOpen:(()->Unit)?=null,onShare:(()->Unit)?=null,tracking:Boolean=false,onTrack:(()->Unit)?=null) {
     val remaining=trip.departureInstant?.toEpochMilli()?.let { (it-now+999)/1000 }?.takeIf { it>=0L }
     val colors=MaterialTheme.colorScheme
-    val tint=if(nearest || tracking) colors.primaryContainer else colors.surfaceContainerHigh
     val shape=RoundedCornerShape(20.dp)
     val modifier=Modifier.fillMaxWidth()
-    val cardColor=if(supportsLiquidGlass) macroResultTint(tint) else tint.copy(alpha=1f)
+    val cardColor=macroResultColor(nearest || tracking)
+    val border=androidx.compose.foundation.BorderStroke(1.dp,lerp(cardColor,colors.onSurface,.15f))
     val cardButtons=IconButtonDefaults.filledTonalIconButtonColors(
-        containerColor=popupControlFill(tint,colors.onSurface),contentColor=colors.onSurface
+        containerColor=popupControlFill(cardColor,colors.onSurface),contentColor=colors.onSurface
     )
     val card:@Composable ()->Unit={
         Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -567,19 +567,19 @@ private enum class TrainPicker(val title:String,val level:Int=-1) {
             }
             val details=listOfNotNull(trip.duration?.let { "$it мин в пути" },trip.carrier,trip.fare,
                 "С пересадками".takeIf { trip.transfers }).joinToString(" · ")
-            if(details.isNotEmpty()) Text(details,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            if(details.isNotEmpty()) Text(details,style=MaterialTheme.typography.bodySmall)
             HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant.copy(alpha=.65f))
             Text(trip.departurePlatform?.let { "Путь / платформа: $it" } ?: "Путь не указан",style=MaterialTheme.typography.labelMedium)
             trip.arrivalPlatform?.let { Text("Прибытие · путь / платформа: $it",style=MaterialTheme.typography.labelMedium) }
         }
     }
-    if(onOpen==null) Surface(modifier,shape=shape,color=cardColor,content=card)
-    else Surface(onClick=onOpen,modifier=modifier,shape=shape,color=cardColor,content=card)
+    if(onOpen==null) Surface(modifier,shape=shape,color=cardColor,contentColor=colors.onSurface,border=border,content=card)
+    else Surface(onClick=onOpen,modifier=modifier,shape=shape,color=cardColor,contentColor=colors.onSurface,border=border,content=card)
 }
 
 @Composable private fun TrainTimeColumn(label:String,time:String?,station:String?,modifier:Modifier) {
     Column(modifier) {
-        Text(label,style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(label,style=MaterialTheme.typography.labelSmall)
         Text(time ?: "—",style=MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings="tnum"),fontWeight=FontWeight.Bold)
         station?.let { Text(it,style=MaterialTheme.typography.bodyMedium,fontWeight=FontWeight.Bold,maxLines=2,overflow=TextOverflow.Ellipsis) }
     }

@@ -352,12 +352,11 @@ private val weatherRefreshIntervals=listOf(0,5,10,15,30,60)
 
 @Composable private fun WeatherCard(featured:Boolean=false,content:@Composable ColumnScope.()->Unit) {
     val colors=MaterialTheme.colorScheme
-    val tint=lerp(colors.surfaceContainerHigh,colors.onSurface,.15f)
-    val fill=if(featured) lerp(tint,colors.primary,.18f) else tint
+    val fill=macroResultColor(featured)
     Surface(
         modifier=Modifier.fillMaxWidth(),
         shape=RoundedCornerShape(18.dp),
-        color=fill.copy(alpha=1f),
+        color=fill,
         contentColor=colors.onSurface,
         border=BorderStroke(1.dp,lerp(fill,colors.onSurface,.15f))
     ) {
