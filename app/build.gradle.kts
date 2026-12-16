@@ -97,12 +97,14 @@ if (hasReleaseSigning) {
     check(rootProject.file(releaseSigning.getValue("SUBMARINE_RELEASE_KEYSTORE")!!).isFile) { "Release keystore file was not found." }
 }
 android {
+    sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/yggdrasil/jniLibs"))
     namespace = "app.submarine"
     compileSdk = 35
     packaging.resources.excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
     if (groupBot) {
         sourceSets.getByName("main").manifest.srcFile("src/bot/AndroidManifest.xml")
         packaging.jniLibs.excludes += "**/libjingle_peerconnection_so.so"
+        packaging.jniLibs.excludes += "**/libsubmarine_ygg.so"
     } else {
         sourceSets.getByName("main").assets.srcDir(groupInviteAssets)
         sourceSets.getByName("main").assets.srcDir(groupInviteHostingAssets)

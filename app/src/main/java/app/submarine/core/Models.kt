@@ -19,7 +19,10 @@ internal val transportCodec = Json(codec) { ignoreUnknownKeys = true }
 fun newId(): String = UUID.randomUUID().toString()
 fun validId(value: String): Boolean = runCatching { UUID.fromString(value).toString() == value }.getOrDefault(false)
 
-@Serializable data class Peer(val id: String, val name: String, val host: String, val port: Int = DEFAULT_PORT, val status: String = "", val avatar: String = "", val diskUrl: String = "", val signingKey: String = "", val encryptionKey: String = "", val localName: String = "") { val displayName: String get() = localName.ifBlank { name } }
+@Serializable data class Peer(val id: String, val name: String, val host: String, val port: Int = DEFAULT_PORT, val status: String = "", val avatar: String = "", val diskUrl: String = "", val signingKey: String = "", val encryptionKey: String = "", val localName: String = "",
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val yggdrasilKey:String="") {
+    val displayName: String get() = localName.ifBlank { name }
+}
 @Serializable data class Attachment(val id: String, val name: String, val mime: String, val size: Int, val sha256: String)
 internal const val VIDEO_CIRCLE_MIME = "video/x-submarine-circle"
 internal val Attachment.isVideoCircle get() = mime == VIDEO_CIRCLE_MIME
@@ -225,6 +228,10 @@ internal fun parseNickTint(data:String?):NickTint? {
     val typingStatusBelowComposer:Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val internetMessages:Boolean = true,
+    val yggdrasilEnabled:Boolean = true,
+    val yggPeerSettings:app.submarine.net.YggPeerSettings = app.submarine.net.YggPeerSettings(),
+    val directMessagePriority:DirectMessagePriority = DirectMessagePriority.WEBRTC,
+    val chatIdlePolicy:ChatIdlePolicy = ChatIdlePolicy(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val directProbeOnOpen:Boolean = false,
     val cacheDecryptedAttachments:Boolean = false,
     val attachmentCacheRetentionHours:Int = 168,

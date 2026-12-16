@@ -12,3 +12,4 @@
 -keep class org.jni_zero.** { *; }
 # Optional custom class-loader bridge is absent from the WebRTC AAR; this app uses its default loader.
 -dontwarn org.jni_zero.JniZeroJni
+-keep class app.submarine.net.EmbeddedYggdrasil { native <methods>; }

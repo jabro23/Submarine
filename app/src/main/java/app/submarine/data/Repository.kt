@@ -302,6 +302,34 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     suspend fun sendTypingStatus(enabled:Boolean)=change { it.copy(sendTypingStatus=enabled) }
     suspend fun typingStatusBelowComposer(enabled:Boolean)=change { it.copy(typingStatusBelowComposer=enabled) }
     suspend fun internetMessages(enabled:Boolean)=change { it.copy(internetMessages=enabled) }
+    suspend fun yggdrasilEnabled(enabled:Boolean)=change { it.copy(yggdrasilEnabled=enabled) }
+    internal suspend fun updateYggPeers(update:(app.submarine.net.YggPeerSettings)->app.submarine.net.YggPeerSettings)=
+        change { it.copy(yggPeerSettings=update(it.yggPeerSettings)) }
+    suspend fun directMessagePriority(priority:DirectMessagePriority)=change { it.copy(directMessagePriority=priority) }
+    suspend fun chatIdlePolicy(policy:ChatIdlePolicy)=change { it.copy(chatIdlePolicy=policy.normalized()) }
+    internal val yggdrasilInvitationHost=kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    internal suspend fun yggdrasilSeed():ByteArray=mutex.withLock {
+        val name="yggdrasil-node-key-v1"
+        if(files.exists(name)) files.read(name)
+        else ByteArray(32).also { java.security.SecureRandom().nextBytes(it); files.write(name,it) }
+    }
+    private val yggRouteHistoryFile="yggdrasil-route-history-v1"
+    private fun readYggRouteHistory()=runCatching {
+        codec.decodeFromString<List<app.submarine.net.YggdrasilRouteSuccess>>(files.read(yggRouteHistoryFile).decodeToString())
+    }.getOrDefault(emptyList())
+
+    internal suspend fun previouslySuccessfulYggRoutes():List<String> = mutex.withLock {
+        val contacts=state.value.peers.mapTo(hashSetOf()) { it.id }
+        app.submarine.net.confirmedYggdrasilRoutes(readYggRouteHistory(),contacts,System.currentTimeMillis())
+            .map { it.destination.removePrefix("key:") }.distinct().take(6)
+    }
+
+    internal suspend fun rememberSuccessfulYggRoute(contact:String,destination:String)=mutex.withLock {
+        val previous=readYggRouteHistory()
+        val contacts=state.value.peers.mapTo(hashSetOf()) { it.id }
+        val updated=app.submarine.net.rememberYggdrasilRoute(previous,contacts,contact,destination,System.currentTimeMillis())
+        if(previous!=updated) files.write(yggRouteHistoryFile,codec.encodeToString(updated).encodeToByteArray())
+    }
     suspend fun directProbeOnOpen(enabled:Boolean)=change { it.copy(directProbeOnOpen=enabled) }
     suspend fun showAudioPlayhead(enabled:Boolean)=change { it.copy(showAudioPlayhead=enabled) }
     suspend fun showHeaderEqualizer(enabled:Boolean)=change { it.copy(showHeaderEqualizer=enabled) }
@@ -381,7 +409,9 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     suspend fun saveContactFolder(folder:ContactFolder)=change { state ->
         require(folder.name.trim().length in 1..36 && folder.emoji.length in 1..24)
         require(state.contactFolders.size<30 || state.contactFolders.any { it.id==folder.id })
-        val saved=folder.copy(name=folder.name.trim(),members=folder.members.intersect(state.peers.map { it.id }.toSet()))
+        val chats=state.peers.map { it.id }.toSet()+state.groups.filterNot { it.closed }.map { "group-"+it.id }
+        val members=folder.members.intersect(chats)
+        val saved=folder.copy(name=folder.name.trim(),members=members,order=folder.order.filter { it in members })
         val other=state.contactFolders.map { it.copy(members=it.members-saved.members,order=it.order-saved.members) }
         state.copy(contactFolders=if(other.any { it.id==saved.id }) other.map { if(it.id==saved.id) saved else it } else other+saved)
     }
@@ -438,8 +468,9 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     }
     private fun putGroup(s:VaultState,g:SubGroup)=s.copy(groups=s.groups.filterNot { it.id==g.id }+g)
     private fun groupSend(s:VaultState,to:String,w:GroupWire,file:Attachment?=null,
-        eventId:String=newId(),addPreview:Boolean=true):VaultState {
-        val event=Event(id=eventId,chatId=to,origin=identity.id,kind=Kind.GROUP,attachment=file,
+        eventId:String=newId(),addPreview:Boolean=true,sentAt:Long?=null):VaultState {
+        val groupTime=sentAt ?: if(w.op=="say") nextGroupLineTime(s.groups.first { it.id==w.group }) else System.currentTimeMillis()
+        val event=Event(id=eventId,chatId=to,origin=identity.id,kind=Kind.GROUP,timestamp=groupTime,attachment=file,
             text=codec.encodeToString(GroupWire.serializer(),w.forTransport()))
         require(s.peers.any { it.id==to } || s.allowsScopedGroupEvent(identity.id,to,event))
         val queued=append(s,event)
@@ -690,7 +721,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         val pending=others-direct
         val relayEventId=newId()
         val lineId=groupLineId(identity.id,relayEventId)
-        val time=maxOf(System.currentTimeMillis(),(g.lines.lastOrNull()?.time ?: 0L)+1)
+        val time=nextGroupLineTime(g)
         val row=GroupLine(lineId,identity.id,s.name,wire.value,time,file,album=wire.albumPart(file))
         val ref=g.lines.find { it.id==wire.author && !it.system }?.let {
             ReplyReference(it.id,it.author,radiogramPreview(it.text).take(500),it.attachment?.name.orEmpty())
@@ -699,9 +730,9 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             version=if(full) requireNotNull(g.deliveryRoster).version else PROGRESSIVE_GROUP_EPOCH,author=wire.author)
         if(pending.isNotEmpty()) {
             val relay=wire.copy(members=wire.members+pending.map { "relay:$it" })
-            if(g.admin==identity.id) return broadcastGroupEvent(adminAction(s,g,identity.id,relay,file,lineId),direct,packet,file)
+            if(g.admin==identity.id) return broadcastGroupEvent(adminAction(s,g,identity.id,relay,file,lineId,time),direct,packet,file)
             val local=addDirectGroupLine(s,g,row,ref,wire.author=="forwarded")
-            val queued=groupSend(local,g.admin,relay,file,eventId=relayEventId,addPreview=false)
+            val queued=groupSend(local,g.admin,relay,file,eventId=relayEventId,addPreview=false,sentAt=time)
             return broadcastGroupEvent(queued,direct-g.admin,packet,file)
         }
         val local=addDirectGroupLine(s,g,row,ref,wire.author=="forwarded")
@@ -1455,7 +1486,8 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         }
         if(committed) attachmentCache.recordGifSend(attachments)
     }
-    private fun adminAction(s:VaultState,g:SubGroup,actor:String,w:GroupWire,file:Attachment?=null,lineId:String?=null):VaultState {
+    private fun adminAction(s:VaultState,g:SubGroup,actor:String,w:GroupWire,file:Attachment?=null,lineId:String?=null,
+        sentAt:Long?=null):VaultState {
         if(g.closed) return s
         if(w.op=="declineInvite") {
             if(actor !in g.pending || w.version<(g.revokedInvitations[actor] ?: 0L)) return s
@@ -1506,10 +1538,12 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                 if(actor !in g.members || (w.value.isBlank() && file==null) || w.value.length>3000) return s
                 val speaker=if(actor==identity.id) s.name else s.peers.find { it.id==actor }?.name
                     ?: g.scopedInvitationKeys[actor]?.name ?: g.memberNames[actor] ?: actor.take(8)
-                val line=GroupLine(lineId ?: newId(),actor,speaker,w.value,System.currentTimeMillis(),file,album=w.albumPart(file))
+                val now=System.currentTimeMillis()
+                val time=sentAt?.coerceIn(1,now+60_000L) ?: nextGroupLineTime(g,now)
+                val line=GroupLine(lineId ?: newId(),actor,speaker,w.value,time,file,album=w.albumPart(file))
                 val original=g.lines.find {it.id==w.author && !it.system}
                 val reference=original?.let {ReplyReference(it.id,it.author,radiogramPreview(it.text).take(500),it.attachment?.name.orEmpty())}
-                event=GroupWire("line",g.id,value=reference?.let {codec.encodeToString(it)}.orEmpty(),line=line,version=v,author=w.author); next=g.copy(replies=if(reference==null) g.replies else g.replies+(line.id to reference),lines=(g.lines+line),forwardedLines=if(w.author=="forwarded") g.forwardedLines+line.id else g.forwardedLines)
+                event=GroupWire("line",g.id,value=reference?.let {codec.encodeToString(it)}.orEmpty(),line=line,version=v,author=w.author); next=g.copy(replies=if(reference==null) g.replies else g.replies+(line.id to reference),lines=(g.lines+line).sortedWith(groupLineOrder),forwardedLines=if(w.author=="forwarded") g.forwardedLines+line.id else g.forwardedLines)
                 w.relayRecipients()?.intersect(g.members) ?: g.members
             }
             "pin" -> {
@@ -1688,7 +1722,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             return addDirectGroupLine(s,g,local,ref,w.author=="forwarded")
         }
         if(g.admin==identity.id) {
-            if(historyTime==null) return adminAction(s,g,peer,w,if(w.op=="say") e.attachment else null,groupLineId(e))
+            if(historyTime==null) return adminAction(s,g,peer,w,if(w.op=="say") e.attachment else null,groupLineId(e),e.timestamp)
             return restoreGroupRequest(s,g,peer,e,w,historyTime)
         }
         if(peer!=g.admin) return s
@@ -2135,7 +2169,12 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     fun invitation(postQuantum: Boolean = false, direct: Boolean = false): String {
         require(!postQuantum || (!direct && state.value.diskUrl.isNotEmpty())) { "Для постквантового приглашения подключите Яндекс Диск" }
         val value = if(!direct && state.value.diskUrl.isNotEmpty()) cloudCrypto.invitation(state.value.name,state.value.diskUrl,postQuantum)
-            else app.submarine.net.signedDirectInvitation(identity,state.value.name,addresses())
+            else {
+                val ygg=yggdrasilInvitationHost.value.takeIf { state.value.yggdrasilEnabled }
+                val hosts=addresses().take(if(ygg==null) 16 else 15)+listOfNotNull(ygg)
+                app.submarine.net.signedDirectInvitation(identity,state.value.name,hosts,
+                    encryptionKey=if(ygg==null) "" else cloudCrypto.publicKey())
+            }
         return encodeInvitationLink(value)
     }
     fun parseInvitation(input: String, requireSupportedTransport: Boolean = false): Invitation {
@@ -2167,9 +2206,12 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     private fun withPeer(state:VaultState,invite:Invitation,host:String):VaultState {
         requireInvitationTransport(invite)
         if(invite.version >= 2) require(app.submarine.net.verifyCloudInvitation(invite))
-        val identityOnly = invite.version == 1 && host.isBlank() && app.submarine.net.verifyDirectInvitation(invite)
+        val signedDirect=invite.version==1 && app.submarine.net.verifyDirectInvitation(invite)
+        val yggKey=invite.hosts.singleOrNull { app.submarine.net.isYggNode(it) }.orEmpty().takeIf { signedDirect }.orEmpty()
+        val directHost=host.takeUnless { app.submarine.net.isYggNode(it) }.orEmpty()
+        val identityOnly = signedDirect && directHost.isBlank() && yggKey.isEmpty()
         if (invite.version == 1 && !identityOnly) {
-            require(host.isNotBlank() && host.length <= 253 && host.none { it.isWhitespace() || it in "/\\?#@" }) {
+            require(yggKey.isNotEmpty() && directHost.isEmpty() || directHost.isNotBlank() && directHost.length <= 253 && directHost.none { it.isWhitespace() || it in "/\\?#@" }) {
                 "Введите IP-адрес или имя узла без протокола"
             }
         }
@@ -2180,7 +2222,8 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             require(app.submarine.net.PostQuantumCloud.importPublic(existingKey)==null) { "Для этого контакта уже используется X-Wing" }
         }
         require(state.peers.size<CONTACT_LIMIT || existing!=null)
-        val peer=(existing ?: Peer(invite.fingerprint,invite.name,host)).copy(name=invite.name,host=host,port=invite.port,diskUrl=invite.diskUrl,signingKey=invite.signingKey,encryptionKey=invite.encryptionKey)
+        val peer=(existing ?: Peer(invite.fingerprint,invite.name,directHost)).copy(name=invite.name,host=directHost,port=invite.port,diskUrl=invite.diskUrl,signingKey=invite.signingKey,encryptionKey=invite.encryptionKey,
+            yggdrasilKey=yggKey.ifEmpty { existing?.yggdrasilKey.orEmpty() })
         return state.copy(peers=if(existing==null) state.peers+peer else state.peers.map { if(it.id==peer.id) peer else it })
     }
     suspend fun updateHost(peer: Peer, host: String) = addPeer(Invitation(fingerprint = peer.id, name = peer.name, hosts = listOf(host), port = peer.port), host)

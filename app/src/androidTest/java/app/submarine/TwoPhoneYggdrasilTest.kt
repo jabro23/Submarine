@@ -1,0 +1,128 @@
+package app.submarine
+
+import android.content.ContextWrapper
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import app.submarine.core.ChatIdlePolicy
+import app.submarine.core.DirectMessagePriority
+import app.submarine.core.Kind
+import app.submarine.core.MessageRoute
+import app.submarine.core.newId
+import app.submarine.data.Repository
+import app.submarine.net.EmbeddedYggdrasil
+import app.submarine.net.Identity
+import app.submarine.net.YggdrasilTransport
+import app.submarine.net.isYggNode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import java.io.File
+import java.security.KeyStore
+
+class TwoPhoneYggdrasilTest {
+    @Test fun exchangesMessagesUsingOnlySignedInvitations()=runBlocking<Unit> {
+        val role=InstrumentationRegistry.getArguments().getString("rtcRole")
+        assumeTrue(role=="offer" || role=="answer")
+        val app=InstrumentationRegistry.getInstrumentation().targetContext
+        check(app.packageName.endsWith(".audit3101"))
+        assertTrue("The test APK must bundle the ARM64 Yggdrasil engine",EmbeddedYggdrasil.available)
+        val application=app.applicationContext as SubmarineApp
+        val foreground=if(InstrumentationRegistry.getArguments().getString("rtcForeground")=="true") {
+            ActivityScenario.launch(MainActivity::class.java).also {
+                withTimeout(15_000) { application.repository.ready.first { ready -> ready } }
+                it.onActivity { _ -> application.transport.stop() }
+            }
+        } else null
+        application.stopService(Intent(application,ConnectionService::class.java))
+        application.transport.stop()
+        val connectivity=app.getSystemService(ConnectivityManager::class.java)
+        val alias="ygg-test-"+newId()
+        val folder=File(app.cacheDir,alias).apply { mkdirs() }
+        val localInvite=File(app.cacheDir,"ygg-test-$role.invite")
+        val remoteInvite=File(app.cacheDir,"ygg-test-$role.remote")
+        val progress=File(app.cacheDir,"ygg-test-$role.progress")
+        fun stage(name:String) {
+            progress.appendText(name+"\n")
+        }
+        progress.writeText("")
+        val context=object:ContextWrapper(app) {
+            override fun getFilesDir()=folder
+            override fun getDatabasePath(name:String)=File(folder,name)
+        }
+        val repo=Repository(context,Identity(alias))
+        repo.load()
+        repo.profile("Ygg test","")
+        val offer=role=="offer"
+        repo.directMessagePriority(if(offer) DirectMessagePriority.YGGDRASIL else DirectMessagePriority.WEBRTC)
+        repo.chatIdlePolicy(if(offer) ChatIdlePolicy(4,20) else ChatIdlePolicy(8,10))
+        val bootstrap=InstrumentationRegistry.getArguments().getString("rtcBootstrap")?.toInt()
+            ?.let { EmbeddedYggdrasil.bootstrap.lines()[it] } ?: EmbeddedYggdrasil.bootstrap
+        val transport=YggdrasilTransport(repo,bootstrap) {
+            connectivity.getNetworkCapabilities(connectivity.activeNetwork)
+                ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)==true
+        }
+        val listener=launch(Dispatchers.IO) { transport.listen() }
+        val sender=launch(Dispatchers.IO) { transport.sendQueued { true } }
+        try {
+            withTimeout(25_000) { repo.yggdrasilInvitationHost.first { it!=null } }
+            stage("local-node-started")
+            // The test runner moves only invitations between devices. The messages use the overlay.
+            withContext(Dispatchers.IO) { localInvite.writeText(repo.invitation(direct=true)) }
+            withTimeout(60_000) { while(!remoteInvite.isFile) delay(250) }
+            val invitation=withContext(Dispatchers.IO) { repo.parseInvitation(remoteInvite.readText().trim()) }
+            repo.addPeer(invitation,"")
+            val peer=invitation.fingerprint
+            stage("peer-invitation-accepted")
+            withTimeout(45_000) { while(transport.localAddress()==null) delay(500) }
+            stage("public-peer-connected")
+            repo.send(peer,"yggdrasil-$role")
+            stage("message-queued")
+            val original=repo.state.value.events.last { it.kind==Kind.MESSAGE && it.origin==repo.identity.id }
+            val expected=if(role=="offer") "yggdrasil-answer" else "yggdrasil-offer"
+            withTimeout(80_000) {
+                repo.state.first { state ->
+                    state.messageRoutes[original.id]==MessageRoute.YGGDRASIL &&
+                        state.events.any { it.origin==peer && it.text==expected }
+                }
+            }
+            stage("message-and-acknowledgment-confirmed")
+            repo.send(peer,"yggdrasil-repeat-$role")
+            val repeat=repo.state.value.events.last { it.kind==Kind.MESSAGE && it.origin==repo.identity.id }
+            val expectedRepeat=if(role=="offer") "yggdrasil-repeat-answer" else "yggdrasil-repeat-offer"
+            withTimeout(30_000) {
+                repo.state.first { state ->
+                    state.messageRoutes[repeat.id]==MessageRoute.YGGDRASIL &&
+                        state.events.any { it.origin==peer && it.text==expectedRepeat }
+                }
+            }
+            stage("repeat-message-and-acknowledgment-confirmed")
+            if(InstrumentationRegistry.getArguments().getString("rtcMedia")=="true") {
+                val call=java.util.UUID.nameUUIDFromBytes(listOf(repo.identity.id,peer).sorted().joinToString(":").encodeToByteArray()).toString()
+                verifyYggVideoPath(app,requireNotNull(role),call,invitation.hosts.single(::isYggNode),repo.addresses().toSet(),::stage)
+            }
+        } finally {
+            val state=repo.state.value
+            stage("received="+state.events.any { it.kind==Kind.MESSAGE && it.origin!=repo.identity.id })
+            stage("acknowledged="+state.messageRoutes.values.any { it==MessageRoute.YGGDRASIL })
+            sender.cancelAndJoin()
+            listener.cancelAndJoin()
+            localInvite.delete()
+            remoteInvite.delete()
+            check(folder.canonicalFile.parentFile==app.cacheDir.canonicalFile)
+            folder.deleteRecursively()
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(alias) }
+            foreground?.close()
+        }
+    }
+}

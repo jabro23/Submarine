@@ -1,0 +1,505 @@
+use ed25519_dalek::SigningKey;
+use jni::JNIEnv;
+use jni::objects::{JByteArray, JObject, JString};
+use jni::sys::{jboolean, jint, jlong, jstring};
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::runtime::{Builder, Runtime};
+use tokio::sync::Semaphore;
+use tokio::time::timeout;
+use ygg_stream::{Addr, TcpStack};
+use yggdrasil::config::Config;
+use yggdrasil::core::Core;
+
+const SERVICE: u16 = 47474;
+const MEDIA_SERVICE: u16 = 47475;
+const MEDIA_TAG: usize = 16;
+const MAX_MEDIA_PACKET: usize = 1500;
+const BRIDGE_IDLE: Duration = Duration::from_secs(100);
+
+async fn forward_until_idle(
+    mut reader: impl AsyncRead + Unpin,
+    mut writer: impl AsyncWrite + Unpin,
+) -> std::io::Result<()> {
+    let mut buffer = [0; 8192];
+    loop {
+        let count = timeout(BRIDGE_IDLE, reader.read(&mut buffer)).await??;
+        if count == 0 {
+            return timeout(BRIDGE_IDLE, writer.shutdown()).await?;
+        }
+        timeout(BRIDGE_IDLE, writer.write_all(&buffer[..count])).await??;
+    }
+}
+
+async fn bridge(first: impl AsyncRead + AsyncWrite, second: impl AsyncRead + AsyncWrite) {
+    let (first_in, first_out) = tokio::io::split(first);
+    let (second_in, second_out) = tokio::io::split(second);
+    let _ = tokio::try_join!(
+        forward_until_idle(first_in, second_out),
+        forward_until_idle(second_in, first_out),
+    );
+}
+struct BridgeRuntime {
+    runtime: Runtime,
+    media: tokio::sync::mpsc::Sender<MediaCommand>,
+}
+
+enum MediaCommand {
+    Open {
+        call: [u8; MEDIA_TAG],
+        peer: [u8; 32],
+        target: SocketAddrV4,
+        reply: std::sync::mpsc::SyncSender<u16>,
+    },
+    Close([u8; MEDIA_TAG]),
+}
+
+struct MediaSession {
+    peer: Addr,
+    socket: Arc<UdpSocket>,
+    outbound: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for MediaSession {
+    fn drop(&mut self) { self.outbound.abort(); }
+}
+
+static BRIDGE: Mutex<Option<BridgeRuntime>> = Mutex::new(None);
+static ONLINE: AtomicBool = AtomicBool::new(false);
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_submarine_net_EmbeddedYggdrasil_start(
+    mut env: JNIEnv<'_>,
+    _object: JObject<'_>,
+    seed: JByteArray<'_>,
+    incoming: jint,
+    bootstrap: JString<'_>,
+    gate: JByteArray<'_>,
+    warm_routes: JString<'_>,
+) -> jstring {
+    let result = (|| {
+        #[cfg(target_os = "android")]
+        {
+            use tracing_subscriber::prelude::*;
+            if let Ok(layer) = tracing_android::layer("SubmarineYgg") {
+                let _ = tracing_subscriber::registry()
+                    .with(tracing_subscriber::filter::LevelFilter::WARN)
+                    .with(layer)
+                    .try_init();
+            }
+        }
+        let seed: [u8; 32] = env.convert_byte_array(seed).ok()?.try_into().ok()?;
+        let signing_key = SigningKey::from_bytes(&seed);
+        let public_key = hex::encode(signing_key.verifying_key().to_bytes());
+        let incoming = u16::try_from(incoming).ok().filter(|port| *port != 0)?;
+        let peers: String = env.get_string(&bootstrap).ok()?.into();
+        let warm_routes: String = env.get_string(&warm_routes).ok()?.into();
+        let warm_targets: Vec<[u8; 32]> = warm_routes.lines().take(6)
+            .filter_map(|line| hex::decode(line).ok()?.try_into().ok()).collect();
+        let gate: [u8; 32] = env.convert_byte_array(gate).ok()?.try_into().ok()?;
+        let mut bridge = BRIDGE.lock().ok()?;
+        if bridge.is_some() {
+            return None;
+        }
+        let runtime = Builder::new_multi_thread().worker_threads(2).enable_all().build().ok()?;
+        let proxy = runtime.block_on(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))).ok()?;
+        let port = proxy.local_addr().ok()?.port();
+        let mut config = Config::default();
+        config.peers = peers.lines().take(4).map(str::to_owned).collect();
+        config.listen.clear();
+        config.node_info_privacy = true;
+        let (media, media_requests)=tokio::sync::mpsc::channel(8);
+        runtime.spawn(run(signing_key, config, proxy, incoming, gate, warm_targets, Some(media_requests)));
+        *bridge = Some(BridgeRuntime { runtime, media });
+        Some(format!("{port}:{public_key}"))
+    })();
+    result.and_then(|value| env.new_string(value).ok()).map_or(std::ptr::null_mut(), JString::into_raw)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_submarine_net_EmbeddedYggdrasil_probePeer(
+    mut env: JNIEnv<'_>, _object: JObject<'_>, seed: JByteArray<'_>, peer: JString<'_>,
+) -> jlong {
+    let result = (|| {
+        let seed: [u8; 32] = env.convert_byte_array(seed).ok()?.try_into().ok()?;
+        let peer: String = env.get_string(&peer).ok()?.into();
+        let runtime = Builder::new_current_thread().enable_all().build().ok()?;
+        runtime.block_on(probe_peer(SigningKey::from_bytes(&seed), peer))
+    })();
+    result.unwrap_or(-1)
+}
+
+async fn probe_peer(key: SigningKey, peer: String) -> Option<i64> {
+    let core = Core::new(key, Config {
+        peers: vec![peer], listen: Vec::new(), node_info_privacy: true, ..Config::default()
+    });
+    core.init_links().await;
+    let started = tokio::time::Instant::now();
+    core.start().await;
+    let result = timeout(Duration::from_secs(8), async {
+        loop {
+            if core.get_peers().await.iter().any(|peer| peer.up) {
+                return started.elapsed().as_millis() as i64;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    }).await.ok();
+    let _ = timeout(Duration::from_millis(200), core.close()).await;
+    result
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_submarine_net_EmbeddedYggdrasil_connected(_env: JNIEnv<'_>, _object: JObject<'_>) -> jboolean {
+    ONLINE.load(Ordering::Relaxed) as jboolean
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_submarine_net_EmbeddedYggdrasil_openMedia(
+    mut env: JNIEnv<'_>, _object: JObject<'_>, call: JByteArray<'_>, peer: JByteArray<'_>,
+    host: JString<'_>, port: jint,
+) -> jint {
+    let result = (|| {
+        let call = env.convert_byte_array(call).ok()?.try_into().ok()?;
+        let peer = env.convert_byte_array(peer).ok()?.try_into().ok()?;
+        let host: String = env.get_string(&host).ok()?.into();
+        let ip: Ipv4Addr = host.parse().ok()?;
+        let port = u16::try_from(port).ok().filter(|port| *port!=0)?;
+        let (reply, result) = std::sync::mpsc::sync_channel(1);
+        BRIDGE.lock().ok()?.as_ref()?.media.try_send(MediaCommand::Open {
+            call, peer, target: SocketAddrV4::new(ip,port), reply,
+        }).ok()?;
+        result.recv_timeout(Duration::from_secs(2)).ok()
+    })();
+    result.unwrap_or(0) as jint
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_submarine_net_EmbeddedYggdrasil_closeMedia(
+    env: JNIEnv<'_>, _object: JObject<'_>, call: JByteArray<'_>,
+) {
+    if let Some(call) = env.convert_byte_array(call).ok().and_then(|bytes| bytes.try_into().ok()) {
+        if let Ok(bridge) = BRIDGE.lock() {
+            if let Some(bridge) = bridge.as_ref() {
+                let _ = bridge.media.try_send(MediaCommand::Close(call));
+            }
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_submarine_net_EmbeddedYggdrasil_stop(_env: JNIEnv<'_>, _object: JObject<'_>) {
+    if let Ok(mut bridge) = BRIDGE.lock() {
+        if let Some(runtime) = bridge.take() {
+            runtime.runtime.shutdown_timeout(Duration::from_secs(2));
+        }
+        ONLINE.store(false,Ordering::Relaxed);
+    }
+}
+
+async fn run(key: SigningKey, config: Config, proxy: TcpListener, incoming: u16, gate: [u8;32], warm_targets: Vec<[u8; 32]>,
+    media_requests: Option<tokio::sync::mpsc::Receiver<MediaCommand>>,
+) {
+    let core = Core::new(key, config);
+    core.init_links().await;
+    core.start().await;
+    let monitor=core.clone();
+    let mut warm_targets = warm_targets;
+    tokio::spawn(async move {
+        loop {
+            let online = monitor.get_peers().await.iter().any(|peer| peer.up);
+            ONLINE.store(online,Ordering::Relaxed);
+            if online && !warm_targets.is_empty() {
+                for target in warm_targets.drain(..) {
+                    if target != *monitor.public_key() {
+                        monitor.send_lookup(Addr::from(target)).await;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    });
+    let stack = Arc::new(TcpStack::new(core.packet_conn()));
+    let media=media_requests.map(|requests| tokio::spawn(relay_media(core.clone(),stack.clone(),requests)));
+    let mut listener = stack.listen(SERVICE).await;
+    let inbound = Arc::new(Semaphore::new(8));
+    let outbound = Arc::new(Semaphore::new(8));
+    loop {
+        tokio::select! {
+            received = listener.accept() => {
+                let Ok(stream) = received else { break };
+                let Ok(slot) = inbound.clone().try_acquire_owned() else { continue };
+                tokio::spawn(async move {
+                    let _slot = slot;
+                    let Ok(socket) = TcpStream::connect((Ipv4Addr::LOCALHOST,incoming)).await else { return };
+                    bridge(stream,socket).await;
+                });
+            }
+            connected = proxy.accept() => {
+                let Ok((mut socket,_)) = connected else { break };
+                let Ok(slot) = outbound.clone().try_acquire_owned() else { continue };
+                let stack = stack.clone();
+                let core = core.clone();
+                tokio::spawn(async move {
+                    let _slot = slot;
+                    let mut credential = [0;32];
+                    if !matches!(timeout(Duration::from_millis(500),socket.read_exact(&mut credential)).await, Ok(Ok(_))) ||
+                        credential!=gate { return }
+                    let mut key = [0;32];
+                    if !matches!(timeout(Duration::from_millis(500),socket.read_exact(&mut key)).await, Ok(Ok(_))) { return }
+                    let target = Addr::from(key);
+                    core.send_lookup(target).await;
+                    let stream = match stack.connect(target,SERVICE).await {
+                        Ok(stream) => stream,
+                        Err(_) => {
+                            #[cfg(test)]
+                            eprintln!("Route failed with {} connected peer(s)",
+                                core.get_peers().await.iter().filter(|peer| peer.up).count());
+                            let _ = socket.write_u8(0).await;
+                            return;
+                        }
+                    };
+                    if socket.write_u8(1).await.is_err() { return; }
+                    bridge(socket,stream).await;
+                });
+            }
+        }
+    }
+    if let Some(media)=media { media.abort(); }
+    stack.close().await;
+}
+
+async fn relay_media(core: Arc<Core>, stack: Arc<TcpStack>, mut requests: tokio::sync::mpsc::Receiver<MediaCommand>) {
+    let mut inbound=stack.listen_datagram(MEDIA_SERVICE).await;
+    let mut sessions=std::collections::HashMap::<[u8;MEDIA_TAG],MediaSession>::new();
+    loop {
+        tokio::select! {
+            request=requests.recv() => match request {
+                Some(MediaCommand::Open {call,peer,target,reply}) => {
+                    if sessions.len()>=2 || sessions.contains_key(&call) { continue; }
+                    let Ok(socket)=UdpSocket::bind(SocketAddrV4::new(*target.ip(),0)).await else { continue };
+                    if socket.connect(target).await.is_err() { continue; }
+                    let Ok(bound)=socket.local_addr() else { continue };
+                    if reply.send(bound.port()).is_err() { continue; }
+                    let peer=Addr::from(peer);
+                    core.send_lookup(peer).await;
+                    let socket=Arc::new(socket);
+                    let sender=socket.clone();
+                    let overlay=stack.clone();
+                    let outbound=tokio::spawn(async move {
+                        let mut data=[0;MAX_MEDIA_PACKET+1];
+                        while let Ok(size)=sender.recv(&mut data).await {
+                            if !(1..=MAX_MEDIA_PACKET).contains(&size) { continue; }
+                            let mut packet=Vec::with_capacity(MEDIA_TAG+size);
+                            packet.extend_from_slice(&call);
+                            packet.extend_from_slice(&data[..size]);
+                            let _=overlay.send_datagram(&peer,MEDIA_SERVICE,packet).await;
+                        }
+                    });
+                    sessions.insert(call,MediaSession {peer,socket,outbound});
+                }
+                Some(MediaCommand::Close(call)) => { sessions.remove(&call); }
+                None => break,
+            },
+            received=inbound.recv() => {
+                let Ok((packet,peer))=received else { break };
+                if !(MEDIA_TAG+1..=MEDIA_TAG+MAX_MEDIA_PACKET).contains(&packet.len()) { continue; }
+                let tag: [u8;MEDIA_TAG]=packet[..MEDIA_TAG].try_into().expect("checked packet length");
+                if let Some(session)=sessions.get(&tag).filter(|session| session.peer==peer) {
+                    let _=session.socket.send(&packet[MEDIA_TAG..]).await;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn probe_requires_a_yggdrasil_handshake() {
+        let reservation = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let uri = format!("tcp://{}", reservation.local_addr().unwrap());
+        drop(reservation);
+        let peer = Core::new(SigningKey::from_bytes(&[10; 32]), Config {
+            listen: vec![uri.clone()], ..Config::default()
+        });
+        peer.init_links().await;
+        peer.start().await;
+        assert!(probe_peer(SigningKey::from_bytes(&[11; 32]), uri).await.is_some());
+        let _ = peer.close().await;
+    }
+
+    #[tokio::test]
+    async fn media_relay_forwards_both_directions_for_the_bound_call() {
+        let reservation=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).await.unwrap();
+        let uri=format!("tcp://{}",reservation.local_addr().unwrap());
+        drop(reservation);
+        let first_key=SigningKey::from_bytes(&[12;32]);
+        let second_key=SigningKey::from_bytes(&[13;32]);
+        let first_id=first_key.verifying_key().to_bytes();
+        let second_id=second_key.verifying_key().to_bytes();
+        let first=Core::new(first_key,Config { listen:vec![uri.clone()],..Config::default() });
+        let second=Core::new(second_key,Config { peers:vec![uri],listen:Vec::new(),..Config::default() });
+        first.init_links().await;
+        first.start().await;
+        second.init_links().await;
+        second.start().await;
+        let first_stack=Arc::new(TcpStack::new(first.packet_conn()));
+        let second_stack=Arc::new(TcpStack::new(second.packet_conn()));
+        let (first_tx,first_rx)=tokio::sync::mpsc::channel(2);
+        let (second_tx,second_rx)=tokio::sync::mpsc::channel(2);
+        let first_task=tokio::spawn(relay_media(first.clone(),first_stack.clone(),first_rx));
+        let second_task=tokio::spawn(relay_media(second.clone(),second_stack.clone(),second_rx));
+        let media_a=UdpSocket::bind((Ipv4Addr::LOCALHOST,0)).await.unwrap();
+        let media_b=UdpSocket::bind((Ipv4Addr::LOCALHOST,0)).await.unwrap();
+        let tag=[14;MEDIA_TAG];
+        let (first_reply,first_port)=std::sync::mpsc::sync_channel(1);
+        let (second_reply,second_port)=std::sync::mpsc::sync_channel(1);
+        first_tx.send(MediaCommand::Open {call:tag,peer:second_id,
+            target:SocketAddrV4::new(Ipv4Addr::LOCALHOST,media_a.local_addr().unwrap().port()),reply:first_reply}).await.unwrap();
+        second_tx.send(MediaCommand::Open {call:tag,peer:first_id,
+            target:SocketAddrV4::new(Ipv4Addr::LOCALHOST,media_b.local_addr().unwrap().port()),reply:second_reply}).await.unwrap();
+        let first_port=tokio::task::spawn_blocking(move || first_port.recv_timeout(Duration::from_secs(2)).unwrap()).await.unwrap();
+        let second_port=tokio::task::spawn_blocking(move || second_port.recv_timeout(Duration::from_secs(2)).unwrap()).await.unwrap();
+        media_a.connect((Ipv4Addr::LOCALHOST,first_port)).await.unwrap();
+        media_b.connect((Ipv4Addr::LOCALHOST,second_port)).await.unwrap();
+        timeout(Duration::from_secs(10),async {
+            while !second.get_peers().await.iter().any(|peer| peer.up) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let mut buffer=[0;32];
+            let size=loop {
+                media_a.send(b"media-a").await.unwrap();
+                if let Ok(result)=timeout(Duration::from_millis(250),media_b.recv(&mut buffer)).await {
+                    break result.unwrap();
+                }
+            };
+            assert_eq!(&buffer[..size],b"media-a");
+            media_b.send(b"media-b").await.unwrap();
+            let size=media_a.recv(&mut buffer).await.unwrap();
+            assert_eq!(&buffer[..size],b"media-b");
+        }).await.expect("UDP packets should cross the Yggdrasil relay in both directions");
+        first_task.abort();
+        second_task.abort();
+        first_stack.close().await;
+        second_stack.close().await;
+    }
+
+    #[tokio::test]
+    async fn two_clients_exchange_bytes_through_a_bootstrap_node() {
+        let reservation = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let relay_uri = format!("tcp://{}", reservation.local_addr().unwrap());
+        drop(reservation);
+        let relay = Core::new(
+            SigningKey::from_bytes(&[1; 32]),
+            Config { listen: vec![relay_uri.clone()], ..Config::default() },
+        );
+        relay.init_links().await;
+        relay.start().await;
+
+        let config = Config { peers: vec![relay_uri], listen: Vec::new(), ..Config::default() };
+        let exchange = tokio::spawn(assert_exchange(config, [2; 32], [3; 32]));
+        timeout(Duration::from_secs(8), async {
+            while relay.get_peers().await.iter().filter(|peer| peer.up).count() != 2 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }).await.expect("both clients must join the bootstrap node");
+        exchange.await.unwrap();
+        let _ = relay.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires public Yggdrasil peers in SUBMARINE_YGG_TEST_PEERS"]
+    async fn two_clients_exchange_bytes_through_public_peers() {
+        let peers = std::env::var("SUBMARINE_YGG_TEST_PEERS").unwrap();
+        let config = Config {
+            peers: peers.lines().map(str::to_owned).collect(),
+            listen: Vec::new(),
+            node_info_privacy: true,
+            ..Config::default()
+        };
+        let seed = |name| hex::decode(std::env::var(name).unwrap()).unwrap().try_into().unwrap();
+        assert_exchange(config, seed("SUBMARINE_YGG_TEST_SEED_A"), seed("SUBMARINE_YGG_TEST_SEED_B")).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires another device running the complementary public route test"]
+    async fn exchange_between_devices() {
+        let env = |name| std::env::var(name).unwrap();
+        let seed: [u8; 32] = hex::decode(env("SUBMARINE_YGG_TEST_SEED")).unwrap().try_into().unwrap();
+        let target: [u8; 32] = hex::decode(env("SUBMARINE_YGG_TEST_TARGET")).unwrap().try_into().unwrap();
+        let role = env("SUBMARINE_YGG_TEST_ROLE");
+        let local = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let proxy = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let proxy_addr = proxy.local_addr().unwrap();
+        let gate = [9; 32];
+        let config = Config {
+            peers: env("SUBMARINE_YGG_TEST_PEERS").lines().map(str::to_owned).collect(),
+            listen: Vec::new(),
+            ..Config::default()
+        };
+        let node = tokio::spawn(run(SigningKey::from_bytes(&seed), config, proxy, local.local_addr().unwrap().port(), gate, vec![target], None));
+        timeout(Duration::from_secs(45), async {
+            if role == "receive" {
+                let (mut socket, _) = local.accept().await.unwrap();
+                let mut payload = [0; 7];
+                socket.read_exact(&mut payload).await.unwrap();
+                assert_eq!(&payload, b"message");
+                socket.write_all(b"ack").await.unwrap();
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            } else {
+                let mut socket = open_route(proxy_addr, gate, target).await;
+                socket.write_all(b"message").await.unwrap();
+                let mut ack = [0; 3];
+                socket.read_exact(&mut ack).await.unwrap();
+                assert_eq!(&ack, b"ack");
+            }
+        }).await.expect("the two devices must exchange a message and acknowledgment");
+        node.abort();
+    }
+
+    async fn open_route(address: std::net::SocketAddr, gate: [u8; 32], target: [u8; 32]) -> TcpStream {
+        for _ in 0..3 {
+            let mut socket = TcpStream::connect(address).await.unwrap();
+            socket.write_all(&gate).await.unwrap();
+            socket.write_all(&target).await.unwrap();
+            if socket.read_u8().await.unwrap() == 1 { return socket; }
+        }
+        panic!("the native route must be available");
+    }
+
+    async fn assert_exchange(config: Config, first: [u8; 32], second: [u8; 32]) {
+        let first = SigningKey::from_bytes(&first);
+        let second = SigningKey::from_bytes(&second);
+        let target = second.verifying_key().to_bytes();
+        let receiver = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let outbound = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let other_proxy = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let endpoint = outbound.local_addr().unwrap();
+        let receiver_port = receiver.local_addr().unwrap().port();
+        let gate = [4; 32];
+        let sender = tokio::spawn(run(first, config.clone(), outbound, receiver_port, gate, vec![target], None));
+        let recipient = tokio::spawn(run(second, config, other_proxy, receiver_port, gate, Vec::new(), None));
+
+        timeout(Duration::from_secs(45), async {
+            let mut socket = open_route(endpoint, gate, target).await;
+            socket.write_all(b"message").await.unwrap();
+            let (mut incoming, _) = receiver.accept().await.unwrap();
+            let mut message = [0; 7];
+            incoming.read_exact(&mut message).await.unwrap();
+            assert_eq!(&message, b"message");
+            incoming.write_all(b"ack").await.unwrap();
+            let mut ack = [0; 3];
+            socket.read_exact(&mut ack).await.unwrap();
+            assert_eq!(&ack, b"ack");
+        }).await.expect("the bridge must deliver a message and its acknowledgment");
+
+        sender.abort();
+        recipient.abort();
+    }
+}

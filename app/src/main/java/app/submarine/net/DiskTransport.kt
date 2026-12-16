@@ -48,7 +48,7 @@ private fun isPairingFile(name:String)=name==PAIR_REQUEST_FILE || name==PAIR_REP
 private fun isDirectDiskHandshakeFile(name:String)=
     name==INTERNET_SIGNAL_FILE || name==INTERNET_PROBE_FILE || name==INTERNET_PROOF_FILE
 internal fun isDiskControlFile(name:String):Boolean =
-    name==MACRO_VALUES_FILE || isPairingFile(name) || isDirectDiskHandshakeFile(name)
+    name==MACRO_VALUES_FILE || name==YGG_CAPABILITY_FILE || isPairingFile(name) || isDirectDiskHandshakeFile(name)
 
 private fun recentDiskPublication(modified:String,cutoff:Long):Boolean =
     runCatching { OffsetDateTime.parse(modified).toInstant().toEpochMilli()>=cutoff }.getOrDefault(false)
@@ -148,6 +148,22 @@ class DiskTransport internal constructor(
     private val transferProgress=MutableStateFlow<Map<String,Float>>(emptyMap())
     internal val attachmentProgress=transferProgress.asStateFlow()
     @Volatile private var focusedInternetPeer:String?=null
+    private val yggAdvertised=ConcurrentHashMap<String,Pair<String,Long>>()
+    @Volatile private var focusedGroup:String?=null
+    private val sharedReceiveWake=Channel<Unit>(Channel.CONFLATED)
+
+    internal fun focusGroup(group:String?) {
+        if(focusedGroup==group) return
+        focusedGroup=group
+        if(group==null) return
+        val state=repo.state.value
+        state.groups.firstOrNull { it.id==group }?.members?.forEach { nextSharedFeedPoll.remove(it) }
+        receiveWake.trySend(Unit)
+        sharedReceiveWake.trySend(Unit)
+    }
+
+    private fun focusedGroupMembers(state:VaultState)=
+        state.groups.firstOrNull { it.id==focusedGroup && !it.closed && !it.invited }?.members.orEmpty()
     internal fun focusInternetChat(peer:String?) {
         if(focusedInternetPeer!=peer) {
             focusedInternetPeer=peer
@@ -498,7 +514,10 @@ class DiskTransport internal constructor(
                                 }
                             }
                             while(isActive) {
-                                internet?.tick(progress?.uploaded.orEmpty())
+                                internet?.tick(progress?.uploaded.orEmpty()) { peer ->
+                                    repo.state.value.directMessagePriority!=DirectMessagePriority.YGGDRASIL ||
+                                        !direct.yggdrasil.canDispatch(peer)
+                                }
                                 delay(1_000)
                             }
                         }
@@ -534,7 +553,9 @@ class DiskTransport internal constructor(
                         receiveSharedOnce()
                         val interval=if(app.submarine.BackgroundConnection.visible) SHARED_FEED_POLL_MS
                             else diskIdlePollLimit(false,repo.state.value.backgroundPollSeconds)
-                        delay(maxOf(interval,api.rateLimitRemainingMillis()))
+                        val rateLimit=api.rateLimitRemainingMillis()
+                        if(rateLimit>0) delay(maxOf(interval,rateLimit))
+                        else withTimeoutOrNull(interval) { sharedReceiveWake.receive() }
                     }
                 }
                 val observer = launch {
@@ -844,7 +865,11 @@ class DiskTransport internal constructor(
         if(!repo.ready.value || repo.state.value.diskUrl.isEmpty() || api.rateLimitRemainingMillis() > 0) return@withContext
         try { loadProgress() } catch(e: Exception) { status.value = safeError(e); return@withContext }
         val focus=focusedInternetPeer
-        exchangeDiskPeers(repo.state.value.groupDiskPeers(repo.identity.id).sortedByDescending { it.id==focus }) { peer ->
+        val state=repo.state.value
+        val groupMembers=focusedGroupMembers(state)
+        exchangeDiskPeers(state.groupDiskPeers(repo.identity.id).sortedByDescending {
+            when(it.id) { focus -> 2; in groupMembers -> 1; else -> 0 }
+        }) { peer ->
             if(api.rateLimitRemainingMillis()>0) return@exchangeDiskPeers
             try { receivePeer(peer) }
             catch(e: CancellationException) { throw e }
@@ -876,7 +901,8 @@ class DiskTransport internal constructor(
         catch(e:CancellationException) { throw e }
         catch(_:Exception) { return@withContext }
         // One background worker. Slow shared publications must not hold the ordinary receive lock.
-        for(peer in state.groupDiskPeers(self)) {
+        val focusedMembers=focusedGroupMembers(state)
+        for(peer in state.groupDiskPeers(self).sortedByDescending { it.id in focusedMembers }) {
             if(callHandshakeInProgress() || api.rateLimitRemainingMillis()>0L) break
             if(groups.none { it.canShareFeed(self,peer.id) }) continue
             try { receiveSharedGroupText(peer) }
@@ -915,8 +941,7 @@ class DiskTransport internal constructor(
                 } else stream.write(codec.encodeToString(payload.copy(batchCap=true)).encodeToByteArray())
             }
         }.toByteArray()
-        if(name==LIVE_PROFILE || isPairingFile(name) || name==MACRO_VALUES_FILE || name==INTERNET_SIGNAL_FILE ||
-            name==INTERNET_PROBE_FILE || name==INTERNET_PROOF_FILE) {
+        if(name==LIVE_PROFILE || isDiskControlFile(name)) {
             mailbox.upload("$root/$name",repo.cloudCrypto.encrypt(peer,compressed))
             return
         }
@@ -1015,7 +1040,9 @@ class DiskTransport internal constructor(
         if(state.groups.none { it.canShareFeed(self,peer.id) }) return
         val now=android.os.SystemClock.elapsedRealtime()
         if((nextSharedFeedPoll[peer.id] ?: 0L)>now) return
-        val idleInterval=minOf(SHARED_FEED_IDLE_POLL_MS,
+        val idleLimit=if(app.submarine.BackgroundConnection.visible && peer.id in focusedGroupMembers(state))
+            SHARED_FEED_POLL_MS else SHARED_FEED_IDLE_POLL_MS
+        val idleInterval=minOf(idleLimit,
             (sharedFeedPollInterval[peer.id] ?: (SHARED_FEED_POLL_MS/2))*2)
         sharedFeedPollInterval[peer.id]=idleInterval
         nextSharedFeedPoll[peer.id]=now+idleInterval
@@ -1203,6 +1230,8 @@ class DiskTransport internal constructor(
             val marker = peer.id+":"+it
             if(!contact && (it==INTERNET_SIGNAL_FILE || it==MACRO_VALUES_FILE || it.startsWith("call-") || it.startsWith("00000000-"))) return@filter false
             if(isDiskControlFile(it)) {
+                if(it==YGG_CAPABILITY_FILE && (!contact || historyOnly || !state.yggdrasilEnabled ||
+                        app.submarine.BuildConfig.GROUP_BOT || direct.yggdrasil.localAddress()==null)) return@filter false
                 if(isPairingFile(it) && (!contact || historyOnly || app.submarine.BuildConfig.PUSH_PAIRING_OPERATOR.isEmpty())) return@filter false
                 if((it==INTERNET_PROBE_FILE || it==INTERNET_PROOF_FILE) &&
                     (!contact || internet==null || !app.submarine.BackgroundConnection.visible)) return@filter false
@@ -1242,6 +1271,13 @@ class DiskTransport internal constructor(
                 java.util.zip.InflaterInputStream(java.io.ByteArrayInputStream(compressed)).use { input -> val buffer = ByteArray(16384); while(true) { val n = input.read(buffer); if(n < 0) break; require(plain.size()+n <= MAX_FRAME); plain.write(buffer,0,n) } }
                 val payload = transportCodec.decodeFromString<CloudPayload>(plain.toString("UTF-8"))
                 if(onlyCalls && payload.packet?.call==null) continue
+                if(name==YGG_CAPABILITY_FILE) {
+                    payload.packet?.data?.let { direct.yggdrasil.observe(peer.id,it) }
+                    macroRead[marker]=timestamps[name].orEmpty() to (android.os.SystemClock.elapsedRealtime()+60_000)
+                    packetFailures.remove(marker)
+                    packetRetryAfter.remove(marker)
+                    continue
+                }
                 if(isPairingFile(name)) {
                     val consumed=payload.packet?.data?.let { pushPairing?.receive(peer,name,it) }!=false
                     if(consumed) macroRead[marker]=timestamps[name].orEmpty() to (android.os.SystemClock.elapsedRealtime()+10_000)
@@ -1421,6 +1457,22 @@ class DiskTransport internal constructor(
         }
     }
 
+    private suspend fun sendDirectText(peer:Peer,event:Event,webRtc:Boolean):Boolean =
+        sendPreferredDirectMessage(repo.state.value.directMessagePriority,
+            webRtc={ webRtc && internet?.dispatch(peer.id,event)==true },
+            yggdrasil={ direct.yggdrasil.send(peer,event) })
+
+    private suspend fun publishYggAddress(peer:Peer,now:Long) {
+        val address=direct.yggdrasil.localAddress() ?: return
+        if(yggAdvertised[peer.id]?.let { it.first==address && it.second>now }==true) return
+        try {
+            val advertisement="$address|${System.currentTimeMillis()}"
+            upload(peer,YGG_CAPABILITY_FILE,CloudPayload(packet=Packet(name="",status="",data=advertisement)))
+            yggAdvertised[peer.id]=address to (now+YGG_CAPABILITY_INTERVAL)
+        } catch(e:CancellationException) { throw e }
+        catch(_:Exception) { yggAdvertised[peer.id]=address to (now+30_000) }
+    }
+
     private suspend fun syncPeer(peer: Peer) {
         val own = repo.state.value
         val contact=own.peers.any { it.id==peer.id }
@@ -1443,7 +1495,7 @@ class DiskTransport internal constructor(
             contact && workBeforeText && event.kind==Kind.MESSAGE && event.attachment==null && !event.isGroupInvitationNotice() &&
                 event.timestamp>=cutoff && (attachmentRetry[event.id] ?: 0L)<=now
         }?.takeIf { event -> signalQueue.none { it.first==peer.id } && event.id in repo.state.value.outbox }
-        if(priorityText!=null && !(own.internetMessages && internet?.dispatch(peer.id,priorityText)==true)) {
+        if(priorityText!=null && !sendDirectText(peer,priorityText,own.internetMessages)) {
             uploadTextBatch(peer,listOf(Packet(name=own.name,status=publishedStatus,event=priorityText)))
         }
         if(contact) publishDirectReadiness(peer)
@@ -1480,8 +1532,7 @@ class DiskTransport internal constructor(
         val texts=pendingTexts.filterNot { it.id in shared || it!=retry && it.id in progress!!.uploaded }
         val urgent=urgentDiskText(texts,System.currentTimeMillis())
         if(urgent!=null && signalQueue.none { it.first==peer.id } && urgent.id in repo.state.value.outbox &&
-            !(contact && own.internetMessages &&
-                internet?.dispatch(peer.id,urgent)==true)) {
+            !(contact && sendDirectText(peer,urgent,own.internetMessages))) {
             uploadTextBatch(peer,listOf(Packet(name=own.name,status=publishedStatus,event=urgent)))
         }
         if((peer.id in pendingBatchHello || !batchSupported && texts.size>=3) &&
@@ -1526,8 +1577,7 @@ class DiskTransport internal constructor(
         var textBytes=0
         for(event in candidates.take(if(batchSupported) DISK_BATCH_EVENTS else 2)) {
             if(signalQueue.any { it.first == peer.id }) { wake.trySend(Unit); break }
-            if(event.id !in repo.state.value.outbox || (contact && own.internetMessages &&
-                    internet?.dispatch(peer.id,event)==true)) continue
+            if(event.id !in repo.state.value.outbox || (contact && sendDirectText(peer,event,own.internetMessages))) continue
             val packet=Packet(name=own.name,status=publishedStatus,event=event)
             val size=if(batchSupported) codec.encodeToString(packet).encodeToByteArray().size else 0
             if(batchSupported && event.id !in progress!!.batchFallback && event.canBatchDiskText() && textBytes+size<=DISK_BATCH_TEXT_BYTES) {
@@ -1580,6 +1630,7 @@ class DiskTransport internal constructor(
             worker.start()
         }
         if(!contact) return
+        if(signalQueue.none { it.first==peer.id }) publishYggAddress(peer,now)
         val statusTime=own.statusActivity[repo.identity.id]?.toString()
         val pulse=repo.onlineAt
         val needsPulse=own.keepOnline && pulse>(sentOnline[peer.id] ?: 0L) && System.currentTimeMillis()-pulse in 0L..180_000L

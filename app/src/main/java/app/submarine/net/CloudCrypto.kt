@@ -100,9 +100,10 @@ internal fun verifyIdentitySignature(key:String,fingerprint:String,bytes:ByteArr
  * compatibility with older clients; older clients ignore the extra signature and keep their
  * previous trust-on-first-use behavior.
  */
-fun signedDirectInvitation(identity: Identity, name: String, hosts: List<String>, port: Int = DEFAULT_PORT): Invitation {
+fun signedDirectInvitation(identity: Identity, name: String, hosts: List<String>, port: Int = DEFAULT_PORT,
+    encryptionKey:String=""): Invitation {
     val value = Invitation(version = 1, fingerprint = identity.id, name = name, hosts = hosts, port = port,
-        signingKey = b64(identity.publicKeyBytes))
+        signingKey = b64(identity.publicKeyBytes),encryptionKey=encryptionKey)
     return value.copy(signature = b64(identity.sign(invitationBytes(value))))
 }
 

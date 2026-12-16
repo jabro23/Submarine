@@ -196,7 +196,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
             val stack by androidx.compose.animation.core.animateFloatAsState(if(stacked) 1f else 0f,tween(220),label="composerStack")
             val toolsWidth=48.dp*(toolsCount-(toolsCount-1)*stack)
             fun toolOffset(index:Int)=Modifier.offset(
-                x=48.dp*index*(1f-stack),y=48.dp*(index-(toolsCount-1)/2f)*stack
+                x=48.dp*index*(1f-stack),y=48.dp*(index-toolsCount+1)*stack-4.dp*(1f-stack)
             )
             val extraWidth=minOf(60.dp,toolsWidth)*recordingFraction
             if(repo!=null && showDraftOverlay) DraftAttachmentsOverlay(repo,files,preparing=preparing,clearAll={ if(!busy) clearAttachments() },busy=busy) {if(!busy) discardAttachment(it)}
@@ -206,11 +206,11 @@ import kotlinx.coroutines.flow.MutableSharedFlow
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                 Box(Modifier.width(toolsWidth-extraWidth).height(inputHeight).clipToBounds()
                     .graphicsLayer { alpha=1f-recordingFraction }) {
-                    if(separateAttachment) IconButton(modifier=Modifier.align(Alignment.CenterStart).then(toolOffset(0)).size(48.dp),
+                    if(separateAttachment) IconButton(modifier=Modifier.align(Alignment.BottomStart).then(toolOffset(0)).size(48.dp),
                         onClick=::pickAttachment,enabled=!busy && !recording) {
                         Icon(Icons.Outlined.AttachFile,stringResource(LocalizedStrings.ui_attach_a_photo_gif_or_file))
                     }
-                    IconButton(modifier=Modifier.align(Alignment.CenterStart).then(toolOffset(if(separateAttachment) 1 else 0)).size(48.dp),
+                    IconButton(modifier=Modifier.align(Alignment.BottomStart).then(toolOffset(if(separateAttachment) 1 else 0)).size(48.dp),
                         enabled=!busy && !recording,onClick={
             if(emojiOpen) {
                     handoffHeight = occupiedInputHeight
@@ -222,7 +222,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
                 }
             }) { Icon(if(emojiOpen) Icons.Outlined.Keyboard else Icons.Outlined.SentimentSatisfied,if(emojiOpen) stringResource(LocalizedStrings.ui_open_the_keyboard) else stringResource(LocalizedStrings.ui_choose_an_emoji)) }
                 if(showMacros) MacroVariablePicker(serviceMacros,enabled=!busy && !recording,compact=true,
-                    modifier=Modifier.align(Alignment.CenterStart).then(toolOffset(toolsCount-1)).size(48.dp),
+                    modifier=Modifier.align(Alignment.BottomStart).then(toolOffset(toolsCount-1)).size(48.dp),
                     commands=commands,scrolledBackdrop=scrolledBackdrop,activeIndicator=trainCountdownActive,
                     radioAction=if(radioMacroAvailable) ({modeChange=null; sendRadio=!sendRadio}) else null,radioSelected=sendRadio,
                     preserveKeyboard=imeVisible,
@@ -264,7 +264,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
                         keyboardOptions=KeyboardOptions(capitalization=KeyboardCapitalization.Sentences))
                     androidx.compose.animation.AnimatedVisibility(attachmentInside && !attachmentInHeader && editorValue.text.isEmpty() && !recording,
                         modifier=Modifier.matchParentSize(),enter=fadeIn(tween(160)),exit=fadeOut(tween(120))) {
-                        Box(Modifier.fillMaxSize().padding(end=3.dp),contentAlignment=Alignment.CenterEnd) {
+                        Box(Modifier.fillMaxSize().padding(end=3.dp,bottom=4.dp),contentAlignment=Alignment.BottomEnd) {
                         IconButton(onClick=::pickAttachment,enabled=!busy && editorValue.text.isEmpty()) {
                             Icon(Icons.Outlined.AttachFile,stringResource(LocalizedStrings.ui_attach_the_file_in_the_input_field))
                         }
@@ -280,8 +280,8 @@ import kotlinx.coroutines.flow.MutableSharedFlow
                 ConversationPanelIndication(floating) {
                 if(editing) {
                     val colors=MaterialTheme.colorScheme
-                    Box(Modifier.padding(start=6.dp).width(48.dp+extraWidth).height(inputHeight),
-                        contentAlignment=Alignment.CenterEnd) {
+                    Box(Modifier.padding(start=6.dp).width(48.dp+extraWidth).height(inputHeight).padding(bottom=6.dp),
+                        contentAlignment=Alignment.BottomEnd) {
                         FilledIconButton(
                             onClick=::sendOrOpenMacro,enabled=!busy && canSend,
                             modifier=Modifier.size(44.dp),
@@ -307,7 +307,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
                         }) {
                         recording=it; onRecordingChanged(it)
                     } }
-                else Box(Modifier.padding(start=6.dp).width(48.dp+extraWidth).height(inputHeight),contentAlignment=Alignment.CenterEnd) {
+                else Box(Modifier.padding(start=6.dp).width(48.dp+extraWidth).height(inputHeight).padding(bottom=4.dp),contentAlignment=Alignment.BottomEnd) {
                     val ink=if(floating) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
                     val fill=if(floating) Modifier.size(44.dp).background(
                         MaterialTheme.colorScheme.primary,androidx.compose.foundation.shape.CircleShape) else Modifier

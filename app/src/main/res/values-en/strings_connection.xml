@@ -143,6 +143,7 @@
     <string name="group_remove_selected">Delete the selected messages?</string>
     <string name="device_only">On this device only</string>
     <string name="through_yandex_disk">via Yandex Disk</string>
+    <string name="through_yggdrasil">via Yggdrasil</string>
     <string name="chat_online">online</string>
     <string name="chat_waiting_connection">waiting for connection</string>
     <string name="chat_other_person">Contact</string>
@@ -153,4 +154,15 @@
     <string name="invitation_request_accepted">Request accepted</string>
     <string name="invitation_request_sent">Request sent through the group administrator</string>
     <string name="invitation_add_failed">Could not add the contact</string>
+    <string name="ygg_diagnostics_title">Yggdrasil diagnostics</string>
+    <string name="ygg_diagnostics_hint">Checks the Yggdrasil handshake with each peer. Connecting to a contact may take a different amount of time.</string>
+    <string name="ygg_diagnostics_unavailable">The embedded Yggdrasil node is unavailable in this build.</string>
+    <string name="ygg_diagnostics_millis">%1$d ms</string>
+    <string name="ygg_diagnostics_no_reply">No response</string>
+    <string name="ygg_diagnostics_check">Check peers</string>
+    <string name="ygg_diagnostics_checking">Checking…</string>
+    <string name="ygg_diagnostics_custom">Custom Yggdrasil peer</string>
+    <string name="ygg_diagnostics_remove">Remove</string>
+    <string name="ygg_diagnostics_custom_first">Try the custom peer first</string>
+    <string name="ygg_media_connecting">Checking the Yggdrasil fallback route</string>
 </resources>

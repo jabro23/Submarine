@@ -1,0 +1,21 @@
+[package]
+name = "submarine-ygg"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "submarine_ygg"
+crate-type = ["cdylib"]
+
+[dependencies]
+ed25519-dalek = "2"
+hex = "0.4"
+jni = "0.21"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
+ygg_stream = { git = "https://github.com/Revertron/ygg_stream", rev = "94199be31bb099bde5a9cb4baed26544759bb5c7" }
+yggdrasil = { git = "https://github.com/Revertron/Yggdrasil-ng", rev = "c3a3aa65", default-features = false, features = ["ws", "quic"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+tracing-android = "0.2"
+tracing-subscriber = "0.3"

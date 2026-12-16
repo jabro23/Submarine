@@ -114,4 +114,24 @@
     <string name="cancel_attachment_send">Cancel attachment upload</string>
     <string name="awaiting_attachment_confirmation">Waiting for upload confirmation</string>
     <string name="notification_message_quiet_channel">Quiet message notifications</string>
+    <string name="folder_group_chats">Groups</string>
+    <string name="chat_encryption_title">Messages are protected</string>
+    <string name="chat_encryption_cloud">Messages are signed and encrypted to the recipient’s key. The recipient can read them.</string>
+    <string name="chat_encryption_tls">The direct connection uses TLS 1.3. Submarine verifies the contact’s key.</string>
+    <string name="chat_pq_encryption">Post-quantum encryption</string>
+    <string name="chat_pq_explanation">Submarine uses X-Wing when sending to this contact. It combines ML-KEM-768 and X25519 for stronger protection of message contents.</string>
+    <string name="quick_yggdrasil">Yggdrasil messaging</string>
+    <string name="quick_yggdrasil_description">An encrypted route for messages. Your device needs a Yggdrasil IPv6 address from a Yggdrasil app or router.</string>
+    <string name="quick_yggdrasil_embedded">The built-in node connects automatically. It uses your existing Submarine contacts for messaging.</string>
+    <string name="direct_message_priority_title">Message delivery priority</string>
+    <string name="direct_message_priority_webrtc">WebRTC first</string>
+    <string name="direct_message_priority_yggdrasil">Yggdrasil first</string>
+    <string name="direct_message_priority_hint">The sender chooses which route to try first. The recipient accepts messages on either enabled route.</string>
+    <string name="direct_chat_idle_title">WebRTC and Yggdrasil idle timeouts</string>
+    <string name="direct_chat_idle_closed">Chat closed on both devices</string>
+    <string name="direct_chat_idle_open">Chat open on either device</string>
+    <string name="direct_chat_idle_minutes">%1$d min</string>
+    <string name="direct_chat_idle_closed_value">Chat closed on both devices · %1$d min</string>
+    <string name="direct_chat_idle_open_value">Chat open on either device · %1$d min</string>
+    <string name="direct_chat_idle_hint">Each case uses the longer of the two participants’ settings. Keepalive packets do not reset the idle timer.</string>
 </resources>

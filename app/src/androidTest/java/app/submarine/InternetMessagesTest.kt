@@ -50,6 +50,8 @@ class InternetMessagesTest {
         }
         val alice=client("Alice",aliasA)
         val bob=client("Bob",aliasB)
+        alice.chatIdlePolicy(app.submarine.core.ChatIdlePolicy(4,20))
+        bob.chatIdlePolicy(app.submarine.core.ChatIdlePolicy(8,10))
         alice.addPeer(alice.parseInvitation(bob.invitation()),"")
         bob.addPeer(bob.parseInvitation(alice.invitation()),"")
         val aliceLink=MutableStateFlow<Boolean?>(null)
@@ -119,20 +121,25 @@ class InternetMessagesTest {
             bobNetwork.value=true
             timeOffset.addAndGet(46_000)
             one.tick(emptySet())
+            assertFalse(one.dispatch(bob.identity.id,original))
+            assertEquals("Sending again during the cooldown must not start another probe",1,probeCount.get())
+            timeOffset.addAndGet(255_000)
+            assertFalse(one.dispatch(bob.identity.id,original))
+            assertEquals("Sending after five minutes should start a fresh probe",2,probeCount.get())
             assertTrue("The peers should establish WebRTC after the positive readiness reply",withTimeoutOrNull(25_000) {
                 aliceLink.first { it!=null }
                 bobLink.first { it!=null }
                 true
             }==true)
             assertTrue("The running channel no longer needs a readiness check",one.probingPeers.first().isEmpty())
-            repeat(8) {
+            repeat(15) {
                 timeOffset.addAndGet(46_000)
                 one.tick(emptySet())
                 delay(110)
                 two.tick(emptySet())
             }
             assertNotNull("The focused channel survives the ordinary idle timeout",aliceLink.value)
-            assertNotNull("The other peer stays open while receiving keepalives",bobLink.value)
+            assertNotNull("The other peer stays open past its own ten-minute setting",bobLink.value)
             val offer=CallSignal(callId=newId(),kind=CallSignalKind.OFFER,body="offer over the encrypted channel")
             assertTrue(one.dispatchCallOffer(bob.identity.id,offer))
             assertEquals(offer,receivedOffer.value)
@@ -202,7 +209,10 @@ class InternetMessagesTest {
             assertNull("Peer readiness is still required",aliceLink.value)
             timeOffset.addAndGet(90_000)
             one.tick(emptySet())
-            assertEquals("An idle open conversation does not repeatedly send readiness probes",beforeOpen+1,probeCount.get())
+            assertEquals("An idle open conversation does not retry early",beforeOpen+1,probeCount.get())
+            timeOffset.addAndGet(511_000)
+            one.tick(emptySet())
+            assertEquals("An idle open conversation may retry after ten minutes",beforeOpen+2,probeCount.get())
         } finally {
             one.stop().join()
             two.stop().join()

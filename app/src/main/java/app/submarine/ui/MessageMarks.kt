@@ -3,6 +3,9 @@ package app.submarine.ui
 import androidx.compose.material.icons.outlined.Language
 
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.imageResource
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import app.submarine.R.string as LocalizedStrings
 import androidx.compose.animation.core.*
 import androidx.compose.ui.draw.clipToBounds
@@ -258,16 +261,21 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
     }
 }
 
-@Composable internal fun ChatHeaderName(name:String,modifier:Modifier=Modifier,color:Color=LocalContentColor.current,
-    alert:ConversationAlert?=null,compact:Boolean=false) {
-    var clipped by remember(name) { mutableStateOf(false) }
+@Composable private fun headerTrailingFade(clipped:Boolean):Modifier {
+    if(!clipped) return Modifier
     val rtl=androidx.compose.ui.platform.LocalLayoutDirection.current==androidx.compose.ui.unit.LayoutDirection.Rtl
-    val fade=if(!clipped) Modifier else Modifier.graphicsLayer { compositingStrategy=CompositingStrategy.Offscreen }.drawWithCache {
+    return Modifier.graphicsLayer { compositingStrategy=CompositingStrategy.Offscreen }.drawWithCache {
         val length=minOf(24.dp.toPx(),size.width*.45f)
         val mask=if(rtl) Brush.horizontalGradient(listOf(Color.Transparent,Color.Black),0f,length)
             else Brush.horizontalGradient(listOf(Color.Black,Color.Transparent),size.width-length,size.width)
         onDrawWithContent { drawContent(); if(length>0f) drawRect(mask,blendMode=BlendMode.DstIn) }
     }
+}
+
+@Composable internal fun ChatHeaderName(name:String,modifier:Modifier=Modifier,color:Color=LocalContentColor.current,
+    alert:ConversationAlert?=null,compact:Boolean=false) {
+    var clipped by remember(name) { mutableStateOf(false) }
+    val fade=headerTrailingFade(clipped)
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
         Text(name.replace('\n',' ').replace('\r',' '),Modifier.weight(1f,fill=false).then(fade).then(modifier),
             color=color,style=MaterialTheme.typography.titleMedium.withHeaderLineHeight(compact),maxLines=1,softWrap=false,
@@ -277,7 +285,17 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
 }
 
 @Composable fun ContactSubtitle(text:String,style:androidx.compose.ui.text.TextStyle=MaterialTheme.typography.labelSmall,
-    color:Color=MaterialTheme.colorScheme.primary,compact:Boolean=false) = key(text) {
+    color:Color=MaterialTheme.colorScheme.primary,compact:Boolean=false,fadeOverflow:Boolean=false) {
+    if(fadeOverflow) {
+        var clipped by remember(text) { mutableStateOf(false) }
+        Text(text,headerTrailingFade(clipped),maxLines=1,softWrap=false,
+            overflow=androidx.compose.ui.text.style.TextOverflow.Clip,onTextLayout={clipped=it.didOverflowWidth},
+            style=style.withHeaderLineHeight(compact),color=color)
+    } else ScrollingContactSubtitle(text,style,color,compact)
+}
+
+@Composable private fun ScrollingContactSubtitle(text:String,style:androidx.compose.ui.text.TextStyle,color:Color,
+    compact:Boolean) = key(text) {
     val scroll = rememberScrollState()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val pixelsPerSecond = with(LocalDensity.current) { 36.dp.toPx() }
@@ -336,10 +354,11 @@ internal val LocalLargeReactions=staticCompositionLocalOf { true }
     }
 }
 
-internal enum class MessageTransportMarker { DIRECT, YANDEX }
+internal enum class MessageTransportMarker { DIRECT, YANDEX, YGGDRASIL }
 
 internal fun MessageRoute.marker():MessageTransportMarker? = when(this) {
     MessageRoute.LAN,MessageRoute.WEBRTC -> MessageTransportMarker.DIRECT
+    MessageRoute.YGGDRASIL -> MessageTransportMarker.YGGDRASIL
     MessageRoute.DISK -> MessageTransportMarker.YANDEX
     MessageRoute.WEBRTC_RELAY -> null
 }
@@ -348,6 +367,7 @@ internal fun MessageRoute.marker():MessageTransportMarker? = when(this) {
     when(marker) {
         MessageTransportMarker.DIRECT -> Icon(Icons.Outlined.Language,stringResource(LocalizedStrings.direct_transfer),
             Modifier.size(12.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant)
+        MessageTransportMarker.YGGDRASIL -> YggdrasilRouteIcon(12.dp)
         MessageTransportMarker.YANDEX -> {
             val label=stringResource(LocalizedStrings.through_yandex_disk)
             val letterSize=with(LocalDensity.current) { 9.dp.toSp() }
@@ -357,6 +377,16 @@ internal fun MessageRoute.marker():MessageTransportMarker? = when(this) {
                     fontWeight=androidx.compose.ui.text.font.FontWeight.Bold,maxLines=1,softWrap=false)
             }
         }
+    }
+}
+
+@Composable internal fun YggdrasilRouteIcon(iconSize:androidx.compose.ui.unit.Dp) {
+    val label=stringResource(LocalizedStrings.through_yggdrasil)
+    val tree=ImageBitmap.imageResource(app.submarine.R.drawable.ic_yggdrasil_delivery)
+    Canvas(Modifier.size(iconSize).clearAndSetSemantics { contentDescription=label }) {
+        // The supplied artwork has transparent padding around the tree.
+        drawImage(tree,srcOffset=IntOffset(416,414),srcSize=IntSize(416,416),
+            dstSize=IntSize(size.width.roundToInt(),size.height.roundToInt()),filterQuality=FilterQuality.Medium)
     }
 }
 

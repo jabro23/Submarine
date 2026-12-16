@@ -402,7 +402,13 @@ class MainActivity : ComponentActivity() {
         }
         internetDisk?.focusInternetChat(chat.takeIf { state.internetMessages })
     }
-    DisposableEffect(internetDisk) { onDispose { internetDisk?.focusInternetChat(null) } }
+    LaunchedEffect(groupPage,internetDisk) { internetDisk?.focusGroup(groupPage) }
+    LaunchedEffect(chat,transport) { transport.yggdrasil.focus(chat) }
+    DisposableEffect(internetDisk) { onDispose {
+        internetDisk?.focusInternetChat(null)
+        internetDisk?.focusGroup(null)
+        transport.yggdrasil.focus(null)
+    } }
     fun openDiskSignIn() {
         groupPage=null
         openChatList()
@@ -1808,7 +1814,7 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
         })
     }
     folderEditor?.let { id ->
-        ContactFolderEditor(state.contactFolders.firstOrNull { it.id==id },state.peers,close={folderEditor=null},
+        ContactFolderEditor(state.contactFolders.firstOrNull { it.id==id },state.peers,groups.mapValues { it.value.title },close={folderEditor=null},
             backdrop=listContentBackdrop,
             save={ folder -> folderChange { repo.saveContactFolder(folder); selectedFolder=folder.id; folderEditor=null } },
             delete={ folder -> folderChange { repo.deleteContactFolder(folder); selectedFolder=null; folderEditor=null } })
@@ -2331,7 +2337,10 @@ private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val
     val supportsXWing by produceState(false,repo,canCheckXWing) {
         value=canCheckXWing && withContext(Dispatchers.IO) { repo.supportsPostQuantumInvitation() }
     }
-    val normalInvitation = remember(inviteState.diskUrl,inviteState.name,directInvitation) { repo.invitation(direct=directInvitation) }
+    val yggInvitationHost by repo.yggdrasilInvitationHost.collectAsStateWithLifecycle()
+    val normalInvitation = remember(inviteState.diskUrl,inviteState.name,inviteState.yggdrasilEnabled,directInvitation,yggInvitationHost) {
+        repo.invitation(direct=directInvitation)
+    }
     val invitation=secureInvitation ?: normalInvitation
     val postQuantum=secureInvitation!=null
     val qr by produceState<InvitationQrFrame?>(null,invitation,postQuantum,shareTab) {

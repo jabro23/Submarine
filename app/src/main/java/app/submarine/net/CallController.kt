@@ -21,7 +21,8 @@ data class CallIceRoute(val local:IceEndpoint,val remote:IceEndpoint)
 
 data class CallState(val id: String,val peer: String,val phase: CallPhase,val incoming: Boolean = false,val connectedAt: Long = 0,val rttMs: Long? = null,val muted: Boolean = false,val speaker: Boolean = false,val detail: String = "",val startedAt: Long = System.currentTimeMillis(),val recording:Boolean=false,val canInvite:Boolean=false,val inviting:Boolean=false,val member:RoomMember?=null,val videoAvailable:Boolean=false,val localVideo:Boolean=false,val remoteVideo:Boolean=false,val frontCamera:Boolean=true,val conferenceInvite:Boolean=false,val videoRequest:Boolean=false,val turnFailure:Boolean=false,val verificationPage:String?=null,val awaitingVk:Boolean=false,val needsVkSetup:Boolean=false,val needsVkLogin:Boolean=false,val authorizationAttempt:String?=null,val automaticVkAttempted:Boolean=false,val iceRoute:CallIceRoute?=null,
     val automaticVkLoginAttempted:Boolean=false,val vkLoginSilently:Boolean=false,
-    val continuingWith:RoomMember?=null,val vkAuthorizationInteractive:Boolean=false,val viaRelay:Boolean?=null)
+    val continuingWith:RoomMember?=null,val vkAuthorizationInteractive:Boolean=false,val viaRelay:Boolean?=null,
+    val viaYggdrasil:Boolean=false)
 
 /** Audio never starts before an explicit user action and RECORD_AUDIO grant. */
 class CallController(private val context: Context,private val repo: Repository,private val transport: DirectTransport,
@@ -72,6 +73,10 @@ class CallController(private val context: Context,private val repo: Repository,p
     private var localAnnounced = false
     private var iceGathered=CompletableDeferred<Unit>()
     private val localIce = mutableListOf<IceCandidate>()
+    private var remoteYggKey:String?=null
+    private var yggLocalMedia:YggLocalMedia?=null
+    private var yggRelayPort:Int?=null
+    private var yggRelayJob:Job?=null
     private val audio = context.getSystemService(AudioManager::class.java)
     private var oldMode = AudioManager.MODE_NORMAL
     private var oldSpeaker = false
@@ -362,6 +367,7 @@ class CallController(private val context: Context,private val repo: Repository,p
         val remoteFrames=primaryVideo?.remote
         val gathered=CompletableDeferred<Unit>()
         iceGathered=gathered
+        val interfaceAddresses=repo.addresses().toSet()
         pc = factory!!.createPeerConnection(config,object : PeerConnection.Observer {
             override fun onSignalingChange(s: PeerConnection.SignalingState) { app.submarine.Diagnostics.info { "rtc signaling=$s" } }
             override fun onIceConnectionChange(s: PeerConnection.IceConnectionState) {
@@ -375,12 +381,16 @@ class CallController(private val context: Context,private val repo: Repository,p
                             mutable.value = mutable.value!!.copy(phase = CallPhase.ACTIVE,connectedAt = mutable.value!!.connectedAt.takeIf { it > 0 } ?: SystemClock.elapsedRealtime(),detail = "Защищённый голосовой канал")
                             pollStats(call.id)
                         }
-                        PeerConnection.IceConnectionState.FAILED -> if(activeTurn!=null && mutable.value?.connectedAt==0L) {
+                        PeerConnection.IceConnectionState.FAILED -> if(canTryYggRelay()) {
+                            mutable.value=mutable.value?.copy(phase=CallPhase.CONNECTING,detail=context.getString(app.submarine.R.string.ygg_media_connecting))
+                            prepareYggRelay()
+                            timeout(call.id,15_000)
+                        } else if(activeTurn!=null && mutable.value?.connectedAt==0L) {
                             // Disk can deliver the answer after the first unsuccessful connectivity checks.
                             if(mutable.value?.phase==CallPhase.CONNECTING)
                                 mutable.value=mutable.value?.copy(detail="Ожидаем согласования канала через VK TURN")
                         } else if (!continueConference()) finish("Не удалось установить голосовой канал. Проверьте доступность сети на обоих устройствах.",true)
-                        PeerConnection.IceConnectionState.DISCONNECTED -> { if (room?.canContinue == true) return@launch; if(mutable.value?.phase == CallPhase.ACTIVE) scope.launch { app.submarine.ui.playCallCue(false) }; mutable.value = mutable.value!!.copy(phase = CallPhase.CONNECTING,detail = "Восстанавливаем соединение"); timeout(call.id,45_000) }
+                        PeerConnection.IceConnectionState.DISCONNECTED -> { if (room?.canContinue == true) return@launch; if(mutable.value?.phase == CallPhase.ACTIVE) scope.launch { app.submarine.ui.playCallCue(false) }; mutable.value = mutable.value!!.copy(phase = CallPhase.CONNECTING,detail = "Восстанавливаем соединение"); prepareYggRelay(); timeout(call.id,45_000) }
                         else -> Unit
                     }
                 }
@@ -390,7 +400,17 @@ class CallController(private val context: Context,private val repo: Repository,p
                 if(s==PeerConnection.IceGatheringState.COMPLETE) gathered.complete(Unit)
                 app.submarine.Diagnostics.info { "rtc gathering=$s" }
             }
-            override fun onIceCandidate(c: IceCandidate) { servers.candidate(c); app.submarine.Diagnostics.info { "rtc local candidate type="+c.sdp.substringAfter(" typ ","unknown").substringBefore(" ") }; scope.launch { if(mutable.value?.id == call.id && mutable.value?.phase != CallPhase.ENDED && promotedLeg==null) if(localAnnounced) send(CallSignalKind.ICE,c.sdp,c.sdpMid.orEmpty(),c.sdpMLineIndex) else if(localIce.size < 128) localIce.add(c) } }
+            override fun onIceCandidate(c: IceCandidate) {
+                servers.candidate(c)
+                app.submarine.Diagnostics.info { "rtc local candidate type="+c.sdp.substringAfter(" typ ","unknown").substringBefore(" ") }
+                scope.launch {
+                    if(mutable.value?.id!=call.id || mutable.value?.phase==CallPhase.ENDED || promotedLeg!=null) return@launch
+                    if(yggLocalMedia==null && c.sdpMLineIndex==0) yggLocalMedia=parseYggLocalMedia(c,interfaceAddresses)
+                    if(localAnnounced) send(CallSignalKind.ICE,c.sdp,c.sdpMid.orEmpty(),c.sdpMLineIndex)
+                    else if(localIce.size<128) localIce.add(c)
+                    prepareYggRelay()
+                }
+            }
             override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) {}
             override fun onAddStream(stream: MediaStream) {}
             override fun onRemoveStream(stream: MediaStream) {}
@@ -473,6 +493,7 @@ class CallController(private val context: Context,private val repo: Repository,p
                 val body=if(offer && mutable.value?.videoRequest==true) description.replaceFirst("m=", "a=x-submarine-video-call:1\r\nm=") else description
                 send(if(offer) CallSignalKind.OFFER else CallSignalKind.ANSWER,body)
                 localAnnounced = true
+                prepareYggRelay()
                 // Only trickle candidates not already included in the description.
                 localIce.filterNot { description.contains(it.sdp.trim()) }.forEach { send(CallSignalKind.ICE,it.sdp,it.sdpMid.orEmpty(),it.sdpMLineIndex) }
                 localIce.clear()
@@ -480,14 +501,50 @@ class CallController(private val context: Context,private val repo: Repository,p
         if(offer) pc?.createOffer(callback,MediaConstraints()) else pc?.createAnswer(callback,MediaConstraints())
     }
     private fun setRemote(sdp: SessionDescription,done: ()->Unit = {}) {
-        pc?.setRemoteDescription(observer(onSet = { remoteSet = true; pendingIce.forEach { val accepted = pc?.addIceCandidate(it); app.submarine.Diagnostics.info { "rtc buffered candidate accepted=$accepted" } }; pendingIce.clear(); done() }),sdp)
+        remoteYggKey=readYggCallHint(sdp.description)
+        pc?.setRemoteDescription(observer(onSet = { remoteSet = true; pendingIce.forEach { val accepted = pc?.addIceCandidate(it); app.submarine.Diagnostics.info { "rtc buffered candidate accepted=$accepted" } }; pendingIce.clear(); done(); prepareYggRelay() }),sdp)
     }
+
+    private fun canTryYggRelay():Boolean {
+        val call=mutable.value ?: return false
+        return repo.state.value.yggdrasilEnabled && !call.conferenceInvite && call.member==null &&
+            promotedLeg==null && remoteSet && localAnnounced && yggLocalMedia!=null && remoteYggKey!=null &&
+            transport.yggdrasil.localAddress()?.let(::isYggNode)==true
+    }
+
+    private fun prepareYggRelay() {
+        val call=mutable.value?.takeIf { it.phase==CallPhase.CONNECTING } ?: return
+        if(!canTryYggRelay() || yggRelayJob?.isActive==true || yggRelayPort!=null) return
+        val connection=pc ?: return
+        val peer=remoteYggKey ?: return
+        val media=yggLocalMedia ?: return
+        yggRelayJob=scope.launch {
+            delay(4_000)
+            if(mutable.value?.id!=call.id || mutable.value?.phase!=CallPhase.CONNECTING || pc!==connection || !canTryYggRelay()) return@launch
+            var port=0
+            var retained=false
+            try {
+                withContext(Dispatchers.IO+NonCancellable) { port=openYggCallRelay(call.id,peer,media) }
+                if(port==0 || !isActive || mutable.value?.id!=call.id || pc!==connection) return@launch
+                retained=connection.addIceCandidate(media.relayCandidate(port))
+                if(retained) {
+                    yggRelayPort=port
+                    app.submarine.Diagnostics.info { "rtc added embedded Yggdrasil reserve candidate" }
+                }
+            } finally { if(port!=0 && !retained) closeYggCallRelay(call.id) }
+        }
+    }
+
     private fun send(kind: CallSignalKind,body: String = "",mid: String = "",line: Int = 0) {
         val s = mutable.value ?: return
         val turnStatus = turnStore.state.value
         val shareVk = turnStatus.sharesOnOffer(s.peer,kind,s.incoming)
         val invite = turnStatus.invite.takeIf { shareVk && it.revision>0 }
-        runCatching { transport.signal(s.peer,CallSignal(callId = s.id,kind = kind,body = if(kind==CallSignalKind.OFFER) withStunHints(body) else body,mid = mid,line = line,turn=activeTurn.takeIf { shareVk },sharedInvite=invite)) }
+        val description=if(kind==CallSignalKind.OFFER) withStunHints(body) else body
+        val mediaKey=transport.yggdrasil.localAddress()?.takeIf { !s.conferenceInvite }
+        val payload=if(kind==CallSignalKind.OFFER || kind==CallSignalKind.ANSWER)
+            withYggCallHint(description,mediaKey) else description
+        runCatching { transport.signal(s.peer,CallSignal(callId = s.id,kind = kind,body = payload,mid = mid,line = line,turn=activeTurn.takeIf { shareVk },sharedInvite=invite)) }
             .onFailure { error ->
                 app.submarine.Diagnostics.warning { "rtc enqueue failed kind=$kind type=${error.javaClass.simpleName} at=${error.stackTrace.firstOrNull()}" }
                 if(kind == CallSignalKind.OFFER || kind == CallSignalKind.ANSWER) finish("Не удалось передать сигнал вызова",true)
@@ -580,8 +637,10 @@ class CallController(private val context: Context,private val repo: Repository,p
                 } else null
                 scope.launch { if(mutable.value?.id == id && mutable.value?.phase == CallPhase.ACTIVE && activeConnection() === sampledConnection) {
                     val milliseconds = rtt?.let { (it.toDouble()*1000).toLong() }
+                    val viaYgg=promotedLeg==null && yggRelayPort!=null && route?.remote?.port==yggRelayPort &&
+                        route?.remote?.address==yggLocalMedia?.host
                     mutable.value = mutable.value?.copy(rttMs=milliseconds,iceRoute=route.takeIf { repo.state.value.showCallRoute },
-                        viaRelay=route?.let { it.local.type=="relay" || it.remote.type=="relay" })
+                        viaRelay=route?.let { it.local.type=="relay" || it.remote.type=="relay" },viaYggdrasil=viaYgg)
                     val now = SystemClock.elapsedRealtime()
                     if(milliseconds != null && milliseconds >= 700) {
                         if(poorSince == 0L) poorSince = now
@@ -725,7 +784,7 @@ class CallController(private val context: Context,private val repo: Repository,p
         setRemoteCamera(false)
         val current = mutable.value ?: call
         mutable.value = current.copy(phase=CallPhase.ACTIVE, continuingWith=remaining,
-            member=null, inviting=false, canInvite=false, videoAvailable=false, rttMs=null, iceRoute=null, viaRelay=null,
+            member=null, inviting=false, canInvite=false, videoAvailable=false, rttMs=null, iceRoute=null, viaRelay=null,viaYggdrasil=false,
             detail="Защищённый голосовой канал")
         deadline?.cancel()
         stats?.cancel()
@@ -751,6 +810,12 @@ class CallController(private val context: Context,private val repo: Repository,p
     }
 
     private fun closeActiveConnection() {
+        yggRelayJob?.cancel()
+        yggRelayJob=null
+        if(yggRelayPort!=null) mutable.value?.id?.let(::closeYggCallRelay)
+        yggRelayPort=null
+        remoteYggKey=null
+        yggLocalMedia=null
         val leg = promotedLeg
         if (leg != null) {
             promotedLeg = null

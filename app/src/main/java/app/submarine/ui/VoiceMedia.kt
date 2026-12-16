@@ -385,7 +385,7 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                     Text("%d:%02d".format(remaining/60,remaining%60),softWrap=false,maxLines=1,style=MaterialTheme.typography.titleSmall)
                 }
             }
-            Box(contentAlignment=Alignment.Center,modifier=Modifier.align(Alignment.CenterEnd).size(48.dp)
+            Box(contentAlignment=Alignment.Center,modifier=Modifier.align(Alignment.BottomEnd).offset(y=(-4).dp).size(48.dp)
                 .composerActionFlash(enabled,ink)
                 .onGloballyPositioned { recordControl=it.boundsInRoot().center }.semantics {
                 role=Role.Button

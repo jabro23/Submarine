@@ -143,6 +143,7 @@
     <string name="group_remove_selected">Удалить выбранные сообщения?</string>
     <string name="device_only">Только на устройстве</string>
     <string name="through_yandex_disk">через Яндекс Диск</string>
+    <string name="through_yggdrasil">через Yggdrasil</string>
     <string name="chat_online">на связи</string>
     <string name="chat_waiting_connection">ожидаем соединение</string>
     <string name="chat_other_person">Собеседник</string>
@@ -153,4 +154,15 @@
     <string name="invitation_request_accepted">Заявка принята</string>
     <string name="invitation_request_sent">Заявка отправлена через администратора группы</string>
     <string name="invitation_add_failed">Не удалось добавить контакт</string>
+    <string name="ygg_diagnostics_title">Диагностика Yggdrasil</string>
+    <string name="ygg_diagnostics_hint">Проверяется сетевое рукопожатие Yggdrasil с каждым узлом. Время соединения с собеседником может отличаться.</string>
+    <string name="ygg_diagnostics_unavailable">Встроенный узел Yggdrasil недоступен в этой сборке.</string>
+    <string name="ygg_diagnostics_millis">%1$d мс</string>
+    <string name="ygg_diagnostics_no_reply">Нет ответа</string>
+    <string name="ygg_diagnostics_check">Проверить узлы</string>
+    <string name="ygg_diagnostics_checking">Проверяем…</string>
+    <string name="ygg_diagnostics_custom">Свой узел Yggdrasil</string>
+    <string name="ygg_diagnostics_remove">Удалить</string>
+    <string name="ygg_diagnostics_custom_first">Свой узел первым</string>
+    <string name="ygg_media_connecting">Проверяем резервный маршрут Yggdrasil</string>
 </resources>

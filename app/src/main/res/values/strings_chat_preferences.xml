@@ -114,4 +114,24 @@
     <string name="cancel_attachment_send">Отменить отправку вложения</string>
     <string name="awaiting_attachment_confirmation">Ожидаем подтверждения отправки</string>
     <string name="notification_message_quiet_channel">Тихие уведомления о сообщениях</string>
+    <string name="folder_group_chats">Группы</string>
+    <string name="chat_encryption_title">Переписка защищена</string>
+    <string name="chat_encryption_cloud">Сообщения подписываются и шифруются ключом получателя. Прочитать их может получатель.</string>
+    <string name="chat_encryption_tls">Прямое соединение защищено TLS 1.3. Submarine проверяет ключ собеседника.</string>
+    <string name="chat_pq_encryption">Постквантовое шифрование</string>
+    <string name="chat_pq_explanation">Для отправки этому контакту Submarine использует X-Wing. Он сочетает ML-KEM-768 и X25519 для усиленной защиты содержимого.</string>
+    <string name="quick_yggdrasil">Обмен через Yggdrasil</string>
+    <string name="quick_yggdrasil_description">Защищённый маршрут для сообщений. Требуется IPv6-адрес Yggdrasil на телефоне. Его может предоставить клиент Yggdrasil или роутер.</string>
+    <string name="quick_yggdrasil_embedded">Встроенный узел подключается автоматически. Для отправки сообщений используются существующие контакты Submarine.</string>
+    <string name="direct_message_priority_title">Приоритет доставки сообщений</string>
+    <string name="direct_message_priority_webrtc">Сначала WebRTC</string>
+    <string name="direct_message_priority_yggdrasil">Сначала Yggdrasil</string>
+    <string name="direct_message_priority_hint">Отправитель выбирает порядок попыток. Получатель принимает сообщения по обоим включённым маршрутам.</string>
+    <string name="direct_chat_idle_title">Бездействие в WebRTC и Yggdrasil</string>
+    <string name="direct_chat_idle_closed">Диалог закрыт у обоих</string>
+    <string name="direct_chat_idle_open">Диалог открыт хотя бы у одного</string>
+    <string name="direct_chat_idle_minutes">%1$d мин</string>
+    <string name="direct_chat_idle_closed_value">Диалог закрыт у обоих · %1$d мин</string>
+    <string name="direct_chat_idle_open_value">Диалог открыт хотя бы у одного · %1$d мин</string>
+    <string name="direct_chat_idle_hint">Для каждого случая используется большее из двух значений собеседников. Служебные пакеты не сбрасывают таймер бездействия.</string>
 </resources>

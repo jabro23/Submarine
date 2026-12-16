@@ -270,7 +270,7 @@ internal class CallTexture(context:Context,egl:EglBase.Context,private val frame
                 horizontalAlignment=AbsoluteAlignment.Right,
                 verticalArrangement=Arrangement.spacedBy(6.dp)
             ) {
-                VideoPingBadge(call.id,call.rttMs,pingModifier.onSizeChanged { badgeSize=it },call.viaRelay)
+                VideoPingBadge(call.id,call.rttMs,pingModifier.onSizeChanged { badgeSize=it },call.viaRelay,call.viaYggdrasil)
                 call.iceRoute?.let { CallRouteDetails(it) }
             }
         }
@@ -313,19 +313,21 @@ internal class CallTexture(context:Context,egl:EglBase.Context,private val frame
 @Composable private fun VideoParticipantName(participantName:String?) {
     val name=participantName?.takeIf { it.isNotBlank() } ?: return
     Surface(Modifier.padding(horizontal=16.dp).widthIn(max=320.dp),shape=CircleShape,
-        color=Color.Black.copy(alpha=.65f),contentColor=Color.White) {
+        color=MaterialTheme.colorScheme.secondaryContainer.copy(alpha=.94f),
+        contentColor=MaterialTheme.colorScheme.onSecondaryContainer) {
         Text(name,Modifier.padding(horizontal=14.dp,vertical=6.dp),maxLines=1,
             overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleSmall)
     }
 }
 
-@Composable internal fun CallRouteIcon(relay:Boolean?,size:androidx.compose.ui.unit.Dp,tint:Color=LocalContentColor.current) {
+@Composable internal fun CallRouteIcon(relay:Boolean?,size:androidx.compose.ui.unit.Dp,tint:Color=LocalContentColor.current,yggdrasil:Boolean=false) {
+    if(yggdrasil) { YggdrasilRouteIcon(size); return }
     if(relay==null) return
     if(!relay) Icon(Icons.Outlined.Public,"Напрямую",Modifier.size(size),tint=tint)
     else Icon(androidx.compose.ui.res.painterResource(app.submarine.R.drawable.ic_call_vk),"VK TURN",Modifier.size(size),tint=Color.Unspecified)
 }
 
-@Composable private fun VideoPingBadge(callId:String,milliseconds:Long?,modifier:Modifier,viaRelay:Boolean?) {
+@Composable private fun VideoPingBadge(callId:String,milliseconds:Long?,modifier:Modifier,viaRelay:Boolean?,viaYggdrasil:Boolean) {
     val style=MaterialTheme.typography.labelSmall.copy(fontFeatureSettings="tnum")
     val measurer=androidx.compose.ui.text.rememberTextMeasurer()
     var reservedDigits by remember(callId) {mutableIntStateOf(4)}
@@ -337,7 +339,7 @@ internal class CallTexture(context:Context,egl:EglBase.Context,private val frame
     val width=with(LocalDensity.current) {pixels.toDp()}
     Surface(modifier=modifier,shape=CircleShape,color=Color.Black.copy(alpha=.44f)) {
         Row(Modifier.padding(horizontal=8.dp,vertical=3.dp),verticalAlignment=Alignment.CenterVertically) {
-            CallRouteIcon(viaRelay,12.dp,Color.White)
+            CallRouteIcon(viaRelay,12.dp,Color.White,viaYggdrasil)
             Crossfade(milliseconds,animationSpec=tween(150),label="videoLatency") { value ->
                 Text(value?.let {"$it мс"} ?: "—",Modifier.width(width),textAlign=androidx.compose.ui.text.style.TextAlign.Center,
                     maxLines=1,softWrap=false,style=style,color=Color.White.copy(alpha=.82f))

@@ -10,10 +10,11 @@ internal class NotificationLedger(saved:String?,private val capacity:Int=4096) {
     var migrating=saved==null
         private set
 
-    fun presentation(keys:List<String>,active:Boolean,refresh:Boolean):NotificationPresentation = when {
+    fun presentation(keys:List<String>,active:Boolean,refresh:Boolean,headline:String?=null):NotificationPresentation = when {
         migrating && active -> NotificationPresentation.SILENT
         keys.all(known::contains) -> if(active) NotificationPresentation.SILENT else NotificationPresentation.SKIP
         refresh -> NotificationPresentation.SILENT
+        headline!=null && headline in known -> NotificationPresentation.SILENT
         else -> NotificationPresentation.ALERT
     }
 

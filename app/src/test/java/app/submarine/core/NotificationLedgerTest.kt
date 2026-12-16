@@ -4,6 +4,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NotificationLedgerTest {
+    @Test fun delayedHistoryDoesNotAlertAgainWithAnAlreadyShownHeadline() {
+        val ledger=NotificationLedger("")
+        val headline="shown-message"
+        ledger.record(listOf(headline))
+        val restored=NotificationLedger(ledger.serialize())
+        val delayed=listOf("delayed-message",headline)
+        assertEquals(NotificationPresentation.SILENT,restored.presentation(delayed,true,false,headline))
+        assertEquals(NotificationPresentation.SILENT,restored.presentation(delayed,false,false,headline))
+        val newHeadline="new-message"
+        assertEquals(NotificationPresentation.ALERT,restored.presentation(delayed+newHeadline,true,false,newHeadline))
+    }
+
     @Test fun dismissedAlertsStayDismissedAfterRestart() {
         val ledger=NotificationLedger("")
         val old=listOf("first","second")

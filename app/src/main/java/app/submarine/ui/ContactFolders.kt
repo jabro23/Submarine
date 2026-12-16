@@ -201,7 +201,7 @@ import app.submarine.UnreadBadge
 }
 
 @Composable internal fun ContactFolderEditor(
-    folder:ContactFolder?,peers:List<Peer>,close:()->Unit,save:(ContactFolder)->Unit,delete:(String)->Unit,
+    folder:ContactFolder?,peers:List<Peer>,groups:Map<String,String>,close:()->Unit,save:(ContactFolder)->Unit,delete:(String)->Unit,
     backdrop:ScrolledBackdrop?=null
 ) {
     val landscapeEditor = LocalLandscapeCategoryEditor.current
@@ -262,6 +262,19 @@ import app.submarine.UnreadBadge
                             app.submarine.Avatar(peer.displayName,photo=peer.avatar,size=36.dp)
                             Text(peer.displayName,Modifier.weight(1f).padding(start=8.dp))
                             Checkbox(peer.id in members,null)
+                        }
+                    }
+                }
+                if(groups.isNotEmpty()) item {
+                    Text(stringResource(LocalizedStrings.folder_group_chats),style=MaterialTheme.typography.titleSmall)
+                }
+                items(groups.entries.sortedBy { it.value.lowercase() },key={it.key}) { (key,title) ->
+                    Surface(shape=RoundedCornerShape(14.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh) {
+                        Row(Modifier.fillMaxWidth().clickable { members=if(key in members) members-key else members+key }
+                            .padding(horizontal=10.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
+                            app.submarine.Avatar(title,size=36.dp)
+                            Text(title,Modifier.weight(1f).padding(start=8.dp))
+                            Checkbox(key in members,null)
                         }
                     }
                 }

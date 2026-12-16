@@ -244,6 +244,34 @@ class RepositoryFeatureTest {
         Unit
     }
 
+    @Test fun aGroupCanMoveBetweenCategoriesAndSurvivesCategoryDeletion() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = File(app.cacheDir,"group-folders-test-${UUID.randomUUID()}").apply { mkdirs() }
+        val context = object : ContextWrapper(app) { override fun getFilesDir() = directory }
+        try {
+            val repo = Repository(context)
+            repo.load()
+            val peer = "e".repeat(64)
+            repo.addPeer(Invitation(fingerprint=peer,name="Group fixture",hosts=listOf("127.0.0.1")),"127.0.0.1")
+            repo.createGroup("Group fixture",setOf(peer))
+            val group = repo.state.value.groups.single()
+            val key = "group-"+group.id
+            val first = ContactFolder(newId(),"Work","💼",setOf(key),listOf(key))
+            val second = ContactFolder(newId(),"Friends","🐙",setOf(key),listOf(key))
+            repo.saveContactFolder(first)
+            repo.saveContactFolder(second)
+            val restored = Repository(context)
+            restored.load()
+            assertEquals(first.copy(members=emptySet(),order=emptyList()),restored.state.value.contactFolders.first())
+            assertEquals(second,restored.state.value.contactFolders.last())
+            restored.deleteContactFolder(second.id)
+            assertEquals(group.id,restored.state.value.groups.single().id)
+        } finally {
+            directory.deleteRecursively()
+        }
+        Unit
+    }
+
     @Test fun delayedArrivalRemainsUnreadUntilItsRowIsSeen() = runBlocking {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(app.cacheDir,"delayed-test-${UUID.randomUUID()}").apply { mkdirs() }

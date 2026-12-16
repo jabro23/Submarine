@@ -214,8 +214,14 @@ internal fun GroupWire.forTransport():GroupWire {
     return copy(line=row.copy(album=null),members=if(op=="line" || op=="meshLine") setOf(album.wireToken()) else members)
 }
 
+internal val groupLineOrder=compareBy<GroupLine> { it.time }.thenBy { it.id }
+
+internal fun nextGroupLineTime(group:SubGroup,now:Long=System.currentTimeMillis()):Long =
+    maxOf(now,(group.lines.lastOrNull()?.time ?: 0L).coerceAtMost(now+59_999L)+1)
+
 internal fun groupTimelineRows(lines:List<GroupLine>):List<List<GroupLine>> =
-    lines.groupBy { line -> (line.author to line.album?.id) to line.id.takeIf { line.album==null } }
+    lines.sortedWith(groupLineOrder)
+        .groupBy { line -> (line.author to line.album?.id) to line.id.takeIf { line.album==null } }
         .values.map { row -> if(row.size==1) row else row.sortedBy { it.album?.position } }
 
 internal fun groupTimelineKey(row:List<GroupLine>):String {

@@ -386,6 +386,54 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         RadioButton(selected=selected,onClick=null,enabled=enabled)
     }
 }
+@Composable internal fun DirectMessagePrioritySettings(repo:Repository,state:VaultState) {
+    val scope=rememberCoroutineScope()
+    SettingsHeading(stringResource(LocalizedStrings.direct_message_priority_title))
+    Column(Modifier.selectableGroup()) {
+        RadioSetting(stringResource(LocalizedStrings.direct_message_priority_webrtc),
+            state.directMessagePriority==DirectMessagePriority.WEBRTC) {
+            scope.launch { repo.directMessagePriority(DirectMessagePriority.WEBRTC) }
+        }
+        RadioSetting(stringResource(LocalizedStrings.direct_message_priority_yggdrasil),
+            state.directMessagePriority==DirectMessagePriority.YGGDRASIL) {
+            scope.launch { repo.directMessagePriority(DirectMessagePriority.YGGDRASIL) }
+        }
+    }
+    SettingsHint(stringResource(LocalizedStrings.direct_message_priority_hint))
+}
+
+@Composable private fun DirectChatIdleSettings(repo:Repository,policy:ChatIdlePolicy) {
+    val scope=rememberCoroutineScope()
+    var editingOpen by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    SettingsHeading(stringResource(LocalizedStrings.direct_chat_idle_title))
+    SettingsActionButton(stringResource(LocalizedStrings.direct_chat_idle_closed_value,policy.closedMinutes)) { editingOpen=false }
+    SettingsActionButton(stringResource(LocalizedStrings.direct_chat_idle_open_value,policy.openMinutes)) { editingOpen=true }
+    SettingsHint(stringResource(LocalizedStrings.direct_chat_idle_hint))
+    editingOpen?.let { open ->
+        val selected=if(open) policy.openMinutes else policy.closedMinutes
+        val minutes=(listOf(1,2,3,4,5,10,15,20,30)+selected).distinct().sorted()
+        val scroll=rememberScrollState()
+        FrostedAlertDialog(
+            onDismissRequest={ editingOpen=null },
+            title={ Text(stringResource(if(open) LocalizedStrings.direct_chat_idle_open else LocalizedStrings.direct_chat_idle_closed)) },
+            text={
+                Column(Modifier.selectableGroup().scrollDecoration(scroll,transparentEdges=true).verticalScroll(scroll)) {
+                    for(value in minutes) {
+                        RadioSetting(stringResource(LocalizedStrings.direct_chat_idle_minutes,value),selected==value,
+                            enabled=if(open) value>=policy.closedMinutes else value<=policy.openMinutes) {
+                            editingOpen=null
+                            scope.launch {
+                                repo.chatIdlePolicy(if(open) policy.copy(openMinutes=value) else policy.copy(closedMinutes=value))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton={ SettingsActionButton(stringResource(LocalizedStrings.ui_done)) { editingOpen=null } }
+        )
+    }
+}
+
 @Composable fun CallSettings(repo: Repository,state: VaultState) {
     val scope=rememberCoroutineScope()
     val feedback=LocalSettingsFeedback.current
@@ -422,6 +470,7 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             VkTurnSettings()
             RtcServerSettings(scroll)
         }
+        if(!app.submarine.BuildConfig.GROUP_BOT) YggPeerDiagnostics(repo,state.yggPeerSettings)
     }
 }
 
@@ -1156,6 +1205,10 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             scope.launch { repo.internetMessages(enabled) }
         }
         SettingsHint(stringResource(LocalizedStrings.internet_messages_hint))
+        if(!app.submarine.BuildConfig.GROUP_BOT) {
+            DirectMessagePrioritySettings(repo,state)
+            DirectChatIdleSettings(repo,state.chatIdlePolicy)
+        }
         AnimatedVisibility(state.internetMessages) {
             Column {
                 SettingsHeading(stringResource(LocalizedStrings.direct_probe_timing))

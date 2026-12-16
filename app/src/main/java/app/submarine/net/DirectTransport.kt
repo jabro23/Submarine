@@ -45,6 +45,7 @@ internal fun Peer.usesConfiguredTls(ownDiskConfigured:Boolean):Boolean =
     host.isNotBlank() && (!ownDiskConfigured || diskUrl.isEmpty() || encryptionKey.isEmpty())
 /** Foreground-only direct TLS transport. No central service and no implicit trust on first use. */
 class DirectTransport(private val repo: Repository,private val listenPort:Int=DEFAULT_PORT) {
+    internal val yggdrasil=YggdrasilTransport(repo)
     // Short-lived call signaling only. Never replay a ringing invitation from the message outbox.
     var disk: DiskTransport? = null
     fun acceptCloudSignal(peer: String,signal: CallSignal):String? = receiveSignal(peer,signal)
@@ -142,6 +143,17 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
         disk?.start()
         running = scope.launch {
             supervisorScope {
+                if(!app.submarine.BuildConfig.GROUP_BOT) {
+                    launch { yggdrasil.listen() }
+                    launch {
+                        yggdrasil.sendQueued { peer ->
+                            val state=repo.state.value
+                            links.value[peer.id]?.connected!=true ||
+                                (state.directMessagePriority==DirectMessagePriority.YGGDRASIL &&
+                                    !peer.usesConfiguredTls(state.diskUrl.isNotEmpty()))
+                        }
+                    }
+                }
                 var listenerJob: Job? = null
                 val peers = mutableMapOf<String,Job>()
                 combine(repo.state,BackgroundConnection.directRestricted) { state, restricted ->

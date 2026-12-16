@@ -21,10 +21,9 @@ internal const val INTERNET_PROBE_FILE="capabilities-direct-probe.bin"
 internal const val INTERNET_PROOF_FILE="capabilities-direct-proof.bin"
 internal const val DIRECT_READINESS_TTL=35_000L
 private const val SIGNAL_LIFETIME=90_000L
-private const val PROBE_RETRY_INTERVAL=60_000L
-private const val NEGATIVE_RETRY_INTERVAL=45_000L
+private const val ACTIVE_PROBE_INTERVAL=5*60_000L
+private const val IDLE_PROBE_INTERVAL=10*60_000L
 private const val RECOVERY_RETRY_INTERVAL=5_000L
-private const val MAX_RETRY_INTERVAL=5*60_000L
 private const val DIRECT_CONNECT_TIMEOUT=45_000L
 private const val EMPTY_ICE_RETRIES=2
 private const val EMPTY_ICE_RETRY_DELAY=650L
@@ -32,7 +31,9 @@ private const val BACKGROUND_GRACE=15_000L
 private const val ICE_DISCONNECT_GRACE=12_000L
 private const val DIRECT_KEEPALIVE=45_000L
 private const val MAX_DIRECT_FRAME=30_000
-private const val IDLE_TIMEOUT=300_000L
+
+internal fun directProbeDue(last:Long?,now:Long,active:Boolean):Boolean =
+    last==null || now-last>=if(active) ACTIVE_PROBE_INTERVAL else IDLE_PROBE_INTERVAL
 
 @Serializable internal data class InternetSignal(
     val session:String,val offer:Boolean,val createdAt:Long,val sdp:String,
@@ -52,11 +53,16 @@ private const val IDLE_TIMEOUT=300_000L
 
     fun confirms(probe:DirectReadiness,now:Long=System.currentTimeMillis()):Boolean =
         available==true && nonce==probe.nonce && valid(now) && probe.available==null && probe.valid(now)
+
+    fun canAcceptOffer(now:Long=System.currentTimeMillis()):Boolean =
+        available==true && createdAt in (now-SIGNAL_LIFETIME)..(now+10_000)
 }
 
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable private data class InternetFrame(
     val session:String,val event:Event?=null,val receipt:String?=null,val typing:Boolean?=null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val chatOpen:Boolean?=null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val chatIdlePolicy:ChatIdlePolicy?=null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val call:CallSignal?=null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val callReceipt:String?=null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val callData:String?=null
@@ -82,7 +88,6 @@ internal class InternetMessages(
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private val sessions=linkedMapOf<String,Session>()
     private val attempts=mutableMapOf<String,Long>()
-    private val retryRounds=mutableMapOf<String,Int>()
     private val recoveryPeers=linkedMapOf<String,Long>()
     private val accepted=mutableMapOf<String,Pair<String,Long>>()
     private val pendingProbes=MutableStateFlow<Map<String,DirectReadiness>>(emptyMap())
@@ -94,7 +99,6 @@ internal class InternetMessages(
     private var factory:PeerConnectionFactory?=null
     private var focus:String?=null
     private var focusProbePending=false
-    private var retryUnansweredFocus=false
     private var reconnectFocused=false
     private var resumePeer:String?=null
     private var typingUntil=0L
@@ -103,10 +107,12 @@ internal class InternetMessages(
 
     fun focus(peer:String?)=scope.launch {
         if(focus!=peer) {
-            focus?.let { sessions[it]?.sendTyping(false) }
+            val previous=focus
+            previous?.let { sessions[it]?.sendTyping(false) }
             focus=peer
+            previous?.let { sessions[it]?.announceFocus(elapsedNow()) }
+            peer?.let { sessions[it]?.announceFocus(elapsedNow()) }
             focusProbePending=peer!=null && repo.state.value.directProbeOnOpen
-            retryUnansweredFocus=focusProbePending
             reconnectFocused=false
             resumePeer=null
             typingUntil=0
@@ -133,11 +139,8 @@ internal class InternetMessages(
         val peer=focus
         if(peer!=null && peer !in sessions &&
             (peer==resumePeer || paused!=null && repo.state.value.directProbeOnOpen)) {
-            attempts.remove(peer)
-            retryRounds.remove(peer)
             reconnectFocused=peer==resumePeer
             focusProbePending=true
-            retryUnansweredFocus=repo.state.value.directProbeOnOpen
             probeFocusedChat()
         }
         resumePeer=null
@@ -157,14 +160,19 @@ internal class InternetMessages(
         sessions[peer]?.takeUnless { it.open }?.close()
         recoveryPeers.remove(peer)
         if(peer==focus) reconnectFocused=false
-        attempts[peer]=elapsedNow()+PROBE_RETRY_INTERVAL
+        attempts[peer]=elapsedNow()
     }
 
     suspend fun answerProbe(peer:String,probe:DirectReadiness):DirectReadiness? = withContext(Dispatchers.Main.immediate) {
         if(probe.available!=null || !probe.valid()) return@withContext null
         val available=if(BackgroundConnection.visible && configured(peer)) localReadiness() ?: return@withContext null else false
         val answer=DirectReadiness(probe.nonce,System.currentTimeMillis(),available)
-        if(answer.available==true) { servers.warmUp(scope); answeredProbes[peer]=answer }
+        if(answer.available==true) {
+            answeredProbes[peer]?.takeIf { it.nonce==probe.nonce }?.let { return@withContext it }
+            attempts.remove(peer)
+            servers.warmUp(scope)
+            answeredProbes[peer]=answer
+        }
         answer
     }
 
@@ -172,7 +180,6 @@ internal class InternetMessages(
         val probe=pendingProbes.value[peer] ?: return@withContext
         if(!proof.valid() || proof.available==null || proof.nonce!=probe.nonce) return@withContext
         pendingProbes.value-=peer
-        if(proof.available==false && retryRounds[peer]==1) attempts[peer]=elapsedNow()+NEGATIVE_RETRY_INTERVAL
         if(proof.confirms(probe) && canStart(peer)) {
             val session=create(peer,newId(),true,probe.nonce) ?: return@withContext
             sessions[peer]=session
@@ -195,7 +202,7 @@ internal class InternetMessages(
             return@withContext true
         }
         val probe=answeredProbes[peer]
-        if(probe==null || probe.nonce!=signal.readinessNonce || !probe.valid()) {
+        if(probe==null || probe.nonce!=signal.readinessNonce || !probe.canAcceptOffer()) {
             Diagnostics.info { "direct messages: offer has no matching readiness proof" }
             return@withContext true
         }
@@ -206,6 +213,7 @@ internal class InternetMessages(
         if(current==null && sessions.size>=2) return@withContext true
         val session=create(peer,signal.session,false,signal.readinessNonce) ?: return@withContext true
         answeredProbes.remove(peer)
+        attempts[peer]=now
         current?.close()
         sessions[peer]=session
         connecting(peer)
@@ -234,31 +242,25 @@ internal class InternetMessages(
         sessions[peer]?.sendCallOffer(signal)==true
     }
 
-    suspend fun tick(uploaded:Set<String>)=withContext(Dispatchers.Main.immediate) {
+    suspend fun tick(uploaded:Set<String>,canDispatchQueued:(Peer)->Boolean={ true })=withContext(Dispatchers.Main.immediate) {
         val state=repo.state.value
         val now=elapsedNow()
         val backgroundExpired=backgroundSince?.let { now-it>=BACKGROUND_GRACE }==true
-        attempts.entries.removeAll { it.value<=now }
+        attempts.entries.removeAll { (peer,last) -> peer!=focus && now-last>=IDLE_PROBE_INTERVAL }
         recoveryPeers.entries.removeAll { it.value<=now || !configured(it.key) }
-        retryRounds.keys.retainAll(recoveryPeers.keys)
-        // Retry one lost probe on an open chat. An explicit negative answer stays idle.
         val probes=pendingProbes.value
-        if(retryUnansweredFocus && probes[focus]?.valid()==false) {
-            retryUnansweredFocus=false
-            focusProbePending=true
-        }
         if(probes.values.any { !it.valid() }) pendingProbes.value=probes.filterValues { it.valid() }
-        answeredProbes.entries.removeAll { !it.value.valid() }
+        answeredProbes.entries.removeAll { !it.value.canAcceptOffer() }
         for(session in sessions.values.toList()) {
             session.clearFinished(state.outbox,uploaded,now)
             when {
                 !enabled(session.peer) || backgroundExpired -> session.close()
                 session.disconnectedAt?.let { now-it>=ICE_DISCONNECT_GRACE }==true -> session.close(reconnect=true)
-                now-session.activityAt>(if(session.open) IDLE_TIMEOUT else DIRECT_CONNECT_TIMEOUT) -> {
+                (if(session.open) session.idleExpired(now) else now-session.activityAt>DIRECT_CONNECT_TIMEOUT) -> {
                     if(!session.open) Diagnostics.info { "direct messages: signaling or ICE timed out" }
                     session.close()
                 }
-                session.open && session.peer==focus && BackgroundConnection.visible -> session.keepAlive(now)
+                session.open && BackgroundConnection.visible -> session.keepAlive(now)
             }
         }
         if(!state.internetMessages || !BackgroundConnection.visible) return@withContext
@@ -274,7 +276,9 @@ internal class InternetMessages(
         }
         diskFallback.entries.removeAll { it.key !in state.outbox || it.value<=now }
         if(state.outbox.isEmpty() || sessions.values.none { it.open }) return@withContext
-        val directSessions=sessions.values.filter { it.open }.associateBy { it.peer }
+        val directSessions=sessions.values.filter { session ->
+            session.open && state.peers.firstOrNull { it.id==session.peer }?.let(canDispatchQueued)==true
+        }.associateBy { it.peer }
         for(event in state.outbox.asSequence().filterNot { it in uploaded }.mapNotNull { state.events.eventById(it) }.filter { it.canUseInternetMessages() }) {
             directSessions[event.chatId]?.sendEvent(event)
         }
@@ -284,8 +288,7 @@ internal class InternetMessages(
         // The foreground transport also stops entirely when background reception is disabled.
         resumePeer=if(preserveResume) focus?.takeIf { sessions[it]?.open==true } ?: resumePeer else null
         sessions.values.toList().forEach { it.close() }
-        attempts.clear()
-        retryRounds.clear()
+        if(!preserveRecovery && !preserveResume) attempts.clear()
         if(!preserveRecovery) recoveryPeers.clear()
         nextRecoveryAt=0L
         pendingProbes.value=emptyMap()
@@ -305,11 +308,12 @@ internal class InternetMessages(
     private fun enabled(peer:String)=localReadiness()==true && configured(peer)
 
     private fun canStart(peer:String)=enabled(peer) && BackgroundConnection.visible && peer !in sessions && sessions.size<2
-    private fun canProbe(peer:String,now:Long)=canStart(peer) && pendingProbes.value[peer]?.valid()!=true && (attempts[peer] ?: 0L)<=now
+    private fun canProbe(peer:String,now:Long)=canStart(peer) && pendingProbes.value[peer]?.valid()!=true &&
+        answeredProbes[peer]?.canAcceptOffer()!=true && directProbeDue(attempts[peer],now,(recoveryPeers[peer] ?: 0L)>now)
 
     private fun probeFocusedChat() {
         val peer=focus ?: return
-        if(!reconnectFocused && (!focusProbePending || !repo.state.value.directProbeOnOpen)) return
+        if(!reconnectFocused && peer !in attempts && (!focusProbePending || !repo.state.value.directProbeOnOpen)) return
         if(peer in sessions || pendingProbes.value[peer]?.valid()==true) {
             focusProbePending=false
             reconnectFocused=false
@@ -327,16 +331,13 @@ internal class InternetMessages(
         if(recoveryPeers.size>6) {
             val oldest=recoveryPeers.keys.first()
             recoveryPeers.remove(oldest)
-            retryRounds.remove(oldest)
         }
     }
 
     private fun offer(peer:String) {
         val now=elapsedNow()
         if(!canProbe(peer,now)) return
-        val round=((retryRounds[peer] ?: 0)+1).coerceAtMost(4)
-        retryRounds[peer]=round
-        attempts[peer]=now+minOf(MAX_RETRY_INTERVAL,PROBE_RETRY_INTERVAL shl (round-1))
+        attempts[peer]=now
         val probe=DirectReadiness(newId(),System.currentTimeMillis())
         pendingProbes.value+=peer to probe
         servers.warmUp(scope)
@@ -377,8 +378,11 @@ internal class InternetMessages(
         private var emptyIceRetry:Job?=null
         private var typingSentAt=0L
         private var typingSent=false
-        private var connectedAt=0L
         private var keepAliveAt=0L
+        private var remoteChatOpen=false
+        private var remoteIdlePolicy:ChatIdlePolicy?=null
+        private var announcedIdlePolicy:ChatIdlePolicy?=null
+        private val chatIdle=ChatIdleWindow(elapsedNow())
         private var usesRelay:Boolean=false
         private val waiting=linkedMapOf<String,Long>()
         private val waitingCalls=linkedMapOf<String,CompletableDeferred<Boolean>>()
@@ -388,7 +392,7 @@ internal class InternetMessages(
             }).apply { sdpSemantics=PeerConnection.SdpSemantics.UNIFIED_PLAN },
             object:PeerConnection.Observer {
                 override fun onIceGatheringChange(state:PeerConnection.IceGatheringState) {
-                    if(state==PeerConnection.IceGatheringState.COMPLETE) post(::publish)
+                    if(state==PeerConnection.IceGatheringState.COMPLETE) post { publish() }
                 }
                 override fun onIceConnectionChange(state:PeerConnection.IceConnectionState) {
                     Diagnostics.info { "direct messages: ICE $state" }
@@ -416,9 +420,10 @@ internal class InternetMessages(
             if(live && enabled(peer)) {
                 open=true
                 activityAt=elapsedNow()
-                connectedAt=activityAt
                 keepAliveAt=activityAt
-                retryRounds.remove(peer)
+                chatIdle.activity(activityAt)
+                announceFocus(activityAt)
+                attempts.remove(peer)
                 Diagnostics.info { "direct messages: data channel opened" }
                 online(peer,false)
                 reportSelectedRoute()
@@ -458,7 +463,12 @@ internal class InternetMessages(
                 connection.setLocalDescription(observer(set={
                     localSet=true
                     if(connection.iceGatheringState()==PeerConnection.IceGatheringState.COMPLETE) publish()
-                    else scope.launch { delay(7_000); if(live) publish() }
+                    else scope.launch {
+                        delay(7_000)
+                        if(live) publish(allowHostOnly=false)
+                        delay(5_000)
+                        if(live) publish()
+                    }
                 }),sdp)
             })
             if(initiator) connection.createOffer(observer,MediaConstraints()) else connection.createAnswer(observer,MediaConstraints())
@@ -489,11 +499,13 @@ internal class InternetMessages(
             }
         }
 
-        private fun publish() {
+        private fun publish(allowHostOnly:Boolean=true) {
             if(!enabled(peer)) { close(); return }
             if(!localSet || announced) return
             val sdp=connection.localDescription?.description ?: return
             val candidates=sdp.lineSequence().filter { it.startsWith("a=candidate:") }.toList()
+            // The Disk signaling sends one SDP, so a late STUN candidate cannot be added to it.
+            if(!allowHostOnly && candidates.none { " typ srflx " in it || " typ relay " in it }) return
             if(candidates.isEmpty()) {
                 retryEmptyIce()
                 return
@@ -556,6 +568,7 @@ internal class InternetMessages(
             waiting[event.id]=now
             sending.value=sending.value+event.id
             activityAt=now
+            chatIdle.activity(now)
             return true
         }
 
@@ -577,13 +590,22 @@ internal class InternetMessages(
                 typingSent=active
                 typingSentAt=now
                 activityAt=now
+                if(active) chatIdle.activity(now)
             }
         }
 
+        fun idleExpired(now:Long)=chatIdle.expired(now,focus==peer,remoteChatOpen,repo.state.value.chatIdlePolicy,remoteIdlePolicy)
+
+        fun announceFocus(now:Long) {
+            idleExpired(now)
+            if(!open || disconnectedAt!=null) return
+            val policy=repo.state.value.chatIdlePolicy.normalized()
+            if(policy!=announcedIdlePolicy && send(InternetFrame(id,chatIdlePolicy=policy))) announcedIdlePolicy=policy
+            if(send(InternetFrame(id,chatOpen=focus==peer))) keepAliveAt=now
+        }
+
         fun keepAlive(now:Long) {
-            if(disconnectedAt!=null || now-maxOf(activityAt,keepAliveAt)<DIRECT_KEEPALIVE) return
-            keepAliveAt=now
-            if(send(InternetFrame(id))) activityAt=now
+            if(now-keepAliveAt>=DIRECT_KEEPALIVE || announcedIdlePolicy!=repo.state.value.chatIdlePolicy.normalized()) announceFocus(now)
         }
 
         suspend fun sendCallOffer(signal:CallSignal):Boolean {
@@ -594,6 +616,7 @@ internal class InternetMessages(
                 if(!send(InternetFrame(id,call=signal,callData=signal.sharedInvite?.wireData()))) false
                 else {
                     activityAt=elapsedNow()
+                    chatIdle.activity(activityAt)
                     withTimeoutOrNull(1_500L) { receipt.await() }==true
                 }
             } finally { waitingCalls.remove(signal.id) }
@@ -620,6 +643,12 @@ internal class InternetMessages(
                     recipient,Base64.decode(content,Base64.NO_WRAP)).decodeToString())
                 if(frame.session!=id || !live) return
                 activityAt=elapsedNow()
+                frame.chatIdlePolicy?.let { remoteIdlePolicy=it.normalized() }
+                frame.chatOpen?.let {
+                    remoteChatOpen=it
+                    idleExpired(activityAt)
+                }
+                if(frame.event!=null || frame.call!=null || frame.typing==true) chatIdle.activity(activityAt)
                 frame.typing?.let {
                     Diagnostics.info { "direct messages: typing ${if(it) "started" else "stopped"}" }
                     online(peer,it)
@@ -657,9 +686,9 @@ internal class InternetMessages(
                 sessions.remove(peer)
                 online(peer,null)
                 val now=elapsedNow()
-                if(open && now-connectedAt>=RECOVERY_RETRY_INTERVAL && enabled(peer)) {
-                    attempts[peer]=now+RECOVERY_RETRY_INTERVAL
-                    if(reconnect && peer==focus && BackgroundConnection.visible) reconnectFocused=true
+                if(reconnect && open && BackgroundConnection.visible && enabled(peer)) {
+                    attempts[peer]=now
+                    if(peer==focus) reconnectFocused=true
                 }
             }
             waiting.keys.forEach { diskFallback[it]=elapsedNow()+15_000 }

@@ -56,6 +56,16 @@ import java.util.Locale
 @OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun ChatScreen(repo: Repository,chat: String,peer: Peer?,messages: List<Message>,link: LinkState?,draft: String,onDraft: (String)->Unit,quote: String,editing: Boolean,files: List<Attachment>,busy: Boolean,back: ()->Unit,cancel: ()->Unit,attach: ()->Unit,send: (Boolean)->Unit,call: ()->Unit,exportHistory: ()->Unit,clearHistory: ()->Unit,replySelection: ()->Unit,forwardSelection: ()->Unit,selected: Set<String>,toggle: (Message)->Unit,clearSelection: ()->Unit,deleteSelection: ()->Unit,editSelection: ()->Unit,menu: (Message)->Unit,open: (Message)->Unit,save: (Message)->Unit,info: ()->Unit,openGroup:(String)->Unit={},removeContact: ()->Unit = {},manualRead: Boolean = false,reportRead: ()->Unit = {},videoCall:()->Unit={},attachmentPickerOpen:Boolean=false,discardAttachment:(Attachment)->Unit={cancel()},onGif:((Attachment)->Unit)?=null,videoOverlay:@Composable ((String)->Boolean)->Unit={},preparing:Boolean=false,clearAttachments:()->Unit={files.forEach(discardAttachment)},readingVisible:Boolean=true,sendCircle:(suspend (Attachment)->Unit)?=null,cancelReply:()->Unit=cancel,sharedHistoryBackdrop:ScrolledBackdrop?=null,preparedHistory:PreparedChatHistory?=null,showAudioPlayer:Boolean=true,replyTarget:ReplyReference?=null,navigationInset:Dp=0.dp,statusInset:Dp=0.dp,attachmentJump:String?=null,onAttachmentJump:()->Unit={},showContactMarks:Boolean?=null,onContactMarksShown:()->Unit={}) {
     val deliveryState by repo.state.collectAsStateWithLifecycle()
+    val cloudKey=peer?.encryptionKey.orEmpty()
+    val postQuantumKey by produceState<String?>(null,cloudKey) {
+        val supported=cloudKey.isNotEmpty() && withContext(Dispatchers.IO) {
+            runCatching {
+                app.submarine.net.PostQuantumCloud.importPublic(android.util.Base64.decode(cloudKey,android.util.Base64.DEFAULT))!=null
+            }.getOrDefault(false)
+        }
+        value=cloudKey.takeIf { supported }
+    }
+    val postQuantum=postQuantumKey==cloudKey
     val typingBelow=deliveryState.internetMessages && deliveryState.typingStatusBelowComposer
     var remoteTyping by remember(chat) { mutableStateOf(false) }
     LaunchedEffect(chat,link?.typingUntil) {
@@ -349,7 +359,9 @@ import java.util.Locale
                 size=if(floating) 40.dp else 50.dp,actor=peer?.id,previewEnabled=true,
                 directLink=link?.connected==true && link.internetDetails?.relayed!=true)
             }
-            Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).clickable(onClick=info).padding(horizontal=4.dp)) {
+            Box(Modifier.weight(1f),contentAlignment=Alignment.CenterStart) {
+            Column(Modifier.fillMaxWidth().padding(end=if(postQuantum) 20.dp else 0.dp)
+                .clip(RoundedCornerShape(16.dp)).clickable(onClick=info).padding(horizontal=4.dp)) {
                 ChatHeaderName(peer?.displayName ?: stringResource(LocalizedStrings.chat_list_saved_messages),Modifier.nickShimmer(peer?.id),
                     color=nickColor(peer?.id),alert=deliveryState.conversationAlerts[chat],compact=floating)
                 val diskContact=peer?.diskUrl?.isNotEmpty()==true
@@ -367,8 +379,23 @@ import java.util.Locale
                 }
                 androidx.compose.animation.Crossfade(subtitle to (remoteTyping && !typingBelow),label="groupOrProfileStatus") { (value,typing) ->
                     if(typing) DirectTypingIndicator(compact=floating)
-                    else ContactSubtitle(value.ifEmpty { "\u00a0" },compact=floating)
+                    else ContactSubtitle(value.ifEmpty { "\u00a0" },compact=floating,fadeOverflow=postQuantum)
                 }
+            }
+            if(postQuantum) {
+                var showEncryption by remember(chat) { mutableStateOf(false) }
+                Box(Modifier.align(Alignment.CenterEnd)) {
+                    IconButton(onClick={showEncryption=true},modifier=Modifier.size(40.dp)) {
+                        Icon(Icons.Outlined.VerifiedUser,stringResource(R.string.chat_pq_encryption),
+                            modifier=Modifier.size(20.dp),tint=MaterialTheme.colorScheme.primary)
+                    }
+                    FrostedDropdownMenu(showEncryption,{showEncryption=false},scrolledBackdrop=scrolledBackdrop,
+                        allowStandardBlur=true) {
+                        Text(stringResource(R.string.chat_pq_explanation),Modifier.widthIn(max=260.dp).padding(14.dp),
+                            style=MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
             }
             }
             ConversationHeaderPart(floating,scrolledBackdrop,opacity,spacing=if(floating) 0.dp else 8.dp) {
@@ -411,6 +438,23 @@ import java.util.Locale
         }
         PinNavigation(pins,navigationRows,scrolledBackdrop=scrolledBackdrop)
         Box(Modifier.weight(1f).fillMaxWidth()) {
+        if(peer!=null && fullTimeline.isEmpty() && incomingHints.isEmpty()) {
+            val explanation=when {
+                postQuantum -> R.string.chat_pq_explanation
+                cloudKey.isNotEmpty() -> R.string.chat_encryption_cloud
+                else -> R.string.chat_encryption_tls
+            }
+            Surface(Modifier.align(Alignment.Center).padding(horizontal=28.dp).widthIn(max=340.dp),
+                shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha=.94f)) {
+                Column(Modifier.padding(16.dp),horizontalAlignment=Alignment.CenterHorizontally,
+                    verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Outlined.Lock,null,tint=MaterialTheme.colorScheme.primary)
+                    Text(stringResource(R.string.chat_encryption_title),style=MaterialTheme.typography.titleSmall)
+                    Text(stringResource(explanation),style=MaterialTheme.typography.bodySmall,
+                        textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                }
+            }
+        }
         val historyOverscroll=rememberBackdropOverscroll(scrolledBackdrop)
         val joinedBackdrop=rememberJoinedMessageBackdrop(ranges!=null)
         CompositionLocalProvider(LocalPauseAttachmentAnimations provides recordingCircle,LocalHistoryMediaWork provides mediaWork,
