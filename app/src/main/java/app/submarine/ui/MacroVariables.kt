@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -44,11 +45,11 @@ import kotlinx.coroutines.delay
     radioAction:(()->Unit)?=null,
     radioSelected:Boolean=false,
     preserveKeyboard:Boolean=false,
-    pixelCat:PixelCatMacro?=null,
+    pixelPet:PixelPetMacro?=null,
     insert:(String)->Unit
 ) {
     val values=state?.localMacroValues().orEmpty()
-    if(values.isEmpty() && commands.isEmpty() && openTrains==null && openWeather==null && radioAction==null && pixelCat==null) return
+    if(values.isEmpty() && commands.isEmpty() && openTrains==null && openWeather==null && radioAction==null && pixelPet==null) return
     var expanded by remember { mutableStateOf(false) }
     var keepAnchorFocus by remember { mutableStateOf(false) }
     val anchorView=LocalView.current
@@ -58,7 +59,7 @@ import kotlinx.coroutines.delay
         expanded=true
     }
     BackHandler(expanded && keepAnchorFocus) { expanded=false }
-    val label=stringResource(when { openTrains!=null || openWeather!=null || radioAction!=null || pixelCat!=null -> Strings.macro_title; commands.isEmpty() -> Strings.macro_insert_variable
+    val label=stringResource(when { openTrains!=null || openWeather!=null || radioAction!=null || pixelPet!=null -> Strings.macro_title; commands.isEmpty() -> Strings.macro_insert_variable
         else -> Strings.macro_insert_command_or_variable })
     val indicatorDescription=stringResource(Strings.train_countdown_active)
     Box(modifier,contentAlignment=Alignment.Center) {
@@ -85,9 +86,13 @@ import kotlinx.coroutines.delay
                     leadingIcon={ Icon(Icons.Outlined.Train,null) },onClick={ expanded=false; openTrains() })
                 if(openWeather!=null) MacroMenuItem(text={ Text(stringResource(Strings.weather_macro_title)) },
                     leadingIcon={ Icon(Icons.Outlined.WbSunny,null) },onClick={ expanded=false; openWeather() })
-                if(pixelCat!=null) MacroMenuItem(
-                    text={ Text(stringResource(if(pixelCat.visible) Strings.pixel_cat_hide else Strings.pixel_cat_show)) },
-                    leadingIcon={ Icon(Icons.Outlined.Pets,null) },onClick={ expanded=false; pixelCat.toggle() })
+                if(pixelPet!=null) for(pet in PixelPet.entries) MacroMenuItem(
+                    text={ Text(stringResource(if(pixelPet.active==pet) pet.hide else pet.show)) },
+                    leadingIcon={
+                        if(pet==PixelPet.CAT) Icon(Icons.Outlined.Pets,null)
+                        else Canvas(Modifier.size(24.dp)) { drawOctopus(PetPose.WATCH,0f) }
+                    },
+                    onClick={ expanded=false; pixelPet.toggle(pet) })
                 for(command in commands) MacroMenuItem(
                     text={ Text("${command.command} · ${command.name}") },
                     onClick={ expanded=false; insert(command.command) }

@@ -390,6 +390,10 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
     val scope=rememberCoroutineScope()
     SettingsHeading(stringResource(LocalizedStrings.direct_message_priority_title))
     Column(Modifier.selectableGroup()) {
+        RadioSetting(stringResource(LocalizedStrings.direct_message_priority_auto),
+            state.directMessagePriority==DirectMessagePriority.AUTO) {
+            scope.launch { repo.directMessagePriority(DirectMessagePriority.AUTO) }
+        }
         RadioSetting(stringResource(LocalizedStrings.direct_message_priority_webrtc),
             state.directMessagePriority==DirectMessagePriority.WEBRTC) {
             scope.launch { repo.directMessagePriority(DirectMessagePriority.WEBRTC) }
@@ -470,7 +474,7 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             VkTurnSettings()
             RtcServerSettings(scroll)
         }
-        if(!app.submarine.BuildConfig.GROUP_BOT) YggPeerDiagnostics(repo,state.yggPeerSettings)
+        if(!app.submarine.BuildConfig.GROUP_BOT) YggPeerDiagnostics(repo,state.yggPeerSettings,scroll,state.yggdrasilEnabled)
     }
 }
 

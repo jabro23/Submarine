@@ -515,6 +515,13 @@
     <string name="pixel_cat_hide">Спрятать котика</string>
     <string name="pixel_cat_touch">Погладить котика</string>
     <string name="pixel_cat_sleep">Уложить котика спать</string>
+    <string name="pixel_octopus_show">Выпустить осьминога</string>
+    <string name="pixel_octopus_hide">Спрятать осьминога</string>
+    <string name="pixel_octopus_touch">Погладить осьминога</string>
+    <string name="pixel_octopus_sleep">Уложить осьминога спать</string>
+    <string name="pixel_pet_wake">Разбудить питомца</string>
+    <string name="pixel_pet_sleeping">Спит</string>
+    <string name="pixel_pet_ball">Мячик котика</string>
     <string name="ui_share_your_contact_by_qr_or_link">"Поделитесь своим контактом по QR или ссылке. Собеседник сможет отправить вам своё приглашение для взаимного добавления."</string>
     <string name="ui_short_vibration_before_recording">"Короткая вибрация перед записью"</string>
     <string name="ui_show_the_time_of_each_message">"Показывать время каждого сообщения"</string>

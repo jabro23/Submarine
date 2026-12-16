@@ -3,6 +3,8 @@ package app.submarine.net
 import android.os.SystemClock
 import app.submarine.BackgroundConnection
 import app.submarine.core.ChatIdlePolicy
+import app.submarine.core.CallSignal
+import app.submarine.core.callWithInvitation
 import app.submarine.core.DEFAULT_PORT
 import app.submarine.core.DirectMessagePriority
 import app.submarine.core.Event
@@ -12,10 +14,15 @@ import app.submarine.core.Peer
 import app.submarine.core.codec
 import app.submarine.core.eventById
 import app.submarine.core.publishedStatus
+import app.submarine.core.validCallSignal
+import app.submarine.core.wireData
 import app.submarine.data.Repository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -57,8 +64,13 @@ internal fun parseYggdrasilAddress(value:String):Inet6Address? {
 internal class YggdrasilTransport(
     private val repo:Repository,
     private val bootstrapPeers:String?=null,
+    private val acceptCall:(String,CallSignal)->String?={ _,_ -> null },
     private val directAvailable:()->Boolean={ !BackgroundConnection.directRestrictedNow() }
 ) {
+    internal data class ActivePeer(val since:Long,val latest:Long)
+    private val active=MutableStateFlow<Map<String,ActivePeer>>(emptyMap())
+    val activePeers=active.asStateFlow()
+
     private data class Endpoint(val destination:String,val expiresAt:Long)
     private data class Proxy(val port:Int,val gate:ByteArray)
     private data class LocalRoute(val destination:String,val address:Inet6Address?=null,val proxy:Proxy?=null)
@@ -87,12 +99,38 @@ internal class YggdrasilTransport(
         peer?.let { recentSockets[it]?.probeAt=0 }
     }
 
+    private fun verifiedPeer(peer:String,now:Long) {
+        if(enabled()) active.update { peers ->
+            val since=peers[peer]?.takeIf { now-it.latest<YGG_FOCUS_TIMEOUT }?.since ?: now
+            peers+(peer to ActivePeer(since,now))
+        }
+    }
+
     private fun enabled()=repo.state.value.yggdrasilEnabled && directAvailable()
 
     fun localAddress():String?=local?.takeIf { enabled() && (it.proxy==null || EmbeddedYggdrasil.connected()) }?.destination
 
     private fun destination(peer:Peer,now:Long)=peers[peer.id]?.takeIf { it.expiresAt>now }?.destination
         ?: peer.yggdrasilKey.takeIf(::isYggNode)
+
+    fun supportsCalls(peer:Peer):Boolean = EmbeddedYggdrasil.available && enabled() &&
+        peer.encryptionKey.isNotEmpty() && destination(peer,SystemClock.elapsedRealtime())?.let(::isYggNode)==true
+
+    suspend fun sendCall(peer:Peer,signal:CallSignal,waitForRoute:Boolean,maySend:()->Boolean={ true }):Boolean {
+        val source=local?.takeIf { it.proxy!=null } ?: return false
+        if(!supportsCalls(peer) || !EmbeddedYggdrasil.connected() || !validCallSignal(signal)) return false
+        val target=destination(peer,SystemClock.elapsedRealtime()) ?: return false
+        return try {
+            val state=repo.state.value
+            val packet=Packet(name=state.name,status=state.publishedStatus(),call=signal,data=signal.sharedInvite?.wireData())
+            val sealed=repo.cloudCrypto.encrypt(peer,codec.encodeToString(Packet.serializer(),packet).encodeToByteArray())
+            sealed.size<=MAX_YGG_PACKET && transmit(peer,source,target,waitForRoute,sealed,signal.id,maySend)
+        } catch(e:CancellationException) { throw e }
+        catch(e:Exception) {
+            android.util.Log.d("SubmarineYgg","Call signal failed: ${e.javaClass.simpleName}")
+            false
+        }
+    }
 
     fun canDispatch(peer:Peer):Boolean {
         val source=local ?: return false
@@ -157,6 +195,7 @@ internal class YggdrasilTransport(
                             (settings.custom!=currentSettings.custom || settings.customFirst!=currentSettings.customFirst)) break
                         val now=SystemClock.elapsedRealtime()
                         if(now>=verifyAt) {
+                            active.update { peers -> peers.filterValues { now-it.latest<YGG_FOCUS_TIMEOUT } }
                             recentSockets.values.forEach {
                                 if(it.probeAt<=now && recentSockets.remove(it.peer,it)) {
                                     launch(start=kotlinx.coroutines.CoroutineStart.ATOMIC) { refreshFocus(it) }
@@ -185,6 +224,7 @@ internal class YggdrasilTransport(
             catch(_:Exception) { delay(3_000) }
             finally {
                 local=null
+                active.value=emptyMap()
                 recentSockets.values.forEach {
                     if(recentSockets.remove(it.peer,it)) runCatching { it.socket.close() }
                 }
@@ -215,16 +255,7 @@ internal class YggdrasilTransport(
             val packet=Packet(name=state.name,status=state.publishedStatus(),event=event)
             val sealed=repo.cloudCrypto.encrypt(peer,codec.encodeToString(Packet.serializer(),packet).encodeToByteArray())
             if(sealed.size>MAX_YGG_PACKET) return false
-            val cached=recentSockets[peer.id]?.takeIf {
-                it.peer==peer.id && it.destination==destination && it.route===source
-            }
-            val reused=if(cached!=null && recentSockets.remove(peer.id,cached)) {
-                try { exchange(cached,source,sealed,event.id) }
-                catch(_:java.io.IOException) { false }
-            } else false
-            val acknowledged=reused || openSocket(peer.id,destination,source,waitForRoute)?.let {
-                exchange(it,source,sealed,event.id)
-            }==true
+            val acknowledged=transmit(peer,source,destination,waitForRoute,sealed,event.id)
             if(!acknowledged) deferRetry()
             if(acknowledged) {
                 repo.acknowledge(event,MessageRoute.YGGDRASIL)
@@ -241,6 +272,20 @@ internal class YggdrasilTransport(
             deferRetry()
             false
         } finally { sending.remove(event.id) }
+    }
+
+    private fun transmit(peer:Peer,source:LocalRoute,destination:String,waitForRoute:Boolean,
+        sealed:ByteArray,id:String,maySend:()->Boolean={ true }):Boolean {
+        if(!maySend()) return false
+        val cached=recentSockets[peer.id]?.takeIf { it.destination==destination && it.route===source }
+        val reused=if(cached!=null && recentSockets.remove(peer.id,cached)) {
+            try { exchange(cached,source,sealed,id) }
+            catch(_:java.io.IOException) { false }
+        } else false
+        return reused || (maySend() && openSocket(peer.id,destination,source,waitForRoute)?.let {
+            if(maySend()) exchange(it,source,sealed,id)
+            else { runCatching { it.socket.close() }; false }
+        }==true)
     }
 
     private fun openSocket(peer:String,destination:String,source:LocalRoute,waitForRoute:Boolean):OpenSocket? {
@@ -290,6 +335,7 @@ internal class YggdrasilTransport(
             if(input.readUTF()!=event) return false
             connection.lastDeliveryAt=SystemClock.elapsedRealtime()
             connection.idle.activity(connection.lastDeliveryAt)
+            if(local===source) verifiedPeer(connection.peer,connection.lastDeliveryAt)
             socket.soTimeout=350
             val reusable=runCatching {
                 when(input.read()) {
@@ -350,6 +396,7 @@ internal class YggdrasilTransport(
             if(!connection.idle.expired(refreshedAt,focusedPeer==connection.peer,connection.remoteOpen,
                     localPolicy,connection.remotePolicy)) {
                 retained=retainSocket(connection,replace=false)
+                if(retained) verifiedPeer(connection.peer,refreshedAt)
             }
         } catch(_:java.io.IOException) { /* A closed or expired socket is replaced on the next send. */ }
         finally { if(!retained) runCatching { connection.socket.close() } }
@@ -360,7 +407,7 @@ internal class YggdrasilTransport(
             if(enabled() && local!=null) {
                 val state=repo.state.value
                 val targets=state.peers.filter {
-                    (it.diskUrl.isEmpty() || state.directMessagePriority==DirectMessagePriority.YGGDRASIL) &&
+                    (it.diskUrl.isEmpty() || state.directMessagePriority!=DirectMessagePriority.WEBRTC) &&
                         shouldTry(it)
                 }.associateBy { it.id }
                 val firstByPeer=state.outbox.asSequence().mapNotNull(state.events::eventById)
@@ -402,17 +449,26 @@ internal class YggdrasilTransport(
                     if(sharedPolicy) writeIdlePolicy(localPolicy)
                     flush()
                 }
+                verifiedPeer(identity,SystemClock.elapsedRealtime())
                 continue
             }
             require(size in 1..MAX_YGG_PACKET)
             val sealed=ByteArray(size).also { input.readFully(it) }
             val packet=codec.decodeFromString(Packet.serializer(),repo.cloudCrypto.decrypt(peer,sealed).decodeToString())
-            val event=packet.event?.takeIf { it.canUseInternetMessages() } ?: return
-            require(packet.call==null && packet.data==null && packet.macros==null)
-            if(!enabled() || repo.receive(peer.id,packet).acknowledgment!=event.id) return
-            idle.activity(SystemClock.elapsedRealtime())
+            if(!enabled() || packet.macros!=null) return
+            val acknowledged=if(packet.call!=null) {
+                if(packet.event!=null) return
+                val signal=packet.callWithInvitation()?.takeIf { validCallSignal(it) } ?: return
+                acceptCall(peer.id,signal)?.takeIf { it==signal.id }
+            } else {
+                if(packet.data!=null || packet.event?.canUseInternetMessages()!=true) return
+                repo.receive(peer.id,packet).acknowledgment
+            } ?: return
+            val receivedAt=SystemClock.elapsedRealtime()
+            idle.activity(receivedAt)
+            verifiedPeer(identity,receivedAt)
             DataOutputStream(socket.outputStream).apply {
-                writeUTF(event.id)
+                writeUTF(acknowledged)
                 writeByte(YGG_SHARED_IDLE_POLICY)
                 writeBoolean(focusedPeer==identity)
                 writeIdlePolicy(localPolicy)

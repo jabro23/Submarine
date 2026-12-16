@@ -62,7 +62,11 @@ import kotlinx.coroutines.delay
         Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
             val current=if(expanded) link else displayed
             val details=current.internetDetails
-            Text(stringResource(if(details?.relayed==true) R.string.contact_connection_turn else R.string.direct_transfer),
+            Text(stringResource(when {
+                current.viaYggdrasil -> R.string.through_yggdrasil
+                details?.relayed==true -> R.string.contact_connection_turn
+                else -> R.string.direct_transfer
+            }),
                 style=MaterialTheme.typography.titleSmall)
             Text(current.detail,style=MaterialTheme.typography.bodyMedium)
             details?.protocol?.let { Text(stringResource(R.string.contact_connection_protocol,it.uppercase()),

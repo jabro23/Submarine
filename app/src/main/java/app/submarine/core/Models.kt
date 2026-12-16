@@ -230,7 +230,7 @@ internal fun parseNickTint(data:String?):NickTint? {
     val internetMessages:Boolean = true,
     val yggdrasilEnabled:Boolean = true,
     val yggPeerSettings:app.submarine.net.YggPeerSettings = app.submarine.net.YggPeerSettings(),
-    val directMessagePriority:DirectMessagePriority = DirectMessagePriority.WEBRTC,
+    val directMessagePriority:DirectMessagePriority = DirectMessagePriority.AUTO,
     val chatIdlePolicy:ChatIdlePolicy = ChatIdlePolicy(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val directProbeOnOpen:Boolean = false,
     val cacheDecryptedAttachments:Boolean = false,

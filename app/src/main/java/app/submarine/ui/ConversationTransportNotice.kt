@@ -18,7 +18,8 @@ import kotlinx.coroutines.delay
 
 private enum class TransportNotice(val text:Int) {
     Checking(R.string.direct_checking), Connecting(R.string.direct_connecting), Established(R.string.direct_established),
-    Direct(R.string.direct_transfer), Relay(R.string.contact_connection_turn), Disk(R.string.through_yandex_disk);
+    Direct(R.string.direct_transfer), Relay(R.string.contact_connection_turn),
+    Yggdrasil(R.string.through_yggdrasil), Disk(R.string.through_yandex_disk);
 
     val inProgress get()=this==Checking || this==Connecting
 }
@@ -31,6 +32,7 @@ private enum class TransportNotice(val text:Int) {
 @Composable private fun TransportNoticeContent(link:LinkState?,diskAvailable:Boolean,hidden:Boolean,checking:Boolean) {
     val route=when {
         link?.connecting==true -> TransportNotice.Connecting
+        link?.connected==true && link.viaYggdrasil -> TransportNotice.Yggdrasil
         link?.connected==true && link.internetDetails?.relayed==true -> TransportNotice.Relay
         link?.connected==true -> TransportNotice.Direct
         checking -> TransportNotice.Checking
@@ -66,6 +68,7 @@ private enum class TransportNotice(val text:Int) {
                 if(notice!=null) Row(Modifier.padding(horizontal=12.dp,vertical=5.dp),
                     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                     if(notice.inProgress) CircularProgressIndicator(Modifier.size(12.dp),strokeWidth=1.5.dp)
+                    if(notice==TransportNotice.Yggdrasil) YggdrasilRouteIcon(12.dp)
                     Text(stringResource(notice.text),style=MaterialTheme.typography.labelMedium)
                 }
             }

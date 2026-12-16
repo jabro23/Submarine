@@ -1,13 +1,19 @@
 package app.submarine
 
 import android.content.Context
-import android.util.Base64
+import app.submarine.core.CallSignal
+import app.submarine.core.CallSignalKind
 import app.submarine.net.closeYggCallRelay
 import app.submarine.net.openYggCallRelay
 import app.submarine.net.parseYggLocalMedia
 import kotlinx.coroutines.*
 import org.webrtc.*
-import java.io.File
+import org.webrtc.audio.JavaAudioDeviceModule
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetSocketAddress
+import java.net.SocketTimeoutException
+import kotlin.coroutines.resume
 
 private open class MediaSdpObserver : SdpObserver {
     override fun onCreateSuccess(description:SessionDescription) {}
@@ -17,13 +23,20 @@ private open class MediaSdpObserver : SdpObserver {
 }
 
 internal suspend fun verifyYggVideoPath(
-    app:Context,role:String,call:String,peer:String,addresses:Set<String>,stage:(String)->Unit
+    app:Context,role:String,call:String,peer:String,addresses:Set<String>,stage:(String)->Unit,
+    verifyHandoff:Boolean=false,
+    sendSignal:suspend (CallSignal)->Boolean,receiveSignal:suspend (CallSignalKind)->CallSignal
 )=coroutineScope {
-    val outgoing=File(app.cacheDir,"ygg-media-$role.local")
-    val incoming=File(app.cacheDir,"ygg-media-$role.remote")
     PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(app).createInitializationOptions())
-    val factory=PeerConnectionFactory.builder().setVideoEncoderFactory(SoftwareVideoEncoderFactory())
+    val micCapturing=CompletableDeferred<Unit>()
+    val audio=JavaAudioDeviceModule.builder(app).setSamplesReadyCallback { samples ->
+        if(samples.data.any { it!=0.toByte() }) micCapturing.complete(Unit)
+    }.createAudioDeviceModule()
+    val factory=PeerConnectionFactory.builder().setAudioDeviceModule(audio).setVideoEncoderFactory(SoftwareVideoEncoderFactory())
         .setVideoDecoderFactory(SoftwareVideoDecoderFactory()).createPeerConnectionFactory()
+    audio.release()
+    val micSource=factory.createAudioSource(MediaConstraints())
+    val micTrack=factory.createAudioTrack("device-microphone",micSource)
     val source=factory.createVideoSource(false)
     val track=factory.createVideoTrack("synthetic-video",source)
     val host=CompletableDeferred<IceCandidate>()
@@ -56,8 +69,10 @@ internal suspend fun verifyYggVideoPath(
     val connection=checkNotNull(factory.createPeerConnection(config,observer))
     val caller=role=="offer"
     suspend fun receiveSdp(type:SessionDescription.Type):SessionDescription {
-        withTimeout(60_000) { while(!incoming.isFile) delay(100) }
-        return SessionDescription(type,Base64.decode(incoming.readText(),Base64.NO_WRAP).decodeToString())
+        val kind=if(type==SessionDescription.Type.OFFER) CallSignalKind.OFFER else CallSignalKind.ANSWER
+        val signal=withTimeout(60_000) { receiveSignal(kind) }
+        check(signal.callId==call)
+        return SessionDescription(type,signal.body)
     }
     suspend fun setRemote(description:SessionDescription) {
         val result=CompletableDeferred<Unit>()
@@ -67,8 +82,24 @@ internal suspend fun verifyYggVideoPath(
         },description)
         withTimeout(10_000) { result.await() }
     }
+    suspend fun stats():Map<String,RTCStats> = suspendCancellableCoroutine { result ->
+        connection.getStats { report -> result.resume(report.statsMap) }
+    }
+    fun Map<String,RTCStats>.selectedRemotePort():Int? {
+        val pairId=values.firstOrNull { it.type=="transport" }?.members?.get("selectedCandidatePairId") as? String
+        val remoteId=pairId?.let(::get)?.members?.get("remoteCandidateId") as? String
+        return (remoteId?.let(::get)?.members?.get("port") as? Number)?.toInt()
+    }
+    fun Map<String,RTCStats>.received(kind:String,metric:String):Long = values.asSequence()
+        .filter { it.type=="inbound-rtp" && (it.members["kind"] ?: it.members["mediaType"])==kind }
+        .sumOf { (it.members[metric] as? Number)?.toLong() ?: 0L }
+    suspend fun confirmed(signal:CallSignal) {
+        withTimeout(45_000) { while(!withContext(Dispatchers.IO) { sendSignal(signal) }) delay(1_000) }
+    }
+    var directSocket:DatagramSocket?=null
     try {
         connection.addTrack(track,listOf("synthetic"))
+        connection.addTrack(micTrack,listOf("audio"))
         if(!caller) setRemote(receiveSdp(SessionDescription.Type.OFFER))
         val description=CompletableDeferred<SessionDescription>()
         val create=object:MediaSdpObserver() {
@@ -90,11 +121,39 @@ internal suspend fun verifyYggVideoPath(
         val sdp=local.description.lineSequence().filterNot {
             it.startsWith("a=candidate:") || it=="a=end-of-candidates"
         }.joinToString("\r\n")
-        val pending=File(app.cacheDir,"ygg-media-$role.part")
-        pending.writeText(Base64.encodeToString(sdp.encodeToByteArray(),Base64.NO_WRAP))
-        check(pending.renameTo(outgoing))
+        val signal=CallSignal(callId=call,kind=if(caller) CallSignalKind.OFFER else CallSignalKind.ANSWER,body=sdp)
+        confirmed(signal)
+        stage("media-signaling-confirmed")
         if(caller) setRemote(receiveSdp(SessionDescription.Type.ANSWER))
-        check(connection.addIceCandidate(media.relayCandidate(port))) { "WebRTC refused the reserve candidate" }
+        val relay=media.relayCandidate(port)
+        val directJob=if(verifyHandoff) {
+            // A plain LAN path we can cut without shutting down the Yggdrasil connection.
+            val proxy=DatagramSocket(InetSocketAddress(media.host,0)).apply { soTimeout=500 }
+            directSocket=proxy
+            val direct=IceCandidate(media.mid,media.line,
+                "candidate:fixture-direct 1 udp 2122260223 "+media.host+" "+proxy.localPort+" typ host")
+            confirmed(CallSignal(callId=call,kind=CallSignalKind.ICE,body=direct.sdp,mid=direct.sdpMid.orEmpty(),line=direct.sdpMLineIndex))
+            val peerCandidate=withTimeout(35_000) { receiveSignal(CallSignalKind.ICE) }
+            val peerEndpoint=peerCandidate.body.split(" ")
+            val remote=InetSocketAddress(peerEndpoint[4],peerEndpoint[5].toInt())
+            val localRtc=InetSocketAddress(media.host,media.port)
+            check(connection.addIceCandidate(direct))
+            launch(Dispatchers.IO) {
+                val buffer=ByteArray(8192)
+                while(isActive) {
+                    val packet=DatagramPacket(buffer,buffer.size)
+                    try { proxy.receive(packet) } catch(_:SocketTimeoutException) { continue }
+                    catch(error:java.net.SocketException) { if(proxy.isClosed) break else throw error }
+                    val destination=when(packet.socketAddress) {
+                        localRtc -> remote
+                        remote -> localRtc
+                        else -> continue
+                    }
+                    proxy.send(DatagramPacket(buffer,packet.length,destination))
+                }
+            }
+        } else null
+        if(directJob==null) check(connection.addIceCandidate(relay)) { "WebRTC refused the reserve candidate" }
         withTimeout(45_000) { connected.await() }
         stage("media-ice-connected")
         source.capturerObserver.onCapturerStarted(true)
@@ -108,16 +167,47 @@ internal suspend fun verifyYggVideoPath(
         try {
             withTimeout(15_000) { frameReceived.await() }
             stage("media-video-frame-received")
+            withTimeout(15_000) {
+                micCapturing.await()
+                while(stats().received("audio","packetsReceived")<10) delay(250)
+            }
+            stage("media-microphone-rtp-received")
+            if(directJob!=null) {
+                withTimeout(10_000) {
+                    while(stats().selectedRemotePort()!=directSocket?.localPort) delay(200)
+                }
+                stage("media-direct-route-confirmed")
+                check(connection.addIceCandidate(relay))
+                delay(1_500)
+                directJob.cancelAndJoin()
+                directSocket?.close()
+                stage("media-direct-route-disconnected")
+                withTimeout(40_000) { while(stats().selectedRemotePort()!=port) delay(300) }
+                val before=stats()
+                withTimeout(12_000) {
+                    while(true) {
+                        val after=stats()
+                        if(after.selectedRemotePort()==port &&
+                            after.received("audio","packetsReceived")>before.received("audio","packetsReceived")+10 &&
+                            after.received("video","framesDecoded")>before.received("video","framesDecoded")+5) break
+                        delay(250)
+                    }
+                }
+                stage("media-handoff-audio-and-video-confirmed")
+                confirmed(CallSignal(callId=call,kind=CallSignalKind.ICE,body="fixture-handoff-complete"))
+                check(withTimeout(30_000) { receiveSignal(CallSignalKind.ICE) }.body=="fixture-handoff-complete")
+            }
             delay(3_000)
         } finally { sender.cancelAndJoin(); source.capturerObserver.onCapturerStopped() }
     } finally {
+        directSocket?.close()
         closeYggCallRelay(call)
         connection.close()
         connection.dispose()
+        micTrack.dispose()
+        micSource.dispose()
         track.dispose()
         source.dispose()
         factory.dispose()
-        outgoing.delete()
-        incoming.delete()
     }
 }

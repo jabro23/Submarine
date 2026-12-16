@@ -433,7 +433,8 @@ class DiskTransport internal constructor(
             val key=peer to signal.callId
             val offer=scope.launch(start=CoroutineStart.LAZY) {
                 try {
-                    if(!directLink.dispatchCallOffer(peer,signal) && validCallSignal(signal)) {
+                    if(directLink.dispatchCallOffer(peer,signal)) direct.callSignalDelivered(peer,signal.id)
+                    else if(validCallSignal(signal)) {
                         ensureActive()
                         if(!enqueueSignal(peer,signal)) app.submarine.Diagnostics.warning { "call: Disk signaling queue full" }
                     }
@@ -459,6 +460,9 @@ class DiskTransport internal constructor(
     fun discardCall(peer: String,id: String) {
         directOffers.remove(peer to id)?.cancel()
         signalQueue.removeIf { it.first == peer && it.second.callId == id }
+    }
+    internal fun discardSignal(peer:String,id:String) {
+        signalQueue.removeIf { it.first==peer && it.second.id==id }
     }
     @Synchronized fun start() {
         if(job?.isActive == true) return
@@ -515,7 +519,7 @@ class DiskTransport internal constructor(
                             }
                             while(isActive) {
                                 internet?.tick(progress?.uploaded.orEmpty()) { peer ->
-                                    repo.state.value.directMessagePriority!=DirectMessagePriority.YGGDRASIL ||
+                                    !repo.state.value.directMessagePriority.prefersYggdrasil(direct.hasDirectWebRtc(peer.id)) ||
                                         !direct.yggdrasil.canDispatch(peer)
                                 }
                                 delay(1_000)
@@ -1460,7 +1464,7 @@ class DiskTransport internal constructor(
     private suspend fun sendDirectText(peer:Peer,event:Event,webRtc:Boolean):Boolean =
         sendPreferredDirectMessage(repo.state.value.directMessagePriority,
             webRtc={ webRtc && internet?.dispatch(peer.id,event)==true },
-            yggdrasil={ direct.yggdrasil.send(peer,event) })
+            yggdrasil={ direct.yggdrasil.send(peer,event) },directWebRtc=webRtc && direct.hasDirectWebRtc(peer.id))
 
     private suspend fun publishYggAddress(peer:Peer,now:Long) {
         val address=direct.yggdrasil.localAddress() ?: return

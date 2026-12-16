@@ -124,9 +124,10 @@
     <string name="quick_yggdrasil_description">Защищённый маршрут для сообщений. Требуется IPv6-адрес Yggdrasil на телефоне. Его может предоставить клиент Yggdrasil или роутер.</string>
     <string name="quick_yggdrasil_embedded">Встроенный узел подключается автоматически. Для отправки сообщений используются существующие контакты Submarine.</string>
     <string name="direct_message_priority_title">Приоритет доставки сообщений</string>
+    <string name="direct_message_priority_auto">Авто</string>
     <string name="direct_message_priority_webrtc">Сначала WebRTC</string>
     <string name="direct_message_priority_yggdrasil">Сначала Yggdrasil</string>
-    <string name="direct_message_priority_hint">Отправитель выбирает порядок попыток. Получатель принимает сообщения по обоим включённым маршрутам.</string>
+    <string name="direct_message_priority_hint">В режиме «Авто» используется уже установленное прямое соединение WebRTC. Иначе приложение сначала пробует Yggdrasil. При ручном выборе порядок задаёт отправитель.</string>
     <string name="direct_chat_idle_title">Бездействие в WebRTC и Yggdrasil</string>
     <string name="direct_chat_idle_closed">Диалог закрыт у обоих</string>
     <string name="direct_chat_idle_open">Диалог открыт хотя бы у одного</string>

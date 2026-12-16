@@ -1,15 +1,28 @@
 package app.submarine.net
 
 import app.submarine.core.DirectMessagePriority
+import app.submarine.core.VaultState
+import app.submarine.core.codec
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DirectMessagePriorityTest {
+    @Test fun autoIsPreferredByDefaultAndSavedWebRtcChoiceIsRespected() {
+        assertEquals(DirectMessagePriority.AUTO,codec.decodeFromString(VaultState.serializer(),"{}").directMessagePriority)
+        val saved=codec.encodeToString(VaultState.serializer(),VaultState(directMessagePriority=DirectMessagePriority.WEBRTC))
+        assertEquals(DirectMessagePriority.WEBRTC,codec.decodeFromString(VaultState.serializer(),saved).directMessagePriority)
+    }
+
     @Test fun senderTriesItsPreferredRouteBeforeTheFallback()=runBlocking<Unit> {
-        for(priority in DirectMessagePriority.entries) {
-            val alternate=DirectMessagePriority.entries.single { it!=priority }
+        for((priority,direct,preferred) in listOf(
+            Triple(DirectMessagePriority.WEBRTC,false,DirectMessagePriority.WEBRTC),
+            Triple(DirectMessagePriority.YGGDRASIL,true,DirectMessagePriority.YGGDRASIL),
+            Triple(DirectMessagePriority.AUTO,true,DirectMessagePriority.WEBRTC),
+            Triple(DirectMessagePriority.AUTO,false,DirectMessagePriority.YGGDRASIL),
+        )) {
+            val alternate=if(preferred==DirectMessagePriority.WEBRTC) DirectMessagePriority.YGGDRASIL else DirectMessagePriority.WEBRTC
             val calls=mutableListOf<DirectMessagePriority>()
             fun attempt(route:DirectMessagePriority):Boolean {
                 calls+=route
@@ -17,8 +30,8 @@ class DirectMessagePriorityTest {
             }
             assertTrue(sendPreferredDirectMessage(priority,
                 webRtc={ attempt(DirectMessagePriority.WEBRTC) },
-                yggdrasil={ attempt(DirectMessagePriority.YGGDRASIL) }))
-            assertEquals(listOf(priority,alternate),calls)
+                yggdrasil={ attempt(DirectMessagePriority.YGGDRASIL) },directWebRtc=direct))
+            assertEquals(listOf(preferred,alternate),calls)
         }
     }
 

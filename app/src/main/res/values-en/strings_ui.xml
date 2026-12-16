@@ -515,6 +515,13 @@
     <string name="pixel_cat_hide">Hide the cat</string>
     <string name="pixel_cat_touch">Pet the cat</string>
     <string name="pixel_cat_sleep">Put the cat to sleep</string>
+    <string name="pixel_octopus_show">Let the octopus out</string>
+    <string name="pixel_octopus_hide">Hide the octopus</string>
+    <string name="pixel_octopus_touch">Pet the octopus</string>
+    <string name="pixel_octopus_sleep">Put the octopus to sleep</string>
+    <string name="pixel_pet_wake">Wake the pet</string>
+    <string name="pixel_pet_sleeping">Sleeping</string>
+    <string name="pixel_pet_ball">Cat\'s ball</string>
     <string name="ui_share_your_contact_by_qr_or_link">"Share your contact by QR or link, and the interviewer will be able to send you an invitation for mutual addition."</string>
     <string name="ui_short_vibration_before_recording">"Short vibration before recording"</string>
     <string name="ui_show_the_time_of_each_message">"Show the time of each message"</string>

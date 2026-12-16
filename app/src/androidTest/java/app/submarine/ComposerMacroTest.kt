@@ -4,10 +4,28 @@ import android.content.ContextWrapper
 import android.graphics.Rect
 import android.net.Uri
 import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.data.Repository
@@ -15,6 +33,11 @@ import app.submarine.core.parseMacroDefinition
 import app.submarine.core.ChatMacro
 import app.submarine.ui.MacroExamplesMenu
 import app.submarine.ui.MacroVariablePicker
+import app.submarine.ui.PixelPet
+import app.submarine.ui.PixelPetMacro
+import app.submarine.ui.PixelPetOverlay
+import app.submarine.ui.observePixelPetTaps
+import app.submarine.ui.rememberPixelPetTaps
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -63,6 +86,122 @@ class ComposerMacroTest {
             assertEquals("dose",chosen[1].source?.field)
             assertEquals("hourly_text",chosen[2].source?.field)
             assertNull(node(examples.last()))
+        }
+    }
+
+    @Test fun macroPetsSwitchSleepWakeAndFollowTapsWithoutConsumingThem() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val app=ins.targetContext
+        val selected=mutableStateOf<PixelPet?>(null)
+        val buttonPresses=java.util.concurrent.atomic.AtomicInteger()
+        val menu=app.getString(R.string.macro_title)
+        val tapTarget="Tap target"
+        val wake=app.getString(R.string.pixel_pet_wake)
+        val ball=app.getString(R.string.pixel_pet_ball)
+        fun bounds(label:String)=Rect().also(checkNotNull(node(label),{label})::getBoundsInScreen)
+        fun waitFor(check:()->Boolean)= (1..25).any { if(check()) true else { SystemClock.sleep(80); false } }
+        fun sleeping(label:String)=node(label)?.actionList.orEmpty().any { it.label==wake }
+        fun gesture(points:List<Pair<Float,Float>>) {
+            val time=SystemClock.uptimeMillis()
+            points.forEachIndexed { index,(x,y) ->
+                val action=when(index) {
+                    0 -> MotionEvent.ACTION_DOWN
+                    points.lastIndex -> MotionEvent.ACTION_UP
+                    else -> MotionEvent.ACTION_MOVE
+                }
+                MotionEvent.obtain(time,SystemClock.uptimeMillis(),action,x,y,0)
+                    .also { try { ins.sendPointerSync(it) } finally { it.recycle() } }
+                SystemClock.sleep(25)
+            }
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                val taps=rememberPixelPetTaps()
+                Box(Modifier.fillMaxSize().observePixelPetTaps(taps)) {
+                    MacroVariablePicker(null,pixelPet=PixelPetMacro(selected.value) { pet ->
+                        selected.value=pet.takeUnless { it==selected.value }
+                    },insert={})
+                    Button(onClick={buttonPresses.incrementAndGet()},modifier=Modifier.align(Alignment.Center)) { Text(tapTarget) }
+                    selected.value?.let { pet -> key(pet) { PixelPetOverlay(pet,Modifier.matchParentSize(),taps) } }
+                }
+            } } }
+            for(pet in PixelPet.entries) {
+                val petLabel=app.getString(pet.touch)
+                click(menu)
+                click(app.getString(pet.show))
+                val target=checkNotNull(node(petLabel))
+                assertTrue(target.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK))
+                assertTrue("Long press puts the pet to sleep",waitFor { sleeping(petLabel) })
+                click(petLabel)
+                assertTrue("Tapping the pet wakes it",waitFor { !sleeping(petLabel) })
+                val center=bounds(tapTarget)
+                val initial=bounds(petLabel)
+                val buttonPoint=center.exactCenterX() to center.exactCenterY()
+                gesture(listOf(buttonPoint,buttonPoint))
+                assertTrue("A screen tap still reaches the underlying button",waitFor { buttonPresses.get()==pet.ordinal+1 })
+                if(pet==PixelPet.CAT) {
+                    assertNotNull("A tap tosses the ball",node(ball))
+                    assertTrue("The cat runs after the ball",waitFor {
+                        kotlin.math.abs(bounds(petLabel).centerX()-initial.centerX())>initial.width()/3
+                    })
+                    assertTrue("The first ball play finishes",waitFor { node(ball)==null })
+                    val startX=center.exactCenterX()*.32f
+                    val y=center.exactCenterY()*.55f
+                    gesture(listOf(startX to y,center.exactCenterX()*.68f to y,center.exactCenterX() to y))
+                    assertNotNull("A fast swipe flicks the ball",node(ball))
+                } else {
+                    assertTrue("The octopus follows a tap",waitFor {
+                        val petBounds=bounds(petLabel)
+                        kotlin.math.abs(petBounds.centerX()-center.centerX())<petBounds.width()/3 &&
+                            kotlin.math.abs(petBounds.centerY()-center.centerY())<petBounds.height()/3
+                    })
+                }
+            }
+            assertNull(node(app.getString(R.string.pixel_cat_touch)))
+            click(menu)
+            click(app.getString(R.string.pixel_octopus_hide))
+            assertNull(node(app.getString(R.string.pixel_octopus_touch)))
+        }
+    }
+
+    @Test fun stationaryPetKeepsItsPositionWhenKeyboardAppears() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val app=ins.targetContext
+        val label=app.getString(R.string.pixel_cat_touch)
+        val imeVisible=java.util.concurrent.atomic.AtomicBoolean()
+        val focusInput=mutableStateOf(false)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                val requester=remember { FocusRequester() }
+                val keyboard=LocalSoftwareKeyboardController.current
+                val density=LocalDensity.current
+                val ime=WindowInsets.ime
+                LaunchedEffect(ime,density) {
+                    snapshotFlow { ime.getBottom(density)>0 }.collect(imeVisible::set)
+                }
+                LaunchedEffect(focusInput.value) {
+                    if(focusInput.value) {
+                        requester.requestFocus()
+                        keyboard?.show()
+                    }
+                }
+                Box(Modifier.fillMaxSize()) {
+                    TextField("",{},modifier=Modifier.align(Alignment.TopCenter).focusRequester(requester))
+                    PixelPetOverlay(PixelPet.CAT,Modifier.matchParentSize())
+                }
+            } } }
+            val cat=checkNotNull(node(label))
+            assertTrue(cat.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK))
+            val wake=app.getString(R.string.pixel_pet_wake)
+            assertTrue((1..25).any {
+                if(node(label)?.actionList.orEmpty().any { it.label==wake }) true else { SystemClock.sleep(80); false }
+            })
+            val before=Rect().also(checkNotNull(node(label))::getBoundsInScreen)
+            scenario.onActivity { focusInput.value=true }
+            assertTrue("Keyboard appeared",(1..40).any { if(imeVisible.get()) true else { SystemClock.sleep(80); false } })
+            SystemClock.sleep(430)
+            val after=Rect().also(checkNotNull(node(label))::getBoundsInScreen)
+            assertEquals("IME height must not change the sprite position",before,after)
         }
     }
 

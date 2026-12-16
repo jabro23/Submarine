@@ -183,8 +183,8 @@ import kotlinx.coroutines.flow.MutableSharedFlow
             }
             val enableTrains=recordingSettings?.trainMacro?.enabled==true || trainCountdownActive
             val enableWeather=recordingSettings?.weatherMacroEnabled==true
-            val pixelCat=LocalPixelCatMacro.current.takeIf { macrosEnabled }
-            val showMacros=radioMacroAvailable || macrosEnabled && (enableTrains || enableWeather || pixelCat!=null ||
+            val pixelPet=LocalPixelPetMacro.current.takeIf { macrosEnabled }
+            val showMacros=radioMacroAvailable || macrosEnabled && (enableTrains || enableWeather || pixelPet!=null ||
                 commands.isNotEmpty() || !serviceMacros?.localMacroValues().isNullOrEmpty())
             val toolsCount=1+(if(separateAttachment) 1 else 0)+(if(showMacros) 1 else 0)
             val baseline=with(density) {(maxWidth-48.dp*toolsCount-86.dp).roundToPx().coerceAtLeast(1)}
@@ -226,7 +226,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
                     commands=commands,scrolledBackdrop=scrolledBackdrop,activeIndicator=trainCountdownActive,
                     radioAction=if(radioMacroAvailable) ({modeChange=null; sendRadio=!sendRadio}) else null,radioSelected=sendRadio,
                     preserveKeyboard=imeVisible,
-                    pixelCat=pixelCat,
+                    pixelPet=pixelPet,
                     openTrains=if(macrosEnabled && enableTrains) ({openTrains(TrainCommand.OPEN)}) else null,
                     openWeather=if(macrosEnabled && enableWeather) ({
                         focusManager.clearFocus()

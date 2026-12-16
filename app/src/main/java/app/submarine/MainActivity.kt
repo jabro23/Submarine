@@ -285,7 +285,7 @@ class MainActivity : ComponentActivity() {
     var updateRequest by remember { mutableIntStateOf(0) }
     val ready by repo.ready.collectAsStateWithLifecycle()
     val failure by repo.failure.collectAsStateWithLifecycle()
-    val links by transport.links.collectAsStateWithLifecycle()
+    val links by transport.visibleLinks.collectAsStateWithLifecycle(initialValue=emptyMap())
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val context = LocalContext.current
     val configuration=androidx.compose.ui.platform.LocalConfiguration.current
@@ -368,7 +368,7 @@ class MainActivity : ComponentActivity() {
     var attachmentJump by remember { mutableStateOf<Pair<String,String>?>(null) }
     var contactMarksRequest by remember { mutableStateOf<Pair<String,Boolean>?>(null) }
     val profileId=repo.identity.id
-    var pixelCatVisible by rememberSaveable(profileId) { mutableStateOf(false) }
+    var pixelPet by rememberSaveable(profileId) { mutableStateOf<PixelPet?>(null) }
     val recentChatHistories=remember(repo,profileId) { RecentChatHistories() }
     val chatComposers=remember(repo,profileId) { mutableMapOf<String,ChatComposeState>() }
     val groupComposers=remember(repo,profileId) { mutableMapOf<String,GroupComposeState>() }
@@ -613,7 +613,7 @@ class MainActivity : ComponentActivity() {
     val listBackdrop=remember(wideLandscape) { WallpaperBackdrop() }
     val chatBackdrop=remember { WallpaperBackdrop() }
     val activeBackdrop=(if(chat!=null) chatBackdrop else listBackdrop).takeIf {blurRadius>0f}
-    CompositionLocalProvider(LocalPixelCatMacro provides PixelCatMacro(pixelCatVisible) { pixelCatVisible=!pixelCatVisible },
+    CompositionLocalProvider(LocalPixelPetMacro provides PixelPetMacro(pixelPet) { pet -> pixelPet=pet.takeUnless { it==pixelPet } },
         LocalPlayerObstacles provides playerObstacles,LocalAudioMiniPlayerTravel provides audioPlayerTravel,LocalAudioMiniPlayerOverlay provides audioPlayerOverlay,
         LocalNickTints provides state.nickTints,LocalAudioChat provides (groupPage ?: chat),
         LocalActivityTimes provides (if(state.showActivity) activity ?: state.statusActivity else null),
@@ -701,7 +701,10 @@ class MainActivity : ComponentActivity() {
             presentationReady=entryTransition.currentState=="app" && entryTransition.targetState=="app" &&
                 !entryTransition.isRunning,sceneBackdrop=updateBackdrop,sceneBlur=updateBlur,
             onVisibilityChanged={ updateVisible=it })
-        Box(Modifier.fillMaxSize().captureScrolledBackdrop(updateBackdrop.takeIf { groupPage==null })) {
+        val visiblePet=pixelPet.takeIf { entryTransition.targetState=="app" && callState==null && media==null }
+        val petTaps=rememberPixelPetTaps()
+        val petTapObserver=if(visiblePet!=null) Modifier.observePixelPetTaps(petTaps) else Modifier
+        Box(Modifier.fillMaxSize().then(petTapObserver).captureScrolledBackdrop(updateBackdrop.takeIf { groupPage==null })) {
         val setupScreens=remember { setOf("profile","setupOffer","restoredOffer") }
         val setupBackdrop=remember { WallpaperBackdrop() }
         val showEntryWallpaper=wideLandscape || listWallpaperKey.isNotEmpty()
@@ -1278,9 +1281,7 @@ class MainActivity : ComponentActivity() {
             uptime=submarineApp.connectionUptime,resetAt=submarineApp.connectionBezelResetAt,
             range=state.connectionBezelRange,modifier=Modifier.matchParentSize().zIndex(20f),riseSpeed=1.5f,extraShoals=true
         )
-        if(pixelCatVisible && entryTransition.targetState=="app" && callState==null && media==null) {
-            PixelCatOverlay(Modifier.matchParentSize().zIndex(21f))
-        }
+        visiblePet?.let { pet -> key(pet) { PixelPetOverlay(pet,Modifier.matchParentSize().zIndex(21f),petTaps) } }
         }
         }
     }

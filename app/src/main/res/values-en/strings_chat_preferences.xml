@@ -124,9 +124,10 @@
     <string name="quick_yggdrasil_description">An encrypted route for messages. Your device needs a Yggdrasil IPv6 address from a Yggdrasil app or router.</string>
     <string name="quick_yggdrasil_embedded">The built-in node connects automatically. It uses your existing Submarine contacts for messaging.</string>
     <string name="direct_message_priority_title">Message delivery priority</string>
+    <string name="direct_message_priority_auto">Auto</string>
     <string name="direct_message_priority_webrtc">WebRTC first</string>
     <string name="direct_message_priority_yggdrasil">Yggdrasil first</string>
-    <string name="direct_message_priority_hint">The sender chooses which route to try first. The recipient accepts messages on either enabled route.</string>
+    <string name="direct_message_priority_hint">Auto uses an established direct WebRTC connection. Otherwise, it tries Yggdrasil first. When a priority is selected manually, the sender sets the order.</string>
     <string name="direct_chat_idle_title">WebRTC and Yggdrasil idle timeouts</string>
     <string name="direct_chat_idle_closed">Chat closed on both devices</string>
     <string name="direct_chat_idle_open">Chat open on either device</string>

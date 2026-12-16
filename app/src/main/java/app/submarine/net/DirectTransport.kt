@@ -6,9 +6,11 @@ import app.submarine.core.*
 import app.submarine.data.Repository
 import app.submarine.BackgroundConnection
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -26,7 +28,7 @@ import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 
 data class LinkState(val connected: Boolean = false, val detail: String = "Ожидаем соединение", val typingUntil: Long = 0,
-    val connecting:Boolean=false,val connectedSince:Long=0,val internetDetails:InternetLinkDetails?=null)
+    val connecting:Boolean=false,val connectedSince:Long=0,val internetDetails:InternetLinkDetails?=null,val viaYggdrasil:Boolean=false)
 data class InternetLinkDetails(val protocol:String?,val relayed:Boolean?,val rttMs:Int?)
 
 internal const val DIRECT_TYPING_TTL_MS = 5_500L
@@ -45,29 +47,95 @@ internal fun Peer.usesConfiguredTls(ownDiskConfigured:Boolean):Boolean =
     host.isNotBlank() && (!ownDiskConfigured || diskUrl.isEmpty() || encryptionKey.isEmpty())
 /** Foreground-only direct TLS transport. No central service and no implicit trust on first use. */
 class DirectTransport(private val repo: Repository,private val listenPort:Int=DEFAULT_PORT) {
-    internal val yggdrasil=YggdrasilTransport(repo)
+    internal val yggdrasil=YggdrasilTransport(repo,acceptCall=::receiveSignal)
     // Short-lived call signaling only. Never replay a ringing invitation from the message outbox.
     var disk: DiskTransport? = null
     fun acceptCloudSignal(peer: String,signal: CallSignal):String? = receiveSignal(peer,signal)
     var onCallSignal: ((String,CallSignal)->Unit)? = null
     private val callQueue = java.util.concurrent.CopyOnWriteArrayList<Pair<String,CallSignal>>()
+    private data class YggCallAttempt(val peer:String,val signal:CallSignal,val regularRoute:Boolean,val due:Long,
+        val retryDelay:Long=1_000L)
+    private val yggCalls=ConcurrentHashMap<String,YggCallAttempt>()
+    private val yggCallWake=Channel<Unit>(Channel.CONFLATED)
     private val signalWake=MutableStateFlow(0L)
     private val receivedSignals = java.util.concurrent.ConcurrentHashMap<String,Long>()
     private val recentOffers=android.util.LruCache<String,ArrayDeque<Long>>(128)
     fun signal(peer: String,signal: CallSignal) {
-        val target=repo.state.value.peers.find { it.id==peer }
-        if(target!=null && target.diskUrl.isNotEmpty()) {
-            checkNotNull(disk) { "Транспорт Диска ещё не готов" }.signal(peer,signal); return
-        }
-        check(target!=null)
-        check(!BackgroundConnection.directRestrictedNow()) { "В этой сети для звонка нужен маршрут через Яндекс Диск" }
         require(validCallSignal(signal))
-        callQueue.removeIf { !validCallSignal(it.second) }
-        check(callQueue.size < 256) { "Очередь вызова заполнена" }
-        callQueue.add(peer to signal)
-        signalWake.update { it+1 }
+        val target=checkNotNull(repo.state.value.peers.find { it.id==peer })
+        val diskRoute=disk?.takeIf { target.diskUrl.isNotEmpty() }
+        val lanRoute=!BackgroundConnection.directRestrictedNow() && target.host.isNotBlank()
+        val overlay=yggdrasil.supportsCalls(target)
+        val backup=if(overlay) {
+            yggCalls.entries.removeIf { !validCallSignal(it.value.signal) }
+            if(yggCalls.size<256) {
+                val regular=diskRoute!=null || lanRoute
+                YggCallAttempt(peer,signal,regular,SystemClock.elapsedRealtime()+if(regular) 1_800L else 0L)
+                    .also { yggCalls[signal.id]=it; yggCallWake.trySend(Unit) }
+            } else null
+        } else null
+        var regular=false
+        if(diskRoute!=null) {
+            if(backup!=null) regular=runCatching { diskRoute.signal(peer,signal) }.isSuccess
+            else { diskRoute.signal(peer,signal); regular=true }
+        } else if(lanRoute) {
+            callQueue.removeIf { !validCallSignal(it.second) }
+            if(callQueue.size<256) {
+                callQueue.add(peer to signal)
+                signalWake.update { it+1 }
+                regular=true
+            }
+        }
+        if(backup!=null) {
+            if(!regular && backup.regularRoute) yggCalls.replace(signal.id,backup,
+                backup.copy(regularRoute=false,due=SystemClock.elapsedRealtime()))
+            return
+        }
+        check(regular) { "Нет доступного канала сигнализации вызова" }
     }
-    fun discardCall(peer: String,id: String) { disk?.discardCall(peer,id); callQueue.removeIf { it.first == peer && it.second.callId == id } }
+
+    fun discardCall(peer:String,id:String) {
+        disk?.discardCall(peer,id)
+        callQueue.removeIf { it.first==peer && it.second.callId==id }
+        yggCalls.entries.removeIf { it.value.peer==peer && it.value.signal.callId==id }
+    }
+
+    internal fun callSignalDelivered(peer:String,id:String) {
+        yggCalls.remove(id)
+        callQueue.removeIf { it.first==peer && it.second.id==id }
+        disk?.discardSignal(peer,id)
+    }
+
+    private suspend fun sendYggCalls()=coroutineScope {
+        while(isActive) {
+            val now=SystemClock.elapsedRealtime()
+            val state=repo.state.value
+            yggCalls.entries.removeIf { !validCallSignal(it.value.signal) }
+            if(yggCalls.isEmpty()) {
+                yggCallWake.receive()
+                continue
+            }
+            val queued=yggCalls.values.sortedWith(compareBy<YggCallAttempt> { when(it.signal.kind) {
+                CallSignalKind.END,CallSignalKind.BUSY -> 0
+                CallSignalKind.OFFER,CallSignalKind.ANSWER -> 1
+                CallSignalKind.ICE -> 2
+            } }.thenBy { it.signal.createdAt }).distinctBy { it.peer }
+                .filter { it.due<=now }.take(4)
+            coroutineScope {
+                queued.forEach { pending -> launch {
+                    if(yggCalls[pending.signal.id]!==pending) return@launch
+                    val target=state.peers.firstOrNull { it.id==pending.peer } ?: return@launch
+                    val delivered=yggdrasil.sendCall(target,pending.signal,waitForRoute=!pending.regularRoute) {
+                        yggCalls[pending.signal.id]===pending
+                    }
+                    if(delivered) callSignalDelivered(pending.peer,pending.signal.id)
+                    else yggCalls.replace(pending.signal.id,pending,pending.copy(
+                        due=SystemClock.elapsedRealtime()+pending.retryDelay,retryDelay=(pending.retryDelay*2).coerceAtMost(5_000)))
+                } }
+            }
+            delay(250)
+        }
+    }
     @Synchronized private fun receiveSignal(peer: String,signal: CallSignal): String? {
         if(!validCallSignal(signal)) return null
         receivedSignals.entries.removeIf { it.value < System.currentTimeMillis()-CALL_SIGNAL_TTL_MS }
@@ -83,6 +151,20 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
         return signal.id
     }
     val links = MutableStateFlow<Map<String, LinkState>>(emptyMap())
+    internal val visibleLinks=combine(links,yggdrasil.activePeers,
+        repo.state.map { it.directMessagePriority to it.yggdrasilEnabled }.distinctUntilChanged()) { regular, overlay, (priority,enabled) ->
+        if(!enabled) return@combine regular
+        regular+overlay.mapNotNull { (peer,verified) ->
+            val existing=regular[peer]
+            if(existing?.connected==true && !priority.prefersYggdrasil(existing.internetDetails?.relayed!=true)) null
+            else peer to LinkState(connected=true,detail="Yggdrasil · TLS 1.3",
+                typingUntil=existing?.typingUntil ?: 0L,connectedSince=verified.since,viaYggdrasil=true)
+        }.toMap()
+    }
+    internal fun hasDirectWebRtc(peer:String):Boolean = links.value[peer]?.let {
+        it.connected && it.internetDetails?.relayed==false
+    }==true
+
     private val incomingLargeAttachments=MutableStateFlow<Map<String,Int>>(emptyMap())
     internal val receivingLargeAttachments=incomingLargeAttachments.asStateFlow()
     val listener = MutableStateFlow("Остановлен")
@@ -145,11 +227,12 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
             supervisorScope {
                 if(!app.submarine.BuildConfig.GROUP_BOT) {
                     launch { yggdrasil.listen() }
+                    launch { sendYggCalls() }
                     launch {
                         yggdrasil.sendQueued { peer ->
                             val state=repo.state.value
                             links.value[peer.id]?.connected!=true ||
-                                (state.directMessagePriority==DirectMessagePriority.YGGDRASIL &&
+                                (state.directMessagePriority.prefersYggdrasil(hasDirectWebRtc(peer.id)) &&
                                     !peer.usesConfiguredTls(state.diskUrl.isNotEmpty()))
                         }
                     }
@@ -347,7 +430,7 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
             repo.peerProfile(peer.id,reply.name,reply.status,reply.avatar)
             reply.macros?.let { repo.receiveMacroPublication(peer.id,it) }
             if(event != null && reply.ack == event.id) repo.acknowledge(event,app.submarine.core.MessageRoute.LAN)
-            if(call != null && reply.callAck == call.id) callQueue.removeIf { it.second.id == call.id }
+            if(call != null && reply.callAck == call.id) callSignalDelivered(peer.id,call.id)
             online(peer.id, reply.typing)
         } } finally { deadline.cancel(); sockets.remove(socket); runCatching { socket.close() } }
     }

@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.ChatIdlePolicy
+import app.submarine.core.CallSignal
 import app.submarine.core.DirectMessagePriority
 import app.submarine.core.Kind
 import app.submarine.core.MessageRoute
@@ -17,6 +18,7 @@ import app.submarine.net.Identity
 import app.submarine.net.YggdrasilTransport
 import app.submarine.net.isYggNode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -68,7 +70,11 @@ class TwoPhoneYggdrasilTest {
         repo.chatIdlePolicy(if(offer) ChatIdlePolicy(4,20) else ChatIdlePolicy(8,10))
         val bootstrap=InstrumentationRegistry.getArguments().getString("rtcBootstrap")?.toInt()
             ?.let { EmbeddedYggdrasil.bootstrap.lines()[it] } ?: EmbeddedYggdrasil.bootstrap
-        val transport=YggdrasilTransport(repo,bootstrap) {
+        val signals=Channel<CallSignal>(8)
+        val seen=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val transport=YggdrasilTransport(repo,bootstrap,acceptCall={ _,signal ->
+            if(!seen.add(signal.id) || signals.trySend(signal).isSuccess) signal.id else null
+        }) {
             connectivity.getNetworkCapabilities(connectivity.activeNetwork)
                 ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)==true
         }
@@ -97,6 +103,8 @@ class TwoPhoneYggdrasilTest {
                 }
             }
             stage("message-and-acknowledgment-confirmed")
+            check(transport.activePeers.value[peer]?.since!=null)
+            stage("verified-yggdrasil-peer-active")
             repo.send(peer,"yggdrasil-repeat-$role")
             val repeat=repo.state.value.events.last { it.kind==Kind.MESSAGE && it.origin==repo.identity.id }
             val expectedRepeat=if(role=="offer") "yggdrasil-repeat-answer" else "yggdrasil-repeat-offer"
@@ -109,7 +117,16 @@ class TwoPhoneYggdrasilTest {
             stage("repeat-message-and-acknowledgment-confirmed")
             if(InstrumentationRegistry.getArguments().getString("rtcMedia")=="true") {
                 val call=java.util.UUID.nameUUIDFromBytes(listOf(repo.identity.id,peer).sorted().joinToString(":").encodeToByteArray()).toString()
-                verifyYggVideoPath(app,requireNotNull(role),call,invitation.hosts.single(::isYggNode),repo.addresses().toSet(),::stage)
+                val target=repo.state.value.peers.single { it.id==peer }
+                verifyYggVideoPath(app,requireNotNull(role),call,invitation.hosts.single(::isYggNode),
+                    repo.addresses().toSet(),::stage,
+                    verifyHandoff=InstrumentationRegistry.getArguments().getString("rtcHandoff")=="true",
+                    sendSignal={ transport.sendCall(target,it,waitForRoute=true) },
+                    receiveSignal={ kind ->
+                        val received=signals.receive()
+                        check(received.kind==kind) { "Expected $kind, got ${received.kind}" }
+                        received
+                    })
             }
         } finally {
             val state=repo.state.value

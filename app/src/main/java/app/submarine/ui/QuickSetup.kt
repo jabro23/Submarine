@@ -108,16 +108,7 @@ import kotlinx.coroutines.launch
         YandexSetup()
         DiskHistoryRestoreSettings()
         val state by repo.state.collectAsState()
-        val settingsScope=rememberCoroutineScope()
-        if(!app.submarine.BuildConfig.GROUP_BOT) {
-            Toggle(stringResource(LocalizedStrings.quick_yggdrasil),state.yggdrasilEnabled) { enabled ->
-                settingsScope.launch { repo.yggdrasilEnabled(enabled) }
-            }
-            if(state.yggdrasilEnabled) SettingsHint(stringResource(
-                if(app.submarine.net.EmbeddedYggdrasil.available) LocalizedStrings.quick_yggdrasil_embedded
-                else LocalizedStrings.quick_yggdrasil_description))
-            if(state.yggdrasilEnabled && state.internetMessages) DirectMessagePrioritySettings(repo,state)
-        }
+        if(!app.submarine.BuildConfig.GROUP_BOT) DirectMessagePrioritySettings(repo,state)
         SettingsHeading(stringResource(LocalizedStrings.ui_2_notifications_and_background_work))
         EconomyReceptionSettings(showHintWhenOff=true)
         app.submarine.push.PushRelaySettings(compact=true,showSwitch=true)

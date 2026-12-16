@@ -380,6 +380,7 @@ class CallController(private val context: Context,private val repo: Repository,p
                             if(mutable.value?.phase != CallPhase.ACTIVE) scope.launch { app.submarine.ui.playCallCue(true) }
                             mutable.value = mutable.value!!.copy(phase = CallPhase.ACTIVE,connectedAt = mutable.value!!.connectedAt.takeIf { it > 0 } ?: SystemClock.elapsedRealtime(),detail = "Защищённый голосовой канал")
                             pollStats(call.id)
+                            prepareYggRelay()
                         }
                         PeerConnection.IceConnectionState.FAILED -> if(canTryYggRelay()) {
                             mutable.value=mutable.value?.copy(phase=CallPhase.CONNECTING,detail=context.getString(app.submarine.R.string.ygg_media_connecting))
@@ -507,20 +508,21 @@ class CallController(private val context: Context,private val repo: Repository,p
 
     private fun canTryYggRelay():Boolean {
         val call=mutable.value ?: return false
-        return repo.state.value.yggdrasilEnabled && !call.conferenceInvite && call.member==null &&
+        return (call.phase==CallPhase.CONNECTING || call.phase==CallPhase.ACTIVE) &&
+            repo.state.value.yggdrasilEnabled && !call.conferenceInvite && call.member==null &&
             promotedLeg==null && remoteSet && localAnnounced && yggLocalMedia!=null && remoteYggKey!=null &&
             transport.yggdrasil.localAddress()?.let(::isYggNode)==true
     }
 
     private fun prepareYggRelay() {
-        val call=mutable.value?.takeIf { it.phase==CallPhase.CONNECTING } ?: return
+        val call=mutable.value ?: return
         if(!canTryYggRelay() || yggRelayJob?.isActive==true || yggRelayPort!=null) return
         val connection=pc ?: return
         val peer=remoteYggKey ?: return
         val media=yggLocalMedia ?: return
         yggRelayJob=scope.launch {
             delay(4_000)
-            if(mutable.value?.id!=call.id || mutable.value?.phase!=CallPhase.CONNECTING || pc!==connection || !canTryYggRelay()) return@launch
+            if(mutable.value?.id!=call.id || pc!==connection || !canTryYggRelay()) return@launch
             var port=0
             var retained=false
             try {

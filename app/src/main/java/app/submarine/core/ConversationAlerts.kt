@@ -6,7 +6,7 @@ import kotlinx.serialization.Serializable
 enum class MessageRoute { DISK, WEBRTC, LAN, WEBRTC_RELAY, YGGDRASIL }
 
 @Serializable
-enum class DirectMessagePriority { WEBRTC, YGGDRASIL }
+enum class DirectMessagePriority { WEBRTC, YGGDRASIL, AUTO }
 
 @Serializable
 data class ChatIdlePolicy(val closedMinutes:Int=4,val openMinutes:Int=15) {
