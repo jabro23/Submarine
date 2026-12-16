@@ -1464,9 +1464,13 @@ private fun DrawScope.drawWallpaper(image:ImageBitmap,alpha:Float=1f) {
         tween(220),label="Delete contact button text")
     MediaDialogWithAction(close=onDismiss,blurBehind=false) { active,dismiss ->
         val backdrop=if(glass) Modifier.popupBackdrop(shape,historyBackdrop,minimumBlur=10.dp) else Modifier
-        Surface(Modifier.padding(24.dp).widthIn(max=400.dp).fillMaxWidth().then(backdrop),shape=shape,color=surface) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
+        Surface(Modifier.safeDrawingPadding().padding(horizontal=24.dp,vertical=12.dp)
+            .widthIn(max=400.dp).fillMaxWidth().then(backdrop),shape=shape,color=surface) {
+            Column(Modifier.padding(22.dp),
                 verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                val scroll=rememberScrollState()
+                Column(Modifier.weight(1f,fill=false).fillMaxWidth().verticalEdgeFade(scroll).verticalScroll(scroll),
+                    verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 Text(stringResource(LocalizedStrings.ui_delete_the_contact),style=MaterialTheme.typography.headlineSmall)
                 Text(stringResource(LocalizedStrings.ui_1_s_will_disappear_from_the_contacts,name))
                 Row(verticalAlignment=Alignment.CenterVertically) {
@@ -1476,6 +1480,7 @@ private fun DrawScope.drawWallpaper(image:ImageBitmap,alpha:Float=1f) {
                 AnimatedVisibility(!history,enter=fadeIn()+expandVertically(),exit=fadeOut()+shrinkVertically()) {
                     Text(stringResource(LocalizedStrings.ui_the_story_will_persist_and_reappear_after),
                         style=MaterialTheme.typography.bodySmall)
+                }
                 }
                 Button(onClick={ dismiss { onDelete(history) } },enabled=active && seconds==0,
                     modifier=Modifier.fillMaxWidth().heightIn(min=48.dp),shape=RoundedCornerShape(16.dp),

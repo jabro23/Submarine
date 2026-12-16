@@ -74,6 +74,7 @@
     <string name="group_proposal_revoked">Приглашение отозвано</string>
     <string name="group_proposal_notification">Предлагает пригласить %1$s</string>
     <string name="pending_message_loading">Получаем сообщение…</string>
+    <string name="receiving_attachment">Получаем вложение…</string>
     <string name="pending_message_failed">Сообщение ещё недоступно</string>
     <string name="pending_message_retry">Повторить</string>
     <string name="profile_sign_out">Выйти из профиля</string>

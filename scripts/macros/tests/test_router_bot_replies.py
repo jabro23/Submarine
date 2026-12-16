@@ -16,6 +16,38 @@ from router_bot import Envelope, GroupMesh, HELP_TEXT, exchange_group, flush_out
 
 
 class RouterOutbox(unittest.TestCase):
+    def test_incomplete_packet_is_retried_without_repeatedly_reading_disk(self):
+        packet_id = str(uuid.uuid4())
+        name = packet_id + ".meta"
+        profile = {"group": {}, "exportedAt": millis() - 1_000}
+        modified = datetime.now().astimezone().isoformat()
+
+        class FakeDisk:
+            incoming = "/inbox"
+
+            def __init__(self):
+                self.reads = 0
+
+            def listing(self, mailbox):
+                return [{"name": name, "modified": modified}]
+
+            def read_packet(self, filename):
+                self.reads += 1
+                return None
+
+        disk = FakeDisk()
+        cache = {}
+        with sqlite3.connect(":memory:") as db:
+            db.executescript("CREATE TABLE received(name TEXT PRIMARY KEY, at INTEGER);"
+                             "CREATE TABLE outbox(name TEXT PRIMARY KEY, packet BLOB);")
+            with patch("router_bot.time.monotonic", return_value=100):
+                process(profile, disk, None, db, {}, cache)
+                process(profile, disk, None, db, {}, cache)
+            self.assertEqual(disk.reads, 1)
+            with patch("router_bot.time.monotonic", return_value=109):
+                process(profile, disk, None, db, {}, cache)
+            self.assertEqual(disk.reads, 2)
+
     def test_incomplete_routes_back_off_and_resume_when_progress_is_made(self):
         profile = {"identity": "bot", "admin": {"id": "admin"}, "directInvitation": "test",
                    "group": {"id": str(uuid.uuid4()), "members": ["admin","bot","a","b"]}}

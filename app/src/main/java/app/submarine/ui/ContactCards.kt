@@ -3,6 +3,7 @@ package app.submarine.ui
 import androidx.compose.ui.res.stringResource
 import app.submarine.R.string as LocalizedStrings
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -12,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -23,43 +25,60 @@ import app.submarine.data.Repository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun ChooseContactToShare(contacts: List<Peer>, close: () -> Unit,
     backdrop:ScrolledBackdrop?=null,share: suspend (String) -> Unit) {
     val scope=rememberCoroutineScope()
     var pending by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
     MediaDialogWithAction(close,blurBehind=false) { interactive,dismiss ->
         val shape=RoundedCornerShape(28.dp)
-        Surface(Modifier.padding(20.dp).widthIn(max=450.dp).fillMaxWidth().popupBackdrop(shape,backdrop,8.dp),shape=shape,
+        Surface(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal=20.dp,vertical=12.dp)
+            .widthIn(max=450.dp).fillMaxWidth().popupBackdrop(shape,backdrop,8.dp),shape=shape,
             color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
             Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                Text(stringResource(LocalizedStrings.ui_share_the_contact),style=MaterialTheme.typography.titleLarge)
-                Text(stringResource(LocalizedStrings.ui_the_keys_are_transmitted_through_you_and),style=MaterialTheme.typography.bodyMedium)
                 val list=rememberLazyListState()
-                if(contacts.isEmpty()) Text(stringResource(LocalizedStrings.ui_no_contacts_connected_via_yandex_disk))
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max=340.dp).scrollDecoration(list,transparentEdges=true),state=list,
+                LazyColumn(Modifier.weight(1f,fill=false).fillMaxWidth().heightIn(max=420.dp).verticalEdgeFade(list),state=list,
                     verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    item { Text(stringResource(LocalizedStrings.ui_share_the_contact),style=MaterialTheme.typography.titleLarge) }
+                    item { Text(stringResource(LocalizedStrings.ui_the_keys_are_transmitted_through_you_and),style=MaterialTheme.typography.bodyMedium) }
+                    if(contacts.isEmpty()) item { Text(stringResource(LocalizedStrings.ui_no_contacts_connected_via_yandex_disk)) }
                     items(contacts,key={it.id}) { peer ->
+                        val isSelected=selected==peer.id
                         Surface(
-                            Modifier.fillMaxWidth().clickable(enabled=interactive && !pending) {
-                                pending=true; error=null
-                                scope.launch {
-                                    try { share(peer.id); dismiss(null) }
-                                    catch(e:CancellationException) { throw e }
-                                    catch(e:Exception) { error=e.message ?: "Не удалось поделиться контактом" }
-                                    finally { pending=false }
-                                }
-                            },shape=RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.surfaceContainer
+                            Modifier.fillMaxWidth().selectable(selected=isSelected,enabled=interactive && !pending,
+                                role=androidx.compose.ui.semantics.Role.RadioButton) { selected=peer.id; error=null },
+                            shape=RoundedCornerShape(16.dp),
+                            color=if(isSelected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer
                         ) {
                             Row(Modifier.padding(9.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                                 Avatar(peer.displayName,photo=peer.avatar,size=36.dp)
-                                Text(peer.displayName)
+                                Text(peer.displayName,Modifier.weight(1f))
+                                RadioButton(selected=isSelected,onClick=null)
                             }
                         }
                     }
                 }
-                error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
-                FilledTonalButton(onClick={dismiss(null)},modifier=Modifier.align(Alignment.End)) { Text(stringResource(LocalizedStrings.ui_close)) }
+                error?.let { Text(it,color=MaterialTheme.colorScheme.error,maxLines=2,
+                    overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
+                val recipient=selected?.takeIf { id -> contacts.any { it.id==id } }
+                FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp,Alignment.End)) {
+                    FilledTonalButton(onClick={dismiss(null)},colors=popupButtonColors()) {
+                        Text(stringResource(LocalizedStrings.ui_close))
+                    }
+                    Button(enabled=interactive && !pending && recipient!=null,onClick={
+                        val id=recipient ?: return@Button
+                        pending=true
+                        error=null
+                        scope.launch {
+                            try { share(id); dismiss(null) }
+                            catch(e:CancellationException) { throw e }
+                            catch(e:Exception) { error=e.message ?: "Не удалось поделиться контактом" }
+                            finally { pending=false }
+                        }
+                    }) { Text(stringResource(LocalizedStrings.contact_share_confirm)) }
+                }
             }
         }
     }

@@ -7,6 +7,7 @@ import app.submarine.data.Repository
 import app.submarine.BackgroundConnection
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
@@ -29,6 +30,17 @@ data class LinkState(val connected: Boolean = false, val detail: String = "Ож�
 data class InternetLinkDetails(val protocol:String?,val relayed:Boolean?,val rttMs:Int?)
 
 internal const val DIRECT_TYPING_TTL_MS = 5_500L
+private const val LARGE_INCOMING_ATTACHMENT = 2 * 1024 * 1024
+
+internal fun isLargeDirectAttachmentFrame(bytes:ByteArray,prefixSize:Int):Boolean {
+    if(bytes.size<LARGE_INCOMING_ATTACHMENT*4/3 || prefixSize>=bytes.size) return false
+    val prefix=bytes.decodeToString(endIndex=prefixSize)
+    // The TLS packet puts attachment metadata ahead of its Base64 body.
+    val data=prefix.indexOf(",\"data\":\"")
+    if(data<0) return false
+    val event=runCatching { codec.decodeFromString<Packet>(prefix.substring(0,data)+"}").event }.getOrNull()
+    return event?.kind in setOf(Kind.MESSAGE,Kind.EDIT) && (event?.attachment?.size ?: 0)>=LARGE_INCOMING_ATTACHMENT
+}
 internal fun Peer.usesConfiguredTls(ownDiskConfigured:Boolean):Boolean =
     host.isNotBlank() && (!ownDiskConfigured || diskUrl.isEmpty() || encryptionKey.isEmpty())
 /** Foreground-only direct TLS transport. No central service and no implicit trust on first use. */
@@ -70,6 +82,8 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
         return signal.id
     }
     val links = MutableStateFlow<Map<String, LinkState>>(emptyMap())
+    private val incomingLargeAttachments=MutableStateFlow<Map<String,Int>>(emptyMap())
+    internal val receivingLargeAttachments=incomingLargeAttachments.asStateFlow()
     val listener = MutableStateFlow("Остановлен")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var running: Job? = null
@@ -204,8 +218,8 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
             }
         }
     }
-    @Synchronized fun stop() {
-        disk?.stop()
+    @Synchronized fun stop(preserveDirectResume:Boolean=false) {
+        disk?.stop(preserveDirectResume)
         running?.cancel(); running = null
         runCatching { server?.close() }; server = null
         sockets.forEach { runCatching { it.close() } }; sockets.clear()
@@ -232,6 +246,7 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
                 sockets.add(client)
                 launch {
                     val deadline = scope.launch { delay(30_000); runCatching { client.close() } }
+                    var receivingFrom:String?=null
                     try {
                         client.use {
                             it.soTimeout = 10_000; it.enabledProtocols = arrayOf("TLSv1.3"); it.startHandshake()
@@ -239,7 +254,12 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
                             val known=repo.state.value
                             check(!BackgroundConnection.directRestrictedNow() &&
                                 known.peers.any { p -> p.id==peer && p.usesConfiguredTls(known.diskUrl.isNotEmpty()) })
-                            val packet = codec.decodeFromString<Packet>(readFrame(DataInputStream(it.inputStream)))
+                            val packet = codec.decodeFromString<Packet>(readFrame(DataInputStream(it.inputStream)) { bytes,prefix ->
+                                if(isLargeDirectAttachmentFrame(bytes,prefix)) {
+                                    receivingFrom=peer
+                                    incomingLargeAttachments.update { transfers -> transfers+(peer to ((transfers[peer] ?: 0)+1)) }
+                                }
+                            })
                             val macroRequest=packet.event==null && packet.call==null &&
                                 packet.data?.startsWith(MACRO_PUBLICATION_PACKET+":")==true
                             val ack=if(macroRequest) {
@@ -258,7 +278,15 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
                         }
                     } catch (e: CancellationException) { throw e }
                     catch (_: Exception) { /* Do not acknowledge rejected or unpersisted events. */ }
-                    finally { deadline.cancel(); sockets.remove(client); runCatching { client.close() }; incomingPermits.release() }
+                    finally {
+                        receivingFrom?.let { peer ->
+                            incomingLargeAttachments.update { transfers ->
+                                val remaining=(transfers[peer] ?: 1)-1
+                                if(remaining>0) transfers+(peer to remaining) else transfers-peer
+                            }
+                        }
+                        deadline.cancel(); sockets.remove(client); runCatching { client.close() }; incomingPermits.release()
+                    }
                 }
             }
         } catch (e: CancellationException) { throw e }

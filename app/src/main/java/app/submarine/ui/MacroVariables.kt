@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DataObject
+import androidx.compose.material.icons.outlined.Pets
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Train
 import androidx.compose.material.icons.outlined.WbSunny
@@ -43,10 +44,11 @@ import kotlinx.coroutines.delay
     radioAction:(()->Unit)?=null,
     radioSelected:Boolean=false,
     preserveKeyboard:Boolean=false,
+    pixelCat:PixelCatMacro?=null,
     insert:(String)->Unit
 ) {
     val values=state?.localMacroValues().orEmpty()
-    if(values.isEmpty() && commands.isEmpty() && openTrains==null && openWeather==null && radioAction==null) return
+    if(values.isEmpty() && commands.isEmpty() && openTrains==null && openWeather==null && radioAction==null && pixelCat==null) return
     var expanded by remember { mutableStateOf(false) }
     var keepAnchorFocus by remember { mutableStateOf(false) }
     val anchorView=LocalView.current
@@ -56,7 +58,7 @@ import kotlinx.coroutines.delay
         expanded=true
     }
     BackHandler(expanded && keepAnchorFocus) { expanded=false }
-    val label=stringResource(when { openTrains!=null || openWeather!=null || radioAction!=null -> Strings.macro_title; commands.isEmpty() -> Strings.macro_insert_variable
+    val label=stringResource(when { openTrains!=null || openWeather!=null || radioAction!=null || pixelCat!=null -> Strings.macro_title; commands.isEmpty() -> Strings.macro_insert_variable
         else -> Strings.macro_insert_command_or_variable })
     val indicatorDescription=stringResource(Strings.train_countdown_active)
     Box(modifier,contentAlignment=Alignment.Center) {
@@ -74,7 +76,8 @@ import kotlinx.coroutines.delay
         }
         MacroPopupBackdrop(scrolledBackdrop) {
             FrostedDropdownMenu(expanded,{expanded=false},fadeScrollEdges=true,scrolledBackdrop=scrolledBackdrop,
-                keepAnchorFocus=keepAnchorFocus,minimumContainerOpacity=if(compact) .94f else 0f) {
+                keepAnchorFocus=keepAnchorFocus,contentPadding=PaddingValues(8.dp),itemSpacing=4.dp,
+                allowStandardBlur=true) {
                 if(radioAction!=null) MacroMenuItem(
                     text={ Text(if(radioSelected) "Отключить радиограмму" else "Отправить радиограмму") },
                     leadingIcon={ Text("· − ·") },onClick={ expanded=false; radioAction() })
@@ -82,6 +85,9 @@ import kotlinx.coroutines.delay
                     leadingIcon={ Icon(Icons.Outlined.Train,null) },onClick={ expanded=false; openTrains() })
                 if(openWeather!=null) MacroMenuItem(text={ Text(stringResource(Strings.weather_macro_title)) },
                     leadingIcon={ Icon(Icons.Outlined.WbSunny,null) },onClick={ expanded=false; openWeather() })
+                if(pixelCat!=null) MacroMenuItem(
+                    text={ Text(stringResource(if(pixelCat.visible) Strings.pixel_cat_hide else Strings.pixel_cat_show)) },
+                    leadingIcon={ Icon(Icons.Outlined.Pets,null) },onClick={ expanded=false; pixelCat.toggle() })
                 for(command in commands) MacroMenuItem(
                     text={ Text("${command.command} · ${command.name}") },
                     onClick={ expanded=false; insert(command.command) }
@@ -101,8 +107,7 @@ import kotlinx.coroutines.delay
     val colors=MaterialTheme.colorScheme
     DropdownMenuItem(
         text=text,onClick=onClick,leadingIcon=leadingIcon,
-        modifier=Modifier.padding(horizontal=6.dp,vertical=2.dp)
-            .clip(CircleShape).background(colors.secondaryContainer),
+        modifier=Modifier.clip(CircleShape).background(colors.secondaryContainer),
         colors=MenuDefaults.itemColors(textColor=colors.onSecondaryContainer,
             leadingIconColor=colors.onSecondaryContainer)
     )

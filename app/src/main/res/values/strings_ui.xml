@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="call_floating_minimize">Свернуть звонок</string>
+    <string name="call_floating_expand">Развернуть звонок, %1$s</string>
+    <string name="call_floating_video">Видеозвонок</string>
+    <string name="call_floating_permission_title">Плавающий звонок</string>
+    <string name="call_floating_permission_body">Разрешите Submarine показывать плавающий звонок поверх других приложений.</string>
+    <string name="call_floating_permission_action">Открыть разрешение</string>
+    <string name="call_floating_failed">Не удалось открыть плавающий звонок</string>
     <string name="ui_12_30_disc_delivered_read">"12:30 · на Диске · доставлено · прочитано"</string>
     <string name="ui_1_in_vk_open_calls_and_select">"1. В VK откройте «Звонки» и выберите «Создать звонок».\n2. В созданном звонке нажмите «Поделиться ссылкой» и скопируйте её.\n3. Вернитесь в Submarine и вставьте ссылку в поле ниже. Если поле заблокировано, нажмите «Изменить»."</string>
     <string name="ui_1_s_2_s_of_3_s">"%1$s · %2$s из %3$s"</string>
@@ -399,6 +406,16 @@
     <string name="ui_player">"В плеере"</string>
     <string name="ui_preparation">"Подготовка"</string>
     <string name="ui_preparing_the_connection">"Подготавливаем соединение…"</string>
+    <string name="call_establishing_connection">Устанавливаем соединение…</string>
+    <string name="call_vpn_title">Включён VPN</string>
+    <string name="call_video_controls">Показать или скрыть управление видеозвонком</string>
+    <string name="call_video_self_preview">Миниатюра вашей камеры</string>
+    <string name="call_vpn_message">VPN может помешать установить соединение.</string>
+    <string name="call_vpn_settings">Настройки VPN</string>
+    <string name="call_vpn_open_app">Открыть VPN-клиент</string>
+    <string name="call_vpn_choose_app">Выберите VPN-клиент</string>
+    <string name="call_vpn_last_opened">Последний открытый</string>
+    <string name="call_vpn_settings_unavailable">Откройте настройки VPN на устройстве.</string>
     <string name="ui_preserving_gifs">"Сохранение GIF"</string>
     <string name="ui_preview_of_investments">"Предпросмотр вложений"</string>
     <string name="ui_previous_audio">"Предыдущее аудио"</string>
@@ -493,6 +510,11 @@
     <string name="ui_setup_help">"Помощь с настройкой"</string>
     <string name="ui_share_my_link_to_the_call">"Делиться ссылкой и параметрами VK TURN"</string>
     <string name="ui_share_the_contact">"Поделиться контактом"</string>
+    <string name="contact_share_confirm">Поделиться</string>
+    <string name="pixel_cat_show">Выпустить котика</string>
+    <string name="pixel_cat_hide">Спрятать котика</string>
+    <string name="pixel_cat_touch">Погладить котика</string>
+    <string name="pixel_cat_sleep">Уложить котика спать</string>
     <string name="ui_share_your_contact_by_qr_or_link">"Поделитесь своим контактом по QR или ссылке. Собеседник сможет отправить вам своё приглашение для взаимного добавления."</string>
     <string name="ui_short_vibration_before_recording">"Короткая вибрация перед записью"</string>
     <string name="ui_show_the_time_of_each_message">"Показывать время каждого сообщения"</string>

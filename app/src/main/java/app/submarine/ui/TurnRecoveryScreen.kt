@@ -55,9 +55,11 @@ internal fun TurnRecoveryScreen(call: CallState, name: String, close: () -> Unit
             settingsOpen=true
         },onClose={ verificationPage=null })
     }
-    Column(Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
-        horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal=24.dp,vertical=12.dp),
+        verticalArrangement=Arrangement.spacedBy(8.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+        val scroll=rememberScrollState()
+        Column(Modifier.weight(1f).fillMaxWidth().verticalEdgeFade(scroll).verticalScroll(scroll),
+            verticalArrangement=Arrangement.spacedBy(12.dp),horizontalAlignment=Alignment.CenterHorizontally) {
         Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.errorContainer) {
             Icon(Icons.Outlined.CallEnd, null, Modifier.padding(18.dp).size(32.dp))
         }
@@ -113,6 +115,7 @@ internal fun TurnRecoveryScreen(call: CallState, name: String, close: () -> Unit
                 } catch (_:android.content.ActivityNotFoundException) { openError=true }
             }) { Text(stringResource(LocalizedStrings.ui_open_the_call_of_the_interlocutor_in)) }
             if(openError) Text(stringResource(LocalizedStrings.ui_install_a_vk_or_browser_to_open))
+        }
         }
         if (!call.incoming) Button(onClick = retry) { Text(stringResource(LocalizedStrings.ui_repeat_the_call)) }
         FilledTonalButton(onClick = close) { Text(stringResource(LocalizedStrings.ui_close)) }

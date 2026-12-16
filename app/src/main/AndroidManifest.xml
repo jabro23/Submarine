@@ -1,5 +1,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
-    <queries><package android:name="com.google.android.gms" /></queries>
+    <queries>
+        <package android:name="com.google.android.gms" />
+        <intent><action android:name="android.net.VpnService" /></intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
@@ -18,6 +25,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.TURN_SCREEN_ON" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -108,7 +116,7 @@
             android:taskAffinity="${applicationId}.player" android:theme="@android:style/Theme.Material.Dialog.NoActionBar" />
         <service android:name=".DiskSyncJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".AttachmentCacheJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
-        <service android:name=".CallService" android:exported="false" android:foregroundServiceType="microphone" />
+        <service android:name=".CallService" android:exported="false" android:foregroundServiceType="microphone|camera" />
         <receiver android:name=".ui.AudioNotice" android:exported="false" />
         <receiver android:name=".CallActionReceiver" android:exported="false" />
         <receiver android:name=".NotificationActionReceiver" android:exported="false" />

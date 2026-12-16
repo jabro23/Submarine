@@ -13,6 +13,8 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 
 
 import androidx.compose.foundation.layout.*
@@ -38,12 +40,15 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.submarine.core.Peer
+import app.submarine.FLOATING_CALL_TRANSITION_MS
+import app.submarine.SubmarineApp
 import app.submarine.net.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalSharedTransitionApi::class)
-@Composable fun CallScreen(call: CallState,peer: Peer?,controller: CallController,recordingEnabled:Boolean,videoEnabled:Boolean,openDiskSignIn:(()->Unit)?=null,avatar: @Composable ()->Unit) {
+@OptIn(ExperimentalSharedTransitionApi::class,ExperimentalLayoutApi::class)
+@Composable fun CallScreen(call: CallState,peer: Peer?,controller: CallController,recordingEnabled:Boolean,videoEnabled:Boolean,openDiskSignIn:(()->Unit)?=null,
+    minimized:Boolean=false,onMinimize:(()->Unit)?=null,avatar: @Composable ()->Unit) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var requested by remember(call.id) { mutableStateOf(false) }
@@ -90,7 +95,10 @@ import kotlinx.coroutines.launch
         }
     }
     DisposableEffect(lifecycle,call.id) {
-        val observer=LifecycleEventObserver { _,event -> if(event==Lifecycle.Event.ON_STOP) controller.stopCamera() }
+        val floating=(context.applicationContext as SubmarineApp).floatingCall
+        val observer=LifecycleEventObserver { _,event ->
+            if(event==Lifecycle.Event.ON_STOP && (floating.hiddenCallId.value!=call.id || !controller.cameraRetainedForFloatingCall)) controller.stopCamera()
+        }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer); controller.stopCamera() }
     }
@@ -99,10 +107,29 @@ import kotlinx.coroutines.launch
     LaunchedEffect(call.phase) { while(call.phase == CallPhase.ACTIVE) { now = android.os.SystemClock.elapsedRealtime(); delay(1000) } }
     var closing by remember(call.id) { mutableStateOf(false) }
     val closeScope = rememberCoroutineScope()
-    val fade by androidx.compose.animation.core.animateFloatAsState(if(closing) 0f else 1f,androidx.compose.animation.core.tween(300),label = "callClose")
+    val fade by androidx.compose.animation.core.animateFloatAsState(if(closing || minimized) 0f else 1f,
+        androidx.compose.animation.core.tween(if(closing) 300 else FLOATING_CALL_TRANSITION_MS.toInt()),label = "callVisibility")
+    var showDialog by remember(call.id) { mutableStateOf(!minimized) }
+    var askOverlayPermission by remember(call.id) { mutableStateOf(false) }
+    val minimizeAction=onMinimize?.takeIf { call.phase==CallPhase.ACTIVE && !minimized && !closing }?.let { action ->
+        {
+            if(android.provider.Settings.canDrawOverlays(context)) action() else askOverlayPermission=true
+        }
+    }
+    LaunchedEffect(minimized) {
+        if(minimized) {
+            inviting=false
+            videoHelp=false
+            askOverlayPermission=false
+            delay(FLOATING_CALL_TRANSITION_MS)
+        }
+        showDialog=!minimized
+    }
     fun closeAnimated() { if(!closing) { closing = true; closeScope.launch { delay(300); controller.dismiss() } } }
     LaunchedEffect(call.id,call.phase,call.turnFailure) { if(call.phase == CallPhase.ENDED && !call.turnFailure) { delay(3000); closeAnimated() } }
-    Dialog(onDismissRequest = { if(call.phase == CallPhase.ENDED) closeAnimated() },properties = DialogProperties(usePlatformDefaultWidth = false,decorFitsSystemWindows = false)) {
+    if(!showDialog) return
+    Dialog(onDismissRequest = { if(call.phase == CallPhase.ENDED) closeAnimated() else minimizeAction?.invoke() },
+        properties = DialogProperties(usePlatformDefaultWidth = false,decorFitsSystemWindows = false)) {
         SettingsFeedbackHost(noticeModifier=Modifier.statusBarsPadding()) {
         val feedback=LocalSettingsFeedback.current
         val remindDiskSignIn=rememberDiskSignInReminder(openDiskSignIn?.let { open -> {
@@ -176,9 +203,14 @@ import kotlinx.coroutines.launch
                 if(window != null && previous != null) window.attributes = window.attributes.apply { screenBrightness = previous }
             }
         }
-        Surface(Modifier.fillMaxSize().graphicsLayer { alpha = fade; scaleX = 0.97f+fade*0.03f; scaleY = scaleX }) {
+        Surface(Modifier.fillMaxSize().graphicsLayer {
+            alpha = fade
+            scaleX = 0.93f+fade*0.07f
+            scaleY = scaleX
+            if(call.phase==CallPhase.ACTIVE) transformOrigin=androidx.compose.ui.graphics.TransformOrigin(0.92f,0.07f)
+        }) {
             SharedTransitionLayout {
-            AnimatedContent(showingVideo,transitionSpec={fadeIn() togetherWith fadeOut()},label="videoMode") { video ->
+            AnimatedContent(showingVideo,Modifier.fillMaxSize(),transitionSpec={fadeIn() togetherWith fadeOut()},label="videoMode") { video ->
             val pingModifier=Modifier.sharedBounds(rememberSharedContentState("callPing"),this)
             if(call.turnFailure) {
                 val reveal = remember(call.id) { androidx.compose.animation.core.MutableTransitionState(false).apply { targetState = true } }
@@ -188,9 +220,13 @@ import kotlinx.coroutines.launch
             } else if(video) {
                 var lastVideo by remember(call.id) { mutableStateOf(call) }
                 SideEffect { if(showingVideo) lastVideo=call }
-                VideoCallScreen(if(showingVideo) call else lastVideo,controller,::enableCamera,{inviting=true},pingModifier,avatar)
-            } else
-            Column(Modifier.fillMaxSize().systemBarsPadding().padding(28.dp),horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.spacedBy(22.dp)) {
+                val videoCall=if(showingVideo) call else lastVideo
+                val participantName=videoCall.continuingWith?.name ?: peer?.displayName
+                VideoCallScreen(videoCall,participantName,controller,::enableCamera,{inviting=true},pingModifier,avatar)
+            } else BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                val panelHeight=maxHeight
+                val compactLandscape=maxWidth>panelHeight
+                val headingContent: @Composable ()->Unit = {
                 val heading=when(call.phase) { CallPhase.INCOMING -> if(call.videoRequest) "Входящий видеовызов" else "Входящий звонок"; CallPhase.OUTGOING -> if(call.videoRequest) "Исходящий видеовызов" else "Исходящий звонок"; CallPhase.ACTIVE -> "На связи"; CallPhase.ENDED -> "Звонок завершён"; else -> "Подключение" }
                 AnimatedContent(
                     heading,Modifier.fillMaxWidth().padding(top=8.dp),contentAlignment=Alignment.Center,
@@ -201,7 +237,10 @@ import kotlinx.coroutines.launch
                 ) { title ->
                     Text(title,Modifier.fillMaxWidth(),textAlign=TextAlign.Center,style=MaterialTheme.typography.titleLarge)
                 }
-                Spacer(Modifier.weight(1f))
+                }
+                val participantContent: @Composable ()->Unit = {
+                Column(horizontalAlignment=Alignment.CenterHorizontally,
+                    verticalArrangement=Arrangement.spacedBy(if(compactLandscape) 12.dp else 22.dp)) {
                 if(call.member!=null) {
                     Row(horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically) {
                         listOf("Вы",peer?.displayName ?: "Собеседник",call.member.name).forEach { name ->
@@ -225,9 +264,14 @@ import kotlinx.coroutines.launch
                     }
                 }
                 Text(if(call.member!=null) stringResource(LocalizedStrings.ui_group_call) else call.continuingWith?.name ?: peer?.displayName ?: "Собеседник",Modifier.nickShimmer(peer?.id?.takeIf {call.member==null}),color=nickColor(peer?.id?.takeIf {call.member==null}),style = MaterialTheme.typography.headlineMedium)
-                val detail=if(call.phase == CallPhase.PERMISSION && micGranted && !call.awaitingVk)
-                    stringResource(LocalizedStrings.ui_preparing_the_connection)
-                else call.detail.replace(Regex("""(\d+)\s+(секунд[ау]?|seconds?)\b""",RegexOption.IGNORE_CASE),"$1\u00A0$2")
+                val detail=when {
+                    !call.awaitingVk && (call.phase==CallPhase.INCOMING && !call.conferenceInvite ||
+                        call.phase==CallPhase.CONNECTING && call.connectedAt==0L) ->
+                        stringResource(LocalizedStrings.call_establishing_connection)
+                    call.phase==CallPhase.PERMISSION && micGranted && !call.awaitingVk ->
+                        stringResource(LocalizedStrings.ui_preparing_the_connection)
+                    else -> call.detail.replace(Regex("""(\d+)\s+(секунд[ау]?|seconds?)\b""",RegexOption.IGNORE_CASE),"$1\u00A0$2")
+                }
                 AnimatedContent(detail to (call.awaitingVk && attempt==null),contentAlignment=Alignment.Center,
                     transitionSpec={ fadeIn() togetherWith fadeOut() },label="Call progress") { (text,showNotice) ->
                     if(showNotice) {
@@ -237,6 +281,10 @@ import kotlinx.coroutines.launch
                         }
                     } else Text(text,style=MaterialTheme.typography.bodyMedium,textAlign=TextAlign.Center)
                 }
+                }
+                }
+                val optionsContent: @Composable ()->Unit = {
+                Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 androidx.compose.animation.AnimatedVisibility(call.phase==CallPhase.ACTIVE,
                     enter=expandVertically(animationSpec=androidx.compose.animation.core.tween(340),expandFrom=Alignment.Top)+fadeIn(),
                     exit=shrinkVertically(animationSpec=androidx.compose.animation.core.tween(260),shrinkTowards=Alignment.Top)+fadeOut()) {
@@ -301,10 +349,108 @@ import kotlinx.coroutines.launch
                     Button(onClick = { requestMic() }) { Text(stringResource(LocalizedStrings.ui_allow_the_microphone)) }
                     if(denied) TextButton(onClick = { context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:${context.packageName}"))) }) { Text(stringResource(LocalizedStrings.ui_permit_settings)) }
                 }
-                Spacer(Modifier.weight(1f))
-                if(call.phase == CallPhase.INCOMING) Button(onClick = controller::accept,modifier = Modifier.fillMaxWidth(0.78f).widthIn(max = 320.dp)) { Icon(Icons.Outlined.Call,null); Spacer(Modifier.width(8.dp)); Text(stringResource(LocalizedStrings.ui_answer_2)) }
-                if(call.phase == CallPhase.ENDED) Button(onClick = ::closeAnimated) { Text(stringResource(LocalizedStrings.ui_close)) }
-                else Button(onClick = controller::end,colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD95060)),modifier = Modifier.fillMaxWidth(0.78f).widthIn(max = 320.dp)) { Icon(Icons.Outlined.CallEnd,null); Spacer(Modifier.width(8.dp)); Text(if(call.phase == CallPhase.INCOMING) stringResource(LocalizedStrings.ui_reject) else stringResource(LocalizedStrings.ui_complete)) }
+                }
+                }
+                val answerButton: @Composable (Modifier)->Unit = { modifier ->
+                    Button(onClick=controller::accept,modifier=modifier) {
+                        Icon(Icons.Outlined.Call,null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(LocalizedStrings.ui_answer_2))
+                    }
+                }
+                val finishLabel=when {
+                    call.phase==CallPhase.ENDED -> LocalizedStrings.ui_close
+                    call.phase==CallPhase.INCOMING -> LocalizedStrings.ui_reject
+                    call.phase==CallPhase.OUTGOING || call.phase==CallPhase.PERMISSION ||
+                        call.phase==CallPhase.CONNECTING && call.connectedAt==0L -> LocalizedStrings.ui_cancellation
+                    else -> LocalizedStrings.ui_complete
+                }
+                val finishButton: @Composable (Modifier)->Unit = { modifier ->
+                    val ended=call.phase==CallPhase.ENDED
+                    val colors=MaterialTheme.colorScheme
+                    val fill by animateColorAsState(if(ended) colors.primary else Color(0xFFD95060),
+                        label="callActionFill")
+                    val ink by animateColorAsState(if(ended) colors.onPrimary else Color(0xFF201016),
+                        label="callActionText")
+                    Button(onClick=if(ended) ::closeAnimated else controller::end,modifier=modifier,
+                        colors=ButtonDefaults.buttonColors(containerColor=fill,contentColor=ink)) {
+                        AnimatedContent(finishLabel,contentAlignment=Alignment.Center,transitionSpec={
+                            (fadeIn(androidx.compose.animation.core.tween(160,delayMillis=50)) togetherWith
+                                fadeOut(androidx.compose.animation.core.tween(110)))
+                                .using(SizeTransform(clip=false))
+                        },label="callActionLabel") { label ->
+                            Row(verticalAlignment=Alignment.CenterVertically) {
+                                if(label!=LocalizedStrings.ui_close) {
+                                    Icon(Icons.Outlined.CallEnd,null)
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                                Text(stringResource(label))
+                            }
+                        }
+                    }
+                }
+                val warnAboutVpn=call.phase!=CallPhase.ACTIVE && call.phase!=CallPhase.ENDED
+                if(compactLandscape) {
+                    Row(Modifier.fillMaxSize().padding(horizontal=24.dp,vertical=12.dp),
+                        horizontalArrangement=Arrangement.spacedBy(20.dp)) {
+                        Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())
+                            .heightIn(min=(panelHeight-24.dp).coerceAtLeast(0.dp)),
+                            horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
+                            headingContent()
+                            Spacer(Modifier.height(20.dp))
+                            participantContent()
+                        }
+                        Column(Modifier.weight(1f).fillMaxHeight(),
+                            horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                            CallVpnNoticePane(call.id,warnAboutVpn,Modifier.weight(1f).fillMaxWidth()) { inset ->
+                                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).then(inset),
+                                    horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                                    optionsContent()
+                                }
+                            }
+                            FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp,Alignment.CenterHorizontally),
+                                verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                                AnimatedVisibility(call.phase==CallPhase.INCOMING,
+                                    enter=fadeIn(androidx.compose.animation.core.tween(160)),
+                                    exit=fadeOut(androidx.compose.animation.core.tween(160))) {
+                                    answerButton(Modifier)
+                                }
+                                finishButton(Modifier)
+                            }
+                        }
+                    }
+                } else {
+                    Column(
+                        Modifier.fillMaxSize().padding(horizontal=28.dp,vertical=12.dp),
+                        horizontalAlignment=Alignment.CenterHorizontally
+                    ) {
+                        headingContent()
+                        CallVpnNoticePane(call.id,warnAboutVpn,Modifier.weight(1f).fillMaxWidth().padding(top=12.dp)) { inset ->
+                            BoxWithConstraints(Modifier.fillMaxSize()) {
+                                Column(
+                                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min=maxHeight)
+                                        .then(inset).padding(bottom=12.dp),
+                                    horizontalAlignment=Alignment.CenterHorizontally,
+                                    verticalArrangement=Arrangement.spacedBy(22.dp)
+                                ) {
+                                    Spacer(Modifier.weight(1f))
+                                    participantContent()
+                                    optionsContent()
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                        val action=Modifier.fillMaxWidth(0.78f).widthIn(max=320.dp)
+                        AnimatedVisibility(call.phase==CallPhase.INCOMING,
+                            enter=fadeIn()+expandVertically(),exit=fadeOut()+shrinkVertically()) {
+                            Column(horizontalAlignment=Alignment.CenterHorizontally) {
+                                answerButton(action)
+                                Spacer(Modifier.height(8.dp))
+                            }
+                        }
+                        finishButton(action)
+                    }
+                }
             }
             }
             }
@@ -317,6 +463,21 @@ import kotlinx.coroutines.launch
                 confirmButton={TextButton(onClick={videoHelp=false}) {Text(stringResource(LocalizedStrings.ui_i_understand))}})
         }
         LaunchedEffect(showVideoButton,call.videoAvailable) { if(!showVideoButton || call.videoAvailable) videoHelp=false }
+        if(askOverlayPermission && call.phase==CallPhase.ACTIVE) {
+            FrostedAlertDialog(
+                onDismissRequest={ askOverlayPermission=false },
+                title={ Text(stringResource(LocalizedStrings.call_floating_permission_title)) },
+                text={ Text(stringResource(LocalizedStrings.call_floating_permission_body)) },
+                confirmButton={
+                    FilledTonalButton(onClick={ askOverlayPermission=false; onMinimize?.invoke() }) {
+                        Text(stringResource(LocalizedStrings.call_floating_permission_action))
+                    }
+                },
+                dismissButton={
+                    TextButton(onClick={ askOverlayPermission=false }) { Text(stringResource(LocalizedStrings.ui_cancel)) }
+                }
+            )
+        }
         if(inviting && call.phase==CallPhase.ACTIVE && call.member==null && !call.inviting) {
             CallInviteSheet(controller.contacts.filter { it.id!=(call.continuingWith?.id ?: call.peer) },onDismiss={ inviting=false }) { id ->
                 inviting=false

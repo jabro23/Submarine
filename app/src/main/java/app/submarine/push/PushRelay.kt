@@ -74,8 +74,6 @@ internal class PushRelay(private val app:SubmarineApp) {
         else -> FirebaseStage.OFF
     }))
     val status=state.asStateFlow()
-    private val checking=MutableStateFlow(0)
-    val checkingMessages=checking.asStateFlow()
     private val wakes=PushLane(capacity=128,ttl=65_000)
     private val calls=PushLane(capacity=16,ttl=14_000)
     private val refresh=Channel<Boolean>(capacity=Channel.CONFLATED)
@@ -448,11 +446,7 @@ internal class PushRelay(private val app:SubmarineApp) {
     fun acceptsWake():Boolean = supported && !app.profileSession.signedOut.value &&
         prefs.getLong("deadline",0L)>System.currentTimeMillis() && prefs.getString("device",null)!=null
 
-    suspend fun checkMessagesFromPush() {
-        checking.update { it+1 }
-        try { app.disk.syncOnce() }
-        finally { checking.update { it-1 } }
-    }
+    suspend fun checkMessagesFromPush() { app.disk.syncOnce() }
 
     fun receive(message:RemoteMessage) {
         if(!acceptsWake()) return

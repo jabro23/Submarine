@@ -2,6 +2,7 @@ package app.submarine
 
 import android.app.*
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.*
@@ -10,7 +11,31 @@ import kotlinx.coroutines.*
 class CallService : Service() {
     private val scope = CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private var observer: Job? = null
-    override fun onDestroy() { scope.cancel(); BackgroundConnection.releaseTransportIfUnused(application as SubmarineApp); super.onDestroy() }
+    private val cameraMode: (String,Boolean)->Boolean = ::setCameraMode
+    private var activeCallId: String? = null
+    private var currentNotification: Notification? = null
+
+    override fun onDestroy() {
+        val app = application as SubmarineApp
+        if(app.calls.floatingCameraMode === cameraMode) app.calls.floatingCameraMode = null
+        scope.cancel()
+        BackgroundConnection.releaseTransportIfUnused(app)
+        super.onDestroy()
+    }
+
+    private fun setCameraMode(callId: String, enabled: Boolean): Boolean {
+        if(activeCallId != callId) return false
+        val notification = currentNotification ?: return false
+        val types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
+            (if(enabled) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0)
+        return try {
+            startForeground(2001,notification,types)
+            true
+        } catch (_: RuntimeException) {
+            Diagnostics.warning { "call camera foreground mode rejected" }
+            false
+        }
+    }
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onStartCommand(intent: Intent?,flags: Int,startId: Int): Int {
         val app = application as SubmarineApp
@@ -21,11 +46,15 @@ class CallService : Service() {
             return START_NOT_STICKY
         }
         getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("calls","Звонки",NotificationManager.IMPORTANCE_LOW))
-        val open = PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val open = PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java).setAction(OPEN_FLOATING_CALL)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val end = PendingIntent.getService(this,1,Intent(this,CallService::class.java).setAction("end").setData(android.net.Uri.Builder().scheme("submarine-call").authority("end").appendPath(callId).build()),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         fun notification(visible: Boolean) = NotificationCompat.Builder(this,"calls").setSmallIcon(LauncherIcons.notificationIcon(this)).setContentTitle("Submarine · голосовой вызов").setContentText(if(visible) "Разговор открыт в приложении" else "Нажмите, чтобы вернуться к звонку").setContentIntent(open).setOngoing(true).setSilent(true).setOnlyAlertOnce(true).apply { if(!visible) addAction(0,"Завершить",end) }.build()
         val promoted=try {
-            startForeground(2001,notification(BackgroundConnection.visible))
+            val initial = notification(BackgroundConnection.visible)
+            startForeground(2001,initial,ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            currentNotification = initial
             true
         } catch(e:RuntimeException) {
             Diagnostics.warning { "call foreground service rejected (${e.javaClass.simpleName})" }
@@ -35,8 +64,14 @@ class CallService : Service() {
             stopSelfResult(startId)
             return START_NOT_STICKY
         }
+        activeCallId = callId
+        app.calls.floatingCameraMode = cameraMode
         observer?.cancel()
-        observer = scope.launch { BackgroundConnection.visibleState.collect { getSystemService(NotificationManager::class.java).notify(2001,notification(it)) } }
+        observer = scope.launch { BackgroundConnection.visibleState.collect {
+            val updated = notification(it)
+            currentNotification = updated
+            getSystemService(NotificationManager::class.java).notify(2001,updated)
+        } }
         app.transport.start()
         return START_NOT_STICKY
     }

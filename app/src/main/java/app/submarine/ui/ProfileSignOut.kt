@@ -4,7 +4,9 @@ import android.os.SystemClock
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -28,13 +30,18 @@ import kotlinx.coroutines.delay
     val progress by animateFloatAsState(remaining.toFloat()/duration,tween(210),label="Profile sign-out countdown")
     val shape=RoundedCornerShape(28.dp)
     MediaDialogWithAction(close,blurBehind=false) { interactive,dismiss ->
-        Surface(Modifier.padding(20.dp).widthIn(max=420.dp).fillMaxWidth().popupBackdrop(shape,minimumBlur=10.dp),
+        Surface(Modifier.safeDrawingPadding().padding(horizontal=20.dp,vertical=12.dp)
+            .widthIn(max=420.dp).fillMaxWidth().popupBackdrop(shape,minimumBlur=10.dp),
             shape=shape,color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh,.9f)) {
             Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
-                Text(stringResource(if (forget) R.string.profile_forget_question else R.string.profile_sign_out_question),style=MaterialTheme.typography.titleLarge)
-                Text(stringResource(if (forget) R.string.profile_forget_message else R.string.profile_sign_out_message),style=MaterialTheme.typography.bodyMedium)
-                LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth(),
-                    color=MaterialTheme.colorScheme.error,drawStopIndicator={})
+                val scroll=rememberScrollState()
+                Column(Modifier.weight(1f,fill=false).fillMaxWidth().verticalEdgeFade(scroll).verticalScroll(scroll),
+                    verticalArrangement=Arrangement.spacedBy(14.dp)) {
+                    Text(stringResource(if (forget) R.string.profile_forget_question else R.string.profile_sign_out_question),style=MaterialTheme.typography.titleLarge)
+                    Text(stringResource(if (forget) R.string.profile_forget_message else R.string.profile_sign_out_message),style=MaterialTheme.typography.bodyMedium)
+                    LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth(),
+                        color=MaterialTheme.colorScheme.error,drawStopIndicator={})
+                }
                 FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp,Alignment.End),
                     modifier=Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                     FilledTonalButton(onClick={dismiss(null)},enabled=interactive) { Text(stringResource(R.string.ui_cancel)) }

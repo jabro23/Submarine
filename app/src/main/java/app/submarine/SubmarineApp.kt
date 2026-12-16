@@ -24,6 +24,7 @@ class SubmarineApp : Application() {
     val incomingCalls by lazy { IncomingCalls(this) }
     val vkTurn by lazy { app.submarine.net.VkTurn(this) }
     val calls by lazy { app.submarine.net.CallController(this,repository,transport) }
+    internal val floatingCall by lazy { FloatingCall(this) }
     internal val profileSession by lazy { app.submarine.data.ProfileSession(this) }
     internal val pushRelay by lazy { app.submarine.push.PushRelay(this) }
     internal val pushPairing by lazy { app.submarine.push.PushPairing(this) }

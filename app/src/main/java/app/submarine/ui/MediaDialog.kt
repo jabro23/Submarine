@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.runtime.*
@@ -61,10 +63,13 @@ internal const val DESTRUCTIVE_CONFIRMATION_SECONDS=5
         val rim=if(centered && LocalBlurRadius.current>0f) Modifier.border(1.dp,Brush.verticalGradient(
             listOf(colors.onSurface.copy(alpha=.21f),Color.Transparent,colors.onSurface.copy(alpha=.10f))),shape)
             else Modifier
-        Surface(Modifier.padding(24.dp).widthIn(max=420.dp)
+        Surface(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal=24.dp,vertical=12.dp).widthIn(max=420.dp)
             .popupBackdrop(shape,backdrop,minimumBlur=10.dp).then(rim),
             shape=shape,color=frostedTint(colors.surfaceContainerHigh,.9f)) {
             Column(Modifier.fillMaxWidth().padding(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+                val scroll=rememberScrollState()
+                Column(Modifier.weight(1f,fill=false).fillMaxWidth().verticalEdgeFade(scroll).verticalScroll(scroll),
+                    verticalArrangement=Arrangement.spacedBy(14.dp)) {
                 val titleStyle=MaterialTheme.typography.titleLarge
                 if(centeredTitleName==null) Text(title,style=titleStyle)
                 else Row(Modifier.fillMaxWidth().clearAndSetSemantics {
@@ -77,6 +82,7 @@ internal const val DESTRUCTIVE_CONFIRMATION_SECONDS=5
                     Text("?",style=titleStyle,maxLines=1)
                 }
                 body(interactive)
+                }
                 FlowRow(Modifier.fillMaxWidth(),
                     horizontalArrangement=Arrangement.spacedBy(8.dp,if(centered) Alignment.CenterHorizontally else Alignment.End),
                     verticalArrangement=Arrangement.spacedBy(8.dp)) {

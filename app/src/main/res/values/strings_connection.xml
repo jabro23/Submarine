@@ -10,6 +10,7 @@
     <string name="gif_library_already_saved">GIF уже есть в библиотеке</string>
     <string name="show_direct_delivery_indicator">Показывать транспорт сообщений</string>
     <string name="direct_connecting">Устанавливается прямое соединение</string>
+    <string name="direct_checking">Проверяем прямое соединение</string>
     <string name="app_slogan">Слышно даже на глубине</string>
     <string name="delivery_read">прочитано</string>
     <string name="delivery_pending">в очереди</string>

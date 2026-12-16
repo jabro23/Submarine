@@ -34,7 +34,7 @@ LIMIT = 21 * 1024 * 1024
 MESSAGE_ID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 COMMAND_FILES = ("weather", "weather_hourly", "weather_daily", "radiation", "radiation_history")
 SOURCE_FILES = {"weather.json": "weather_cache.json", "radiation.json": "rad_history.json"}
-BOT_VERSION = "detailed-format-8"
+BOT_VERSION = "detailed-format-9"
 PROGRESSIVE_GROUP_EPOCH = 1
 SHARED_FEED_CAPABILITY = "shared-feed-v1"
 SHARED_FEED_PATH = "/group-feed"
@@ -821,6 +821,11 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
         name = row["name"]
         if not name.startswith("00000000-") and name.endswith(suffixes) and MESSAGE_ID.fullmatch(name.rsplit(".", 1)[0]):
             candidates.append((modified, name))
+    retry_by_packet = cache.setdefault(("packet-retry", sender, shared), {})
+    now = time.monotonic()
+    for key, (retry_at, _) in list(retry_by_packet.items()):
+        if retry_at + 120 <= now:
+            del retry_by_packet[key]
     for modified, name in sorted(candidates):
         file_id = name.rsplit(".", 1)[0]
         file_key = file_id if sender is None else sender + ":" + file_id
@@ -828,17 +833,33 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
             file_key = "feed:" + file_key
         if db.execute("SELECT 1 FROM received WHERE name=?", (file_key,)).fetchone():
             continue
-        activity = True
         if db.execute("SELECT 1 FROM foreign_group_packets WHERE group_id=? AND file_id=? AND modified=?",
                       (group.get("id"), file_key, modified)).fetchone():
             continue
+        retry_key = (name, modified)
+        retry_at, attempts = retry_by_packet.get(retry_key, (0, 0))
+        if time.monotonic() < retry_at:
+            continue
         try:
             raw = disk.read_shared(name) if shared else disk.read_packet(name)
+        except urllib.error.HTTPError as error:
+            if error.code != 404 and not 500 <= error.code < 600:
+                raise
+            defer_packet_read(retry_by_packet, retry_key, attempts)
+            if error.code != 404:
+                raise
+            continue
+        except OSError:
+            defer_packet_read(retry_by_packet, retry_key, attempts)
+            raise
         except (ValueError, zlib.error):
-            # One malformed metadata object must not stall unrelated deliveries.
+            defer_packet_read(retry_by_packet, retry_key, attempts)
             continue
         if raw is None:
+            defer_packet_read(retry_by_packet, retry_key, attempts)
             continue
+        retry_by_packet.pop(retry_key, None)
+        activity = True
         try:
             decoded = envelope.decode_shared(raw, file_id) if shared else envelope.decode(raw)
             if decoded is None:
@@ -957,6 +978,8 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
                             else:
                                 queue_response(db, envelope, profile, text, reply_id, reply_to=row["id"])
                             db.execute("REPLACE INTO cooldown VALUES (?,?)", (cooldown_key, millis()))
+                            print(f"Ответ бота поставлен в очередь, возраст команды {max(0, millis()-row['time'])} мс",
+                                  flush=True)
             db.execute("INSERT OR IGNORE INTO outbox VALUES (?,?)", (ack_name, envelope.encode({"ack": event_id})))
     if mesh is None:
         flush_outbox(disk, db)
@@ -967,6 +990,11 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
         db.execute("DELETE FROM foreign_group_packets WHERE modified<?", (cutoff,))
         db.execute("DELETE FROM cooldown WHERE at<?", (cutoff,))
     return activity
+
+
+def defer_packet_read(retry_by_packet, key, attempts):
+    attempts = min(attempts + 1, 4)
+    retry_by_packet[key] = (time.monotonic() + (4 << attempts), attempts)
 
 
 def flush_outbox(disk, db):
@@ -1084,6 +1112,8 @@ def exchange_group(profile, disk, envelope, db, commands, cache, source_dir, rep
                 print(f"Общая публикация: {type(error).__name__}", file=sys.stderr)
             interval = 8_000 if activity else min(30_000, interval * 2)
             mesh.feed_polls[publisher] = (millis()+interval, interval)
+        if sender is None:
+            flush_outbox(mesh, db)
     with db:
         mesh.reconcile()
     flush_outbox(mesh, db)

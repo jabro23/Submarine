@@ -2,7 +2,7 @@
 <resources>
     <string name="rotation_title">Поворот экрана</string>
     <string name="rotation_auto">Автоповорот экрана</string>
-    <string name="rotation_hint">Следует настройке автоповорота Android. Если переключатель выключен, Submarine сохраняет текущую ориентацию.</string>
+    <string name="rotation_hint">Следует настройке автоповорота Android. Если переключатель выключен, Submarine работает в портретной ориентации.</string>
     <string name="rotation_force">Принудительный автоповорот</string>
     <string name="rotation_force_hint">Запрашивает поворот по датчику даже при выключенном автоповороте Android. На некоторых устройствах системная политика ограничивает поворот отдельных приложений.</string>
     <string name="landscape_select_conversation">Выберите чат или группу</string>

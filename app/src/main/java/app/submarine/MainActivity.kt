@@ -125,6 +125,7 @@ class MainActivity : ComponentActivity() {
     private val requestedChat = mutableStateOf<String?>(null)
     private val requestedDiskSignIn=mutableStateOf(false)
     private val requestedCall = mutableStateOf<String?>(null)
+    private var pendingFloatingCall: String? = null
     private fun acceptRequestedCallIfUnlocked() {
         val app = application as SubmarineApp
         if(app.profileSession.signedOut.value) {
@@ -138,11 +139,41 @@ class MainActivity : ComponentActivity() {
         if(call?.id == id && call.phase == CallPhase.INCOMING) app.calls.accept()
         requestedCall.value = null
     }
-    override fun onUserLeaveHint() { super.onUserLeaveHint(); if(!BuildConfig.GROUP_BOT) AudioNotice.visibility(false) }
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if(BuildConfig.GROUP_BOT) return
+        AudioNotice.visibility(false)
+        val app = application as SubmarineApp
+        if(pendingFloatingCall == null && android.provider.Settings.canDrawOverlays(this)) {
+            app.calls.state.value?.takeIf { it.phase == CallPhase.ACTIVE }?.let { app.floatingCall.minimize(it.id) }
+        }
+    }
+
+    private fun minimizeCall(callId: String) {
+        val app = application as SubmarineApp
+        if(android.provider.Settings.canDrawOverlays(this)) {
+            if(!app.floatingCall.minimize(callId))
+              android.widget.Toast.makeText(this,LocalizedStrings.call_floating_failed,android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        pendingFloatingCall = callId
+        try {
+            startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                android.net.Uri.fromParts("package",packageName,null)))
+        } catch (_: RuntimeException) {
+            pendingFloatingCall = null
+            android.widget.Toast.makeText(this,LocalizedStrings.call_floating_failed,android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
     override fun onResume() {
         super.onResume()
         if(!BuildConfig.GROUP_BOT && !(application as SubmarineApp).profileSession.signedOut.value) {
             AudioNotice.visibility(true); acceptRequestedCallIfUnlocked(); BackgroundConnection.visible = true; BackgroundConnection.start(this)
+            val floating = (application as SubmarineApp).floatingCall
+            floating.onAppResumed()
+            val pending = pendingFloatingCall
+            pendingFloatingCall = null
+            if(pending != null && android.provider.Settings.canDrawOverlays(this)) floating.minimize(pending)
         }
     }
     override fun onPause() {
@@ -152,12 +183,14 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState:Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString("verifiedPendingAnswer",requestedCall.value)
+        outState.putString("pendingFloatingCall",pendingFloatingCall)
     }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         requestedInvitation.value=invitationFrom(intent)
         if(BuildConfig.GROUP_BOT) return
+        if(intent.action == OPEN_FLOATING_CALL) (application as SubmarineApp).floatingCall.onOpenIntent()
         notificationChat(intent)?.let { requestedChat.value=it }
         if(intent.getBooleanExtra(OPEN_DISK_SIGN_IN,false)) requestedDiskSignIn.value=true
         requestedCall.value=(application as SubmarineApp).incomingCalls.takeAnswer(intent)
@@ -175,10 +208,15 @@ class MainActivity : ComponentActivity() {
             return
         }
         requestedChat.value = notificationChat(intent)
+        if(intent.action == OPEN_FLOATING_CALL) app.floatingCall.onOpenIntent()
+        pendingFloatingCall = savedInstanceState?.getString("pendingFloatingCall")
         requestedDiskSignIn.value=intent.getBooleanExtra(OPEN_DISK_SIGN_IN,false)
         requestedCall.value = app.incomingCalls.takeAnswer(intent) ?: savedInstanceState?.getString("verifiedPendingAnswer")
         acceptRequestedCallIfUnlocked()
         val initialOrientation=app.repository.state.value.requestedScreenOrientation
+        if(!app.repository.ready.value || initialOrientation==ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
+            requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
         setContent {
             val signedOut by app.profileSession.signedOut.collectAsStateWithLifecycle()
             val rotationPreference=remember(app) { app.repository.state.map { it.requestedScreenOrientation }.distinctUntilChanged() }
@@ -201,7 +239,7 @@ class MainActivity : ComponentActivity() {
                     requestedDiskSignIn=requestedDiskSignIn.value,handledDiskSignIn={
                         requestedDiskSignIn.value=false
                         this@MainActivity.intent.removeExtra(OPEN_DISK_SIGN_IN)
-                    })
+                    },minimizeCall=::minimizeCall)
             } else {
                 Surface(Modifier.fillMaxSize()) {}
             }
@@ -242,7 +280,7 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class,ExperimentalLayoutApi::class)
 @Composable internal fun Submarine(repo: Repository, transport: DirectTransport,requestedChat: String?,requestedInvitation:String?,invitationHandled:()->Unit,handledChat: () -> Unit,requestedGroupApplications:Boolean=false,
     sidebarWallpaperInPanel:Boolean=true,sidebarScrollState:LazyListState?=null,
-    requestedDiskSignIn:Boolean=false,handledDiskSignIn:()->Unit={}) {
+    requestedDiskSignIn:Boolean=false,handledDiskSignIn:()->Unit={},minimizeCall:((String)->Unit)?=null) {
     val state by repo.state.collectAsStateWithLifecycle()
     var updateRequest by remember { mutableIntStateOf(0) }
     val ready by repo.ready.collectAsStateWithLifecycle()
@@ -260,6 +298,8 @@ class MainActivity : ComponentActivity() {
     val networkStatus = rememberServiceAccess()
     val serviceAccess = networkStatus.access
     val submarineApp=context.applicationContext as SubmarineApp
+    val hiddenCallId by submarineApp.floatingCall.hiddenCallId.collectAsStateWithLifecycle()
+    val callScreenVisible = callState != null && hiddenCallId != callState?.id
     var portholeBounds by remember { mutableStateOf<Rect?>(null) }
     LaunchedEffect(serviceAccess) {
         submarineApp.connectionUptime=submarineApp.connectionUptime.observe(serviceAccess,android.os.SystemClock.elapsedRealtime())
@@ -328,6 +368,7 @@ class MainActivity : ComponentActivity() {
     var attachmentJump by remember { mutableStateOf<Pair<String,String>?>(null) }
     var contactMarksRequest by remember { mutableStateOf<Pair<String,Boolean>?>(null) }
     val profileId=repo.identity.id
+    var pixelCatVisible by rememberSaveable(profileId) { mutableStateOf(false) }
     val recentChatHistories=remember(repo,profileId) { RecentChatHistories() }
     val chatComposers=remember(repo,profileId) { mutableMapOf<String,ChatComposeState>() }
     val groupComposers=remember(repo,profileId) { mutableMapOf<String,GroupComposeState>() }
@@ -566,7 +607,8 @@ class MainActivity : ComponentActivity() {
     val listBackdrop=remember(wideLandscape) { WallpaperBackdrop() }
     val chatBackdrop=remember { WallpaperBackdrop() }
     val activeBackdrop=(if(chat!=null) chatBackdrop else listBackdrop).takeIf {blurRadius>0f}
-    CompositionLocalProvider(LocalPlayerObstacles provides playerObstacles,LocalAudioMiniPlayerTravel provides audioPlayerTravel,LocalAudioMiniPlayerOverlay provides audioPlayerOverlay,
+    CompositionLocalProvider(LocalPixelCatMacro provides PixelCatMacro(pixelCatVisible) { pixelCatVisible=!pixelCatVisible },
+        LocalPlayerObstacles provides playerObstacles,LocalAudioMiniPlayerTravel provides audioPlayerTravel,LocalAudioMiniPlayerOverlay provides audioPlayerOverlay,
         LocalNickTints provides state.nickTints,LocalAudioChat provides (groupPage ?: chat),
         LocalActivityTimes provides (if(state.showActivity) activity ?: state.statusActivity else null),
         LocalMessageTextRight provides false,LocalLargeReactions provides state.largeReactions,
@@ -890,7 +932,7 @@ class MainActivity : ComponentActivity() {
                         showContactMarks=contactMarksRequest?.takeIf { isCurrentChat && requestedHistory!=null && it.first==chat }?.second,
                         onContactMarksShown={ contactMarksRequest=null },
                         showAudioPlayer=dialogSettled && isCurrentChat && groupPage==null,
-                        readingVisible=isCurrentChat && groupPage==null && media==null && callState==null && messageMenu==null && !attachmentSheet && editHost==null && attachmentLibrary==null && confirmDelete==null,
+                        readingVisible=isCurrentChat && groupPage==null && media==null && !callScreenVisible && messageMenu==null && !attachmentSheet && editHost==null && attachmentLibrary==null && confirmDelete==null,
                         preparing=preparing && oversized==null,clearAttachments={selectedFiles=emptyList()},discardAttachment={ voice -> selectedFiles=selectedFiles.filterNot { it.id==voice.id } },
                         sendCircle={ file ->
                             if(peer!=null) remindDiskSignIn()
@@ -969,7 +1011,8 @@ class MainActivity : ComponentActivity() {
         if(splitLayout) {
             val selected=groupPage?.let { LandscapeConversation(it,true) }
                 ?: shownChat?.let { LandscapeConversation(it,false) }
-            LandscapeConversations(selected,showConversation=tab=="chats",contacts={ conversationScene(null,entrySettled) }) { route,active,settled ->
+            LandscapeConversations(selected,showConversation=tab=="chats",categoryBlurRadius=blurStrength,
+                contacts={ conversationScene(null,entrySettled) }) { route,active,settled ->
                 if(route.group) groupPanel(route.id,true,active)
                 else conversationScene(route.id,entrySettled && settled)
             }
@@ -1117,7 +1160,10 @@ class MainActivity : ComponentActivity() {
             })
         }
         callState?.let { call -> val callPeer = state.peers.find { it.id == call.peer }
-            CallScreen(call,callPeer,calls,state.callRecordingEnabled,state.experimentalVideo,openDiskSignIn=::openDiskSignIn) { Avatar(callPeer?.displayName ?: "",photo = callPeer?.avatar.orEmpty(),size = 96.dp,actor=callPeer?.id) }
+            CallScreen(call,callPeer,calls,state.callRecordingEnabled,state.experimentalVideo,openDiskSignIn=::openDiskSignIn,
+                minimized=hiddenCallId==call.id,onMinimize=minimizeCall?.let { action -> { action(call.id) } }) {
+                Avatar(callPeer?.displayName ?: "",photo = callPeer?.avatar.orEmpty(),size = 96.dp,actor=callPeer?.id)
+            }
         }
         messageMenu?.let { message ->
             MessageMenuDialog(stringResource(LocalizedStrings.extra_message),if(message.deleted) "Сообщение удалено" else radiogramPreview(message.text).ifBlank { message.base.attachment?.name.orEmpty() },
@@ -1226,6 +1272,9 @@ class MainActivity : ComponentActivity() {
             uptime=submarineApp.connectionUptime,resetAt=submarineApp.connectionBezelResetAt,
             range=state.connectionBezelRange,modifier=Modifier.matchParentSize().zIndex(20f),riseSpeed=1.5f,extraShoals=true
         )
+        if(pixelCatVisible && entryTransition.targetState=="app" && callState==null && media==null) {
+            PixelCatOverlay(Modifier.matchParentSize().zIndex(21f))
+        }
         }
         }
     }
@@ -1691,6 +1740,7 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
     var showWelcome by remember { mutableStateOf(!bannerPreferences.getBoolean("welcome_dismissed",false)) }
     var scene by remember { mutableStateOf(false) }
     if(scene) {
+        val sceneScroll=rememberScrollState()
         var consecutiveTaps by remember { mutableIntStateOf(0) }
         var lastTapAt by remember { mutableLongStateOf(-1L) }
         var dialogPortholeBounds by remember { mutableStateOf<Rect?>(null) }
@@ -1725,7 +1775,7 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
         shape=shape,modifier=overflow.then(
             if(useGlass) Modifier.cardBackdrop(shape,listContentBackdrop,minimumBlur=10.dp) else Modifier),
         minimumContainerOpacity=if(useGlass) .80f else .96f,useWindowFrost=false,
-        text = { Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.spacedBy(24.dp)) {
+        text = { Column(Modifier.fillMaxWidth().verticalEdgeFade(sceneScroll).verticalScroll(sceneScroll),horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.spacedBy(24.dp)) {
             val resetOnTap=if(state.contactSubmarineTimer) Modifier.clickable(
                 interactionSource=null,indication=null
             ) {

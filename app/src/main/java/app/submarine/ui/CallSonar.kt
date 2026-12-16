@@ -19,20 +19,20 @@ import androidx.compose.ui.unit.dp
 import app.submarine.net.CallController
 import app.submarine.net.CallPhase
 import app.submarine.net.CallState
-import kotlin.math.cos
 
-private enum class WaitingEffect { STILL, RING, SCAN, CONNECT }
+internal enum class WaitingEffect { STILL, RING, SCAN, CONNECT }
 private const val SONAR_PING_START_MS=90
+
+internal fun waitingEffect(phase: CallPhase): WaitingEffect = when (phase) {
+    CallPhase.INCOMING -> WaitingEffect.RING
+    CallPhase.CONNECTING -> WaitingEffect.CONNECT
+    CallPhase.OUTGOING -> WaitingEffect.SCAN
+    CallPhase.PERMISSION, CallPhase.ACTIVE, CallPhase.ENDED -> WaitingEffect.STILL
+}
 
 @Composable
 internal fun CallSonar(call: CallState, controller: CallController) {
-    val effect = when {
-        call.phase == CallPhase.ENDED || call.phase == CallPhase.ACTIVE -> WaitingEffect.STILL
-        call.incoming -> WaitingEffect.RING
-        call.phase == CallPhase.OUTGOING -> WaitingEffect.SCAN
-        call.phase == CallPhase.CONNECTING -> WaitingEffect.CONNECT
-        else -> WaitingEffect.STILL
-    }
+    val effect = waitingEffect(call.phase)
     val ink = if (MaterialTheme.colorScheme.surface.luminance() > .5f) Color(0xff207750) else Color(0xff82eaa4)
     Crossfade(effect, modifier = Modifier.requiredSize(140.dp), animationSpec = tween(240), label = "callEffect") { mode ->
         if (mode == WaitingEffect.STILL) return@Crossfade
@@ -51,8 +51,12 @@ internal fun CallSonar(call: CallState, controller: CallController) {
                 val radius = 68.dp.toPx()
                 when (mode) {
                     WaitingEffect.RING -> {
-                        val pulse = ((1 - cos(frame * 2 * Math.PI)) / 2).toFloat()
-                        drawCircle(ink.copy(alpha = .28f + .54f * pulse), (54 + 8 * pulse).dp.toPx(), style = Stroke(2.dp.toPx()))
+                        repeat(3) { ring ->
+                            val wave = (frame + ring / 3f) % 1f
+                            val opacity = .72f * (wave * 8).coerceAtMost(1f) * (1f - wave)
+                            drawCircle(ink.copy(alpha = opacity), (50f + 18f * wave).dp.toPx(),
+                                style = Stroke(2.dp.toPx()))
+                        }
                     }
                     WaitingEffect.SCAN -> {
                         drawCircle(ink.copy(alpha = .16f), radius, style = Stroke(1.dp.toPx()))

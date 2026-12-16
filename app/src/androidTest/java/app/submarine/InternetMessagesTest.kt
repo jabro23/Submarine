@@ -1,6 +1,8 @@
 package app.submarine
 
+import android.app.Activity
 import android.content.ContextWrapper
+import android.content.Intent
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.core.Packet
 import app.submarine.core.CallSignal
@@ -11,12 +13,14 @@ import app.submarine.data.Repository
 import app.submarine.net.Identity
 import app.submarine.net.InternetMessages
 import app.submarine.net.DirectReadiness
+import app.submarine.net.ServiceReachability
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -26,10 +30,12 @@ import java.util.concurrent.atomic.AtomicLong
 
 class InternetMessagesTest {
     @Test fun encryptedDirectDeliveryAndCloudReplayUseTheSameEvent()=runBlocking<Unit> {
-        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val instrumentation=InstrumentationRegistry.getInstrumentation()
+        val context=instrumentation.targetContext
         val testId=newId()
         val root=File(context.cacheDir,"internet-messages-$testId").apply { mkdirs() }
         val before=BackgroundConnection.visible
+        val diagnosticsBefore=Diagnostics.enabled.value
         val aliasA="internet-messages-a-$testId"
         val aliasB="internet-messages-b-$testId"
         suspend fun client(label:String,alias:String):Repository {
@@ -76,14 +82,23 @@ class InternetMessagesTest {
                 receivedOffer.value=signal
                 signal.id
             },localReadiness={bobNetwork.value},elapsedNow=clock)
+        var foregroundActivity:Activity?=null
         try {
+            foregroundActivity=instrumentation.startActivitySync(Intent(context,MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             BackgroundConnection.visible=true
+            Diagnostics.enabled.value=true
+            if(InstrumentationRegistry.getArguments().getString("reportNetwork")=="true") {
+                val access=withTimeoutOrNull(12_000) { ServiceReachability(context).checkOnce() }
+                Diagnostics.info { "direct messages: device network access=${access ?: "timeout"}" }
+            }
             one.focus(bob.identity.id).join()
             one.visibilityChanged(true)
             one.typing(bob.identity.id,true).join()
             one.typing(bob.identity.id,false).join()
             one.tick(emptySet())
             assertEquals("The default must wait until a message is sent",0,probeCount.get())
+            assertTrue(one.probingPeers.first().isEmpty())
             alice.send(bob.identity.id,"Direct message on both routes")
             val original=alice.state.value.events.single()
             aliceNetwork.value=false
@@ -92,20 +107,24 @@ class InternetMessagesTest {
             aliceNetwork.value=true
             assertFalse(one.dispatch(bob.identity.id,original))
             val (_,probe)=withTimeout(5_000) { requested.first { it!=null }!! }
+            assertEquals("The check is visible while waiting for the peer",setOf(bob.identity.id),one.probingPeers.first())
             assertNull("Checking is not a negative answer",two.answerProbe(alice.identity.id,probe))
             bobNetwork.value=false
             one.acceptProof(bob.identity.id,requireNotNull(two.answerProbe(alice.identity.id,probe)))
             assertEquals("A negative reply must leave WebRTC idle",0,aliceAttempts.get())
+            assertTrue("A completed check must clear its status",one.probingPeers.first().isEmpty())
             assertNull(aliceLink.value)
             assertFalse(one.dispatch(bob.identity.id,original))
             assertEquals("A negative answer suppresses repeated probes",1,probeCount.get())
             bobNetwork.value=true
             timeOffset.addAndGet(46_000)
             one.tick(emptySet())
-            withTimeout(25_000) {
+            assertTrue("The peers should establish WebRTC after the positive readiness reply",withTimeoutOrNull(25_000) {
                 aliceLink.first { it!=null }
                 bobLink.first { it!=null }
-            }
+                true
+            }==true)
+            assertTrue("The running channel no longer needs a readiness check",one.probingPeers.first().isEmpty())
             repeat(8) {
                 timeOffset.addAndGet(46_000)
                 one.tick(emptySet())
@@ -135,6 +154,20 @@ class InternetMessagesTest {
             withTimeout(5_000) { alice.state.first { original.id in it.delivered } }
             assertEquals(original.id,bob.receive(alice.identity.id,Packet(name="Alice",status="",event=original)).acknowledgment)
             assertEquals(listOf("Direct message on both routes"),messages(bob.state.value,alice.identity.id,bob.identity.id).map { it.text })
+
+            val beforeResume=probeCount.get()
+            BackgroundConnection.visible=false
+            one.visibilityChanged(false)
+            timeOffset.addAndGet(16_000)
+            one.tick(emptySet())
+            assertNull("A long pause closes the previous channel",aliceLink.value)
+            assertEquals("The app must not probe while in the background",beforeResume,probeCount.get())
+            BackgroundConnection.visible=true
+            one.visibilityChanged(true)
+            assertEquals("Returning to the same conversation starts a fresh readiness check",beforeResume+1,probeCount.get())
+            assertNotNull("The channel should restore without waiting for a new message",
+                withTimeoutOrNull(25_000) { aliceLink.first { it!=null } })
+
             aliceNetwork.value=false
             one.tick(emptySet())
             assertNull("Loss of local access closes an existing direct channel",aliceLink.value)
@@ -147,7 +180,8 @@ class InternetMessagesTest {
             BackgroundConnection.visible=true
             one.visibilityChanged(true)
             assertFalse(one.dispatch(bob.identity.id,alice.state.value.events.last()))
-            withTimeout(25_000) { aliceLink.first { it!=null } }
+            assertNotNull("Sending a new message should restore the WebRTC route",
+                withTimeoutOrNull(25_000) { aliceLink.first { it!=null } })
             one.typing(bob.identity.id,true).join()
             withTimeout(5_000) { bobLink.first { it==true } }
             one.stop().join()
@@ -173,6 +207,8 @@ class InternetMessagesTest {
             one.stop().join()
             two.stop().join()
             BackgroundConnection.visible=before
+            Diagnostics.enabled.value=diagnosticsBefore
+            instrumentation.runOnMainSync { foregroundActivity?.finish() }
             delay(50)
             check(root.canonicalFile.parentFile==context.cacheDir.canonicalFile)
             root.deleteRecursively()

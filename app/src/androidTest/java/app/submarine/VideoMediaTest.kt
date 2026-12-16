@@ -28,7 +28,11 @@ class VideoMediaTest {
         val cameraOn=CompletableDeferred<Unit>()
         val cameraOff=CompletableDeferred<Unit>()
         val image=CompletableDeferred<Unit>()
-        val frames=CallFrames().apply { sink=VideoSink { frame -> if(frame.rotatedWidth==320 && frame.rotatedHeight==240) image.complete(Unit) } }
+        val floatingImage=CompletableDeferred<Unit>()
+        val frames=CallFrames().apply {
+            addSink(VideoSink { frame -> if(frame.rotatedWidth==320 && frame.rotatedHeight==240) image.complete(Unit) })
+            addSink(VideoSink { frame -> if(frame.rotatedWidth==320 && frame.rotatedHeight==240) floatingImage.complete(Unit) })
+        }
         fun sdp(created:(SessionDescription)->Unit={},set:()->Unit={})=object:SdpObserver {
             override fun onCreateSuccess(s:SessionDescription){scope.launch {created(s)}}
             override fun onSetSuccess(){scope.launch {set()}}
@@ -79,11 +83,12 @@ class VideoMediaTest {
             tracks[0].setEnabled(true)
             sources[0].capturerObserver.onCapturerStarted(true)
             withTimeout(10000) {
-                while(!image.isCompleted) {
+                while(!image.isCompleted || !floatingImage.isCompleted) {
                     val frame=VideoFrame(JavaI420Buffer.allocate(320,240),0,System.nanoTime())
                     sources[0].capturerObserver.onFrameCaptured(frame); frame.release(); delay(50)
                 }
                 image.await()
+                floatingImage.await()
             }
             tracks[0].setEnabled(false); sources[0].capturerObserver.onCapturerStopped()
             assertTrue(controls[0].send(JSONObject().put("t","camera").put("on",false)))

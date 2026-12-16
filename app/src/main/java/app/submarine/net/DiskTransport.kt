@@ -45,8 +45,13 @@ internal const val DISK_CAPABILITIES_PREFIX="capabilities-"
 private const val PUSH_CAPABILITY_DATA="submarine-push-v2/"
 
 private fun isPairingFile(name:String)=name==PAIR_REQUEST_FILE || name==PAIR_REPLY_FILE
-internal fun isDiskControlFile(name:String):Boolean = name==MACRO_VALUES_FILE || name==INTERNET_SIGNAL_FILE || isPairingFile(name) ||
-    name==INTERNET_PROBE_FILE || name==INTERNET_PROOF_FILE
+private fun isDirectDiskHandshakeFile(name:String)=
+    name==INTERNET_SIGNAL_FILE || name==INTERNET_PROBE_FILE || name==INTERNET_PROOF_FILE
+internal fun isDiskControlFile(name:String):Boolean =
+    name==MACRO_VALUES_FILE || isPairingFile(name) || isDirectDiskHandshakeFile(name)
+
+private fun recentDiskPublication(modified:String,cutoff:Long):Boolean =
+    runCatching { OffsetDateTime.parse(modified).toInstant().toEpochMilli()>=cutoff }.getOrDefault(false)
 
 internal fun historyPacketTime(name:String,modified:String,cutoff:Long):Long? {
     if(cutoff<=0 || isPairingFile(name) || name==MACRO_VALUES_FILE || name==INTERNET_SIGNAL_FILE || name.startsWith("call-") || name.startsWith("ack-") ||
@@ -137,6 +142,7 @@ class DiskTransport internal constructor(
         wake.trySend(Unit)
     },online=direct::internetLink,connecting=direct::internetConnecting,callOffer=direct::acceptCloudSignal,reportRoute=direct::internetRoute)
     internal val directInTransit=internet?.inTransit ?: MutableStateFlow(emptySet())
+    internal val directProbing=internet?.probingPeers ?: flowOf(emptySet())
     private val sendingToDisk=MutableStateFlow<Set<String>>(emptySet())
     internal val diskInTransit=sendingToDisk.asStateFlow()
     private val transferProgress=MutableStateFlow<Map<String,Float>>(emptyMap())
@@ -483,7 +489,7 @@ class DiskTransport internal constructor(
                         if(!enabled) {
                             internetSignals.clear()
                             internetProbes.clear()
-                            internet?.stop(preserveRecovery=true)
+                            internet?.stop(preserveRecovery=true,preserveResume=repo.state.value.internetMessages)
                         } else coroutineScope {
                             launch {
                                 app.submarine.BackgroundConnection.visibleState.collect { visible ->
@@ -560,10 +566,10 @@ class DiskTransport internal constructor(
             }
         }
     }
-    @Synchronized fun stop() {
+    @Synchronized fun stop(preserveDirectResume:Boolean=false) {
         job?.cancel()
         job = null
-        internet?.stop()
+        internet?.stop(preserveResume=preserveDirectResume)
         internetSignals.clear()
         internetProbes.clear()
         internetProofRequests.clear()
@@ -1192,7 +1198,8 @@ class DiskTransport internal constructor(
         }.orEmpty().sortedBy { it.value }.asSequence()
             .filter { (packetRetryAfter[peer.id+":"+it.key] ?: 0L)<=android.os.SystemClock.elapsedRealtime() }
             .take(if(historyOnly) 8 else 4).map { it.key }.toList()
-        val pendingNames = names.filter {
+        val recentCutoff=System.currentTimeMillis()-90_000L
+        val eligibleNames = names.filter {
             val marker = peer.id+":"+it
             if(!contact && (it==INTERNET_SIGNAL_FILE || it==MACRO_VALUES_FILE || it.startsWith("call-") || it.startsWith("00000000-"))) return@filter false
             if(isDiskControlFile(it)) {
@@ -1210,13 +1217,16 @@ class DiskTransport internal constructor(
             (it!=LIVE_PROFILE || modified.isEmpty() || liveProfileModified[peer.id]!=modified) &&
             (it.startsWith("00000000-0000-0000-0000-000000000000.") || it !in recorded) &&
                 (packetRetryAfter[marker] ?: 0L) <= android.os.SystemClock.elapsedRealtime()
-        }.sortedBy { when {
+        }
+        val pendingNames=eligibleNames.sortedBy { when {
             it.startsWith("call-0-") -> 0
             it.startsWith("call-") -> 1
-            it==INTERNET_PROBE_FILE || it==INTERNET_PROOF_FILE || it==INTERNET_SIGNAL_FILE -> 3
-            it==MACRO_VALUES_FILE -> 4
-            it.startsWith("00000000-") -> 5
-            else -> 2
+            isDirectDiskHandshakeFile(it) -> 3
+            it==MACRO_VALUES_FILE -> 5
+            it.startsWith("00000000-") -> 6
+            it.startsWith("ack-") || it.startsWith(DISK_CAPABILITIES_PREFIX) -> 4
+            recentDiskPublication(timestamps[it].orEmpty(),recentCutoff) -> 2
+            else -> 4
         } }.take(16)
         val batch=if(historyOnly) historicalBatch else pendingNames+historicalBatch
         val prefetched=if(historyOnly && batch.isNotEmpty()) prefetchHistory(peer,remote,batch) else emptyMap()

@@ -437,10 +437,16 @@ fun writeFrame(output: DataOutputStream, text: String) {
     require(bytes.size in 1..MAX_FRAME) { "Пакет слишком большой" }
     output.writeInt(bytes.size); output.write(bytes); output.flush()
 }
-fun readFrame(input: DataInputStream): String {
+fun readFrame(input: DataInputStream, inspectPrefix:((ByteArray,Int)->Unit)?=null): String {
     val size = input.readInt()
     require(size in 1..MAX_FRAME) { "Недопустимый размер пакета" }
-    val bytes = ByteArray(size); input.readFully(bytes)
+    val bytes=ByteArray(size)
+    val prefix=if(inspectPrefix!=null) minOf(size,48*1024) else 0
+    if(prefix>0) {
+        input.readFully(bytes,0,prefix)
+        inspectPrefix?.invoke(bytes,prefix)
+    }
+    input.readFully(bytes,prefix,size-prefix)
     return bytes.toString(Charsets.UTF_8)
 }
 

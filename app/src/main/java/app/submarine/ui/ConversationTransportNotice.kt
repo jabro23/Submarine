@@ -17,20 +17,23 @@ import app.submarine.net.LinkState
 import kotlinx.coroutines.delay
 
 private enum class TransportNotice(val text:Int) {
-    Connecting(R.string.direct_connecting), Established(R.string.direct_established),
-    Direct(R.string.direct_transfer), Relay(R.string.contact_connection_turn), Disk(R.string.through_yandex_disk)
+    Checking(R.string.direct_checking), Connecting(R.string.direct_connecting), Established(R.string.direct_established),
+    Direct(R.string.direct_transfer), Relay(R.string.contact_connection_turn), Disk(R.string.through_yandex_disk);
+
+    val inProgress get()=this==Checking || this==Connecting
 }
 
-@Composable internal fun ConversationTransportNotice(link:LinkState?,diskAvailable:Boolean,hidden:Boolean) {
+@Composable internal fun ConversationTransportNotice(link:LinkState?,diskAvailable:Boolean,hidden:Boolean,checking:Boolean=false) {
     val restricted by BackgroundConnection.directRestricted.collectAsStateWithLifecycle(initialValue=true)
-    TransportNoticeContent(link.takeUnless { restricted },diskAvailable,hidden)
+    TransportNoticeContent(link.takeUnless { restricted },diskAvailable,hidden,checking && !restricted)
 }
 
-@Composable private fun TransportNoticeContent(link:LinkState?,diskAvailable:Boolean,hidden:Boolean) {
+@Composable private fun TransportNoticeContent(link:LinkState?,diskAvailable:Boolean,hidden:Boolean,checking:Boolean) {
     val route=when {
         link?.connecting==true -> TransportNotice.Connecting
         link?.connected==true && link.internetDetails?.relayed==true -> TransportNotice.Relay
         link?.connected==true -> TransportNotice.Direct
+        checking -> TransportNotice.Checking
         diskAvailable -> TransportNotice.Disk
         else -> null
     }
@@ -45,9 +48,9 @@ private enum class TransportNotice(val text:Int) {
             return@LaunchedEffect
         }
         if(route==TransportNotice.Disk && previous==null) delay(350)
-        label=if(route==TransportNotice.Direct && previous==TransportNotice.Connecting) TransportNotice.Established else route
+        label=if(route==TransportNotice.Direct && previous?.inProgress==true) TransportNotice.Established else route
         visible=true
-        if(route!=TransportNotice.Connecting) {
+        if(!route.inProgress) {
             delay(3_200)
             visible=false
         }
@@ -62,7 +65,7 @@ private enum class TransportNotice(val text:Int) {
             Crossfade(label,label="Conversation route") { notice ->
                 if(notice!=null) Row(Modifier.padding(horizontal=12.dp,vertical=5.dp),
                     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                    if(notice==TransportNotice.Connecting) CircularProgressIndicator(Modifier.size(12.dp),strokeWidth=1.5.dp)
+                    if(notice.inProgress) CircularProgressIndicator(Modifier.size(12.dp),strokeWidth=1.5.dp)
                     Text(stringResource(notice.text),style=MaterialTheme.typography.labelMedium)
                 }
             }

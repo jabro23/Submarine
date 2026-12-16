@@ -37,7 +37,7 @@ class ScreenRotationPolicyTest {
     }
 
     @Test fun forceRotationRequiresAutoRotation() {
-        assertEquals(ActivityInfo.SCREEN_ORIENTATION_LOCKED,
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
             VaultState(autoRotateScreen=false,forceAutoRotateScreen=true).requestedScreenOrientation)
         assertEquals(ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR,
             VaultState(autoRotateScreen=true,forceAutoRotateScreen=true).requestedScreenOrientation)

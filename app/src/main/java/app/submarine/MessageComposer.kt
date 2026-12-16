@@ -39,6 +39,7 @@ import app.submarine.ui.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableSharedFlow
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun MessageComposer(chat:String,draft:String,onDraft:(String)->Unit,editing:Boolean,quote:String,files:List<Attachment>,busy:Boolean,cancel:()->Unit,attach:()->Unit,send:(Boolean)->Unit,limit:Int=16_000,repo:Repository?=null,onGif:((Attachment)->Unit)?=null,discardAttachment:(Attachment)->Unit={cancel()},attachmentPickerOpen:Boolean=false,clearAttachments:()->Unit={files.forEach(discardAttachment)},attachmentInHeader:Boolean=false,onRecordingChanged:(Boolean)->Unit={},showDraftOverlay:Boolean=true,preparing:Boolean=false,sendCircle:(suspend (Attachment)->Unit)?=null,panelOpacity:Float=0f,cancelReply:()->Unit=cancel,showReplyOverlay:Boolean=true,attachmentInside:Boolean=false,scrolledBackdrop:ScrolledBackdrop?=null,onVideoRecordingChanged:(Boolean)->Unit={},groupMacros:Boolean=false,navigationInset:Dp=0.dp,conversationWallpaper:Boolean=false) {
     var editorValue by remember(chat) { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(draft)) }
     val editorFocus = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -51,21 +52,28 @@ import kotlinx.coroutines.flow.MutableSharedFlow
     var emojiOpen by remember(chat) { mutableStateOf(false) }
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val imeHeight = composerImeHeight()
+    val imeVisible = WindowInsets.isImeVisible
+    val insetDensity = androidx.compose.ui.platform.LocalDensity.current
+    val dockedHeight = with(insetDensity) {
+        (WindowInsets.imeAnimationTarget.getBottom(this)-WindowInsets.navigationBars.getBottom(this))
+            .coerceAtLeast(0).toDp()
+    }
     var lastKeyboardHeight by remember { mutableStateOf(310.dp) }
     var keyboardHandoff by remember(chat) { mutableStateOf(false) }
     var emojiFromKeyboard by remember(chat) { mutableStateOf(false) }
     var handoffHeight by remember(chat) { mutableStateOf(310.dp) }
-    // IME insets animate independently of our panel. Hold the occupied height across
-    // a handoff instead of taking the maximum of two crossing height animations.
-    LaunchedEffect(imeHeight,emojiOpen,keyboardHandoff) {
-        if(!emojiOpen && imeHeight > 0.dp) {
-            delay(220) // Learn only a settled IME height, never an intermediate frame.
-            if(imeHeight > 150.dp) lastKeyboardHeight = imeHeight
-            keyboardHandoff = false
-        } else if(keyboardHandoff && imeHeight == 0.dp) {
-            delay(2000)
-            // A hardware keyboard or rejected show request must not leave a blank panel.
-            keyboardHandoff = false; emojiFromKeyboard = true; emojiOpen = true
+    LaunchedEffect(imeHeight,emojiOpen) {
+        if(!emojiOpen && imeHeight>150.dp) {
+            delay(220)
+            lastKeyboardHeight=imeHeight
+        }
+    }
+    // Floating keyboards can be visible without reserving any space at the bottom.
+    val floatingImeVisible=imeVisible && dockedHeight==0.dp
+    LaunchedEffect(keyboardHandoff,floatingImeVisible) {
+        if(keyboardHandoff) {
+            if(!floatingImeVisible) delay(300)
+            keyboardHandoff=false
         }
     }
     val panelHeight by androidx.compose.animation.core.animateDpAsState(if(emojiOpen) lastKeyboardHeight else 0.dp,tween(240),label = "composerPanelHeight")
@@ -175,7 +183,9 @@ import kotlinx.coroutines.flow.MutableSharedFlow
             }
             val enableTrains=recordingSettings?.trainMacro?.enabled==true || trainCountdownActive
             val enableWeather=recordingSettings?.weatherMacroEnabled==true
-            val showMacros=radioMacroAvailable || macrosEnabled && (enableTrains || enableWeather || commands.isNotEmpty() || !serviceMacros?.localMacroValues().isNullOrEmpty())
+            val pixelCat=LocalPixelCatMacro.current.takeIf { macrosEnabled }
+            val showMacros=radioMacroAvailable || macrosEnabled && (enableTrains || enableWeather || pixelCat!=null ||
+                commands.isNotEmpty() || !serviceMacros?.localMacroValues().isNullOrEmpty())
             val toolsCount=1+(if(separateAttachment) 1 else 0)+(if(showMacros) 1 else 0)
             val baseline=with(density) {(maxWidth-48.dp*toolsCount-86.dp).roundToPx().coerceAtLeast(1)}
             val text=editorValue.text
@@ -204,10 +214,10 @@ import kotlinx.coroutines.flow.MutableSharedFlow
                         enabled=!busy && !recording,onClick={
             if(emojiOpen) {
                     handoffHeight = occupiedInputHeight
-                    keyboardHandoff = true; emojiOpen = false; editorFocus.requestFocus(); keyboard?.show()
+                    keyboardHandoff = emojiFromKeyboard; emojiOpen = false; editorFocus.requestFocus(); keyboard?.show()
                 } else {
-                    emojiFromKeyboard = imeHeight > 0.dp
-                    if(emojiFromKeyboard) lastKeyboardHeight = imeHeight
+                    emojiFromKeyboard = imeVisible && dockedHeight > 0.dp
+                    if(emojiFromKeyboard) lastKeyboardHeight = dockedHeight
                     keyboardHandoff = false; emojiOpen = true; keyboard?.hide()
                 }
             }) { Icon(if(emojiOpen) Icons.Outlined.Keyboard else Icons.Outlined.SentimentSatisfied,if(emojiOpen) stringResource(LocalizedStrings.ui_open_the_keyboard) else stringResource(LocalizedStrings.ui_choose_an_emoji)) }
@@ -215,7 +225,8 @@ import kotlinx.coroutines.flow.MutableSharedFlow
                     modifier=Modifier.align(Alignment.CenterStart).then(toolOffset(toolsCount-1)).size(48.dp),
                     commands=commands,scrolledBackdrop=scrolledBackdrop,activeIndicator=trainCountdownActive,
                     radioAction=if(radioMacroAvailable) ({modeChange=null; sendRadio=!sendRadio}) else null,radioSelected=sendRadio,
-                    preserveKeyboard=imeHeight>0.dp,
+                    preserveKeyboard=imeVisible,
+                    pixelCat=pixelCat,
                     openTrains=if(macrosEnabled && enableTrains) ({openTrains(TrainCommand.OPEN)}) else null,
                     openWeather=if(macrosEnabled && enableWeather) ({
                         focusManager.clearFocus()

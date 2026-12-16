@@ -1,5 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="call_video_self_preview">Your camera preview</string>
+    <string name="call_floating_minimize">Minimize call</string>
+    <string name="call_floating_expand">Expand call, %1$s</string>
+    <string name="call_floating_video">Video call</string>
+    <string name="call_floating_permission_title">Floating call</string>
+    <string name="call_floating_permission_body">Allow Submarine to show the floating call over other apps.</string>
+    <string name="call_floating_permission_action">Open permission settings</string>
+    <string name="call_floating_failed">Couldn’t open the floating call</string>
     <string name="ui_12_30_disc_delivered_read">"12:30 · Disc · delivered · read"</string>
     <string name="ui_1_in_vk_open_calls_and_select">"1. In VK, open \"Calls\" and select \"Create a Call.\" 2. In the created call, click \"Share a Link\" and copy it. 3. Go back to Submarine and paste the link in the box below. If the field is blocked, click \"Change.\""</string>
     <string name="ui_1_s_2_s_of_3_s">"%1$s · %2$s of %3$s"</string>
@@ -399,6 +407,15 @@
     <string name="ui_player">"Player."</string>
     <string name="ui_preparation">"Preparation"</string>
     <string name="ui_preparing_the_connection">"Preparing the connection..."</string>
+    <string name="call_establishing_connection">Connecting…</string>
+    <string name="call_vpn_title">VPN is on</string>
+    <string name="call_video_controls">Show or hide video call controls</string>
+    <string name="call_vpn_message">A VPN may prevent the call from connecting.</string>
+    <string name="call_vpn_settings">VPN settings</string>
+    <string name="call_vpn_open_app">Open VPN app</string>
+    <string name="call_vpn_choose_app">Choose a VPN app</string>
+    <string name="call_vpn_last_opened">Last opened</string>
+    <string name="call_vpn_settings_unavailable">Open your device’s VPN settings.</string>
     <string name="ui_preserving_gifs">"Preserving GIFs"</string>
     <string name="ui_preview_of_investments">"Preview attachments"</string>
     <string name="ui_previous_audio">"Previous audio"</string>
@@ -493,6 +510,11 @@
     <string name="ui_setup_help">"Setup help"</string>
     <string name="ui_share_my_link_to_the_call">"Share call link and VK TURN settings"</string>
     <string name="ui_share_the_contact">"Share the contact"</string>
+    <string name="contact_share_confirm">Share</string>
+    <string name="pixel_cat_show">Let the cat out</string>
+    <string name="pixel_cat_hide">Hide the cat</string>
+    <string name="pixel_cat_touch">Pet the cat</string>
+    <string name="pixel_cat_sleep">Put the cat to sleep</string>
     <string name="ui_share_your_contact_by_qr_or_link">"Share your contact by QR or link, and the interviewer will be able to send you an invitation for mutual addition."</string>
     <string name="ui_short_vibration_before_recording">"Short vibration before recording"</string>
     <string name="ui_show_the_time_of_each_message">"Show the time of each message"</string>

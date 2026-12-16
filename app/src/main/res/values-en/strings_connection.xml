@@ -10,6 +10,7 @@
     <string name="gif_library_already_saved">Already in GIF library</string>
     <string name="show_direct_delivery_indicator">Show message transport</string>
     <string name="direct_connecting">Establishing a direct connection</string>
+    <string name="direct_checking">Checking for a direct connection</string>
     <string name="app_slogan">Even at depth, you can be heard</string>
     <string name="delivery_read">read</string>
     <string name="delivery_pending">queued</string>

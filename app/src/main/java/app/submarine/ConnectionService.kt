@@ -76,7 +76,9 @@ object BackgroundConnection {
         catch(_: Exception) { active.value = false; status.value = "Android не разрешил фоновую связь. Откройте приложение и разрешите работу без ограничений батареи." }
     }
     fun releaseTransportIfUnused(app: SubmarineApp) {
-        if(!visible && (!active.value || directRestrictedNow()) && !callRequiresTransport(app.calls.state.value?.phase)) app.transport.stop()
+        if(!visible && (!active.value || directRestrictedNow()) && !callRequiresTransport(app.calls.state.value?.phase)) {
+            app.transport.stop(preserveDirectResume=true)
+        }
     }
 
     internal fun callRequiresTransport(phase:CallPhase?):Boolean =
@@ -142,7 +144,7 @@ class ConnectionService: Service() {
                 }.distinctUntilChanged().collectLatest { onlyDisk ->
                     if(!onlyDisk) app.transport.start()
                     else {
-                        app.transport.stop()
+                        app.transport.stop(preserveDirectResume=true)
                         var nextFullSync=SystemClock.elapsedRealtime()+60_000L
                         while(isActive) {
                             val now=SystemClock.elapsedRealtime()

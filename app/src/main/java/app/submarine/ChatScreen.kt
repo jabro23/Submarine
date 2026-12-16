@@ -48,6 +48,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -65,7 +66,8 @@ import java.util.Locale
             remoteTyping=false
         }
     }
-    val disk=(LocalContext.current.applicationContext as SubmarineApp).disk
+    val submarineApp=LocalContext.current.applicationContext as SubmarineApp
+    val disk=submarineApp.disk
     val uploaded by disk.uploaded.collectAsStateWithLifecycle()
     val directInTransit by disk.directInTransit.collectAsStateWithLifecycle()
     val diskInTransit by disk.diskInTransit.collectAsStateWithLifecycle()
@@ -386,7 +388,8 @@ import java.util.Locale
             }
             Box {
                 IconButton(onClick = { historyMenu = true }, modifier = Modifier.width(44.dp)) { Icon(Icons.Outlined.MoreVert,stringResource(LocalizedStrings.ui_dialogue_menu)) }
-                FrostedDropdownMenu(expanded = historyMenu,onDismissRequest = { historyMenu = false },scrolledBackdrop=scrolledBackdrop) {
+                FrostedDropdownMenu(expanded = historyMenu,onDismissRequest = { historyMenu = false },
+                    scrolledBackdrop=scrolledBackdrop,fadeScrollEdges=true) {
                     if(peer!=null) DropdownMenuItem(text={ Text(stringResource(LocalizedStrings.conversation_notifications)) },
                         leadingIcon={ Icon(Icons.Outlined.Notifications,null) },onClick={ historyMenu=false; alertMenu=true })
                     DropdownMenuItem(text = { Text(stringResource(LocalizedStrings.ui_search_messages)) }, leadingIcon = { Icon(Icons.Outlined.Search,null) }, onClick = { historyMenu = false; historySearch = true })
@@ -609,9 +612,18 @@ import java.util.Locale
             val badgeInset by animateDpAsState(if(queueVisible) 48.dp else 6.dp,tween(180),label="History notice spacing")
             Column(Modifier.padding(top=badgeInset),horizontalAlignment=Alignment.CenterHorizontally) {
                 if(peer!=null) key(chat) {
-                    ConversationTransportNotice(link,deliveryState.diskUrl.isNotEmpty() && peer.diskUrl.isNotEmpty(),hideHistoryBadge)
+                    val probing by remember(disk,chat) {
+                        disk.directProbing.map { chat in it }.distinctUntilChanged()
+                    }.collectAsStateWithLifecycle(false)
+                    ConversationTransportNotice(link,deliveryState.diskUrl.isNotEmpty() && peer.diskUrl.isNotEmpty(),
+                        hideHistoryBadge,checking=deliveryState.internetMessages && probing)
                 }
-                IncomingPushProgress(readingVisible && !hideHistoryBadge,backdrop=scrolledBackdrop)
+                if(peer!=null) key(chat) {
+                    val receivingAttachment by remember(submarineApp,chat) {
+                        submarineApp.transport.receivingLargeAttachments.map { chat in it }.distinctUntilChanged()
+                    }.collectAsStateWithLifecycle(false)
+                    IncomingAttachmentProgress(readingVisible && !hideHistoryBadge,receivingAttachment,backdrop=scrolledBackdrop)
+                }
                 HistoryScrollDate(list,hidden=autoScrolling || hideHistoryBadge) { timeline.getOrNull(it)?.timestamp }
             }
             }

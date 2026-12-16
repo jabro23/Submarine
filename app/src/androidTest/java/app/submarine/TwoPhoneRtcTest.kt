@@ -10,6 +10,7 @@ import java.io.*
 import java.net.*
 import java.security.KeyStore
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.encodeToString
 import org.junit.Assume.assumeTrue
@@ -17,6 +18,20 @@ import org.junit.Test
 
 /** Two opt-in, disposable profiles. USB carries only the handshake, never messages or receipts. */
 class TwoPhoneRtcTest {
+    @Test fun publicStunReachability() = runBlocking {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("probePublicStun")=="true")
+        val results=coroutineScope {
+            publicStun.map { server ->
+                async(Dispatchers.IO) { server to List(3) { stunLatency(server) } }
+            }.awaitAll()
+        }
+        for((server,rtt) in results) {
+            InstrumentationRegistry.getInstrumentation().sendStatus(0,android.os.Bundle().apply {
+                putString("stream","$server = $rtt ms\n")
+            })
+        }
+    }
+
     @Test fun encryptedRoundTrip() = runBlocking<Unit> {
         val role=InstrumentationRegistry.getArguments().getString("rtcRole")
         assumeTrue(role=="offer" || role=="answer")
@@ -47,52 +62,64 @@ class TwoPhoneRtcTest {
                 else Socket(loop,39643)
             }
             val online=MutableStateFlow(false)
-            val probe=CompletableDeferred<DirectReadiness>()
-            val signal=CompletableDeferred<InternetSignal>()
-            val link=InternetMessages(context,repo,{ _,s -> signal.complete(s) },
-                { _,p -> probe.complete(p) },{ _,status -> online.value=status!=null },localReadiness={true})
+            val probe=Channel<DirectReadiness>(Channel.UNLIMITED)
+            val signal=Channel<InternetSignal>(Channel.UNLIMITED)
+            val link=InternetMessages(context,repo,{ _,s -> signal.trySend(s) },
+                { _,p -> probe.trySend(p) },{ _,status -> online.value=status!=null },localReadiness={true})
             transport=link
-            val peer=socket.use {
-                it.soTimeout=30000
+            socket.use {
+                it.soTimeout=45000
                 val output=DataOutputStream(it.getOutputStream())
                 val input=DataInputStream(it.getInputStream())
                 fun put(value:String) { output.writeUTF(value); output.flush() }
                 put(repo.invitation())
                 val invite=repo.parseInvitation(input.readUTF())
                 repo.addPeer(invite,"")
-                val id=invite.fingerprint
+                val peer=invite.fingerprint
+                suspend fun negotiate() {
+                    if(caller) {
+                        put(codec.encodeToString(withTimeout(5000) { probe.receive() }))
+                        link.acceptProof(peer,codec.decodeFromString<DirectReadiness>(input.readUTF()))
+                        put(codec.encodeToString(withTimeout(25000) { signal.receive() }))
+                        check(link.accept(peer,codec.decodeFromString<InternetSignal>(input.readUTF())))
+                    } else {
+                        val request=codec.decodeFromString<DirectReadiness>(input.readUTF())
+                        put(codec.encodeToString(checkNotNull(link.answerProbe(peer,request))))
+                        check(link.accept(peer,codec.decodeFromString<InternetSignal>(input.readUTF())))
+                        put(codec.encodeToString(withTimeout(25000) { signal.receive() }))
+                    }
+                }
+                suspend fun exchange(round:Int) {
+                    withTimeout(30000) { online.first { it } }
+                    repo.send(peer,"rtc-$role-$round")
+                    val event=repo.state.value.events.last { it.kind==Kind.MESSAGE && it.origin==repo.identity.id }
+                    check(link.dispatch(peer,event))
+                    val expected="rtc-${if(caller) "answer" else "offer"}-$round"
+                    withTimeout(12000) {
+                        repo.state.first { state -> event.id in state.delivered &&
+                            state.messageRoutes[event.id]==MessageRoute.WEBRTC &&
+                            state.events.any { it.origin==peer && it.text==expected } }
+                    }
+                }
                 if(caller) {
                     repo.directProbeOnOpen(true)
-                    link.focus(id).join()
-                    put(codec.encodeToString(withTimeout(5000) { probe.await() }))
-                    link.acceptProof(id,codec.decodeFromString<DirectReadiness>(input.readUTF()))
-                    put(codec.encodeToString(withTimeout(15000) { signal.await() }))
-                    check(link.accept(id,codec.decodeFromString<InternetSignal>(input.readUTF())))
-                } else {
-                    val request=codec.decodeFromString<DirectReadiness>(input.readUTF())
-                    put(codec.encodeToString(checkNotNull(link.answerProbe(id,request))))
-                    check(link.accept(id,codec.decodeFromString<InternetSignal>(input.readUTF())))
-                    put(codec.encodeToString(withTimeout(15000) { signal.await() }))
+                    link.focus(peer).join()
                 }
-                id
-            }
-            withTimeout(30000) { online.first { it } }
-            repo.send(peer,"rtc-$role")
-            val event=repo.state.value.events.last { it.kind==Kind.MESSAGE && it.origin==repo.identity.id }
-            check(link.dispatch(peer,event))
-            val expected=if(caller) "rtc-answer" else "rtc-offer"
-            withTimeout(12000) {
-                repo.state.first { state -> event.id in state.delivered &&
-                    state.messageRoutes[event.id]==MessageRoute.WEBRTC &&
-                    state.events.any { it.origin==peer && it.text==expected } }
+                negotiate()
+                exchange(1)
+                if(caller) {
+                    repo.directProbeOnOpen(false)
+                    BackgroundConnection.visible=false
+                    link.stop(preserveResume=true).join()
+                    delay(16_000)
+                    check(!online.value)
+                    BackgroundConnection.visible=true
+                    link.visibilityChanged(true)
+                }
+                negotiate()
+                exchange(2)
             }
             delay(1000)
-            for(server in publicStun) {
-                val rtt=withContext(Dispatchers.IO) { List(3) { stunLatency(server) } }
-                InstrumentationRegistry.getInstrumentation().sendStatus(0,android.os.Bundle().apply {
-                    putString("stream","$server = $rtt ms\n")
-                })
-            }
         } finally {
             transport?.stop()?.join()
             scenario.close()

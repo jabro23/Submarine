@@ -53,6 +53,9 @@ class CallController(private val context: Context,private val repo: Repository,p
     private var preparing: String? = null
     private var serviceStart: Pair<String,CompletableDeferred<Boolean>>? = null
     private var foregroundCallId: String? = null
+    internal var floatingCameraMode: ((String,Boolean)->Boolean)? = null
+    internal var cameraRetainedForFloatingCall = false
+        private set
     private var remoteOffer: String? = null
     private val waitingTone = CallWaitingTone(context)
     internal val sonarLoop get() = waitingTone.loop
@@ -74,6 +77,7 @@ class CallController(private val context: Context,private val repo: Repository,p
     private var oldSpeaker = false
     private var audioConfigured = false
     private var focusRequest: android.media.AudioFocusRequest? = null
+    @Volatile private var audioPausedForFocus = false
     init { transport.onCallSignal = { peer,signal -> scope.launch { receive(peer,signal) } } }
     fun start(peer: String,videoRequest:Boolean=false) {
         if(!repo.state.value.callsEnabled) return
@@ -295,21 +299,43 @@ class CallController(private val context: Context,private val repo: Repository,p
         if(audioConfigured) return
         focusRequest = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             .setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
-            .setOnAudioFocusChangeListener { change -> if(change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) scope.launch { if(mutable.value?.id==call.id) finish("Звонок прерван другим аудиовызовом",true) } }.build()
+            .setWillPauseWhenDucked(true)
+            .setOnAudioFocusChangeListener { change ->
+                scope.launch { onCallAudioFocusChanged(call.id, change) }
+            }.build()
         check(audio.requestAudioFocus(focusRequest!!) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
         oldMode = audio.mode; oldSpeaker = audio.isSpeakerphoneOn; audioConfigured = true
         audio.mode = AudioManager.MODE_IN_COMMUNICATION; setSpeaker(false)
     }
+    internal fun onCallAudioFocusChanged(callId: String, change: Int) {
+        val call = mutable.value
+        if (!audioConfigured || call?.id != callId || call.phase == CallPhase.ENDED) return
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> pauseCallAudioForFocus(true)
+            AudioManager.AUDIOFOCUS_GAIN -> pauseCallAudioForFocus(false)
+            AudioManager.AUDIOFOCUS_LOSS -> finish("Звонок прерван другим аудиовызовом",true)
+        }
+    }
+
+    private fun pauseCallAudioForFocus(paused: Boolean) {
+        if (audioPausedForFocus == paused) return
+        audioPausedForFocus = paused
+        audioDevice?.setMicrophoneMute(paused)
+        audioDevice?.setSpeakerMute(paused)
+    }
+
     private fun releaseAudioRoute() {
         if(audioConfigured) { if(android.os.Build.VERSION.SDK_INT >= 31) audio.clearCommunicationDevice() else audio.isSpeakerphoneOn = oldSpeaker; audio.mode = oldMode; audioConfigured = false }
         focusRequest?.let { audio.abandonAudioFocusRequest(it) }; focusRequest = null
+        pauseCallAudioForFocus(false)
     }
     private fun configure(call: CallState) {
         if(factory == null) {
             PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())
             audioDevice = org.webrtc.audio.JavaAudioDeviceModule.builder(context)
-                .setSamplesReadyCallback { samples -> if(mutable.value?.muted==false) recorder?.append(samples,true) }
-                .setPlaybackSamplesReadyCallback { samples -> recorder?.append(samples,false) }
+                .setSamplesReadyCallback { samples -> if(!audioPausedForFocus && mutable.value?.muted==false) recorder?.append(samples,true) }
+                .setPlaybackSamplesReadyCallback { samples -> if(!audioPausedForFocus) recorder?.append(samples,false) }
                 .createAudioDeviceModule()
             egl=runCatching { EglBase.create() }.getOrNull()
             val builder=PeerConnectionFactory.builder().setAudioDeviceModule(audioDevice)
@@ -654,7 +680,13 @@ class CallController(private val context: Context,private val repo: Repository,p
         val s=mutable.value ?: return
         if(!s.localVideo) return
         video?.stop(); control?.send(org.json.JSONObject().put("t","camera").put("on",false))
+        if(cameraRetainedForFloatingCall) floatingCameraMode?.invoke(s.id,false)
+        cameraRetainedForFloatingCall = false
         changeVideo(false,s.remoteVideo)
+    }
+    internal fun keepCameraForFloatingCall(callId: String) {
+        if(state.value?.let { it.id==callId && it.phase==CallPhase.ACTIVE && it.localVideo } == true && !cameraRetainedForFloatingCall)
+            cameraRetainedForFloatingCall = floatingCameraMode?.invoke(callId,true) == true
     }
     fun switchCamera() {
         val media=video ?: return
@@ -753,6 +785,7 @@ class CallController(private val context: Context,private val repo: Repository,p
         room?.close(); room=null
         closeActiveConnection()
         peerVideo=false; speakerBeforeVideo=null
+        cameraRetainedForFloatingCall=false
         video?.release(); video=null; track?.dispose(); track = null; source?.dispose(); source = null
         pendingIce.clear(); localIce.clear(); localAnnounced = false; remoteSet = false; remoteOffer = null; activeTurn=null
         releaseAudioRoute()

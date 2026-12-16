@@ -29,18 +29,15 @@ import kotlinx.coroutines.launch
 
 internal const val PENDING_INCOMING_ROW="incoming-placeholder"
 
-@Composable internal fun IncomingPushProgress(active:Boolean,modifier:Modifier=Modifier,backdrop:ScrolledBackdrop?=null) {
-    val app=LocalContext.current.applicationContext as? SubmarineApp ?: return
-    val checking by app.pushRelay.checkingMessages.collectAsState()
-    val running=checking>0
+@Composable internal fun IncomingAttachmentProgress(active:Boolean,running:Boolean,modifier:Modifier=Modifier,backdrop:ScrolledBackdrop?=null) {
     var shownAt by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(active,running) {
         if(!active) shownAt=null
         else if(running && shownAt==null) {
-            delay(450)
+            delay(700)
             shownAt=android.os.SystemClock.elapsedRealtime()
         } else if(!running) {
-            shownAt?.let { delay((350-(android.os.SystemClock.elapsedRealtime()-it)).coerceAtLeast(0)) }
+            shownAt?.let { delay((600-(android.os.SystemClock.elapsedRealtime()-it)).coerceAtLeast(0)) }
             shownAt=null
         }
     }
@@ -56,7 +53,7 @@ internal const val PENDING_INCOMING_ROW="incoming-placeholder"
                     horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
                     if(running) CircularProgressIndicator(Modifier.size(14.dp),strokeWidth=2.dp)
                     else Spacer(Modifier.size(14.dp))
-                    Text(stringResource(R.string.push_checking_incoming),style=MaterialTheme.typography.bodySmall)
+                    Text(stringResource(R.string.receiving_attachment),style=MaterialTheme.typography.bodySmall)
                 }
             }
         }

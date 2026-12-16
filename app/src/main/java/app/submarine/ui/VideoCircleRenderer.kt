@@ -13,6 +13,10 @@ import android.view.Surface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
+// The UV matrix samples the input before reflecting the selfie preview.
+internal fun videoCircleTextureRotation(sensorRotation:Int,displayRotation:Int,bufferRotated:Boolean):Int =
+    Math.floorMod((if(bufferRotated) 0 else sensorRotation)-displayRotation,360)
+
 /** Render the camera into a square preview and MP4, with per-camera rotation. */
 internal class VideoCircleRenderer(preview: SurfaceTexture, output: Surface, private val side: Int) : AutoCloseable {
     private val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
@@ -108,7 +112,7 @@ internal class VideoCircleRenderer(preview: SurfaceTexture, output: Surface, pri
         val nativeRotation=axesSwapped || textureMatrix[0]<0f && textureMatrix[5]>0f
         val sourceWidth=if(axesSwapped) bufferHeight else bufferWidth
         val sourceHeight=if(axesSwapped) bufferWidth else bufferHeight
-        val angle=(if(nativeRotation) 0 else sensor)+(if(front) rotation else -rotation)
+        val angle=videoCircleTextureRotation(sensor,rotation,nativeRotation)
         Matrix.setIdentityM(cameraMatrix,0)
         Matrix.translateM(cameraMatrix,0,.5f,.5f,0f)
         Matrix.scaleM(cameraMatrix,0,minOf(1f,sourceHeight.toFloat()/sourceWidth),minOf(1f,sourceWidth.toFloat()/sourceHeight),1f)

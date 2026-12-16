@@ -37,7 +37,7 @@ import kotlin.math.roundToLong
 
 internal val VaultState.requestedScreenOrientation:Int
     get()=when {
-        !autoRotateScreen -> ActivityInfo.SCREEN_ORIENTATION_LOCKED
+        !autoRotateScreen -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         forceAutoRotateScreen -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
         else -> ActivityInfo.SCREEN_ORIENTATION_FULL_USER
     }
@@ -62,6 +62,8 @@ internal fun forcedOrientationForAngle(degrees:Int,naturalLandscape:Boolean):Int
 
 internal data class LandscapeConversation(val id:String,val group:Boolean)
 
+internal val LocalLandscapeCategoryEditor = staticCompositionLocalOf<MutableState<Boolean>?> { null }
+
 internal fun useLandscapeConversations(orientation:Int,widthDp:Int):Boolean =
     orientation==Configuration.ORIENTATION_LANDSCAPE && widthDp>=540
 
@@ -83,6 +85,7 @@ internal fun helmTurnStartDelayMillis(rotationDurationMillis:Int,transitionScale
 @Composable internal fun LandscapeConversations(
     selected:LandscapeConversation?,
     showConversation:Boolean,
+    categoryBlurRadius:Float=0f,
     contacts:@Composable ()->Unit,
     conversation:@Composable (LandscapeConversation,Boolean,Boolean)->Unit
 ) {
@@ -90,6 +93,10 @@ internal fun helmTurnStartDelayMillis(rotationDurationMillis:Int,transitionScale
     LaunchedEffect(Unit) { entrance.animateTo(1f,tween(220)) }
     val blocked=!showConversation && selected!=null
     val settingsOverlay=animateFloatAsState(if(blocked) 1f else 0f,tween(300),label="Conversation behind settings")
+    val categoryEditor = remember { mutableStateOf(false) }
+    val categoryOverlay = animateFloatAsState(
+        if (categoryEditor.value) categoryBlurRadius.coerceIn(0f,26f) else 0f,
+        tween(220), label = "Conversation behind category editor")
     val focus=LocalFocusManager.current
     LaunchedEffect(blocked) { if(blocked) focus.clearFocus(force=true) }
     val startInsets=WindowInsets.safeDrawing.only(WindowInsetsSides.Start)
@@ -102,7 +109,9 @@ internal fun helmTurnStartDelayMillis(rotationDurationMillis:Int,transitionScale
         val usableWidth=(maxWidth-startPadding-endPadding-divider).coerceAtLeast(0.dp)
         Row(Modifier.fillMaxSize()) {
             Box(Modifier.width(startPadding+usableWidth*.39f).fillMaxHeight().clipToBounds()
-                .consumeWindowInsets(endInsets)) { contacts() }
+                .consumeWindowInsets(endInsets)) {
+                CompositionLocalProvider(LocalLandscapeCategoryEditor provides categoryEditor, content = contacts)
+            }
             Box(Modifier.width(divider).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
             Box(Modifier.weight(1f).fillMaxHeight().clipToBounds().background(MaterialTheme.colorScheme.background)
                 .consumeWindowInsets(startInsets)) {
@@ -110,7 +119,7 @@ internal fun helmTurnStartDelayMillis(rotationDurationMillis:Int,transitionScale
                 AnimatedContent(selected,Modifier.fillMaxSize().then(blockedContent).graphicsLayer {
                     alpha=entrance.value
                     translationX=(1f-entrance.value)*size.width*.04f
-                    val blurRadius=26.dp.toPx()*settingsOverlay.value
+                    val blurRadius=maxOf(26.dp.toPx()*settingsOverlay.value, categoryOverlay.value.dp.toPx())
                     renderEffect=if(blurRadius>.25f) BlurEffect(blurRadius,blurRadius,TileMode.Clamp) else null
                 },transitionSpec={
                     (fadeIn(tween(220)) togetherWith fadeOut(tween(220))).using(null)

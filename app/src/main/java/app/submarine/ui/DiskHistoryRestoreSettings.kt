@@ -9,14 +9,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -132,12 +135,15 @@ import kotlinx.coroutines.launch
         showProgress=true
     }
     MediaDialogWithAction(close=close) { active,dismiss ->
-        Surface(Modifier.padding(horizontal=24.dp).widthIn(max=450.dp),
+        Surface(Modifier.safeDrawingPadding().padding(horizontal=24.dp,vertical=12.dp).widthIn(max=450.dp),
             shape=RoundedCornerShape(28.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh) {
             AnimatedContent(targetState=showProgress,label="diskHistoryRestore") { showingProgress ->
                 Column(Modifier.fillMaxWidth().padding(22.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     if(showingProgress) {
                         val report=progress
+                        val scroll=rememberScrollState()
+                        Column(Modifier.weight(1f,fill=false).fillMaxWidth().verticalEdgeFade(scroll).verticalScroll(scroll),
+                            verticalArrangement=Arrangement.spacedBy(12.dp)) {
                         Text(stringResource(R.string.restore_disk_history),style=MaterialTheme.typography.headlineSmall)
                         when {
                             report==null -> Text(stringResource(R.string.restore_disk_interrupted))
@@ -164,6 +170,7 @@ import kotlinx.coroutines.launch
                             Text(stringResource(R.string.restore_disk_done,report.imported),
                                 style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        }
                         if(report?.running!=true && pending.isNotEmpty()) {
                             Button(onClick={ start(pending) },enabled=active,modifier=Modifier.fillMaxWidth()) {
                                 Text(stringResource(R.string.restore_disk_resume))
@@ -176,16 +183,17 @@ import kotlinx.coroutines.launch
                             Text(stringResource(if(report?.running==true) R.string.restore_disk_minimize else R.string.ui_done))
                         }
                     } else {
-                        Text(stringResource(R.string.restore_disk_choose),style=MaterialTheme.typography.headlineSmall)
-                        Text(stringResource(R.string.restore_disk_data_limits),color=MaterialTheme.colorScheme.onSurfaceVariant)
                         val all=ids.all { it in selected }
-                        FilledTonalButton(onClick={ selected=if(all) arrayListOf() else ArrayList(ids) },enabled=active) {
-                            Text(stringResource(if(all) R.string.restore_disk_unselect_all else R.string.restore_disk_select_all))
-                        }
                         val scroll=rememberLazyListState()
-                        val edges=if(LocalBlurRadius.current<=0f) Modifier.scrollDecoration(scroll,transparentEdges=true) else Modifier
-                        LazyColumn(Modifier.fillMaxWidth().heightIn(max=258.dp).then(edges),state=scroll,
+                        LazyColumn(Modifier.weight(1f,fill=false).fillMaxWidth().heightIn(max=390.dp).verticalEdgeFade(scroll),state=scroll,
                             verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                            item { Text(stringResource(R.string.restore_disk_choose),style=MaterialTheme.typography.headlineSmall) }
+                            item { Text(stringResource(R.string.restore_disk_data_limits),color=MaterialTheme.colorScheme.onSurfaceVariant) }
+                            item {
+                                FilledTonalButton(onClick={ selected=if(all) arrayListOf() else ArrayList(ids) },enabled=active && ids.isNotEmpty()) {
+                                    Text(stringResource(if(all) R.string.restore_disk_unselect_all else R.string.restore_disk_select_all))
+                                }
+                            }
                             items(contacts,key={ it.id }) { peer ->
                                 val checked=peer.id in selected
                                 Surface(shape=RoundedCornerShape(15.dp),color=MaterialTheme.colorScheme.surfaceContainerHighest) {

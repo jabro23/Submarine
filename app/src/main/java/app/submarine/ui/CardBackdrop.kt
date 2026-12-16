@@ -10,6 +10,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -469,10 +471,12 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
     shape:RoundedCornerShape=RoundedCornerShape(20.dp),fadeScrollEdges:Boolean=false,
     scrolledBackdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current,
     preferContent:Boolean=false,border:BorderStroke?=null,keepAnchorFocus:Boolean=false,
-    minimumContainerOpacity:Float=0f,
+    minimumContainerOpacity:Float=0f,contentPadding:PaddingValues=PaddingValues(0.dp),
+    itemSpacing:Dp=0.dp,allowStandardBlur:Boolean=false,
     content:@Composable ColumnScope.()->Unit) {
     val contentBackdrop=scrolledBackdrop.takeIf { preferContent || LocalPopupGlassSource.current==app.submarine.core.PopupGlassSource.SCREEN }
-    val blur=supportsLiquidGlass && (LocalCardBackdrop.current!=null || contentBackdrop!=null)
+    val blur=(supportsLiquidGlass || allowStandardBlur && LocalBlurRadius.current>0f) &&
+        (LocalCardBackdrop.current!=null || contentBackdrop!=null)
     val color=MaterialTheme.colorScheme.surfaceContainerHigh
     val scrollHeight=if(fadeScrollEdges) {
         val density=LocalDensity.current
@@ -483,20 +487,23 @@ private fun DrawScope.drawWallpaperSample(layers:List<WallpaperLayer>,offset:Off
         (available*.65f).coerceIn(48.dp,420.dp)
     } else null
     val softShadow=fadeScrollEdges || scrolledBackdrop!=null
-    val menuShadow=if(softShadow) {
+    val menuShadow=if(softShadow && !fadeScrollEdges) {
         val shadowColor=Color.Black.copy(alpha=.30f)
         Modifier.padding(vertical=5.dp).shadow(4.dp,shape,clip=false,ambientColor=shadowColor,spotColor=shadowColor)
     } else Modifier
-    DropdownMenu(expanded,onDismissRequest,modifier=menuShadow.then(if(border!=null) Modifier.border(border,shape) else Modifier),
+    DropdownMenu(expanded,onDismissRequest,modifier=menuShadow.then(if(border!=null && !fadeScrollEdges)
+        Modifier.border(border,shape) else Modifier),
         properties=PopupProperties(focusable=!keepAnchorFocus),
-        shape=shape,containerColor=if(blur) Color.Transparent else color,
+        shape=shape,containerColor=if(blur || fadeScrollEdges) Color.Transparent else color,
         shadowElevation=if(softShadow) 0.dp else MenuDefaults.ShadowElevation) {
         if(scrollHeight!=null) {
             val scroll=rememberScrollState()
-            Surface(Modifier.clip(shape).then(if(blur) Modifier.cardBackdrop(shape,scroll=contentBackdrop,minimumBlur=7.dp,
+            Surface(Modifier.then(if(blur) Modifier.cardBackdrop(shape,scroll=contentBackdrop,minimumBlur=7.dp,
                 showShine=border==null) else Modifier),
-                shape=shape,color=if(blur) color.copy(alpha=maxOf(.78f,minimumContainerOpacity)) else color) {
-                Column(Modifier.heightIn(max=scrollHeight).verticalEdgeFade(scroll).verticalScroll(scroll),content=content)
+                shape=shape,color=if(blur) color.copy(alpha=maxOf(.78f,minimumContainerOpacity)) else color,
+                shadowElevation=4.dp,border=border) {
+                Column(Modifier.heightIn(max=scrollHeight).verticalEdgeFade(scroll).verticalScroll(scroll)
+                    .padding(contentPadding),verticalArrangement=Arrangement.spacedBy(itemSpacing),content=content)
             }
         }
         else if(blur) {

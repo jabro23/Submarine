@@ -2401,10 +2401,6 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                 times to now
             }
         } else null
-        if(incoming?.kind==Kind.MESSAGE && contact && historyPublishedAt==null) {
-            val app=context.applicationContext as? app.submarine.SubmarineApp
-            app?.takeIf { it.repository===this }?.pendingIncoming?.expect(state.value,identity.id,peer,incoming.id,peer)
-        }
         incoming?.attachment?.let { attachment ->
             if(state.value.events.eventById(incoming.id)==null) {
                 require(state.value.events.none { it.origin == peer && it.attachment?.id == attachment.id && it.attachment.sha256 != attachment.sha256 }) { "Конфликт вложений" }

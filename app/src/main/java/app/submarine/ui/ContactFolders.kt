@@ -204,6 +204,11 @@ import app.submarine.UnreadBadge
     folder:ContactFolder?,peers:List<Peer>,close:()->Unit,save:(ContactFolder)->Unit,delete:(String)->Unit,
     backdrop:ScrolledBackdrop?=null
 ) {
+    val landscapeEditor = LocalLandscapeCategoryEditor.current
+    DisposableEffect(landscapeEditor) {
+        landscapeEditor?.value = true
+        onDispose { landscapeEditor?.value = false }
+    }
     val id=remember(folder?.id) { folder?.id ?: newId() }
     var title by remember(id) { mutableStateOf(folder?.name.orEmpty()) }
     var emoji by remember(id) { mutableStateOf(folder?.emoji ?: "📁") }

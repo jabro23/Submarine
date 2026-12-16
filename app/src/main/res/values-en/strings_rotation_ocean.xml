@@ -2,7 +2,7 @@
 <resources>
     <string name="rotation_title">Screen rotation</string>
     <string name="rotation_auto">Auto-rotate screen</string>
-    <string name="rotation_hint">Follows Android’s auto-rotate setting. Turning this switch off locks Submarine to the current orientation.</string>
+    <string name="rotation_hint">Follows Android’s auto-rotate setting. Turning this switch off keeps Submarine in portrait.</string>
     <string name="rotation_force">Force auto-rotate</string>
     <string name="rotation_force_hint">Requests sensor-based rotation even when Android’s auto-rotate is off. Some devices restrict rotation requests from individual apps.</string>
     <string name="landscape_select_conversation">Select a chat or group</string>

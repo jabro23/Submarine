@@ -1,12 +1,28 @@
 package app.submarine.net
 
 import android.content.Context
+import android.util.Size
+import java.util.concurrent.CopyOnWriteArraySet
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.webrtc.*
 
 /** The renderer can disappear before or after the native track. */
 class CallFrames : VideoSink {
-    @Volatile var sink: VideoSink? = null
-    override fun onFrame(frame: VideoFrame) { sink?.onFrame(frame) }
+    private val sinks = CopyOnWriteArraySet<VideoSink>()
+    private val dimensions = MutableStateFlow<Size?>(null)
+    val frameSize = dimensions.asStateFlow()
+    fun addSink(sink: VideoSink) { sinks.add(sink) }
+    fun removeSink(sink: VideoSink) { sinks.remove(sink) }
+    override fun onFrame(frame: VideoFrame) {
+        val width = frame.rotatedWidth
+        val height = frame.rotatedHeight
+        val previous = dimensions.value
+        if (width > 0 && height > 0 && (previous?.width != width || previous.height != height)) {
+            dimensions.value = Size(width,height)
+        }
+        sinks.forEach { it.onFrame(frame) }
+    }
 }
 
 internal class CallVideo(private val context: Context, val egl: EglBase, factory: PeerConnectionFactory) {

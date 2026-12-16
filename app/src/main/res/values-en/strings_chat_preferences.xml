@@ -74,6 +74,7 @@
     <string name="group_proposal_revoked">Invitation revoked</string>
     <string name="group_proposal_notification">Suggested inviting %1$s</string>
     <string name="pending_message_loading">Receiving message…</string>
+    <string name="receiving_attachment">Receiving attachment…</string>
     <string name="pending_message_failed">Message still unavailable</string>
     <string name="pending_message_retry">Retry</string>
     <string name="profile_sign_out">Sign out of profile</string>
