@@ -187,7 +187,7 @@ private enum class RecordGesture { Tap, Switch, Cancel }
     attach:(Attachment)->Unit,extraWidth:Dp,inputHeight:Dp,sendCircle:(suspend (Attachment)->Unit)?=null,
     onVideoRecording:(Boolean)->Unit={},enabled:Boolean=true,canRecord:Boolean=true,floating:Boolean=false,
     allowRadio:Boolean=false,radioSelected:Boolean=false,focusText:()->Unit={},
-    onModeChanged:(ComposerMode)->Unit={},
+    onModeChanged:(ComposerMode)->Unit={},visualEnabled:Boolean=enabled,
     onRecording:(Boolean)->Unit
 ) {
     val context=LocalContext.current
@@ -385,7 +385,7 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                 }
             }
             Box(contentAlignment=Alignment.Center,modifier=Modifier.align(Alignment.BottomEnd).offset(y=-ComposerActionBottomInset).size(ComposerActionTargetSize)
-                .composerActionFlash(enabled,ink)
+                .composerActionFlash(visualEnabled,ink)
                 .onGloballyPositioned { recordControl=it.boundsInRoot().center }.semantics {
                 role=Role.Button
                 contentDescription=if(canSend) sendLabel else recordLabel
@@ -454,7 +454,7 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                     canSend && started==0L -> ComposerActionGlyph.SEND
                     video -> ComposerActionGlyph.VIDEO
                     else -> ComposerActionGlyph.VOICE
-                },actionPressed,enabled,recording=started>0L)
+                },actionPressed,visualEnabled,recording=started>0L)
             }
             val camera=preview
             if(camera!=null) {

@@ -965,7 +965,6 @@ class MainActivity : ComponentActivity() {
                                 val edit=editing
                                 val reply=replyReference
                                 busy=true
-                                preparing=attachments.isNotEmpty()
                                 action {
                                     if(peer!=null && edit==null) remindDiskSignIn()
                                     peer?.id?.let { transport.noteTyping(it,false) }
@@ -976,7 +975,7 @@ class MainActivity : ComponentActivity() {
                                             else -> repo.send(chat,outgoing,quote,replyTo=reply,radiogram=radio)
                                         }
                                         draft=""; replyReference=null; composer.cancelEdit(); selectedFiles=emptyList()
-                                    } finally { busy=false; preparing=false }
+                                    } finally { busy=false }
                                 }
                             }
                         },

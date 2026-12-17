@@ -1234,9 +1234,8 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 val outgoing=draft; val files=attachments
                                 remindDiskSignIn()
                                 run {
-                                    preparing=files.isNotEmpty()
-                                    try { repo.sendGroup(group.id,outgoing,files,reply?.id,radiogram=radio); reply=null; draft=""; attachments=emptyList(); follow=true }
-                                    finally { preparing=false }
+                                    repo.sendGroup(group.id,outgoing,files,reply?.id,radiogram=radio)
+                                    reply=null; draft=""; attachments=emptyList(); follow=true
                                 }
                             },limit=3000,repo=repo,groupMacros=true,onVideoRecordingChanged={recordingCircle=it},showDraftOverlay=false,showReplyOverlay=false,panelOpacity=if(hasWallpaper) state.conversationPanelOpacity else 0f,sendCircle={ file ->
                                 remindDiskSignIn()

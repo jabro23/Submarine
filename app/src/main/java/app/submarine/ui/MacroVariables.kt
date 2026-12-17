@@ -46,6 +46,7 @@ import kotlinx.coroutines.delay
     radioSelected:Boolean=false,
     preserveKeyboard:Boolean=false,
     pixelPet:PixelPetMacro?=null,
+    blockOpen:Boolean=false,
     insert:(String)->Unit
 ) {
     val values=state?.localMacroValues().orEmpty()
@@ -54,6 +55,7 @@ import kotlinx.coroutines.delay
     var keepAnchorFocus by remember { mutableStateOf(false) }
     val anchorView=LocalView.current
     fun openMenu() {
+        if(blockOpen) return
         val imeVisible=ViewCompat.getRootWindowInsets(anchorView)?.isVisible(WindowInsetsCompat.Type.ime())==true
         keepAnchorFocus=preserveKeyboard || imeVisible
         expanded=true

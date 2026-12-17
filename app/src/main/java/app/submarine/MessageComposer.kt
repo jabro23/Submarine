@@ -44,6 +44,14 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 @OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun MessageComposer(chat:String,draft:String,onDraft:(String)->Unit,editing:Boolean,quote:String,files:List<Attachment>,busy:Boolean,cancel:()->Unit,attach:()->Unit,send:(Boolean)->Unit,limit:Int=16_000,repo:Repository?=null,onGif:((Attachment)->Unit)?=null,discardAttachment:(Attachment)->Unit={cancel()},attachmentPickerOpen:Boolean=false,clearAttachments:()->Unit={files.forEach(discardAttachment)},attachmentInHeader:Boolean=false,onRecordingChanged:(Boolean)->Unit={},showDraftOverlay:Boolean=true,preparing:Boolean=false,sendCircle:(suspend (Attachment)->Unit)?=null,panelOpacity:Float=0f,cancelReply:()->Unit=cancel,showReplyOverlay:Boolean=true,attachmentInside:Boolean=false,scrolledBackdrop:ScrolledBackdrop?=null,onVideoRecordingChanged:(Boolean)->Unit={},groupMacros:Boolean=false,navigationInset:Dp=0.dp,conversationWallpaper:Boolean=false) {
     var editorValue by remember(chat) { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(draft)) }
+    // Keep fast sends visually stable while synchronously blocking another action.
+    var showBusy by remember(chat,busy) { mutableStateOf(false) }
+    LaunchedEffect(chat,busy) {
+        if(busy) {
+            delay(200)
+            showBusy=true
+        }
+    }
     val editorFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(draft,editing) {
         if(editorValue.text != draft) editorValue = androidx.compose.ui.text.input.TextFieldValue(draft,androidx.compose.ui.text.TextRange(draft.length))
@@ -122,6 +130,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
         trainLaunch=command
     }
     fun sendOrOpenMacro() {
+        if(busy) return
         if(sendRadio && radioAvailable) { send(true); sendRadio=false; return }
         val settings=recordingSettings
         val train=settings?.trainMacro?.takeIf { option ->
@@ -168,6 +177,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
             val textStyle=bodyStyle.copy(lineHeight=bodyStyle.fontSize*1.2f)
             val separateAttachment=!attachmentInHeader && !attachmentInside
             fun pickAttachment() {
+                if(busy) return
                 heldHeight=occupiedInputHeight
                 emojiOpen=false; keyboardHandoff=false
                 focusManager.clearFocus(); keyboard?.hide()
@@ -211,12 +221,13 @@ import kotlinx.coroutines.flow.MutableSharedFlow
                 Box(Modifier.width(toolsWidth-extraWidth).height(inputHeight).clipToBounds()
                     .graphicsLayer { alpha=1f-recordingFraction }) {
                     if(separateAttachment) IconButton(modifier=Modifier.align(Alignment.BottomStart).then(toolOffset(0)).size(48.dp),
-                        onClick=::pickAttachment,enabled=!busy && !recording) {
+                        onClick=::pickAttachment,enabled=!showBusy && !recording) {
                         Icon(Icons.Outlined.AttachFile,stringResource(LocalizedStrings.ui_attach_a_photo_gif_or_file))
                     }
                     IconButton(modifier=Modifier.align(Alignment.BottomStart).then(toolOffset(if(separateAttachment) 1 else 0)).size(48.dp),
-                        enabled=!busy && !recording,onClick={
-            if(emojiOpen) {
+                        enabled=!showBusy && !recording,onClick=toggleEmoji@{
+                if(busy) return@toggleEmoji
+                if(emojiOpen) {
                     handoffHeight = occupiedInputHeight
                     keyboardHandoff = emojiFromKeyboard; emojiOpen = false; editorFocus.requestFocus(); keyboard?.show()
                 } else {
@@ -225,7 +236,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
                     keyboardHandoff = false; emojiOpen = true; keyboard?.hide()
                 }
             }) { Icon(if(emojiOpen) Icons.Outlined.Keyboard else Icons.Outlined.SentimentSatisfied,if(emojiOpen) stringResource(LocalizedStrings.ui_open_the_keyboard) else stringResource(LocalizedStrings.ui_choose_an_emoji)) }
-                if(showMacros) MacroVariablePicker(serviceMacros,enabled=!busy && !recording,compact=true,
+                if(showMacros) MacroVariablePicker(serviceMacros,enabled=!showBusy && !recording,blockOpen=busy,compact=true,
                     modifier=Modifier.align(Alignment.BottomStart).then(toolOffset(toolsCount-1)).size(48.dp),
                     commands=commands,scrolledBackdrop=scrolledBackdrop,activeIndicator=trainCountdownActive,
                     radioAction=if(radioMacroAvailable) ({modeChange=null; sendRadio=!sendRadio}) else null,radioSelected=sendRadio,
@@ -242,7 +253,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
                     val start=editorValue.selection.min
                     val end=editorValue.selection.max
                     val updated=editorValue.text.replaceRange(start,end,token)
-                    if(updated.length<=limit) {
+                    if(!busy && updated.length<=limit) {
                         editorValue=androidx.compose.ui.text.input.TextFieldValue(updated,androidx.compose.ui.text.TextRange(start+token.length))
                         onDraft(updated)
                     }
@@ -269,7 +280,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
                     androidx.compose.animation.AnimatedVisibility(attachmentInside && !attachmentInHeader && editorValue.text.isEmpty() && !recording,
                         modifier=Modifier.matchParentSize(),enter=fadeIn(tween(160)),exit=fadeOut(tween(120))) {
                         Box(Modifier.fillMaxSize().padding(end=3.dp,bottom=4.dp),contentAlignment=Alignment.BottomEnd) {
-                        IconButton(onClick=::pickAttachment,enabled=!busy && editorValue.text.isEmpty()) {
+                        IconButton(onClick=::pickAttachment,enabled=!showBusy && editorValue.text.isEmpty()) {
                             Icon(Icons.Outlined.AttachFile,stringResource(LocalizedStrings.ui_attach_the_file_in_the_input_field))
                         }
                         }
@@ -288,7 +299,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
                         .padding(end=2.dp,bottom=ComposerActionBottomInset+2.dp),
                         contentAlignment=Alignment.BottomEnd) {
                         FilledIconButton(
-                            onClick=::sendOrOpenMacro,enabled=!busy && canSend,
+                            onClick=::sendOrOpenMacro,enabled=!showBusy && canSend,
                             modifier=Modifier.size(44.dp),
                             colors=IconButtonDefaults.filledIconButtonColors(
                                 containerColor=colors.primary,contentColor=colors.onPrimary,
@@ -296,14 +307,15 @@ import kotlinx.coroutines.flow.MutableSharedFlow
                                 disabledContentColor=colors.onSurface.copy(alpha=.65f)
                             )
                         ) {
-                            if(busy) CircularProgressIndicator(Modifier.size(22.dp),color=LocalContentColor.current)
+                            if(showBusy) CircularProgressIndicator(Modifier.size(22.dp),color=LocalContentColor.current)
                             else Icon(Icons.Outlined.Check,stringResource(LocalizedStrings.ui_save))
                         }
                     }
                 } else if(repo!=null && (allowVoice || allowCircle) && onGif!=null)
                     key(chat) { VoiceRecordButton(repo,allowVoice,allowCircle,canSend,::sendOrOpenMacro,onGif,extraWidth,inputHeight,
                         sendCircle=sendCircle,onVideoRecording=onVideoRecordingChanged,
-                        enabled=!busy && (canSend || canRecord),canRecord=canRecord,floating=floating,
+                        enabled=!busy && (canSend || canRecord),visualEnabled=!showBusy && (canSend || canRecord),
+                        canRecord=canRecord,floating=floating,
                         allowRadio=radioAvailable,radioSelected=sendRadio,
                         focusText={editorFocus.requestFocus(); keyboard?.show()},
                         onModeChanged={ mode ->
@@ -314,14 +326,14 @@ import kotlinx.coroutines.flow.MutableSharedFlow
                     } }
                 else Box(Modifier.padding(start=6.dp).width(ComposerActionTargetSize+extraWidth).height(inputHeight)
                     .padding(bottom=ComposerActionBottomInset),contentAlignment=Alignment.BottomEnd) {
-                    val enabled=!busy && canSend
+                    val enabled=!showBusy && canSend
                     val interaction=remember { MutableInteractionSource() }
                     val pressed by interaction.collectIsPressedAsState()
                     IconButton(onClick=::sendOrOpenMacro,enabled=enabled,modifier=Modifier.size(ComposerActionTargetSize),
                         interactionSource=interaction) {
                         ComposerActionFace(
                             if(sendRadio) ComposerActionGlyph.RADIO else ComposerActionGlyph.SEND,
-                            pressed,enabled,loading=busy,
+                            pressed,enabled,loading=showBusy,
                             description=if(sendRadio) "Отправить радиограмму" else stringResource(LocalizedStrings.ui_send)
                         )
                     }
@@ -334,7 +346,9 @@ import kotlinx.coroutines.flow.MutableSharedFlow
             enter = androidx.compose.animation.slideInVertically(tween(240)) { it/3 } + fadeIn(tween(180)),
             exit = androidx.compose.animation.slideOutVertically(tween(180)) { it/3 } + fadeOut(tween(140))) {
         EmojiPicker(modifier = Modifier.fillMaxWidth().requiredHeight(lastKeyboardHeight),repo=repo,
-            sharedPanel=true,onGif=if(!editing && !busy && files.size<10 && onGif!=null) { file -> onGif(file); emojiOpen=false } else null) { emoji ->
+            sharedPanel=true,onGif=if(!editing && files.size<10 && onGif!=null) { file ->
+                if(!busy) { onGif(file); emojiOpen=false }
+            } else null) { emoji ->
             val start = editorValue.selection.min
             val end = editorValue.selection.max
             val updated = editorValue.text.replaceRange(start,end,emoji)
