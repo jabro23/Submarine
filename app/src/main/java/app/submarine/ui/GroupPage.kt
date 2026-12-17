@@ -154,10 +154,15 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
     val scope=rememberCoroutineScope()
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    fun run(block:suspend ()->Unit) { if(!busy) scope.launch {
-        busy=true
-        try { block(); error="" } catch(e:kotlinx.coroutines.CancellationException) { throw e } catch(e:Exception) { error=e.localizedMessage.orEmpty() } finally { busy=false }
+    fun run(showBusy:Boolean=true,block:suspend ()->Unit) { if(!busy) scope.launch {
+        if(showBusy) busy=true
+        try { block(); error="" }
+        catch(e:kotlinx.coroutines.CancellationException) { throw e }
+        catch(e:Exception) { error=e.localizedMessage.orEmpty() }
+        finally { if(showBusy) busy=false }
     } }
+    fun toggleReaction(groupId:String,messageId:String,emoji:String) =
+        run(showBusy=false) { repo.groupAction(groupId,"react",emoji,messageId) }
     val context=androidx.compose.ui.platform.LocalContext.current
     val submarineApp=context.applicationContext as app.submarine.SubmarineApp
     val cloud=submarineApp.disk
@@ -1026,7 +1031,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                             mode=state.deliveryMode,modifier=measure,highlight=pins.highlight,mine=mine,
                                             deliveryFor={ stages[it.base.id]?.label },sendingFor={ sending(it.base.id) },
                                             commonDelivery=row.mapNotNull { stages[it.id] }.minOrNull()?.label,
-                                            reactionAction={ message,emoji -> run { repo.groupAction(group.id,"react",emoji,message.base.id) } },
+                                            reactionAction={ message,emoji -> toggleReaction(group.id,message.base.id,emoji) },
                                             actorName=::name,captionMessageId=row.firstOrNull { it.album?.position==0 }?.id,headerEdge=bubbleShadeEdge,
                                             bubbleTint=if(mine) state.outgoingBubbleTint else state.incomingBubbleTint,
                                             swipeReply=if(selected.isEmpty()) { message -> row.firstOrNull { it.id==message.base.id }?.let(::beginReply) } else null,
@@ -1091,7 +1096,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                             transport=routeMarker(line.id),
                                             showTransport=state.showDirectDeliveryIndicator,
                                             saveGif=null,
-                                            reactions=if(reactions.isEmpty()) null else { { ReactionList(reactions,::name,photo={ actor -> if(actor==repo.identity.id) repo.state.value.avatar else repo.state.value.peers.find {it.id==actor}?.avatar.orEmpty() },visible=rowVisible) { emoji -> run {repo.groupAction(group.id,"react",emoji,line.id)} } } }
+                                            reactions=if(reactions.isEmpty()) null else { { ReactionList(reactions,::name,photo={ actor -> if(actor==repo.identity.id) repo.state.value.avatar else repo.state.value.peers.find {it.id==actor}?.avatar.orEmpty() },visible=rowVisible) { emoji -> toggleReaction(group.id,line.id,emoji) } } }
                                         ) {
                                             if(!mine) Text(name(line.author),Modifier.nickShimmer(line.author,if(line.id in selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer),style=MaterialTheme.typography.labelMedium,color=nickColor(line.author,if(line.id in selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,MaterialTheme.colorScheme.primary))
                                             group.replies[line.id]?.let { ref ->
@@ -1234,7 +1239,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                         val chosenId=chosen
                         if(chosenId.isNotEmpty()) MessageMenuDialog(stringResource(LocalizedStrings.extra_action_with_the_message),
                             group.lines.find {it.id==chosenId}?.text?.let { if(radiogramText(it)!=null) RADIOGRAM_TITLE else it }.orEmpty(),{chosen=""},historyBackdrop=scrolledBackdrop) {
-                            ReactionPicker(group.reactions[chosenId]?.get(repo.identity.id)) { emoji -> run {repo.groupAction(group.id,"react",emoji,chosenId)} }
+                            ReactionPicker(group.reactions[chosenId]?.get(repo.identity.id)) { emoji -> toggleReaction(group.id,chosenId,emoji) }
                             group.lines.find {it.id==chosen}?.let { line ->
                                 radiogramText(line.text)?.takeUnless { radioSoundRequired(context) }?.let { text ->
                                     QuickCommand("Показать текст без воспроизведения",Icons.Outlined.Visibility) {
