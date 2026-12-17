@@ -9,6 +9,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -18,6 +21,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import app.submarine.R
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -85,7 +91,23 @@ internal fun rememberAttachmentCamera(onSelect:(List<Uri>)->Unit):()->Unit {
         FrostedAlertDialog(
             onDismissRequest=::clearPreview,
             shape=RoundedCornerShape(28.dp),
-            title={ Text("Снимок") },
+            title={
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                    Text("Снимок",Modifier.weight(1f))
+                    val colors=MaterialTheme.colorScheme
+                    FilledTonalIconButton(
+                        onClick=::clearPreview,
+                        shape=CircleShape,
+                        colors=IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor=popupControlFill(AlertDialogDefaults.containerColor,colors.onSurface),
+                            contentColor=colors.onSurface
+                        )
+                    ) {
+                        Icon(Icons.Outlined.Close,stringResource(R.string.ui_cancellation),Modifier.size(20.dp))
+                    }
+                }
+            },
             text={
                 Box(Modifier.fillMaxWidth().heightIn(min=100.dp,max=320.dp),contentAlignment=Alignment.Center) {
                     val photo=bitmap
@@ -95,15 +117,16 @@ internal fun rememberAttachmentCamera(onSelect:(List<Uri>)->Unit):()->Unit {
                 }
             },
             confirmButton={
-                Button(enabled=bitmap!=null,onClick={
-                    preview=null
-                    onSelect(listOf(uri(path)))
-                }) { Text("ОК") }
-            },
-            dismissButton={
-                Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                    FilledTonalButton(onClick=::open) { Text("Ещё раз") }
-                    FilledTonalButton(onClick=::clearPreview) { Text("Отмена") }
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                    val button=Modifier.weight(1f).fillMaxHeight().heightIn(min=48.dp)
+                    val padding=PaddingValues(horizontal=10.dp,vertical=10.dp)
+                    FilledTonalButton(onClick=::open,enabled=pending==null,modifier=button,contentPadding=padding) {
+                        Text(stringResource(R.string.attachment_retake_photo),textAlign=TextAlign.Center)
+                    }
+                    Button(enabled=bitmap!=null && pending==null,modifier=button,contentPadding=padding,onClick={
+                        preview=null
+                        onSelect(listOf(uri(path)))
+                    }) { Text(stringResource(android.R.string.ok),textAlign=TextAlign.Center) }
                 }
             }
         )

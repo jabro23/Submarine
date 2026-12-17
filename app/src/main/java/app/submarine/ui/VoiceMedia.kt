@@ -18,7 +18,6 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.ui.semantics.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -372,7 +371,7 @@ private enum class RecordGesture { Tap, Switch, Cancel }
         if(started>0) MaterialTheme.colorScheme.errorContainer else androidx.compose.ui.graphics.Color.Transparent,
         label="recordControlColor"
     )
-    val accent=if(started>0L) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+    var actionPressed by remember { mutableStateOf(false) }
     val ink=if(!floating) MaterialTheme.colorScheme.primary
         else if(started>0L) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary
     Surface(Modifier.padding(start=6.dp).width(48.dp+extraWidth).height(maxOf(48.dp,inputHeight)),
@@ -405,60 +404,57 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                 awaitEachGesture {
                     val down=awaitFirstDown()
                     down.consume()
-                    val first=withTimeoutOrNull(450L) {
-                        var result:RecordGesture?=null
-                        while(result==null) {
-                            val change=awaitPointerEvent().changes.firstOrNull { it.id==down.id }
-                            val delta=change?.position?.minus(down.position)
-                            result=when {
-                                change==null || change.isConsumed -> RecordGesture.Cancel
-                                delta!=null && delta.y<=-swipeDistance && abs(delta.y)>abs(delta.x) ->
-                                    if(!switchOnTap && canSwitch) RecordGesture.Switch else RecordGesture.Cancel
-                                delta!=null && abs(delta.x)>swipeDistance -> RecordGesture.Cancel
-                                change.changedToUpIgnoreConsumed() -> RecordGesture.Tap
-                                else -> null
-                            }
-                            if(result!=null) change?.consume()
-                        }
-                        result
-                    }
-                    when(first) {
-                        RecordGesture.Tap -> tap()
-                        RecordGesture.Switch -> {
-                            switchMode()
-                        }
-                        RecordGesture.Cancel -> Unit
-                        null -> {
-                            if(!acceptsRecording) return@awaitEachGesture
-                            if(radio) { if(!canSend) focusText(); return@awaitEachGesture }
-                            val released=CompletableDeferred<Boolean>()
-                            begin(released)
-                            if(!video || holdVideo) try {
-                                while(true) {
-                                    val change=awaitPointerEvent().changes.firstOrNull { it.id==down.id }
-                                    if(change==null || change.isConsumed || change.position.x-down.position.x < -cancelDistance) break
-                                    if(change.changedToUpIgnoreConsumed()) {
-                                        change.consume(); released.complete(true); break
-                                    }
-                                    change.consume()
+                    actionPressed=true
+                    try {
+                        val first=withTimeoutOrNull(450L) {
+                            var result:RecordGesture?=null
+                            while(result==null) {
+                                val change=awaitPointerEvent().changes.firstOrNull { it.id==down.id }
+                                val delta=change?.position?.minus(down.position)
+                                result=when {
+                                    change==null || change.isConsumed -> RecordGesture.Cancel
+                                    delta!=null && delta.y<=-swipeDistance && abs(delta.y)>abs(delta.x) ->
+                                        if(!switchOnTap && canSwitch) RecordGesture.Switch else RecordGesture.Cancel
+                                    delta!=null && abs(delta.x)>swipeDistance -> RecordGesture.Cancel
+                                    change.changedToUpIgnoreConsumed() -> RecordGesture.Tap
+                                    else -> null
                                 }
-                            } finally { released.complete(false) }
+                                if(result!=null) change?.consume()
+                            }
+                            result
                         }
-                    }
+                        when(first) {
+                            RecordGesture.Tap -> tap()
+                            RecordGesture.Switch -> {
+                                switchMode()
+                            }
+                            RecordGesture.Cancel -> Unit
+                            null -> {
+                                if(!acceptsRecording) return@awaitEachGesture
+                                if(radio) { if(!canSend) focusText(); return@awaitEachGesture }
+                                val released=CompletableDeferred<Boolean>()
+                                begin(released)
+                                if(!video || holdVideo) try {
+                                    while(true) {
+                                        val change=awaitPointerEvent().changes.firstOrNull { it.id==down.id }
+                                        if(change==null || change.isConsumed || change.position.x-down.position.x < -cancelDistance) break
+                                        if(change.changedToUpIgnoreConsumed()) {
+                                            change.consume(); released.complete(true); break
+                                        }
+                                        change.consume()
+                                    }
+                                } finally { released.complete(false) }
+                            }
+                        }
+                    } finally { actionPressed=false }
                 }
             }) {
-                Box(Modifier.size(44.dp).then(if(floating) Modifier.background(accent,CircleShape) else Modifier),
-                    contentAlignment=Alignment.Center) {
-                Crossfade(when {
-                    radio -> Icons.Outlined.Sensors
-                    canSend && started==0L -> Icons.AutoMirrored.Outlined.Send
-                    video -> Icons.Outlined.Videocam
-                    else -> Icons.Outlined.Mic
-                },animationSpec=tween(160),label="Composer action") { icon ->
-                    Icon(icon,null,modifier=if(floating && icon==Icons.AutoMirrored.Outlined.Send) Modifier.offset(x=1.dp)
-                        else Modifier,tint=ink)
-                }
-                }
+                ComposerActionFace(when {
+                    radio -> ComposerActionGlyph.RADIO
+                    canSend && started==0L -> ComposerActionGlyph.SEND
+                    video -> ComposerActionGlyph.VIDEO
+                    else -> ComposerActionGlyph.VOICE
+                },actionPressed,enabled,recording=started>0L)
             }
             val camera=preview
             if(camera!=null) {

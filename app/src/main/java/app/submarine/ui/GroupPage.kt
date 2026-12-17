@@ -169,8 +169,12 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
             if(id!=null) value=withContext(Dispatchers.Default) { groupLinePackets(state.events,id,repo.identity.id) }
         }
     }
-    val stages=remember(packets,uploads,state.delivered,directInTransit,diskInTransit) {
-        packets.mapValues { groupDelivery(it.value,uploads,state.delivered,directInTransit,diskInTransit) }
+    val deliveryPackets=remember(packets,state.outbox,state.delivered) {
+        val pending=state.outbox.toHashSet()
+        packets.mapValues { (_,ids) -> groupStatusPacketIds(ids,pending,state.delivered) }
+    }
+    val stages=remember(deliveryPackets,uploads,state.delivered,directInTransit,diskInTransit) {
+        deliveryPackets.mapValues { groupDelivery(it.value,uploads,state.delivered,directInTransit,diskInTransit) }
     }
     val storedGroup=state.groups.find { it.id==id }
     val canReviewApplications=storedGroup!=null && storedGroup.admin==repo.identity.id && !storedGroup.closed && !storedGroup.invited
@@ -979,7 +983,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 }
                                 fun routeMarker(id:String):MessageTransportMarker? {
                                     if(!state.showDirectDeliveryIndicator || !mine) return null
-                                    val ids=packets[id].orEmpty()
+                                    val ids=deliveryPackets[id].orEmpty()
                                     val marker=state.messageRoutes[ids.firstOrNull()]?.marker()
                                     return marker?.takeIf { ids.all { state.messageRoutes[it]?.marker()==marker } }
                                 }

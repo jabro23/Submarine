@@ -545,6 +545,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             transportAdvertisement=g.transportAdvertisement.takeIf { w.members==g.members }.orEmpty(),
             transportRelays=g.transportRelays.filterKeys { it in w.members },
             sharedFeedPeers=g.sharedFeedPeers.intersect(w.members),
+            hybridFeedPeers=g.hybridFeedPeers.intersect(w.members),hybridFeedProbes=g.hybridFeedProbes.intersect(w.members),
             progressivePeers=g.progressivePeers.intersect(w.members),
             progressiveProbes=(if(w.members==g.members) g.progressiveProbes else g.progressivePeers).intersect(w.members))
         return prepareGroupDelivery(putGroup(discardQueuedMeshForRemoved(s,g,w.members),updated),updated)
@@ -602,11 +603,11 @@ class Repository(private val context: Context, identity: Identity = Identity(),
 
     private fun announceProgressiveRoutes(s:VaultState,g:SubGroup):VaultState {
         if(g.closed || g.invited || identity.id !in g.members || s.diskUrl.isEmpty()) return s
-        val recipients=(g.members-identity.id-g.progressiveProbes).filter { hasGroupLink(s,g,it) }
+        val recipients=(g.members-identity.id-g.hybridFeedProbes).filter { hasGroupLink(s,g,it) }
         if(recipients.isEmpty()) return s
-        val updated=g.copy(progressiveProbes=g.progressiveProbes+recipients)
+        val updated=g.copy(progressiveProbes=g.progressiveProbes+recipients,hybridFeedProbes=g.hybridFeedProbes+recipients)
         return broadcastGroupEvent(putGroup(s,updated),recipients,GroupWire("meshRouteAck",g.id,
-            value=app.submarine.net.SHARED_GROUP_FEED,members=g.members))
+            value=app.submarine.net.SHARED_GROUP_FEED,members=g.members,version=app.submarine.net.HYBRID_GROUP_FEED_VERSION))
     }
 
     private fun advertiseGroupRoute(s:VaultState,g:SubGroup):VaultState {
@@ -1596,6 +1597,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                 .filterKeys { it in next.members && it!=identity.id },
             transportRelays=next.transportRelays.filterKeys { it in next.members },transportAdvertisement="",
             sharedFeedPeers=next.sharedFeedPeers.intersect(next.members),
+            hybridFeedPeers=next.hybridFeedPeers.intersect(next.members),hybridFeedProbes=next.hybridFeedProbes.intersect(next.members),
             progressivePeers=next.progressivePeers.intersect(next.members),
             progressiveProbes=next.progressivePeers.intersect(next.members))
         fun reachable(ids:Set<String>)=(ids-identity.id).filter { id ->
@@ -1687,10 +1689,13 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                 return s
             }
             val shared=if(w.value==app.submarine.net.SHARED_GROUP_FEED) g.sharedFeedPeers+peer else g.sharedFeedPeers-peer
-            val updated=g.copy(progressivePeers=g.progressivePeers+peer,sharedFeedPeers=shared)
+            val hybrid=if(w.version>=app.submarine.net.HYBRID_GROUP_FEED_VERSION && peer in shared)
+                g.hybridFeedPeers+peer else g.hybridFeedPeers-peer
+            val updated=g.copy(progressivePeers=g.progressivePeers+peer,sharedFeedPeers=shared,hybridFeedPeers=hybrid)
             val saved=putGroup(s,updated)
             return if(w.author=="confirmed") saved else groupSend(saved,peer,
-                GroupWire("meshRouteAck",g.id,value=app.submarine.net.SHARED_GROUP_FEED,members=g.members,author="confirmed"))
+                GroupWire("meshRouteAck",g.id,value=app.submarine.net.SHARED_GROUP_FEED,members=g.members,
+                    version=app.submarine.net.HYBRID_GROUP_FEED_VERSION,author="confirmed"))
         }
         if(w.op=="meshMembership") {
             if(historyTime!=null || e.attachment!=null) return s

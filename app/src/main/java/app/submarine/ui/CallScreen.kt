@@ -441,8 +441,11 @@ import kotlinx.coroutines.launch
                             }
                         }
                         val action=Modifier.fillMaxWidth(0.78f).widthIn(max=320.dp)
+                        // Fade the full button before reclaiming its space in the action row.
                         AnimatedVisibility(call.phase==CallPhase.INCOMING,
-                            enter=fadeIn()+expandVertically(),exit=fadeOut()+shrinkVertically()) {
+                            enter=fadeIn()+expandVertically(clip=false),
+                            exit=fadeOut(androidx.compose.animation.core.tween(150))+
+                                shrinkVertically(androidx.compose.animation.core.tween(150,delayMillis=150),clip=false)) {
                             Column(horizontalAlignment=Alignment.CenterHorizontally) {
                                 answerButton(action)
                                 Spacer(Modifier.height(8.dp))

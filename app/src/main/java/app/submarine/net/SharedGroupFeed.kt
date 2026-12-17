@@ -16,6 +16,7 @@ import kotlinx.serialization.Serializable
 
 internal const val SHARED_GROUP_FEED="shared-feed-v1"
 internal const val SHARED_GROUP_MIN_SIZE=10
+internal const val HYBRID_GROUP_FEED_VERSION=1L
 internal const val SHARED_GROUP_MAX_BYTES=512*1024
 
 @Serializable internal data class SharedGroupPost(val body:String,val tickets:Map<String,String>)

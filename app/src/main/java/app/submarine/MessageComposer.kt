@@ -9,6 +9,8 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
@@ -308,15 +310,16 @@ import kotlinx.coroutines.flow.MutableSharedFlow
                         recording=it; onRecordingChanged(it)
                     } }
                 else Box(Modifier.padding(start=6.dp).width(48.dp+extraWidth).height(inputHeight).padding(bottom=4.dp),contentAlignment=Alignment.BottomEnd) {
-                    val ink=if(floating) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
-                    val fill=if(floating) Modifier.size(44.dp).background(
-                        MaterialTheme.colorScheme.primary,androidx.compose.foundation.shape.CircleShape) else Modifier
-                    IconButton(onClick=::sendOrOpenMacro,enabled=!busy && canSend,
-                        modifier=fill.composerActionFlash(!busy && canSend,ink)) {
-                        if(busy) CircularProgressIndicator(Modifier.size(22.dp),color=ink)
-                        else Icon(if(sendRadio) Icons.Outlined.Sensors else Icons.AutoMirrored.Outlined.Send,
-                            if(sendRadio) "Отправить радиограмму" else stringResource(LocalizedStrings.ui_send),
-                            modifier=if(floating) Modifier.offset(x=1.dp) else Modifier,tint=ink)
+                    val enabled=!busy && canSend
+                    val interaction=remember { MutableInteractionSource() }
+                    val pressed by interaction.collectIsPressedAsState()
+                    IconButton(onClick=::sendOrOpenMacro,enabled=enabled,modifier=Modifier.size(48.dp),
+                        interactionSource=interaction) {
+                        ComposerActionFace(
+                            if(sendRadio) ComposerActionGlyph.RADIO else ComposerActionGlyph.SEND,
+                            pressed,enabled,loading=busy,
+                            description=if(sendRadio) "Отправить радиограмму" else stringResource(LocalizedStrings.ui_send)
+                        )
                     }
                 }
                 }

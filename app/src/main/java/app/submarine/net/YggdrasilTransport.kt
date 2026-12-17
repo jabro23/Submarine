@@ -13,6 +13,10 @@ import app.submarine.core.Packet
 import app.submarine.core.Peer
 import app.submarine.core.codec
 import app.submarine.core.eventById
+import app.submarine.core.groupDirectPeer
+import app.submarine.core.allowsScopedGroupEvent
+import app.submarine.core.groupDiskPeer
+import app.submarine.core.VaultState
 import app.submarine.core.publishedStatus
 import app.submarine.core.validCallSignal
 import app.submarine.core.wireData
@@ -66,6 +70,7 @@ internal class YggdrasilTransport(
     private val repo:Repository,
     private val bootstrapPeers:String?=null,
     private val acceptCall:(String,CallSignal)->String?={ _,_ -> null },
+    private val onGroupDiskReady:(String)->Unit={},
     private val directAvailable:()->Boolean={ !BackgroundConnection.directRestrictedNow() }
 ) {
     internal data class ActivePeer(val since:Long,val latest:Long,val typingUntil:Long=0)
@@ -154,6 +159,12 @@ internal class YggdrasilTransport(
         }
     }
 
+    internal fun hasActiveRoute(peer:String):Boolean =
+        enabled() && active.value[peer]?.let { SystemClock.elapsedRealtime()-it.latest<YGG_FOCUS_TIMEOUT }==true
+
+    private fun transportPeer(state:VaultState,id:String):Peer? =
+        state.peers.firstOrNull { it.id==id && it.encryptionKey.isNotEmpty() } ?: state.groupDirectPeer(repo.identity.id,id)
+
     fun canDispatch(peer:Peer):Boolean {
         val source=local ?: return false
         if(!enabled() || peer.encryptionKey.isEmpty() || source.proxy!=null && !EmbeddedYggdrasil.connected()) return false
@@ -184,7 +195,15 @@ internal class YggdrasilTransport(
             var usingBridge=false
             val settings=repo.state.value.yggPeerSettings
             try {
-                val context=repo.identity.context { repo.state.value.peers.map { it.id }.toSet() }
+                val context=repo.identity.context {
+                    val state=repo.state.value
+                    val self=repo.identity.id
+                    state.peers.mapTo(hashSetOf()) { it.id }.apply {
+                        state.groups.forEach { group ->
+                            group.transportInvitations.keys.filterTo(this) { group.groupDiskPeer(self,it)!=null }
+                        }
+                    }
+                }
                 (context.serverSocketFactory.createServerSocket() as SSLServerSocket).use { server ->
                     server.reuseAddress=true
                     server.enabledProtocols=arrayOf("TLSv1.3")
@@ -301,8 +320,20 @@ internal class YggdrasilTransport(
         } finally { sending.remove(event.id) }
     }
 
+    suspend fun announceGroupDiskReady(peer:Peer,group:String,eventId:String,maySend:()->Boolean):Boolean {
+        if(!maySend() || !hasActiveRoute(peer.id) || !repo.state.value.canNotifyGroupDisk(repo.identity.id,peer.id,group)) return false
+        val source=local ?: return false
+        val target=destination(peer,SystemClock.elapsedRealtime()) ?: return false
+        return try {
+            val packet=Packet(name=repo.state.value.name,status="",data="$GROUP_DISK_READY_PREFIX$group:$eventId")
+            val sealed=repo.cloudCrypto.encrypt(peer,codec.encodeToString(Packet.serializer(),packet).encodeToByteArray())
+            transmit(peer,source,target,waitForRoute=false,sealed=sealed,id=eventId,maySend=maySend,reuseOnly=true)
+        } catch(e:CancellationException) { throw e }
+        catch(_:Exception) { false }
+    }
+
     private suspend fun transmit(peer:Peer,source:LocalRoute,destination:String,waitForRoute:Boolean,
-        sealed:ByteArray,id:String,maySend:()->Boolean={ true },priority:Boolean=false):Boolean {
+        sealed:ByteArray,id:String,maySend:()->Boolean={ true },priority:Boolean=false,reuseOnly:Boolean=false):Boolean {
         fun eligible()=maySend() && local===source && enabled()
         fun openAndExchange(cache:Boolean):Boolean {
             if(!eligible()) return false
@@ -314,6 +345,8 @@ internal class YggdrasilTransport(
         val lock=socketLock(peer.id)
         if(priority) {
             if(!lock.tryLock()) return openAndExchange(cache=false)
+        } else if(reuseOnly) {
+            if(!lock.tryLock()) return false
         } else lock.lock()
         try {
             if(!eligible()) return false
@@ -322,7 +355,7 @@ internal class YggdrasilTransport(
                 try { exchange(cached,source,sealed,id) }
                 catch(_:java.io.IOException) { false }
             } else false
-            return reused || openAndExchange(cache=true)
+            return reused || (!reuseOnly && openAndExchange(cache=true))
         } finally { lock.unlock() }
     }
 
@@ -470,7 +503,7 @@ internal class YggdrasilTransport(
         }
     }
 
-    suspend fun sendQueued(shouldTry:(Peer)->Boolean)=coroutineScope {
+    suspend fun sendQueued(allowGroupTraffic:()->Boolean={ true },shouldTry:(Peer)->Boolean)=coroutineScope {
         while(isActive) {
             if(enabled() && local!=null) {
                 val state=repo.state.value
@@ -478,12 +511,22 @@ internal class YggdrasilTransport(
                     (it.diskUrl.isEmpty() || state.directMessagePriority!=DirectMessagePriority.WEBRTC) &&
                         shouldTry(it)
                 }.associateBy { it.id }
-                val firstByPeer=state.outbox.asSequence().mapNotNull(state.events::eventById)
-                    .filter { it.chatId in targets && it.canUseInternetMessages() }
-                    .distinctBy { it.chatId }.filter { canDispatch(targets.getValue(it.chatId)) }.take(4).toList()
-                coroutineScope { firstByPeer.forEach { event ->
-                    val peer=targets.getValue(event.chatId)
-                    launch { send(peer,event,waitForRoute=peer.diskUrl.isEmpty()) }
+                val now=System.currentTimeMillis()
+                val firstByPeer=state.outbox.asSequence().mapNotNull(state.events::eventById).mapNotNull { event ->
+                    if(!event.canUseInternetMessages()) return@mapNotNull null
+                    val peer=if(event.isDirectGroupTraffic()) {
+                        if(!allowGroupTraffic() || !groupDirectAttemptIsFresh(event,now)) return@mapNotNull null
+                        targets[event.chatId] ?: state.groupDirectPeer(repo.identity.id,event.chatId)
+                            ?.takeIf { shouldTry(it) && state.allowsScopedGroupEvent(repo.identity.id,it.id,event) }
+                    } else targets[event.chatId]
+                    peer?.let { it to event }
+                }.distinctBy { it.first.id }.filter { canDispatch(it.first) }.take(4).toList()
+                coroutineScope { firstByPeer.forEach { (peer,event) ->
+                    launch {
+                        if(!event.isDirectGroupTraffic() || allowGroupTraffic()) {
+                            send(peer,event,waitForRoute=peer.diskUrl.isEmpty())
+                        }
+                    }
                 } }
             }
             delay(1_000)
@@ -501,7 +544,9 @@ internal class YggdrasilTransport(
         var remotePolicy:ChatIdlePolicy?=null
         socket.soTimeout=YGG_FOCUS_TIMEOUT
         while(enabled()) {
-            val peer=repo.state.value.peers.firstOrNull { it.id==identity && it.encryptionKey.isNotEmpty() } ?: return
+            val state=repo.state.value
+            val peer=transportPeer(state,identity) ?: return
+            val personal=state.peers.any { it.id==identity }
             val size=try { input.readInt() }
                 catch(_:java.io.EOFException) { return }
                 catch(_:SocketTimeoutException) { return }
@@ -526,11 +571,19 @@ internal class YggdrasilTransport(
             val packet=codec.decodeFromString(Packet.serializer(),repo.cloudCrypto.decrypt(peer,sealed).decodeToString())
             if(!enabled() || packet.macros!=null) return
             val acknowledged=if(packet.call!=null) {
-                if(packet.event!=null) return
+                if(packet.event!=null || !personal) return
                 val signal=packet.callWithInvitation()?.takeIf { validCallSignal(it) } ?: return
                 acceptCall(peer.id,signal)?.takeIf { it==signal.id }
+            } else if(packet.event==null && packet.data?.startsWith(GROUP_DISK_READY_PREFIX)==true) {
+                val notice=packet.data.removePrefix(GROUP_DISK_READY_PREFIX)
+                val group=notice.substringBefore(':')
+                val eventId=notice.substringAfter(':',"")
+                if(!app.submarine.core.validId(eventId) || !state.canNotifyGroupDisk(repo.identity.id,identity,group)) return
+                onGroupDiskReady(identity)
+                eventId
             } else {
-                if(packet.data!=null || packet.event?.canUseInternetMessages()!=true) return
+                val event=packet.event ?: return
+                if(packet.data!=null || !event.canUseInternetMessages() || (!personal && !event.isDirectGroupTraffic())) return
                 repo.receive(peer.id,packet).acknowledgment
             } ?: return
             val receivedAt=SystemClock.elapsedRealtime()

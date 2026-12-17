@@ -239,7 +239,18 @@ import kotlinx.coroutines.launch
                                     }
                                 }
                             }
-                            IconButton(enabled=present,onClick={if(closingFiles==null) remove(file)}) {Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_remove_1_s, file.name),Modifier.size(18.dp))}
+                            val colors=MaterialTheme.colorScheme
+                            FilledTonalIconButton(
+                                enabled=present,
+                                onClick={if(closingFiles==null) remove(file)},
+                                shape=CircleShape,
+                                colors=IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor=popupControlFill(colors.surfaceContainerHigh,colors.onSurface),
+                                    contentColor=colors.onSurface
+                                )
+                            ) {
+                                Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_remove_1_s,file.name),Modifier.size(18.dp))
+                            }
                         }
                     }
                     }

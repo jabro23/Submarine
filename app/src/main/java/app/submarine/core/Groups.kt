@@ -100,6 +100,8 @@ val id:String,val admin:String,val title:String,val members:Set<String>,val pend
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val progressiveProbes:Set<String> = emptySet(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val progressivePeers:Set<String> = emptySet(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val sharedFeedPeers:Set<String> = emptySet(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val hybridFeedProbes:Set<String> = emptySet(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val hybridFeedPeers:Set<String> = emptySet(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val invitationEventId:String?=null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val invitationVersion:Long=0,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val revokedInvitations:Map<String,Long> = emptyMap(),
@@ -156,6 +158,9 @@ internal fun SubGroup.scopedInvitationPeer(self:String,id:String):Peer? {
     if(self!=admin && id!=admin) return null
     return Peer(id,key.name,"",diskUrl=key.diskUrl,signingKey=key.signingKey,encryptionKey=key.encryptionKey)
 }
+
+internal fun VaultState.groupDirectPeer(self:String,peer:String):Peer? =
+    groups.firstNotNullOfOrNull { it.groupDiskPeer(self,peer)?.takeIf(Peer::hasGroupDiskKeys) }
 
 internal fun VaultState.groupDiskPeers(self:String):List<Peer> =
     (peers.filter { it.diskUrl.isNotEmpty() }+groups.flatMap { group ->
@@ -270,6 +275,9 @@ internal fun groupLinePackets(events:List<Event>,group:String,self:String):Map<S
         put(line,get(line).orEmpty()+event.id)
     }
 }
+
+internal fun groupStatusPacketIds(ids:List<String>,outbox:Set<String>,delivered:Set<String>):List<String> =
+    ids.filter { it in outbox || it in delivered }
 
 internal fun groupDelivery(ids:List<String>,uploaded:Set<String>,delivered:Set<String>,directInTransit:Set<String> = emptySet(),diskInTransit:Set<String> = emptySet()):DeliveryStage? = when {
     ids.isEmpty() -> null

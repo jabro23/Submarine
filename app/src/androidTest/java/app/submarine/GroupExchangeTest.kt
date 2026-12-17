@@ -385,12 +385,16 @@ class GroupExchangeTest {
         }
     }
 
-    @Test fun largeGroupUploadsOneEncryptedPostForTwoReadyPeers() = runBlocking {
+    @Test fun largeGroupUploadsOneEncryptedPostForTwoReadyPeers() = verifySharedFeed(SHARED_GROUP_MIN_SIZE)
+
+    @Test fun smallGroupUploadsOneEncryptedPostForTwoHybridPeers() = verifySharedFeed(3)
+
+    private fun verifySharedFeed(groupSize:Int) = runBlocking {
         val app=InstrumentationRegistry.getInstrumentation().targetContext
         val root=kotlin.io.path.createTempDirectory(app.cacheDir.toPath(),"group-shared-feed-").toFile()
         val aliases=mutableListOf<String>()
         try {
-            val clients=(1..SHARED_GROUP_MIN_SIZE).map { index ->
+            val clients=(1..groupSize).map { index ->
                 val name="Feed-$index"
                 val directory=File(root,name).apply { mkdirs() }
                 val alias="group-feed-${newId()}".also(aliases::add)
@@ -429,7 +433,9 @@ class GroupExchangeTest {
                 transfer(member,admin,"meshRouteAck")
                 transfer(admin,member,"meshRouteAck")
             }
-            assertEquals(ready.mapTo(hashSetOf()) { it.identity.id },admin.state.value.groups.single().sharedFeedPeers)
+            val expectedReady=ready.mapTo(hashSetOf()) { it.identity.id }
+            assertEquals(expectedReady,admin.state.value.groups.single().sharedFeedPeers)
+            assertEquals(expectedReady,admin.state.value.groups.single().hybridFeedPeers)
             val memory=DiskParallelDeliveryTest.MemoryMailbox(clients.associate {
                 it.second.state.value.diskUrl to it.second.state.value.diskPath
             })
@@ -492,9 +498,11 @@ class GroupExchangeTest {
                         SharedGroupFeed.open(receiver.cloudCrypto,senderForReceiver,receiver.identity.id,
                             postName.removeSuffix(".bin"),posted.copy(body=changedBody))
                     }
-                    val outsider=members[2]
-                    val sender=outsider.state.value.peers.single()
-                    assertNull(SharedGroupFeed.open(outsider.cloudCrypto,sender,outsider.identity.id,postName.removeSuffix(".bin"),posted))
+                    val outsider=members.getOrNull(2)
+                    val outsiderId=outsider?.identity?.id ?: newId()
+                    val outsiderCrypto=outsider?.cloudCrypto ?: receiver.cloudCrypto
+                    val sender=outsider?.state?.value?.peers?.single() ?: senderForReceiver
+                    assertNull(SharedGroupFeed.open(outsiderCrypto,sender,outsiderId,postName.removeSuffix(".bin"),posted))
                     kotlinx.coroutines.coroutineScope {
                         val receiving=launch { transports[1].syncOnce() }
                         try {

@@ -90,7 +90,8 @@ internal fun currentCloudProfileFiles(names:List<String>,modified:Map<String,Str
 @Serializable private data class SharedFeedUpload(val events:Set<String>,val post:SharedGroupPost)
 @Serializable private data class CloudProgress(val uploaded: Set<String> = emptySet(),val received: Set<String> = emptySet(),val pendingAcks: Map<String,String> = emptyMap(),val purgedAttachments:Set<String> = emptySet(),
     @EncodeDefault(EncodeDefault.Mode.NEVER) val batchFallback:Map<String,Long> = emptyMap(),
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val retryAttempts:Map<String,Int> = emptyMap())
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val retryAttempts:Map<String,Int> = emptyMap(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val sharedFeedPublished:Map<String,Set<String>> = emptyMap())
 
 /** Each account writes only app:/submarine-*; readers receive ciphertext through public links. */
 class DiskTransport internal constructor(
@@ -140,7 +141,7 @@ class DiskTransport internal constructor(
     },probePeer={ peer,probe ->
         internetProbes[peer]=probe
         wake.trySend(Unit)
-    },online=direct::internetLink,connecting=direct::internetConnecting,callOffer=direct::acceptCloudSignal,reportRoute=direct::internetRoute)
+    },online=direct::internetLink,connecting=direct::internetConnecting,callOffer=direct::acceptCloudSignal,reportRoute=direct::internetRoute,onGroupDiskReady=::wakeForGroupDiskNotice)
     internal val directInTransit=internet?.inTransit ?: MutableStateFlow(emptySet())
     internal val directProbing=internet?.probingPeers ?: flowOf(emptySet())
     private val sendingToDisk=MutableStateFlow<Set<String>>(emptySet())
@@ -152,12 +153,20 @@ class DiskTransport internal constructor(
     @Volatile private var focusedGroup:String?=null
     private val sharedReceiveWake=Channel<Unit>(Channel.CONFLATED)
 
+    private val attachmentNoticePeers=ConcurrentHashMap.newKeySet<String>()
+
+    internal fun wakeForGroupDiskNotice(peer:String) {
+        attachmentNoticePeers.add(peer)
+        receiveWake.trySend(Unit)
+    }
+
     internal fun focusGroup(group:String?) {
         if(focusedGroup==group) return
         focusedGroup=group
         if(group==null) return
         val state=repo.state.value
         state.groups.firstOrNull { it.id==group }?.members?.forEach { nextSharedFeedPoll.remove(it) }
+        wake.trySend(Unit)
         receiveWake.trySend(Unit)
         sharedReceiveWake.trySend(Unit)
     }
@@ -518,7 +527,7 @@ class DiskTransport internal constructor(
                                 }
                             }
                             while(isActive) {
-                                internet?.tick(progress?.uploaded.orEmpty()) { peer ->
+                                internet?.tick(progress?.uploaded.orEmpty(),allowGroupTraffic=!callHandshakeInProgress()) { peer ->
                                     !repo.state.value.directMessagePriority.prefersYggdrasil(direct.hasDirectWebRtc(peer.id)) ||
                                         !direct.yggdrasil.canDispatch(peer)
                                 }
@@ -825,14 +834,16 @@ class DiskTransport internal constructor(
             val outbox=repo.state.value.outbox.toHashSet()
             val now=ackClock()
             val progressBefore=progress!!
-            if(progressBefore.uploaded.isNotEmpty() || progressBefore.retryAttempts.isNotEmpty()) updateProgress { saved ->
+            if(progressBefore.uploaded.isNotEmpty() || progressBefore.retryAttempts.isNotEmpty() || progressBefore.sharedFeedPublished.isNotEmpty()) updateProgress { saved ->
                 // A retry counter is written only after a successful publication.
                 // Recover the status of retries already queued by older clients.
                 val uploaded=(saved.uploaded+saved.retryAttempts.keys).intersect(outbox)
                 val deadlines=saved.batchFallback.filterKeys(outbox::contains).toMutableMap()
                 // Older progress stored no deadline for single-file uploads.
                 for(id in uploaded) if((deadlines[id] ?: 0L)<=0L) deadlines[id]=nextDiskAckCheck(now,0)
-                saved.copy(uploaded=uploaded,batchFallback=deadlines,retryAttempts=saved.retryAttempts.filterKeys(outbox::contains))
+                saved.copy(uploaded=uploaded,batchFallback=deadlines,retryAttempts=saved.retryAttempts.filterKeys(outbox::contains),
+                    sharedFeedPublished=saved.sharedFeedPublished.mapValues { (_,events) -> events.intersect(outbox) }
+                        .filterValues { it.isNotEmpty() })
             }
             val callingPeers=signalQueue.mapTo(hashSetOf()) { it.first }
             val state=repo.state.value
@@ -840,7 +851,7 @@ class DiskTransport internal constructor(
             val recent=System.currentTimeMillis()-90_000L
             val freshPeers=state.outbox.asSequence().filterNot(progress!!.uploaded::contains)
                 .mapNotNull(state.events::eventById).filter {
-                    it.kind==Kind.MESSAGE && it.timestamp>=recent && !it.isGroupInvitationNotice()
+                    (it.kind==Kind.MESSAGE || it.isDirectGroupTraffic()) && it.timestamp>=recent && !it.isGroupInvitationNotice()
                 }.mapTo(hashSetOf()) { it.chatId }
             val peers=state.groupDiskPeers(repo.identity.id).sortedByDescending {
                 when(it.id) {
@@ -871,8 +882,10 @@ class DiskTransport internal constructor(
         val focus=focusedInternetPeer
         val state=repo.state.value
         val groupMembers=focusedGroupMembers(state)
+        val attachmentNotices=attachmentNoticePeers.toSet()
+        attachmentNoticePeers.removeAll(attachmentNotices)
         exchangeDiskPeers(state.groupDiskPeers(repo.identity.id).sortedByDescending {
-            when(it.id) { focus -> 2; in groupMembers -> 1; else -> 0 }
+            when(it.id) { in attachmentNotices -> 3; focus -> 2; in groupMembers -> 1; else -> 0 }
         }) { peer ->
             if(api.rateLimitRemainingMillis()>0) return@exchangeDiskPeers
             try { receivePeer(peer) }
@@ -883,7 +896,7 @@ class DiskTransport internal constructor(
             }
         }
     } }
-    private fun callHandshakeInProgress():Boolean {
+    internal fun callHandshakeInProgress():Boolean {
         if(signalQueue.isNotEmpty()) return true
         val call=(context.applicationContext as? app.submarine.SubmarineApp)
             ?.takeIf { !app.submarine.BuildConfig.GROUP_BOT && it.repository===repo }?.calls?.state?.value
@@ -899,7 +912,7 @@ class DiskTransport internal constructor(
             api.rateLimitRemainingMillis()>0L) return@withContext
         val self=repo.identity.id
         val groups=state.groups.filter { !it.closed && !it.invited && self in it.members &&
-            it.members.size>=SHARED_GROUP_MIN_SIZE && it.sharedFeedPeers.isNotEmpty() }
+            it.sharedFeedPeers.any { peer -> it.canShareFeed(self,peer) } }
         if(groups.isEmpty()) return@withContext
         try { loadProgress() }
         catch(e:CancellationException) { throw e }
@@ -988,11 +1001,12 @@ class DiskTransport internal constructor(
     private val sharedFeedRootMutex=Mutex()
     private var sharedFeedRoot:String?=null
 
-    private fun SubGroup.canShareFeed(self:String,peer:String):Boolean =
-        !closed && !invited && members.size>=SHARED_GROUP_MIN_SIZE && self in members && peer in members && peer in sharedFeedPeers
+    private fun activeGroupRoute(peer:String):Boolean =
+        repo.state.value.internetMessages && direct.hasDirectWebRtc(peer) || direct.yggdrasil.hasActiveRoute(peer)
 
     private suspend fun publishSharedGroupText(state:VaultState,event:Event):Boolean {
-        if(!event.isGroupWire("meshLine") || event.attachment!=null || event.id in progress!!.retryAttempts) return false
+        if(!event.isGroupWire("meshLine") || event.attachment!=null || event.id in progress!!.retryAttempts ||
+            callHandshakeInProgress()) return false
         val wire=codec.decodeFromString(GroupWire.serializer(),event.text)
         val lineId=wire.line?.id?.takeIf(::validId) ?: return false
         val self=repo.identity.id
@@ -1000,14 +1014,17 @@ class DiskTransport internal constructor(
         val root="${state.diskPath}/$SHARED_FEED_FOLDER"
         val record="shared-feed-"+digest("$root/$lineId".encodeToByteArray())
         return groupBlobLock(lineId).withLock {
-            if(event.id in progress!!.uploaded) return@withLock true
+            val currentProgress=progress!!
+            if(event.id in currentProgress.uploaded) return@withLock true
+            if(lineId in currentProgress.sharedFeedPublished || callHandshakeInProgress()) return@withLock false
             val saved=if(files.exists(record)) codec.decodeFromString(SharedFeedUpload.serializer(),files.read(record).decodeToString())
                 else {
                     val routes=state.groupDiskPeers(self).associateBy { it.id }
                     val recipients=state.outbox.asSequence().mapNotNull { state.events.eventById(it) }.filter {
                         it.origin==self && it.id !in progress!!.uploaded &&
                             it.id !in progress!!.retryAttempts && it.attachment==null && it.text==event.text &&
-                            group.canShareFeed(self,it.chatId)
+                            group.canShareFeed(self,it.chatId) &&
+                            !waitForDirectGroupReceipt(it,System.currentTimeMillis(),activeGroupRoute(it.chatId))
                     }.mapNotNull { copy -> routes[copy.chatId]?.takeIf { it.hasGroupDiskKeys() }?.let { it to copy } }.toMap()
                     if(recipients.size<2 || recipients.values.none { it.id==event.id }) return@withLock false
                     val post=SharedGroupFeed.publish(repo.cloudCrypto,lineId,state.name,state.publishedStatus(),recipients)
@@ -1030,8 +1047,14 @@ class DiskTransport internal constructor(
                     sharedFeedRoot=root
                 }
             }
+            if(callHandshakeInProgress() || root!=repo.state.value.diskPath+"/$SHARED_FEED_FOLDER") return@withLock false
             mailbox.upload("$root/$lineId.bin",bytes)
-            updateProgress { markUploaded(it,saved.events) }
+            val pendingLineEvents=latest.outbox.asSequence().mapNotNull(latest.events::eventById)
+                .filter { it.origin==self && it.text==event.text }.mapTo(hashSetOf()) { it.id }
+            updateProgress { previous ->
+                // A late direct fallback must never replace a post that offline members still need.
+                markUploaded(previous,saved.events).copy(sharedFeedPublished=previous.sharedFeedPublished+(lineId to pendingLineEvents))
+            }
             files.delete(record)
             receiveWake.trySend(Unit)
             true
@@ -1199,6 +1222,7 @@ class DiskTransport internal constructor(
         val remote = "/"+pair(peer.id,repo.identity.id)
         val state=repo.state.value
         val contact=state.peers.any { it.id==peer.id }
+        val directPeer=contact || state.groupDirectPeer(repo.identity.id,peer.id)!=null
         val selected=state.diskHistoryContacts[peer.id]
         val cutoff=selected ?: state.diskHistoryCutoff
         val historyOnly=inventory!=null
@@ -1232,14 +1256,14 @@ class DiskTransport internal constructor(
         val recentCutoff=System.currentTimeMillis()-90_000L
         val eligibleNames = names.filter {
             val marker = peer.id+":"+it
-            if(!contact && (it==INTERNET_SIGNAL_FILE || it==MACRO_VALUES_FILE || it.startsWith("call-") || it.startsWith("00000000-"))) return@filter false
+            if(!contact && (it==MACRO_VALUES_FILE || it.startsWith("call-") || it.startsWith("00000000-"))) return@filter false
             if(isDiskControlFile(it)) {
-                if(it==YGG_CAPABILITY_FILE && (!contact || historyOnly || !state.yggdrasilEnabled ||
+                if(it==YGG_CAPABILITY_FILE && (!directPeer || historyOnly || !state.yggdrasilEnabled ||
                         app.submarine.BuildConfig.GROUP_BOT || direct.yggdrasil.localAddress()==null)) return@filter false
                 if(isPairingFile(it) && (!contact || historyOnly || app.submarine.BuildConfig.PUSH_PAIRING_OPERATOR.isEmpty())) return@filter false
                 if((it==INTERNET_PROBE_FILE || it==INTERNET_PROOF_FILE) &&
-                    (!contact || internet==null || !app.submarine.BackgroundConnection.visible)) return@filter false
-                if(it==INTERNET_SIGNAL_FILE && (internet==null || !state.internetMessages || !app.submarine.BackgroundConnection.visible ||
+                    (!directPeer || internet==null || !app.submarine.BackgroundConnection.visible)) return@filter false
+                if(it==INTERNET_SIGNAL_FILE && (!directPeer || historyOnly || internet==null || !state.internetMessages || !app.submarine.BackgroundConnection.visible ||
                     app.submarine.BackgroundConnection.directRestrictedNow())) return@filter false
                 val revision=timestamps[it].orEmpty()
                 val last=macroRead[marker]
@@ -1289,7 +1313,7 @@ class DiskTransport internal constructor(
                     continue
                 }
                 if(name==INTERNET_PROBE_FILE || name==INTERNET_PROOF_FILE) {
-                    if(!historyOnly && contact) payload.directReadiness?.let { readiness ->
+                    if(!historyOnly && directPeer) payload.directReadiness?.let { readiness ->
                         if(name==INTERNET_PROBE_FILE && readiness.available==null && readiness.valid()) {
                             internetProofRequests[peer.id]=readiness
                             wake.trySend(Unit)
@@ -1480,11 +1504,18 @@ class DiskTransport internal constructor(
     private suspend fun syncPeer(peer: Peer) {
         val own = repo.state.value
         val contact=own.peers.any { it.id==peer.id }
+        val groupPeer=!contact && own.groupDirectPeer(repo.identity.id,peer.id)!=null
+        val directPeer=contact || groupPeer
         val publishedStatus=if(contact) own.publishedStatus() else ""
         val saved=progress!!
         val pending=own.outbox.asSequence().mapNotNull { own.events.eventById(it) }
             .filter { it.chatId==peer.id && (contact || own.allowsScopedGroupEvent(repo.identity.id,peer.id,it)) }.toList()
-        if(!contact && pending.isEmpty() && saved.pendingAcks.keys.none { it.startsWith(peer.id+":") }) return
+        val directControl=internetSignals.containsKey(peer.id) || internetProofRequests.containsKey(peer.id) || internetProbes.containsKey(peer.id)
+        val focusedGroupPeer=groupPeer && peer.id in focusedGroupMembers(own)
+        val publishGroupAddress=groupPeer && (focusedGroupPeer || pending.any { it.isDirectGroupTraffic() }) &&
+            direct.yggdrasil.localAddress()!=null && (yggAdvertised[peer.id]?.second ?: 0L)<=android.os.SystemClock.elapsedRealtime()
+        if(!contact && pending.isEmpty() && !directControl && !publishGroupAddress &&
+            saved.pendingAcks.keys.none { it.startsWith(peer.id+":") }) return
         val root=ensurePeerMailbox(peer,own)
         if(contact) publishCallSignals(peer,own)
         val now=android.os.SystemClock.elapsedRealtime()
@@ -1502,8 +1533,8 @@ class DiskTransport internal constructor(
         if(priorityText!=null && !sendDirectText(peer,priorityText,own.internetMessages)) {
             uploadTextBatch(peer,listOf(Packet(name=own.name,status=publishedStatus,event=priorityText)))
         }
-        if(contact) publishDirectReadiness(peer)
-        if(contact) internetSignals[peer.id]?.let { signal ->
+        if(directPeer && (contact || !callHandshakeInProgress())) publishDirectReadiness(peer)
+        if(directPeer && (contact || !callHandshakeInProgress())) internetSignals[peer.id]?.let { signal ->
             if(!own.internetMessages || app.submarine.BackgroundConnection.directRestrictedNow() || !signal.valid())
                 internetSignals.remove(peer.id,signal)
             else if((internetRetryAt[peer.id] ?: 0L)<=android.os.SystemClock.elapsedRealtime()) try {
@@ -1524,7 +1555,10 @@ class DiskTransport internal constructor(
         if(contact && own.internetMessages) {
             eligible.lastOrNull { it.attachment!=null && it.kind==Kind.MESSAGE }?.let { internet?.dispatch(peer.id,it) }
         }
-        val pendingTexts=eligible.filter { it.attachment==null && (attachmentRetry[it.id] ?: 0L)<=now }
+        val wallTime=System.currentTimeMillis()
+        val deferGroupText=callHandshakeInProgress()
+        val pendingTexts=eligible.filter { it.attachment==null && (attachmentRetry[it.id] ?: 0L)<=now &&
+            (!it.isDirectGroupTraffic() || !deferGroupText && !waitForDirectGroupReceipt(it,wallTime,activeGroupRoute(peer.id))) }
         val shared=hashSetOf<String>()
         for(event in pendingTexts.asSequence().filter { it!=retry && it.isGroupWire("meshLine") }.take(4)) {
             try { if(publishSharedGroupText(own,event)) shared+=event.id }
@@ -1536,7 +1570,7 @@ class DiskTransport internal constructor(
         val texts=pendingTexts.filterNot { it.id in shared || it!=retry && it.id in progress!!.uploaded }
         val urgent=urgentDiskText(texts,System.currentTimeMillis())
         if(urgent!=null && signalQueue.none { it.first==peer.id } && urgent.id in repo.state.value.outbox &&
-            !(contact && sendDirectText(peer,urgent,own.internetMessages))) {
+            !(contact && !urgent.isDirectGroupTraffic() && sendDirectText(peer,urgent,own.internetMessages))) {
             uploadTextBatch(peer,listOf(Packet(name=own.name,status=publishedStatus,event=urgent)))
         }
         if((peer.id in pendingBatchHello || !batchSupported && texts.size>=3) &&
@@ -1581,7 +1615,7 @@ class DiskTransport internal constructor(
         var textBytes=0
         for(event in candidates.take(if(batchSupported) DISK_BATCH_EVENTS else 2)) {
             if(signalQueue.any { it.first == peer.id }) { wake.trySend(Unit); break }
-            if(event.id !in repo.state.value.outbox || (contact && sendDirectText(peer,event,own.internetMessages))) continue
+            if(event.id !in repo.state.value.outbox || (contact && !event.isDirectGroupTraffic() && sendDirectText(peer,event,own.internetMessages))) continue
             val packet=Packet(name=own.name,status=publishedStatus,event=event)
             val size=if(batchSupported) codec.encodeToString(packet).encodeToByteArray().size else 0
             if(batchSupported && event.id !in progress!!.batchFallback && event.canBatchDiskText() && textBytes+size<=DISK_BATCH_TEXT_BYTES) {
@@ -1624,6 +1658,9 @@ class DiskTransport internal constructor(
                         uploadEvent(peer,event.id,CloudPayload(packet=Packet(name=own.name,status=publishedStatus,event=event),groupBlob=blob),bytes)
                         sendErrors.remove(event.id)
                         attachmentRetry.remove(event.id)
+                        if(event.isGroupWire("meshLine") || event.isGroupWire("line") || event.isGroupWire("say")) {
+                            scope.launch { announceGroupAttachment(peer,event) }
+                        }
                     }
                 } catch(e: CancellationException) { throw e }
                 catch(e: Exception) { sendErrors[event.id]=safeError(e); attachmentRetry[event.id] = android.os.SystemClock.elapsedRealtime()+60_000 }
@@ -1633,6 +1670,7 @@ class DiskTransport internal constructor(
             worker.invokeOnCompletion { attachmentJobs.remove(key,worker); wake.trySend(Unit) }
             worker.start()
         }
+        if(publishGroupAddress && !callHandshakeInProgress()) publishYggAddress(peer,now)
         if(!contact) return
         if(signalQueue.none { it.first==peer.id }) publishYggAddress(peer,now)
         val statusTime=own.statusActivity[repo.identity.id]?.toString()
@@ -1681,6 +1719,15 @@ class DiskTransport internal constructor(
             }
         }
         status.value = "Диск доступен · ${peer.displayName} · очередь: ${repo.state.value.outbox.size}"
+    }
+
+    private suspend fun announceGroupAttachment(peer:Peer,event:Event) {
+        if(callHandshakeInProgress() || !activeGroupRoute(peer.id)) return
+        val group=codec.decodeFromString(GroupWire.serializer(),event.text).group
+        if(!repo.state.value.canNotifyGroupDisk(repo.identity.id,peer.id,group)) return
+        if(internet?.announceGroupDiskReady(peer.id,group)!=true) {
+            direct.yggdrasil.announceGroupDiskReady(peer,group,event.id) { !callHandshakeInProgress() }
+        }
     }
 
     private suspend fun uploadEvent(peer:Peer,id:String,payload:CloudPayload,attachmentBytes:ByteArray?=null) {

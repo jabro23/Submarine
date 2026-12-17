@@ -48,7 +48,7 @@ internal fun Peer.usesConfiguredTls(ownDiskConfigured:Boolean):Boolean =
     host.isNotBlank() && (!ownDiskConfigured || diskUrl.isEmpty() || encryptionKey.isEmpty())
 /** Foreground-only direct TLS transport. No central service and no implicit trust on first use. */
 class DirectTransport(private val repo: Repository,private val listenPort:Int=DEFAULT_PORT) {
-    internal val yggdrasil=YggdrasilTransport(repo,acceptCall=::receiveSignal)
+    internal val yggdrasil=YggdrasilTransport(repo,acceptCall=::receiveSignal,onGroupDiskReady={ peer -> disk?.wakeForGroupDiskNotice(peer) })
     // Short-lived call signaling only. Never replay a ringing invitation from the message outbox.
     var disk: DiskTransport? = null
     fun acceptCloudSignal(peer: String,signal: CallSignal):String? = receiveSignal(peer,signal)
@@ -238,7 +238,7 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
                     launch { yggdrasil.sendTypingUpdates() }
                     launch { sendYggCalls() }
                     launch {
-                        yggdrasil.sendQueued { peer ->
+                        yggdrasil.sendQueued(allowGroupTraffic={ disk?.callHandshakeInProgress()!=true }) { peer ->
                             val state=repo.state.value
                             links.value[peer.id]?.connected!=true ||
                                 (state.directMessagePriority.prefersYggdrasil(hasDirectWebRtc(peer.id)) &&

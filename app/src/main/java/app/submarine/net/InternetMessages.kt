@@ -65,11 +65,15 @@ internal fun directProbeDue(last:Long?,now:Long,active:Boolean):Boolean =
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val chatIdlePolicy:ChatIdlePolicy?=null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val call:CallSignal?=null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val callReceipt:String?=null,
-    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val callData:String?=null
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val callData:String?=null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val groupDiskReady:String?=null
 )
 
+internal fun Event.isDirectGroupTraffic():Boolean = attachment==null &&
+    (isGroupWire("meshLine") || isGroupWire("meshReaction"))
+
 internal fun Event.canUseInternetMessages():Boolean = attachment==null && !isGroupInvitationNotice() &&
-    (kind!=Kind.GROUP || isGroupWire("meshLine") || isGroupWire("meshReaction"))
+    (kind!=Kind.GROUP || isDirectGroupTraffic())
 
 /** Reuses the same event IDs, authenticated encryption and receipt path as the Disk mailbox. */
 internal class InternetMessages(
@@ -81,7 +85,8 @@ internal class InternetMessages(
     private val callOffer:(String,CallSignal)->String?={ _,_->null },
     private val reportRoute:(String,InternetLinkDetails)->Unit={ _,_-> },
     private val localReadiness:()->Boolean?=BackgroundConnection::directReadinessNow,
-    private val elapsedNow:()->Long=SystemClock::elapsedRealtime
+    private val elapsedNow:()->Long=SystemClock::elapsedRealtime,
+    private val onGroupDiskReady:(String)->Unit={}
 ) {
     private val context=context.applicationContext
     private val servers=RtcServers(context)
@@ -236,13 +241,18 @@ internal class InternetMessages(
         session.sendEvent(event)
     }
 
+    suspend fun announceGroupDiskReady(peer:String,group:String):Boolean = withContext(Dispatchers.Main.immediate) {
+        if(!repo.state.value.canNotifyGroupDisk(repo.identity.id,peer,group)) return@withContext false
+        sessions[peer]?.sendGroupDiskReady(group)==true
+    }
+
     suspend fun dispatchCallOffer(peer:String,signal:CallSignal):Boolean = withContext(Dispatchers.Main.immediate) {
-        if(!BackgroundConnection.visible || !enabled(peer) || signal.kind!=CallSignalKind.OFFER ||
+        if(!BackgroundConnection.visible || !enabled(peer) || repo.state.value.peers.none { it.id==peer } || signal.kind!=CallSignalKind.OFFER ||
             !validCallSignal(signal)) return@withContext false
         sessions[peer]?.sendCallOffer(signal)==true
     }
 
-    suspend fun tick(uploaded:Set<String>,canDispatchQueued:(Peer)->Boolean={ true })=withContext(Dispatchers.Main.immediate) {
+    suspend fun tick(uploaded:Set<String>,allowGroupTraffic:Boolean=true,canDispatchQueued:(Peer)->Boolean={ true })=withContext(Dispatchers.Main.immediate) {
         val state=repo.state.value
         val now=elapsedNow()
         val backgroundExpired=backgroundSince?.let { now-it>=BACKGROUND_GRACE }==true
@@ -275,12 +285,26 @@ internal class InternetMessages(
             }
         }
         diskFallback.entries.removeAll { it.key !in state.outbox || it.value<=now }
-        if(state.outbox.isEmpty() || sessions.values.none { it.open }) return@withContext
+        if(state.outbox.isEmpty()) return@withContext
         val directSessions=sessions.values.filter { session ->
-            session.open && state.peers.firstOrNull { it.id==session.peer }?.let(canDispatchQueued)==true
+            session.open && transportPeer(session.peer)?.let(canDispatchQueued)==true
         }.associateBy { it.peer }
-        for(event in state.outbox.asSequence().filterNot { it in uploaded }.mapNotNull { state.events.eventById(it) }.filter { it.canUseInternetMessages() }) {
-            directSessions[event.chatId]?.sendEvent(event)
+        val queue=if(directSessions.isEmpty()) state.outbox.takeLast(64).asReversed() else state.outbox
+        val events=queue.asSequence().mapNotNull(state.events::eventById)
+            .filter { it.canUseInternetMessages() }
+        var groupProbe:String?=null
+        for(event in events) {
+            if(event.kind==Kind.GROUP && (!allowGroupTraffic || !canUseGroupRoute(state,event))) continue
+            val session=directSessions[event.chatId]
+            if(session!=null) {
+                if(event.id !in uploaded) session.sendEvent(event)
+            } else if(groupProbe==null && !app.submarine.BuildConfig.GROUP_BOT && sessions.isEmpty() &&
+                (focus==null || focus==event.chatId) && event.isGroupWire("meshLine") &&
+                groupDirectAttemptIsFresh(event,System.currentTimeMillis()) && canProbe(event.chatId,now)) groupProbe=event.chatId
+        }
+        if(groupProbe!=null && now>=nextRecoveryAt) {
+            nextRecoveryAt=now+RECOVERY_RETRY_INTERVAL
+            offer(groupProbe)
         }
     }
 
@@ -300,10 +324,18 @@ internal class InternetMessages(
         factory=null
     }
 
+    private fun transportPeer(peer:String):Peer? {
+        val state=repo.state.value
+        return state.peers.firstOrNull { it.id==peer && it.hasGroupDiskKeys() }
+            ?: state.groupDirectPeer(repo.identity.id,peer)
+    }
+
+    private fun canUseGroupRoute(state:VaultState,event:Event)=event.isDirectGroupTraffic() &&
+        (state.peers.any { it.id==event.chatId } || state.allowsScopedGroupEvent(repo.identity.id,event.chatId,event))
+
     private fun configured(peer:String):Boolean {
         val state=repo.state.value
-        return state.internetMessages && state.diskUrl.isNotEmpty() &&
-            state.peers.any { it.id==peer && it.diskUrl.isNotEmpty() && it.encryptionKey.isNotEmpty() }
+        return state.internetMessages && state.diskUrl.isNotEmpty() && transportPeer(peer)!=null
     }
     private fun enabled(peer:String)=localReadiness()==true && configured(peer)
 
@@ -554,7 +586,11 @@ internal class InternetMessages(
         }
 
         fun sendEvent(event:Event):Boolean {
-            if(!open || event.id in diskFallback) return false
+            if(!open) return false
+            val state=repo.state.value
+            if(event.id in state.delivered) return true
+            if(event.id !in state.outbox || event.id in diskFallback || event.kind==Kind.GROUP &&
+                (usesRelay || !canUseGroupRoute(state,event))) return false
             val now=elapsedNow()
             waiting[event.id]?.let { sentAt ->
                 if(now-sentAt<3_000) return true
@@ -622,9 +658,15 @@ internal class InternetMessages(
             } finally { waitingCalls.remove(signal.id) }
         }
 
+        fun sendGroupDiskReady(group:String):Boolean = live && open && !usesRelay &&
+            send(InternetFrame(id,groupDiskReady=group))
+
         private fun send(frame:InternetFrame):Boolean {
             if(!enabled(peer)) return false
-            val recipient=repo.state.value.peers.find { it.id==peer } ?: return false
+            val state=repo.state.value
+            if(state.peers.none { it.id==peer } && (frame.call!=null || frame.typing!=null ||
+                    frame.event?.let { !canUseGroupRoute(state,it) }==true)) return false
+            val recipient=transportPeer(peer) ?: return false
             return try {
                 val plaintext=codec.encodeToString(frame).toByteArray()
                 if(plaintext.size>MAX_DIRECT_FRAME) return false
@@ -636,31 +678,35 @@ internal class InternetMessages(
         private suspend fun receive(payload:JSONObject) {
             if(!live || !enabled(peer)) return
             try {
-                val recipient=repo.state.value.peers.find { it.id==peer } ?: return
+                val recipient=transportPeer(peer) ?: return
+                val personal=repo.state.value.peers.any { it.id==peer }
                 val content=payload.optString("sealed")
                 if(content.length !in 1..48_000) return
                 val frame=codec.decodeFromString<InternetFrame>(repo.cloudCrypto.decrypt(
                     recipient,Base64.decode(content,Base64.NO_WRAP)).decodeToString())
                 if(frame.session!=id || !live) return
                 activityAt=elapsedNow()
+                frame.groupDiskReady?.let { group ->
+                    if(repo.state.value.canNotifyGroupDisk(repo.identity.id,peer,group)) onGroupDiskReady(peer)
+                }
                 frame.chatIdlePolicy?.let { remoteIdlePolicy=it.normalized() }
                 frame.chatOpen?.let {
                     remoteChatOpen=it
                     idleExpired(activityAt)
                 }
                 if(frame.event!=null || frame.call!=null || frame.typing==true) chatIdle.activity(activityAt)
-                frame.typing?.let {
+                frame.typing?.takeIf { personal }?.let {
                     Diagnostics.info { "direct messages: typing ${if(it) "started" else "stopped"}" }
                     online(peer,it)
                 }
-                frame.call?.takeIf { it.kind==CallSignalKind.OFFER }?.let { offer ->
+                frame.call?.takeIf { personal && it.kind==CallSignalKind.OFFER }?.let { offer ->
                     val decoded=Packet(name=recipient.name,status=recipient.status,call=offer,data=frame.callData).callWithInvitation()
                     if(decoded!=null && validCallSignal(decoded)) {
                         callOffer(peer,decoded)?.let { accepted -> send(InternetFrame(id,callReceipt=accepted)) }
                     }
                 }
                 frame.callReceipt?.let { waitingCalls[it]?.complete(true) }
-                frame.event?.takeIf { it.canUseInternetMessages() && it.origin==peer }?.let { event ->
+                frame.event?.takeIf { it.canUseInternetMessages() && it.origin==peer && (personal || it.isDirectGroupTraffic()) }?.let { event ->
                     val receipt=repo.receive(peer,Packet(name=recipient.name,status=recipient.status,event=event)).acknowledgment
                     if(live && receipt!=null) send(InternetFrame(id,receipt=receipt))
                 }

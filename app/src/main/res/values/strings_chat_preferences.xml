@@ -135,4 +135,5 @@
     <string name="direct_chat_idle_closed_value">Диалог закрыт у обоих · %1$d мин</string>
     <string name="direct_chat_idle_open_value">Диалог открыт хотя бы у одного · %1$d мин</string>
     <string name="direct_chat_idle_hint">Для каждого случая используется большее из двух значений собеседников. Служебные пакеты не сбрасывают таймер бездействия.</string>
+    <string name="attachment_retake_photo">Переснять</string>
 </resources>
