@@ -17,11 +17,13 @@ import app.submarine.net.LinkState
 import kotlinx.coroutines.delay
 
 private enum class TransportNotice(val text:Int) {
-    Checking(R.string.direct_checking), Connecting(R.string.direct_connecting), YggConnecting(R.string.direct_connecting), Established(R.string.direct_established),
+    Checking(R.string.direct_checking), Connecting(R.string.direct_connecting), YggConnecting(R.string.direct_ygg_connecting),
+    Established(R.string.direct_established), WebRtc(R.string.direct_webrtc_established),
     Direct(R.string.direct_transfer), Relay(R.string.contact_connection_turn),
-    Yggdrasil(R.string.through_yggdrasil), Disk(R.string.through_yandex_disk);
+    Yggdrasil(R.string.direct_ygg_established), Disk(R.string.through_yandex_disk);
 
     val inProgress get()=this==Checking || this==Connecting || this==YggConnecting
+    val showYggIcon get()=this==Yggdrasil || this==YggConnecting
 }
 
 @Composable internal fun ConversationTransportNotice(link:LinkState?,diskAvailable:Boolean,hidden:Boolean,checking:Boolean=false) {
@@ -35,6 +37,7 @@ private enum class TransportNotice(val text:Int) {
         link?.connecting==true -> TransportNotice.Connecting
         link?.connected==true && link.viaYggdrasil -> TransportNotice.Yggdrasil
         link?.connected==true && link.internetDetails?.relayed==true -> TransportNotice.Relay
+        link?.connected==true && link.internetDetails!=null -> TransportNotice.WebRtc
         link?.connected==true -> TransportNotice.Direct
         checking -> TransportNotice.Checking
         diskAvailable -> TransportNotice.Disk
@@ -69,7 +72,7 @@ private enum class TransportNotice(val text:Int) {
                 if(notice!=null) Row(Modifier.padding(horizontal=12.dp,vertical=5.dp),
                     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                     if(notice.inProgress) CircularProgressIndicator(Modifier.size(12.dp),strokeWidth=1.5.dp)
-                    if(notice==TransportNotice.Yggdrasil || notice==TransportNotice.YggConnecting) YggdrasilRouteIcon(12.dp)
+                    if(notice.showYggIcon) YggdrasilRouteIcon(12.dp)
                     Text(stringResource(notice.text),style=MaterialTheme.typography.labelMedium)
                 }
             }

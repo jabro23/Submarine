@@ -53,6 +53,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.submarine.core.MorseTimeline
 import app.submarine.net.digest
+import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -62,7 +63,7 @@ internal const val RADIOGRAM_TITLE="Радиограмма"
 internal fun radioKey(profile:String,message:String,text:String)=digest("$profile/$message/$text".encodeToByteArray())
 
 @Composable internal fun RadiogramCard(profile:String,id:String,text:String,preview:RadioOptions?=null,modifier:Modifier=Modifier,
-    backdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current) {
+    backdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current,onFirstPlayback:()->Unit={},onTranscriptSettled:()->Unit={}) {
     val context=LocalContext.current
     val key=remember(profile,id,text) { radioKey(profile,id,text) }
     val track=remember(text) { MorseTimeline.encode(text) }
@@ -85,6 +86,10 @@ internal fun radioKey(profile:String,message:String,text:String)=digest("$profil
     // The first visible layout must use the restored transcript, not the unread layout.
     if(!historyReady) return
     val progress by remember(key) { derivedStateOf { RadiogramPlayer.state(key) } }
+    val transcriptVisible=progress.loading || progress.playing || progress.complete || progress.position>0 || progress.revealed>0
+    val latestTranscriptSettled by rememberUpdatedState(onTranscriptSettled)
+    DisposableEffect(key) { onDispose { latestTranscriptSettled() } }
+    val scope=rememberCoroutineScope()
     val speed=progress.playbackSpeed ?: progress.speed ?: options.speed
     var settings by remember(key) { mutableStateOf(false) }
     if(settings) RadiogramSettingsDialog(backdrop,close={settings=false})
@@ -129,7 +134,9 @@ internal fun radioKey(profile:String,message:String,text:String)=digest("$profil
                     style=MaterialTheme.typography.labelSmall)
             }
             val shownEnd=if(progress.complete) text.length else progress.revealed.coerceIn(0,text.length)
-            RadioTranscriptReveal(progress.playing || progress.complete || progress.position>0 || shownEnd>0) {
+            RadioTranscriptReveal(transcriptVisible,onSettled={
+                scope.launch { withFrameNanos { }; latestTranscriptSettled() }
+            }) {
                 val highlight=letter?.takeIf { it.textEnd<=shownEnd }
                 val shine=if(highlight==null) 0f else (1f-(progress.position-highlight.end).coerceAtLeast(0)/360f).coerceIn(0f,1f)
                 RadiogramTranscript(transcript,showCursor=!progress.complete &&
@@ -141,7 +148,10 @@ internal fun radioKey(profile:String,message:String,text:String)=digest("$profil
             }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal=3.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
-            IconButton(onClick={RadiogramPlayer.toggle(context,key,track,options,preview==null)},
+            IconButton(onClick={
+                RadiogramPlayer.toggle(context,key,track,options,preview==null)
+                if(!transcriptVisible && RadiogramPlayer.state(key).loading) onFirstPlayback()
+            },
                 modifier=Modifier.size(48.dp)) {
                 Box(Modifier.size(42.dp).background(Brush.verticalGradient(listOf(Color(0xFF33483F),Color(0xFF14251C))),CircleShape)
                     .border(1.dp,accent.copy(alpha=.56f),CircleShape),contentAlignment=Alignment.Center) {
@@ -177,8 +187,9 @@ internal fun radioKey(profile:String,message:String,text:String)=digest("$profil
     }
 }
 
-@Composable private fun RadioTranscriptReveal(visible:Boolean,content:@Composable ()->Unit) {
-    val expansion=animateFloatAsState(if(visible) 1f else 0f,tween(if(visible) 260 else 160),label="radio transcript reveal")
+@Composable private fun RadioTranscriptReveal(visible:Boolean,onSettled:()->Unit,content:@Composable ()->Unit) {
+    val expansion=animateFloatAsState(if(visible) 1f else 0f,tween(if(visible) 260 else 160),
+        label="radio transcript reveal",finishedListener={ onSettled() })
     // Measure the transcript while it is collapsed so playback only animates the visible height.
     Layout(content=content,modifier=Modifier.clipToBounds().graphicsLayer { alpha=expansion.value }) { children,constraints ->
         val child=children.single().measure(constraints.copy(minHeight=0))

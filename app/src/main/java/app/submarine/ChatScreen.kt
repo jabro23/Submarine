@@ -240,6 +240,7 @@ import java.util.Locale
         }.toSet()
     }
     var followingLatest by remember(chat) { mutableStateOf(position.openedAtEnd) }
+    var expandingRadio by remember(chat) { mutableStateOf<String?>(null) }
     val circleScrollSelection=remember(list) { CircleScrollSelection() }
     val autoplayCircle=rememberCircleAutoplay(list,circleIds,
         timeline.lastOrNull()?.key?.takeIf { followingLatest && it in circleIds },recordingCircle,circleScrollSelection)
@@ -581,7 +582,18 @@ import java.util.Locale
                                     openGroup(invitePreview.id)
                                 }
                                 if(invitePreview==null && message.text.isNotEmpty()) {
-                                    if(radio!=null) RadiogramCard(repo.identity.id,message.base.id,radio,backdrop=scrolledBackdrop)
+                                    if(radio!=null) RadiogramCard(repo.identity.id,message.base.id,radio,backdrop=scrolledBackdrop,
+                                        onFirstPlayback={
+                                            if(followingLatest || expandingRadio!=null) {
+                                                expandingRadio=message.base.id
+                                                followingLatest=false
+                                            }
+                                        },onTranscriptSettled={
+                                            if(expandingRadio==message.base.id) {
+                                                expandingRadio=null
+                                                if(!list.isScrollInProgress && !list.canScrollForward) followingLatest=true
+                                            }
+                                        })
                                     else if(contactCard(message.text)!=null) SharedContactCard(repo,message.text,message.base.origin,chat,selected.isNotEmpty()) { toggle(message) }
                                     else {
                                         MessageTextWithLinkPreview(message.text)

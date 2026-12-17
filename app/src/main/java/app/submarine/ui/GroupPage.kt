@@ -934,6 +934,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 group.lines.mapNotNull { line -> line.id.takeIf { line.attachment?.isVideoCircle==true } }.toSet()
                             }
                             var recordingCircle by remember(group.id) { mutableStateOf(false) }
+                            var expandingRadio by remember(group.id) { mutableStateOf<String?>(null) }
                             val replyMotion=remember(group.id) { ReplySwipeMotion() }
                             val tailCircle=timeline.lastOrNull()?.let(::groupTimelineKey)?.takeIf { follow && it in circleIds }
                             val circleScrollSelection=remember(scroll) { CircleScrollSelection() }
@@ -1110,7 +1111,18 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                                 }
                                             }
                                             if(line.text.isNotEmpty()) {
-                                                if(radio!=null) RadiogramCard(repo.identity.id,line.id,radio,backdrop=scrolledBackdrop)
+                                                if(radio!=null) RadiogramCard(repo.identity.id,line.id,radio,backdrop=scrolledBackdrop,
+                                                    onFirstPlayback={
+                                                        if(follow || expandingRadio!=null) {
+                                                            expandingRadio=line.id
+                                                            follow=false
+                                                        }
+                                                    },onTranscriptSettled={
+                                                        if(expandingRadio==line.id) {
+                                                            expandingRadio=null
+                                                            if(!scroll.isScrollInProgress && !scroll.canScrollForward) follow=true
+                                                        }
+                                                    })
                                                 else if(contactCard(line.text)!=null) SharedContactCard(repo,line.text,line.author,group.id,selected.isNotEmpty()) {toggleLine(line.id)}
                                                 else {
                                                     MessageTextWithLinkPreview(line.text)

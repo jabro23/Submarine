@@ -9,7 +9,10 @@
     <string name="gif_library_added">Сохранено в библиотеку GIF</string>
     <string name="gif_library_already_saved">GIF уже есть в библиотеке</string>
     <string name="show_direct_delivery_indicator">Показывать транспорт сообщений</string>
-    <string name="direct_connecting">Устанавливается прямое соединение</string>
+    <string name="direct_connecting">Устанавливаем прямое соединение</string>
+    <string name="direct_ygg_connecting">Устанавливаем прямое соединение через Yggdrasil</string>
+    <string name="direct_webrtc_established">Прямое соединение через WebRTC установлено</string>
+    <string name="direct_ygg_established">Прямое соединение через Yggdrasil установлено</string>
     <string name="direct_checking">Проверяем прямое соединение</string>
     <string name="app_slogan">Слышно даже на глубине</string>
     <string name="delivery_read">прочитано</string>
