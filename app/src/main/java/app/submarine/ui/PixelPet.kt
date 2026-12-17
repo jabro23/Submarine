@@ -529,6 +529,7 @@ private val catHead=listOf(
     "..occcccco..",
     "...oooooo...",
 ).map { it.reversed() }
+private val catNoseColumn=catHead[8].indexOf("pop")+1
 
 private fun DrawScope.drawCat(pose:PetPose,frame:Float) {
     val unit=minOf(size.width,size.height)/32f
@@ -597,6 +598,11 @@ private fun DrawScope.drawCat(pose:PetPose,frame:Float) {
         else -> 7+bob
     }
     pixels(catHead,headX,headY)
+    if((pose==PetPose.PURR || pose==PetPose.WAKE) && phase%4 in 1..2) {
+        val mouthX=headX+catNoseColumn
+        rect(mouthX-1,headY+9,3,1,outline)
+        rect(mouthX,headY+10,1,1,outline)
+    }
     if(sleeping || pose==PetPose.PURR || (pose==PetPose.WATCH || pose==PetPose.LAZE) && phase>=6) {
         for(x in listOf(headX+3,headX+7)) rect(x,headY+6,2,1,outline)
     }

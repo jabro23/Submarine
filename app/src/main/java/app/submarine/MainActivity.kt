@@ -986,6 +986,7 @@ class MainActivity : ComponentActivity() {
                     "chats" -> {
                         ChatsScreen(repo,state,links,serviceAccess,networkStatus,onChat = ::chooseRecipient,forwarding = forwarding,forwardingBusy = forwardingBusy,cancelForward = ::cancelForward,add = { folder -> addingToFolder=folder; if(folder==null) addChoice=true else invite=true },openGroup=::openGroup,dive = { dive = true },network = { tab = "network" },listContentBackdrop=listContentBackdrop,contactHistories=contactHistories,navigationInset=padding.calculateBottomPadding(),unreadJump=unreadJump,
                             openPublicApplications={ id -> openGroup(id); groupApplications=id },
+                            openSidebarGroup=groupPage.takeIf { splitLayout && tab=="chats" },
                             audioHeaderActive=tab=="chats" && (splitLayout || (groupPage==null && shownChat==null)),
                             onPortholeBounds={ portholeBounds=it },scrollState=sidebarScrollState)
                     }
@@ -1514,7 +1515,7 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable private fun ChatsScreen(repo: Repository,state: VaultState,links: Map<String,LinkState>,serviceAccess: ServiceAccess,networkStatus: app.submarine.net.NetworkStatus,onChat: (String)->Unit,forwarding: List<Message>?,forwardingBusy: Boolean,cancelForward: ()->Unit,add: (String?)->Unit,openGroup:(String)->Unit,dive: ()->Unit,network: ()->Unit,listContentBackdrop:ScrolledBackdrop?,contactHistories:androidx.compose.runtime.State<Map<String,ContactHistorySummary>?>,navigationInset:androidx.compose.ui.unit.Dp,unreadJump:UnreadChatJump,
-    openPublicApplications:(String)->Unit,audioHeaderActive:Boolean,onPortholeBounds:(Rect?)->Unit,scrollState:LazyListState?=null) {
+    openPublicApplications:(String)->Unit,openSidebarGroup:String?,audioHeaderActive:Boolean,onPortholeBounds:(Rect?)->Unit,scrollState:LazyListState?=null) {
     val orderScope=rememberCoroutineScope()
     var ordering by remember { mutableStateOf(false) }
     var ordered by remember { mutableStateOf(emptyList<String>()) }
@@ -1560,10 +1561,13 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
     val groupRequests=remember(groups) { groups.mapValues { (_,group) -> group.pendingContactApplicants() } }
     val publicApplications by (bannerContextForFolders.applicationContext as SubmarineApp)
         .publicGroupJoin.pending.collectAsStateWithLifecycle()
-    val unreadCounts=remember(available,histories,groups,state.groupUnread,groupRequests,publicApplications) {
+    val openGroupUnread=openSidebarGroup?.let { groups["group-"+it] }?.let { state.unreadGroupLines(it).size } ?: 0
+    val settledOpenGroupUnread=rememberOpenGroupSidebarUnread(openSidebarGroup,openGroupUnread)
+    val unreadCounts=remember(available,histories,groups,state.groupUnread,groupRequests,publicApplications,openSidebarGroup,settledOpenGroupUnread) {
         available.associateWith { key ->
             groups[key]?.let {
-                state.unreadGroupLines(it).size + groupRequests.getValue(key).size +
+                val messageUnread=if(it.id==openSidebarGroup) settledOpenGroupUnread else state.unreadGroupLines(it).size
+                messageUnread + groupRequests.getValue(key).size +
                     publicApplications[it.id].orEmpty().size + it.pendingInviteProposalCount(repo.identity.id)
             } ?: (histories?.get(key)?.unread ?: 0)
         }

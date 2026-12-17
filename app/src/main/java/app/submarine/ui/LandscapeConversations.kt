@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.submarine.R
 import app.submarine.core.VaultState
+import kotlinx.coroutines.delay
 import kotlin.math.roundToLong
 
 internal val VaultState.requestedScreenOrientation:Int
@@ -61,6 +62,19 @@ internal fun forcedOrientationForAngle(degrees:Int,naturalLandscape:Boolean):Int
 }
 
 internal data class LandscapeConversation(val id:String,val group:Boolean)
+
+@Composable internal fun rememberOpenGroupSidebarUnread(groupId:String?,unread:Int):Int {
+    val hasUnread=groupId!=null && unread>0
+    var settled by remember(groupId,hasUnread) { mutableStateOf(false) }
+    LaunchedEffect(groupId,hasUnread) {
+        if(hasUnread) {
+            // The open group can mark visible messages read after the sidebar observes the update.
+            delay(650)
+            settled=true
+        }
+    }
+    return if(settled) unread else 0
+}
 
 internal val LocalLandscapeCategoryEditor = staticCompositionLocalOf<MutableState<Boolean>?> { null }
 

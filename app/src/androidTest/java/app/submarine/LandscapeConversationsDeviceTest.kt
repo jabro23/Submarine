@@ -14,6 +14,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlurEffect
@@ -28,6 +29,7 @@ import app.submarine.data.Repository
 import app.submarine.net.Identity
 import app.submarine.ui.SubmarineTheme
 import app.submarine.ui.panelBackdropPass
+import app.submarine.ui.rememberOpenGroupSidebarUnread
 import app.submarine.ui.supportsLiquidGlass
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -40,6 +42,27 @@ import java.io.File
 import java.security.KeyStore
 
 class LandscapeConversationsDeviceTest {
+    @Test fun openGroupSidebarSkipsBriefUnreadCount() {
+        val unread=mutableStateOf(0)
+        val shown=java.util.concurrent.atomic.AtomicInteger()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                val count=rememberOpenGroupSidebarUnread("group-fixture",unread.value)
+                SideEffect { shown.set(count) }
+            } }
+            scenario.onActivity { unread.value=1 }
+            SystemClock.sleep(180)
+            assertTrue(shown.get()==0)
+            scenario.onActivity { unread.value=0 }
+            SystemClock.sleep(740)
+            assertTrue(shown.get()==0)
+            scenario.onActivity { unread.value=2 }
+            val deadline=SystemClock.elapsedRealtime()+2_500
+            while(shown.get()!=2 && SystemClock.elapsedRealtime()<deadline) SystemClock.sleep(50)
+            assertTrue(shown.get()==2)
+        }
+    }
+
     @Test fun roundedExtraGlassUsesRuntimeShader() {
         assumeTrue(supportsLiquidGlass)
         val pass=panelBackdropPass(Size(320f,90f),pixelsPerDp=2f,blurPixels=12f,
