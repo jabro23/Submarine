@@ -2,6 +2,7 @@ package app.submarine.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -36,6 +37,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+
+internal val ComposerActionTargetSize=48.dp
+internal val ComposerActionBottomInset=4.dp
 
 internal enum class ComposerActionGlyph { SEND, VIDEO, VOICE, RADIO }
 
@@ -78,8 +82,9 @@ internal fun ComposerActionFace(glyph:ComposerActionGlyph,pressed:Boolean,enable
         }
         if(loading) CircularProgressIndicator(Modifier.size(22.dp),color=ink,strokeWidth=2.dp)
         else AnimatedContent(glyph,contentAlignment=Alignment.Center,transitionSpec={
-            ((fadeIn(tween(160,delayMillis=24))+scaleIn(tween(180),initialScale=.86f)) togetherWith
-                (fadeOut(tween(115))+scaleOut(tween(140),targetScale=.8f))).using(SizeTransform(clip=false))
+            val fade=tween<Float>(240,easing=FastOutSlowInEasing)
+            ((fadeIn(fade)+scaleIn(fade,initialScale=.96f)) togetherWith
+                (fadeOut(fade)+scaleOut(fade,targetScale=.96f))).using(SizeTransform(clip=false))
         },label="Composer action glyph") { mark ->
             ComposerMark(mark,ink,Modifier.size(26.dp))
         }

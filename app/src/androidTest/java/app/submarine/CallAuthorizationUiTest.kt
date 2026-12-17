@@ -34,7 +34,11 @@ import java.io.File
 class CallAuthorizationUiTest {
     private val instrumentation=InstrumentationRegistry.getInstrumentation()
 
-    @Test fun vkLoginProbesOnceAndReopensTheTurnInvitationAfterVerifiedSignIn():Unit = runBlocking {
+    @Test fun vkLoginProbesOnceAndReopensTheTurnInvitationAfterVerifiedSignIn() = verifyVkLogin(hasSession=false)
+
+    @Test fun activeVkSessionTriesTheCallPageBeforeRequestingLogin() = verifyVkLogin(hasSession=true)
+
+    private fun verifyVkLogin(hasSession:Boolean):Unit = runBlocking {
         val target=instrumentation.targetContext
         val directory=File(target.cacheDir,"login-probe-"+newId()).apply { mkdirs() }
         lateinit var fixture:SubmarineApp
@@ -58,7 +62,7 @@ class CallAuthorizationUiTest {
             repo.acceptVkInvites(false)
             repo.defaultVkInviteAcceptance()
             assertFalse(repo.state.value.acceptVkInvites)
-            val controller=CallController(context,repo,DirectTransport(repo)) { throw VkLoginRequired(VK_MOBILE_LOGIN) }
+            val controller=CallController(context,repo,DirectTransport(repo),hasVkSession={ hasSession }) { throw VkLoginRequired(VK_MOBILE_LOGIN) }
             instrumentation.runOnMainSync {
                 controller.start(peer)
                 controller.microphoneGranted()
@@ -67,6 +71,13 @@ class CallAuthorizationUiTest {
             while(controller.state.value?.authorizationAttempt==null && SystemClock.elapsedRealtime()<deadline) SystemClock.sleep(25)
             instrumentation.runOnMainSync {
                 try {
+                    val first=checkNotNull(controller.state.value)
+                    if(hasSession) {
+                        assertEquals(link,first.verificationPage)
+                        assertFalse(first.needsVkLogin)
+                        assertFalse(first.vkLoginSilently)
+                        controller.authorizationNeedsVkLogin(first.id,checkNotNull(first.authorizationAttempt),VK_MOBILE_LOGIN)
+                    }
                     val automatic=checkNotNull(controller.state.value)
                     val attempt=checkNotNull(automatic.authorizationAttempt)
                     assertTrue(automatic.vkLoginSilently)

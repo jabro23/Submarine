@@ -110,7 +110,8 @@ val id:String,val admin:String,val title:String,val members:Set<String>,val pend
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val relayBroker:String?=null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val relayRequest:String?=null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val relayExpiresAt:Long=0,
-    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val relayAccepted:Boolean=false
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val relayAccepted:Boolean=false,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val noAdminRelay:Boolean=false
 )
 @Serializable data class GroupWire(val op:String,val group:String,val value:String="",val line:GroupLine?=null,val members:Set<String> = emptySet(),val version:Long=0,val author:String="")
 
@@ -143,6 +144,12 @@ internal fun VaultState.coalesceRouteUpdates(self:String):VaultState {
 }
 
 internal fun Event.isGroupWire(op:String):Boolean = kind==Kind.GROUP && text.startsWith("{\"op\":\"$op\"")
+
+private val groupMailboxContentOps=setOf("say","line","react","mark","editLine","removeLine","meshLine","meshReaction","meshRouteAck")
+
+internal fun Event.groupMailboxContentScope():String? =
+    if(groupMailboxContentOps.any(::isGroupWire)) runCatching { codec.decodeFromString<GroupWire>(text).group }.getOrNull()
+    else null
 
 internal fun Peer.hasGroupDiskKeys() = diskUrl.isNotEmpty() && signingKey.isNotEmpty() && encryptionKey.isNotEmpty()
 

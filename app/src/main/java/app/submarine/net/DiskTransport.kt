@@ -91,7 +91,8 @@ internal fun currentCloudProfileFiles(names:List<String>,modified:Map<String,Str
 @Serializable private data class CloudProgress(val uploaded: Set<String> = emptySet(),val received: Set<String> = emptySet(),val pendingAcks: Map<String,String> = emptyMap(),val purgedAttachments:Set<String> = emptySet(),
     @EncodeDefault(EncodeDefault.Mode.NEVER) val batchFallback:Map<String,Long> = emptyMap(),
     @EncodeDefault(EncodeDefault.Mode.NEVER) val retryAttempts:Map<String,Int> = emptyMap(),
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val sharedFeedPublished:Map<String,Set<String>> = emptyMap())
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val sharedFeedPublished:Map<String,Set<String>> = emptyMap(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val sharedFeedScannedAt:Map<String,Long> = emptyMap())
 
 /** Each account writes only app:/submarine-*; readers receive ciphertext through public links. */
 class DiskTransport internal constructor(
@@ -412,6 +413,7 @@ class DiskTransport internal constructor(
         signalQueue.clear(); retryAfter.clear(); failures.clear()
         internetProbes.clear(); internetProofRequests.clear()
         updateProgress { CloudProgress() }
+        sharedFeedBacklog.clear(); sharedFeedRecentScans.clear(); nextSharedFeedPoll.clear(); sharedFeedPollInterval.clear()
         status.value = "Папка Submarine удалена с Диска. Локальная история сохранена. Старые приглашения больше не работают."
         status.value
     } } }
@@ -935,7 +937,8 @@ class DiskTransport internal constructor(
         else -> "Не удалось подтвердить или получить данные; очередь сохранена"
     }
     private suspend fun upload(peer:Peer,name:String,payload:CloudPayload,onProgress:((Float)->Unit)?=null,
-        attachmentBytes:ByteArray?=null) {
+        attachmentBytes:ByteArray?=null,mayPublish:(()->Boolean)?=null):Boolean {
+        if(mayPublish?.invoke()==false) return false
         val root = repo.state.value.diskPath+"/"+pair(repo.identity.id,peer.id)
         val compressed=java.io.ByteArrayOutputStream().also { output ->
             java.util.zip.DeflaterOutputStream(output).use { stream ->
@@ -960,7 +963,7 @@ class DiskTransport internal constructor(
         }.toByteArray()
         if(name==LIVE_PROFILE || isDiskControlFile(name)) {
             mailbox.upload("$root/$name",repo.cloudCrypto.encrypt(peer,compressed))
-            return
+            return true
         }
         val cacheKey = "upload-"+digest("${repo.state.value.diskPath}:${peer.id}:$name".toByteArray())
         val envelope = if(files.exists(cacheKey)) files.read(cacheKey) else repo.cloudCrypto.encrypt(peer,compressed).also {
@@ -968,17 +971,26 @@ class DiskTransport internal constructor(
         }
         val started = android.os.SystemClock.elapsedRealtime()
         try {
-            if(envelope.size <= 16_384) {
-                onProgress?.invoke(ATTACHMENT_BYTES_SENT)
-                mailbox.uploadSmall("$root/$name",envelope)
+            val path="$root/$name"
+            if(mayPublish!=null && mailbox is DiskApi) {
+                val published=if(envelope.size<=16_384) mailbox.uploadSmallIf(path,envelope,mayPublish)
+                    else mailbox.uploadIf(path,envelope,onProgress,mayPublish)
+                if(!published) return false
+                if(envelope.size<=16_384) onProgress?.invoke(ATTACHMENT_BYTES_SENT)
+            } else {
+                if(mayPublish?.invoke()==false) return false
+                if(envelope.size<=16_384) {
+                    onProgress?.invoke(ATTACHMENT_BYTES_SENT)
+                    mailbox.uploadSmall(path,envelope)
+                } else if(onProgress!=null) mailbox.upload(path,envelope,onProgress)
+                else mailbox.upload(path,envelope)
             }
-            else if(onProgress!=null) mailbox.upload("$root/$name",envelope,onProgress)
-            else mailbox.upload("$root/$name",envelope)
             files.delete(cacheKey)
             val packets=payload.packets.ifEmpty { listOfNotNull(payload.packet) }
             if(packets.any { it.call?.kind==CallSignalKind.OFFER }) pushRelay?.published(peer.id,call=true)
             else if(packets.any { it.event?.canBatchDiskText()==true }) pushRelay?.published(peer.id,call=false)
             app.submarine.Diagnostics.info { "upload ok bytes=${envelope.size} ms=${android.os.SystemClock.elapsedRealtime()-started}" }
+            return true
         } catch(e: Exception) {
             if(e is DiskHttpException && e.status==507) {
                 val wasFull=diskQuota.value.knownFull
@@ -997,7 +1009,9 @@ class DiskTransport internal constructor(
 
     private val nextSharedFeedPoll=ConcurrentHashMap<String,Long>()
     private val sharedFeedPollInterval=ConcurrentHashMap<String,Long>()
-    private val lastCompleteFeedScan=ConcurrentHashMap<String,Long>()
+    private data class SharedFeedScan(val capturedAt:Long,val files:Map<String,String>)
+    private val sharedFeedBacklog=ConcurrentHashMap<String,SharedFeedScan>()
+    private val sharedFeedRecentScans=ConcurrentHashMap<String,Long>()
     private val sharedFeedRootMutex=Mutex()
     private var sharedFeedRoot:String?=null
 
@@ -1010,7 +1024,7 @@ class DiskTransport internal constructor(
         val wire=codec.decodeFromString(GroupWire.serializer(),event.text)
         val lineId=wire.line?.id?.takeIf(::validId) ?: return false
         val self=repo.identity.id
-        val group=state.groups.find { it.id==wire.group && it.canShareFeed(self,event.chatId) } ?: return false
+        val group=state.groups.find { it.id==wire.group && !it.noAdminRelay && it.canShareFeed(self,event.chatId) } ?: return false
         val root="${state.diskPath}/$SHARED_FEED_FOLDER"
         val record="shared-feed-"+digest("$root/$lineId".encodeToByteArray())
         return groupBlobLock(lineId).withLock {
@@ -1033,10 +1047,18 @@ class DiskTransport internal constructor(
                     }
                 }
             if(event.id !in saved.events) return@withLock false
-            val latest=repo.state.value
-            val currentGroup=latest.groups.find { it.id==wire.group } ?: return@withLock false
-            if(saved.events.any { id -> latest.events.eventById(id)?.let { !currentGroup.canShareFeed(self,it.chatId) }!=false }) {
+            fun pendingCopies(latest:VaultState)=latest.outbox.asSequence().mapNotNull(latest.events::eventById)
+                .filter { it.origin==self && it.text==event.text }.mapTo(hashSetOf()) { it.id }
+            fun retirePreparedPost(latest:VaultState) {
+                val pending=pendingCopies(latest)
+                updateProgress { previous ->
+                    previous.copy(sharedFeedPublished=previous.sharedFeedPublished+(lineId to pending))
+                }
                 files.delete(record)
+            }
+            val beforeOpeningFolder=repo.state.value
+            if(!beforeOpeningFolder.canPublishSharedFeedPost(self,wire.group,saved.events)) {
+                retirePreparedPost(beforeOpeningFolder)
                 return@withLock false
             }
             val bytes=codec.encodeToString(SharedGroupPost.serializer(),saved.post).encodeToByteArray()
@@ -1047,10 +1069,28 @@ class DiskTransport internal constructor(
                     sharedFeedRoot=root
                 }
             }
-            if(callHandshakeInProgress() || root!=repo.state.value.diskPath+"/$SHARED_FEED_FOLDER") return@withLock false
-            mailbox.upload("$root/$lineId.bin",bytes)
-            val pendingLineEvents=latest.outbox.asSequence().mapNotNull(latest.events::eventById)
-                .filter { it.origin==self && it.text==event.text }.mapTo(hashSetOf()) { it.id }
+            val latest=repo.state.value
+            if(callHandshakeInProgress() || root!=latest.diskPath+"/$SHARED_FEED_FOLDER") return@withLock false
+            if(!latest.canPublishSharedFeedPost(self,wire.group,saved.events)) {
+                // Use individual delivery for the remaining members without replacing an earlier post.
+                retirePreparedPost(latest)
+                return@withLock false
+            }
+            val permitPublication={
+                val current=repo.state.value
+                !callHandshakeInProgress() && root==current.diskPath+"/$SHARED_FEED_FOLDER" &&
+                    current.canPublishSharedFeedPost(self,wire.group,saved.events)
+            }
+            val path="$root/$lineId.bin"
+            val uploadedPost=if(mailbox is DiskApi) mailbox.uploadIf(path,bytes,allowed=permitPublication)
+                else if(permitPublication()) { mailbox.upload(path,bytes); true } else false
+            if(!uploadedPost) {
+                val current=repo.state.value
+                if(root==current.diskPath+"/$SHARED_FEED_FOLDER" &&
+                    !current.canPublishSharedFeedPost(self,wire.group,saved.events)) retirePreparedPost(current)
+                return@withLock false
+            }
+            val pendingLineEvents=pendingCopies(latest)
             updateProgress { previous ->
                 // A late direct fallback must never replace a post that offline members still need.
                 markUploaded(previous,saved.events).copy(sharedFeedPublished=previous.sharedFeedPublished+(lineId to pendingLineEvents))
@@ -1074,9 +1114,12 @@ class DiskTransport internal constructor(
         sharedFeedPollInterval[peer.id]=idleInterval
         nextSharedFeedPoll[peer.id]=now+idleInterval
         val folder="/$SHARED_FEED_FOLDER"
-        val timestamps=mutableMapOf<String,String>()
         val capturedAt=System.currentTimeMillis()
-        val cutoff=(lastCompleteFeedScan[peer.id] ?: (capturedAt-48*60*60_000L))-120_000L
+        val scanKey=digest((state.diskPath+"\n"+peer.id+"\n"+peer.diskUrl).encodeToByteArray())
+        val backlog=sharedFeedBacklog[scanKey]
+        val timestamps=backlog?.files?.toMutableMap() ?: mutableMapOf()
+        val lastPersisted=progress!!.sharedFeedScannedAt[scanKey]
+        val cutoff=sharedFeedScanCutoff(backlog?.capturedAt ?: sharedFeedRecentScans[scanKey] ?: lastPersisted)
         try {
             mailbox.listRecentGroupPosts(peer.diskUrl,folder,cutoff) { name,time -> timestamps[name]=time }
         } catch(e:DiskHttpException) {
@@ -1129,18 +1172,32 @@ class DiskTransport internal constructor(
             wake.trySend(Unit)
         }
         completed.forEach { receipts.record(it) }
-        if(completed.size==pending.size) lastCompleteFeedScan[peer.id]=capturedAt
+        if(completed.size==pending.size) {
+            if(lastPersisted==null || capturedAt-lastPersisted>=5*60_000L) {
+                updateProgress { saved ->
+                    val checkpoints=(saved.sharedFeedScannedAt+(scanKey to capturedAt)).entries
+                        .sortedByDescending { it.value }.take(2048).associate { it.key to it.value }
+                    saved.copy(sharedFeedScannedAt=checkpoints)
+                }
+            }
+            sharedFeedRecentScans[scanKey]=capturedAt
+            sharedFeedBacklog.remove(scanKey)
+        } else {
+            val leftovers=pending.toHashSet().apply { removeAll(completed) }
+            sharedFeedBacklog[scanKey]=SharedFeedScan(capturedAt,timestamps.filterKeys(leftovers::contains))
+        }
     }
 
     private fun groupBlobLock(id: String):Mutex = groupBlobLocks[(id.hashCode() and Int.MAX_VALUE)%groupBlobLocks.size]
 
-    private suspend fun groupBlobFor(event:Event):GroupBlobKey {
+    private suspend fun groupBlobFor(event:Event,mayPublish:()->Boolean):GroupBlobKey? {
         val wire=codec.decodeFromString<GroupWire>(event.text)
         val line=requireNotNull(wire.line)
         require(validId(line.id))
         val file=requireNotNull(event.attachment)
         val root=repo.state.value.diskPath+"/group-media"
         return groupBlobLock(line.id).withLock {
+            if(!mayPublish()) return@withLock null
             val record=groupBlobRecord(root,line.id,file.sha256)
             val saved=if(files.exists(record)) codec.decodeFromString<GroupBlobUpload>(files.read(record).decodeToString())
                 else GroupBlobUpload(GroupBlobKey.create()).also { files.write(record,codec.encodeToString(it).encodeToByteArray()) }
@@ -1165,9 +1222,10 @@ class DiskTransport internal constructor(
                 }
                 val bytes=repo.attachmentBytes(repo.identity.id,file)
                 val encrypted=saved.key.encrypt(wire.group,line.id,repo.identity.id,file,bytes)
-                api.upload(path,encrypted) {
-                    transferProgress.update { progress -> progress+(event.id to it) }
-                }
+                val uploaded=api.uploadIf(path,encrypted,onProgress={ fraction ->
+                    transferProgress.update { progress -> progress+(event.id to fraction) }
+                },allowed=mayPublish)
+                if(!uploaded) return@withLock null
                 files.write(record,codec.encodeToString(saved.copy(uploaded=true,ciphertextHash=digest(encrypted),checkedAt=now)).encodeToByteArray())
             } else if(checkRemote) {
                 files.write(record,codec.encodeToString(saved.copy(checkedAt=now)).encodeToByteArray())
@@ -1645,17 +1703,22 @@ class DiskTransport internal constructor(
         // Receive messages/call offers before attempting a potentially blocked large upload.
         if(signalQueue.none { it.first==peer.id } && attachmentJobs.keys.none { it.startsWith(peer.id+":") }) eligible.firstOrNull {
             it.attachment != null && attachmentJobs[peer.id+":"+it.id]?.isActive != true &&
-                (attachmentRetry[it.id] ?: 0L) <= android.os.SystemClock.elapsedRealtime()
+                (attachmentRetry[it.id] ?: 0L) <= android.os.SystemClock.elapsedRealtime() &&
+                groupMailboxPublication(peer.id,listOf(it))?.invoke()!=false
         }?.let { event ->
             val key=peer.id+":"+event.id
             val worker=scope.launch(start=CoroutineStart.LAZY) {
                 try {
                     attachmentUploads.withPermit {
-                        if(event.id !in repo.state.value.outbox) return@withPermit
-                        val blob=if(event.isGroupWire("meshLine")) groupBlobFor(event) else null
+                        val allowed=groupMailboxPublication(peer.id,listOf(event))
+                        if(event.id !in repo.state.value.outbox || allowed?.invoke()==false) return@withPermit
+                        val blob=if(event.isGroupWire("meshLine")) {
+                            groupBlobFor(event,requireNotNull(allowed)) ?: return@withPermit
+                        } else null
                         val bytes=if(blob==null) repo.attachmentBytes(repo.identity.id,requireNotNull(event.attachment)) else null
                         if(event.id !in repo.state.value.outbox) return@withPermit
-                        uploadEvent(peer,event.id,CloudPayload(packet=Packet(name=own.name,status=publishedStatus,event=event),groupBlob=blob),bytes)
+                        val payload=CloudPayload(packet=Packet(name=own.name,status=publishedStatus,event=event),groupBlob=blob)
+                        if(!uploadEvent(peer,event.id,payload,bytes)) return@withPermit
                         sendErrors.remove(event.id)
                         attachmentRetry.remove(event.id)
                         if(event.isGroupWire("meshLine") || event.isGroupWire("line") || event.isGroupWire("say")) {
@@ -1730,33 +1793,61 @@ class DiskTransport internal constructor(
         }
     }
 
-    private suspend fun uploadEvent(peer:Peer,id:String,payload:CloudPayload,attachmentBytes:ByteArray?=null) {
+    private fun groupMailboxPublication(peer:String,events:List<Event>):(()->Boolean)? {
+        val scopes=events.mapNotNull { event -> event.groupMailboxContentScope()?.let { event.id to it } }
+        if(scopes.isEmpty()) return null
+        val path=repo.state.value.diskPath
+        val self=repo.identity.id
+        return {
+            val state=repo.state.value
+            val callInProgress=callHandshakeInProgress()
+            state.diskPath==path && scopes.all { (id,group) ->
+                state.canPublishGroupMailboxContent(self,peer,id,group,callInProgress)
+            }
+        }
+    }
+
+    private suspend fun uploadEvent(peer:Peer,id:String,payload:CloudPayload,attachmentBytes:ByteArray?=null):Boolean {
+        val allowed=groupMailboxPublication(peer.id,listOfNotNull(payload.packet?.event))
+        if(allowed?.invoke()==false) return false
         sendingToDisk.update { it+id }
         try {
             val report:((Float)->Unit)?=if(payload.packet?.event?.attachment!=null) ({ fraction ->
                 transferProgress.update { progress -> progress+(id to maxOf(fraction,progress[id] ?: 0f)) }
             }) else null
-            upload(peer,"${diskAttemptName(peer.id,id)}.bin",payload,report,attachmentBytes)
+            val (name,attempt)=diskAttempt(id)
+            val published=try { upload(peer,"$name.bin",payload,report,attachmentBytes,allowed) }
+            catch(e:CancellationException) { throw e }
+            catch(e:Exception) {
+                recordDiskAttempt(peer.id,id,attempt)
+                throw e
+            }
+            if(!published) return false
+            recordDiskAttempt(peer.id,id,attempt)
             updateProgress { markUploaded(it,setOf(id)) }
             receiveWake.trySend(Unit)
+            return true
         } finally {
             sendingToDisk.update { it-id }
         }
     }
 
-    private fun diskAttemptName(peer:String,id:String):String {
+    private fun diskAttempt(id:String):Pair<String,Int?> {
+        val saved=progress!!
+        if(id !in saved.uploaded) return id to null
+        val attempt=((saved.retryAttempts[id] ?: 0)+1).coerceAtMost(Int.MAX_VALUE-1)
+        return diskBatchId("retry",listOf(id,attempt.toString())) to attempt
+    }
+
+    private fun recordDiskAttempt(peer:String,id:String,attempt:Int?) {
+        if(attempt==null) return
         val now=ackClock()
-        var attempt:Int?=null
-        if(id !in progress!!.uploaded) return id
         updateProgress { saved ->
             if(id !in saved.uploaded) return@updateProgress saved
-            val count=((saved.retryAttempts[id] ?: 0)+1).coerceAtMost(Int.MAX_VALUE-1)
-            attempt=count
-            saved.copy(retryAttempts=saved.retryAttempts+(id to count),
-                batchFallback=saved.batchFallback+(id to nextDiskAckCheck(now,count)))
+            saved.copy(retryAttempts=saved.retryAttempts+(id to attempt),
+                batchFallback=saved.batchFallback+(id to nextDiskAckCheck(now,attempt)))
         }
         nextAckRetry[peer]=now+60_000L
-        return attempt?.let { diskBatchId("retry",listOf(id,it.toString())) } ?: id
     }
 
     private fun markUploaded(saved:CloudProgress,ids:Set<String>):CloudProgress {
@@ -1767,18 +1858,24 @@ class DiskTransport internal constructor(
     }
 
     private suspend fun uploadTextBatch(peer:Peer,packets:List<Packet>) {
-        val orderedIds=packets.map { requireNotNull(it.event).id }
+        val eligible=packets.filter { groupMailboxPublication(peer.id,listOf(requireNotNull(it.event)))?.invoke()!=false }
+        if(eligible.isEmpty()) return
+        val events=eligible.map { requireNotNull(it.event) }
+        val orderedIds=events.map { it.id }
         val ids=orderedIds.toSet()
-        val name=if(packets.size==1) diskAttemptName(peer.id,orderedIds.single()) else diskBatchId("texts",orderedIds)
-        val payload=if(packets.size==1) CloudPayload(packet=packets.single()) else CloudPayload(packets=packets)
+        val (name,attempt)=if(eligible.size==1) diskAttempt(orderedIds.single()) else diskBatchId("texts",orderedIds) to null
+        val allowed=groupMailboxPublication(peer.id,events)
+        val payload=if(eligible.size==1) CloudPayload(packet=eligible.single()) else CloudPayload(packets=eligible)
         sendingToDisk.update { it+ids }
         try {
-            upload(peer,"$name.bin",payload)
+            if(!upload(peer,"$name.bin",payload,mayPublish=allowed)) return
+            if(attempt!=null) recordDiskAttempt(peer.id,orderedIds.single(),attempt)
             updateProgress { markUploaded(it,ids) }
-            app.submarine.Diagnostics.info { "Disk text publication messages=${packets.size}" }
+            app.submarine.Diagnostics.info { "Disk text publication messages=${eligible.size}" }
             receiveWake.trySend(Unit)
         } catch(e:CancellationException) { throw e }
         catch(e:Exception) {
+            if(attempt!=null) recordDiskAttempt(peer.id,orderedIds.single(),attempt)
             val retryAt=android.os.SystemClock.elapsedRealtime()+5_000
             for(id in ids) {
                 attachmentRetry[id]=retryAt

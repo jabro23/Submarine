@@ -136,4 +136,15 @@
     <string name="direct_chat_idle_open_value">Диалог открыт хотя бы у одного · %1$d мин</string>
     <string name="direct_chat_idle_hint">Для каждого случая используется большее из двух значений собеседников. Служебные пакеты не сбрасывают таймер бездействия.</string>
     <string name="attachment_retake_photo">Переснять</string>
+    <string name="group_delivery_direct">Доставка от автора каждому участнику</string>
+    <string name="group_delivery_mixed">Часть маршрутов ещё согласуется</string>
+    <string name="group_delivery_compat">Доставка в режиме совместимости</string>
+    <string name="group_delivery_compat_hint">В режиме совместимости сообщения могут пересылаться через администратора группы.</string>
+    <string name="group_no_admin_relay">Мои сообщения без пересылки через администратора</string>
+    <string name="group_no_admin_relay_hint">Настройка действует для отправки с этого профиля. При неполном маршруте текст, вложения и радиограммы остаются в поле ввода. Администратор получает сообщения как обычный участник. При доставке через Диск используются отдельные зашифрованные пакеты.</string>
+    <string name="group_no_admin_relay_wait">Дождитесь согласования маршрутов со всеми участниками.</string>
+    <string name="group_no_admin_relay_pending">Дождитесь отправки ранее поставленных в очередь сообщений через администратора.</string>
+    <string name="group_no_admin_relay_action">Для этого действия нужен маршрут через администратора. Настройка отправки запрещает такую пересылку.</string>
+    <string name="group_no_admin_relay_router">Роутер не поддерживает запрет пересылки через администратора для этого профиля.</string>
+    <string name="group_no_admin_relay_public_file">В этом режиме нельзя отправлять файлы по публичным ссылкам. Прикрепите файл как зашифрованное вложение.</string>
 </resources>

@@ -30,7 +30,9 @@ import kotlinx.serialization.encodeToString
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val openRelayRequests:List<GroupInvitationProposal> = emptyList(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
-    val invitationVersion:Long=0
+    val invitationVersion:Long=0,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val noAdminRelay:Boolean=false
 ) {
     constructor(group:SubGroup):this(group.id,group.admin,group.title,group.members,group.pending,
         group.invited,group.version,group.status,group.statusVersion,
@@ -39,13 +41,13 @@ import kotlinx.serialization.encodeToString
         if(group.invited && group.relayBroker!=null && group.relayRequest!=null)
             ProfileGroupRelay(group.relayBroker,group.relayRequest,group.relayExpiresAt,group.relayAccepted) else null,
         group.invitationProposals.filter { it.relayVersion>0 && it.status==GroupProposalStatus.SENT && it.target in group.pending },
-        group.invitationVersion.takeIf { group.invited } ?: 0)
+        group.invitationVersion.takeIf { group.invited } ?: 0,group.noAdminRelay)
 
     fun restore()=SubGroup(id,admin,title,members,pending,invited,version=version,
         status=status,statusVersion=statusVersion,memberNames=memberNames,scopedInvitationKeys=scopedInvitationKeys,
         invitationVersion=invitationVersion,invitationProposals=openRelayRequests,
         relayBroker=relay?.broker,relayRequest=relay?.request,relayExpiresAt=relay?.expiresAt ?: 0,
-        relayAccepted=relay?.accepted==true)
+        relayAccepted=relay?.accepted==true,noAdminRelay=noAdminRelay)
 }
 @Serializable internal data class ProfileGroupRelay(val broker:String,val request:String,val expiresAt:Long,val accepted:Boolean)
 @Serializable internal data class RouterBotProfile(

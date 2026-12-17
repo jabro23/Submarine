@@ -56,6 +56,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.submarine.core.*
 import app.submarine.data.Repository
+import app.submarine.data.GroupRouteNotReady
 import app.submarine.net.PublicGroupJoinClient
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
@@ -621,6 +622,32 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 verticalArrangement=Arrangement.spacedBy(10.dp)) {
                                 if(management==GroupSection.Info) {
                                     item { Text(stringResource(LocalizedStrings.ui_about_the_group),style=MaterialTheme.typography.titleLarge) }
+                                    if(!group.closed && !group.invited && repo.identity.id in group.members) item("group-delivery-privacy") {
+                                        val authorRoutes=remember(group.members,group.deliveryRoster,group.progressivePeers,
+                                            group.transportInvitations,group.scopedInvitationKeys,state.peers,state.diskUrl) {
+                                            repo.groupAuthorRoutes(state,group)
+                                        }
+                                        val routeLabel=when {
+                                            authorRoutes.isEmpty() -> LocalizedStrings.group_delivery_compat
+                                            authorRoutes.size==group.members.size-1 -> LocalizedStrings.group_delivery_direct
+                                            else -> LocalizedStrings.group_delivery_mixed
+                                        }
+                                        Surface(modifier=Modifier.cardBackdrop(22.dp),shape=RoundedCornerShape(22.dp),
+                                            color=frostedTint(MaterialTheme.colorScheme.surfaceContainer)) {
+                                            Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                                                Text(stringResource(routeLabel),style=MaterialTheme.typography.titleSmall)
+                                                if(authorRoutes.size!=group.members.size-1 || authorRoutes.isEmpty()) {
+                                                    Text(stringResource(LocalizedStrings.group_delivery_compat_hint),
+                                                        style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                                Toggle(stringResource(LocalizedStrings.group_no_admin_relay),group.noAdminRelay,!busy) { enabled ->
+                                                    run { repo.setGroupNoAdminRelay(group.id,enabled) }
+                                                }
+                                                Text(stringResource(LocalizedStrings.group_no_admin_relay_hint),
+                                                    style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                        }
+                                    }
                                     item { MenuOption(Icons.Outlined.PushPin,stringResource(LocalizedStrings.option_chatshortcut_pin),stringResource(LocalizedStrings.group_messages),{pins.choose(false); pins.listing=true},true) }
                                     item { MenuOption(Icons.Outlined.AttachFile,stringResource(LocalizedStrings.conversation_attachments),
                                         stringResource(LocalizedStrings.attachments_open_hint),{showAttachments=true},true) }
@@ -1193,7 +1220,15 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                     try { repo.sendGroup(group.id,outgoing,files,reply?.id,radiogram=radio); reply=null; draft=""; attachments=emptyList(); follow=true }
                                     finally { preparing=false }
                                 }
-                            },limit=3000,repo=repo,groupMacros=true,onVideoRecordingChanged={recordingCircle=it},showDraftOverlay=false,showReplyOverlay=false,panelOpacity=if(hasWallpaper) state.conversationPanelOpacity else 0f,sendCircle={file -> remindDiskSignIn(); repo.sendGroup(group.id,"",listOf(file))},preparing=preparing && oversized==null,clearAttachments={attachments=emptyList()},attachmentPickerOpen=picking,discardAttachment={ voice -> attachments=attachments.filterNot { it.id==voice.id } },onGif={attachments=(attachments+it).take(10)},attachmentInside=state.attachmentInsideComposer,attachmentInHeader=state.attachmentShortcut,scrolledBackdrop=scrolledBackdrop,navigationInset=bottomInset,conversationWallpaper=hasWallpaper)
+                            },limit=3000,repo=repo,groupMacros=true,onVideoRecordingChanged={recordingCircle=it},showDraftOverlay=false,showReplyOverlay=false,panelOpacity=if(hasWallpaper) state.conversationPanelOpacity else 0f,sendCircle={ file ->
+                                remindDiskSignIn()
+                                try { repo.sendGroup(group.id,"",listOf(file)) }
+                                catch(e:GroupRouteNotReady) {
+                                    if(attachments.size>=10) throw e
+                                    attachments=attachments+file
+                                    error=e.localizedMessage.orEmpty()
+                                }
+                            },preparing=preparing && oversized==null,clearAttachments={attachments=emptyList()},attachmentPickerOpen=picking,discardAttachment={ voice -> attachments=attachments.filterNot { it.id==voice.id } },onGif={attachments=(attachments+it).take(10)},attachmentInside=state.attachmentInsideComposer,attachmentInHeader=state.attachmentShortcut,scrolledBackdrop=scrolledBackdrop,navigationInset=bottomInset,conversationWallpaper=hasWallpaper)
                         }
                         } }
                         val chosenId=chosen

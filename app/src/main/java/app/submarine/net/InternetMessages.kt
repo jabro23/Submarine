@@ -86,7 +86,8 @@ internal class InternetMessages(
     private val reportRoute:(String,InternetLinkDetails)->Unit={ _,_-> },
     private val localReadiness:()->Boolean?=BackgroundConnection::directReadinessNow,
     private val elapsedNow:()->Long=SystemClock::elapsedRealtime,
-    private val onGroupDiskReady:(String)->Unit={}
+    private val onGroupDiskReady:(String)->Unit={},
+    private val retainBackgroundLink:()->Boolean={ BackgroundConnection.active.value || BackgroundConnection.directServiceActive.value }
 ) {
     private val context=context.applicationContext
     private val servers=RtcServers(context)
@@ -133,14 +134,17 @@ internal class InternetMessages(
                 resumePeer=focus?.takeIf { sessions[it]?.open==true } ?: resumePeer
             }
             focus?.let { sessions[it]?.sendTyping(false) }
+            sessions.values.forEach { it.announceFocus(now) }
             typingUntil=0
             pendingProbes.value=emptyMap()
             answeredProbes.clear()
             return@withContext
         }
         val paused=backgroundSince
-        if(paused!=null && now-paused>=BACKGROUND_GRACE) sessions.values.toList().forEach { it.close() }
+        if(paused!=null && now-paused>=BACKGROUND_GRACE) sessions.values.toList()
+            .filterNot { it.canStayInBackground() }.forEach { it.close() }
         backgroundSince=null
+        if(paused!=null) sessions.values.forEach { it.announceFocus(now) }
         val peer=focus
         if(peer!=null && peer !in sessions &&
             (peer==resumePeer || paused!=null && repo.state.value.directProbeOnOpen)) {
@@ -264,13 +268,13 @@ internal class InternetMessages(
         for(session in sessions.values.toList()) {
             session.clearFinished(state.outbox,uploaded,now)
             when {
-                !enabled(session.peer) || backgroundExpired -> session.close()
+                !enabled(session.peer) || backgroundExpired && !session.canStayInBackground() -> session.close()
                 session.disconnectedAt?.let { now-it>=ICE_DISCONNECT_GRACE }==true -> session.close(reconnect=true)
                 (if(session.open) session.idleExpired(now) else now-session.activityAt>DIRECT_CONNECT_TIMEOUT) -> {
                     if(!session.open) Diagnostics.info { "direct messages: signaling or ICE timed out" }
                     session.close()
                 }
-                session.open && BackgroundConnection.visible -> session.keepAlive(now)
+                session.open && (BackgroundConnection.visible || session.canStayInBackground()) -> session.keepAlive(now)
             }
         }
         if(!state.internetMessages || !BackgroundConnection.visible) return@withContext
@@ -417,6 +421,7 @@ internal class InternetMessages(
         private val chatIdle=ChatIdleWindow(elapsedNow())
         private var usesRelay:Boolean=false
         private val waiting=linkedMapOf<String,Long>()
+        private val sentReceipts=DirectReceiptWindow()
         private val waitingCalls=linkedMapOf<String,CompletableDeferred<Boolean>>()
         private val connection=checkNotNull(factory.createPeerConnection(
             PeerConnection.RTCConfiguration(servers.ordered().map {
@@ -602,6 +607,7 @@ internal class InternetMessages(
             if(waiting.size>=4) return false
             if(!send(InternetFrame(id,event=event))) return false
             waiting[event.id]=now
+            sentReceipts.record(event.id,now)
             sending.value=sending.value+event.id
             activityAt=now
             chatIdle.activity(now)
@@ -609,6 +615,7 @@ internal class InternetMessages(
         }
 
         fun clearFinished(outbox:Collection<String>,uploaded:Set<String>,now:Long) {
+            sentReceipts.expire(now)
             val finished=waiting.filter { (id,sentAt) -> id !in outbox || id in uploaded || now-sentAt>=3_000 }.keys
             if(finished.isEmpty()) return
             for(id in finished) {
@@ -630,14 +637,18 @@ internal class InternetMessages(
             }
         }
 
-        fun idleExpired(now:Long)=chatIdle.expired(now,focus==peer,remoteChatOpen,repo.state.value.chatIdlePolicy,remoteIdlePolicy)
+        fun canStayInBackground()=open && !usesRelay && retainBackgroundLink()
+
+        private fun localChatOpen()=BackgroundConnection.visible && focus==peer
+
+        fun idleExpired(now:Long)=chatIdle.expired(now,localChatOpen(),remoteChatOpen,repo.state.value.chatIdlePolicy,remoteIdlePolicy)
 
         fun announceFocus(now:Long) {
             idleExpired(now)
             if(!open || disconnectedAt!=null) return
             val policy=repo.state.value.chatIdlePolicy.normalized()
             if(policy!=announcedIdlePolicy && send(InternetFrame(id,chatIdlePolicy=policy))) announcedIdlePolicy=policy
-            if(send(InternetFrame(id,chatOpen=focus==peer))) keepAliveAt=now
+            if(send(InternetFrame(id,chatOpen=localChatOpen()))) keepAliveAt=now
         }
 
         fun keepAlive(now:Long) {
@@ -710,12 +721,14 @@ internal class InternetMessages(
                     val receipt=repo.receive(peer,Packet(name=recipient.name,status=recipient.status,event=event)).acknowledgment
                     if(live && receipt!=null) send(InternetFrame(id,receipt=receipt))
                 }
-                frame.receipt?.takeIf { waiting.containsKey(it) }?.let { receipt ->
+                frame.receipt?.takeIf { sentReceipts.accepts(it,elapsedNow()) }?.let { receipt ->
                     repo.state.value.events.find { it.id==receipt && it.chatId==peer && it.origin==repo.identity.id &&
                         it.id in repo.state.value.outbox }?.let {
                         repo.acknowledge(it,if(usesRelay) MessageRoute.WEBRTC_RELAY else MessageRoute.WEBRTC)
                     }
+                    sentReceipts.remove(receipt)
                     waiting.remove(receipt)
+                    diskFallback.remove(receipt)
                     sending.value=sending.value-receipt
                 }
             } catch(e:CancellationException) { throw e }

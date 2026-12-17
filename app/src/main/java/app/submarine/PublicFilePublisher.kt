@@ -29,6 +29,12 @@ internal class PublicFilePublisher(private val app:SubmarineApp) {
         mutex.withLock {
             checkOpenSharing()
             val repo=app.repository
+            fun checkRecipient() {
+                check(repo.state.value.groups.none { it.id==recipient && it.noAdminRelay }) {
+                    app.getString(R.string.group_no_admin_relay_public_file)
+                }
+            }
+            checkRecipient()
             val profile=repo.identity.id
             val receipt=newId()
             val record=PREFIX+receipt
@@ -42,6 +48,7 @@ internal class PublicFilePublisher(private val app:SubmarineApp) {
             },beforePublish={
                 checkOpenSharing()
                 check(folderId(api)==folder) { "Аккаунт Диска изменился" }
+                checkRecipient()
             },progress=progress)
             checkOpenSharing()
             check(app.repository===repo && repo.identity.id==profile)
@@ -49,7 +56,7 @@ internal class PublicFilePublisher(private val app:SubmarineApp) {
             save(record,checkNotNull(operation).copy(enqueuePossible=true))
             val message="Файл без шифрования · $name\n$url"
             if(repo.state.value.groups.any { it.id==recipient })
-                repo.sendGroup(recipient,message,emptyList(),shareReceipt=receipt)
+                repo.sendGroup(recipient,message,emptyList(),shareReceipt=receipt,publicFileLink=true)
             else repo.send(recipient,message,shareReceipt=receipt)
             files.delete(record)
         }

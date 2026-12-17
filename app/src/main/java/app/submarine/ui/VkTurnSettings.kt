@@ -34,23 +34,13 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import app.submarine.SubmarineApp
 import app.submarine.core.validVkCallLink
+import app.submarine.net.isVkLoginPage
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 private const val VK_DESKTOP_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 private const val VK_MOBILE_UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
-/** VK login can move between m.vk.com, id.vk.com, login.vk.com and oauth.vk.com. */
-private fun isVkLoginUrl(value: String): Boolean {
-    val uri = runCatching { android.net.Uri.parse(value) }.getOrNull() ?: return false
-    val host = uri.host.orEmpty().lowercase(java.util.Locale.ROOT)
-    val path = uri.path.orEmpty().lowercase(java.util.Locale.ROOT)
-    if (host == "vk.me" || host.endsWith(".vk.me")) return true
-    if (host.startsWith("id.vk.") || host.startsWith("login.vk.") ||
-        host.startsWith("oauth.vk.") || host.startsWith("connect.vk.")) return true
-    if ((host == "m.vk.com" || host == "m.vk.ru") && path.contains("login")) return true
-    return Regex("""(?i)(login|signin|auth|oauth)""").containsMatchIn(value)
-}
 
 private fun vkLoginHint(context: android.content.Context, stage: String): String = context.getString(when(stage) {
     "sms" -> LocalizedStrings.ui_vk_login_sms
@@ -117,7 +107,7 @@ private fun vkLoginHint(context: android.content.Context, stage: String): String
             try {
                 store.load()
                 val loginPage = !validVkCallLink(authorizationPage) &&
-                    (isVkLoginUrl(authorizationPage) || authorizationPage == app.submarine.net.VK_MOBILE_LOGIN)
+                    (isVkLoginPage(authorizationPage) || authorizationPage == app.submarine.net.VK_MOBILE_LOGIN)
                 if (loginPage) {
                     open = false
                     onLoginRequired?.invoke(authorizationPage) ?: onClose()
@@ -282,20 +272,23 @@ private fun vkLoginHint(context: android.content.Context, stage: String): String
         save={ ids -> act { store.setShareWith(ids) } }
     )
     if(open) {
-        val showPage=manual || challenge
-        LaunchedEffect(sessionLink,showPage) {
-            if(!showPage && (vkSignedIn || authorizationPage != null)) {
-                kotlinx.coroutines.delay(11_000)
-                manual=true
-            }
-        }
         var fullPage by remember(sessionLink) { mutableStateOf(false) }
         var webGeneration by remember { mutableIntStateOf(0) }
-        val web=remember(sessionLink,webGeneration) { WebView(context).apply {
+        var showSlowPage by remember(sessionLink,webGeneration) { mutableStateOf(false) }
+        val showPage=manual || challenge || showSlowPage
+        LaunchedEffect(sessionLink,webGeneration,vkSignedIn,authorizationPage) {
+            if(vkSignedIn || authorizationPage!=null) {
+                kotlinx.coroutines.delay(20_000)
+                showSlowPage=true
+            }
+        }
+        val web=remember(sessionLink,webGeneration) {
+            val hasAccountSession=VkWebSession.refresh()
+            WebView(context).apply {
                 settings.javaScriptEnabled=true; settings.domStorageEnabled=true; settings.allowFileAccess=false; settings.allowContentAccess=false
                 settings.useWideViewPort=true; settings.loadWithOverviewMode=true
                 settings.builtInZoomControls=true; settings.displayZoomControls=false
-                settings.userAgentString=if(isVkLoginUrl(sessionLink)) VK_MOBILE_UA else VK_DESKTOP_UA
+                settings.userAgentString=if(isVkLoginPage(sessionLink)) VK_MOBILE_UA else VK_DESKTOP_UA
                 CookieManager.getInstance().setAcceptCookie(true)
                 val origins=setOf(
                     "https://vk.ru","https://vk.com","https://calls.vk.ru","https://calls.vk.com","https://calls.okcdn.ru",
@@ -304,7 +297,7 @@ private fun vkLoginHint(context: android.content.Context, stage: String): String
                     "https://connect.vk.com","https://connect.vk.ru","https://vk.me")
                 webViewClient=object: WebViewClient() {
                     override fun onPageStarted(view:WebView,url:String,favicon:android.graphics.Bitmap?) {
-                        val loginPage=isVkLoginUrl(url)
+                        val loginPage=isVkLoginPage(url)
                         if(loginPage && authorizationPage != null) {
                             view.stopLoading()
                             open = false
@@ -340,6 +333,9 @@ private fun vkLoginHint(context: android.content.Context, stage: String): String
                     override fun onPageFinished(view:WebView,url:String) {
                         if(manual) view.evaluateJavascript("window.submarineManual=true",null)
                         CookieManager.getInstance().flush()
+                        if(validVkCallLink(sessionLink) && !isVkLoginPage(url) && VkWebSession.refresh()) {
+                            view.evaluateJavascript("window.submarineSignedIn=true",null)
+                        }
                     }
                     override fun shouldOverrideUrlLoading(view:WebView, request:WebResourceRequest):Boolean {
                         val url=request.url
@@ -358,7 +354,7 @@ private fun vkLoginHint(context: android.content.Context, stage: String): String
                         val data=runCatching {JSONObject(msg.data.orEmpty())}.getOrNull()
                         if(data!=null) {
                             val kind=data.optString("kind")
-                            if(kind=="login") {
+                            if(kind=="login" && mainFrame) {
                                 manual=true
                                 loginHint=vkLoginHint(context,data.optString("stage"))
                             } else if(mainFrame && kind in setOf("refreshRequest","servers")) act {
@@ -371,7 +367,7 @@ private fun vkLoginHint(context: android.content.Context, stage: String): String
                     WebViewCompat.addDocumentStartJavaScript(this,context.assets.open("vk-call.js").bufferedReader().use {it.readText()},origins)
                     val guestScript = context.assets.open("vk-guest.js").bufferedReader().use { it.readText() }
                     WebViewCompat.addDocumentStartJavaScript(this,
-                        if(vkSignedIn) "window.submarineSignedIn = true;\n" + guestScript else guestScript, origins)
+                        if(hasAccountSession) "window.submarineSignedIn = true;\n" + guestScript else guestScript, origins)
                     WebViewCompat.addDocumentStartJavaScript(this,context.assets.open("vk-promo.js").bufferedReader().use {it.readText()},origins)
                     fun loadWhenReady(attempt: Int) {
                         if(isAttachedToWindow) loadUrl(sessionLink)
@@ -406,7 +402,6 @@ private fun vkLoginHint(context: android.content.Context, stage: String): String
         if(showPage) VkPageDialog(focused,{open=false; if(authorizationPage != null) onClose()},
             actionLabel,
             {
-                manual=true
                 if(challenge) fullPage=!fullPage else if(offerSignIn) {
                     open=false
                     onLoginRequired?.invoke(app.submarine.net.VK_MOBILE_LOGIN)
@@ -433,7 +428,7 @@ private fun vkLoginHint(context: android.content.Context, stage: String): String
                             it.isVerticalScrollBarEnabled=!focused
                             it.isHorizontalScrollBarEnabled=!focused
                             it.overScrollMode=if(focused) android.view.View.OVER_SCROLL_NEVER else android.view.View.OVER_SCROLL_IF_CONTENT_SCROLLS
-                            if(manual || challenge) it.evaluateJavascript("window.submarineManual=true",null)
+                            if(manual) it.evaluateJavascript("window.submarineManual=true",null)
                             it.focusVkChallenge(focused)
                         },modifier=Modifier.fillMaxSize())
                     }

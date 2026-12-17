@@ -34,7 +34,8 @@ LIMIT = 21 * 1024 * 1024
 MESSAGE_ID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 COMMAND_FILES = ("weather", "weather_hourly", "weather_daily", "radiation", "radiation_history")
 SOURCE_FILES = {"weather.json": "weather_cache.json", "radiation.json": "rad_history.json"}
-BOT_VERSION = "detailed-format-9"
+BOT_VERSION = "detailed-format-10"
+COMMAND_MAX_AGE_MS = 60 * 60 * 1000
 PROGRESSIVE_GROUP_EPOCH = 1
 SHARED_FEED_CAPABILITY = "shared-feed-v1"
 SHARED_FEED_PATH = "/group-feed"
@@ -65,7 +66,10 @@ def load_profile(path, password):
         raise ValueError("Нужен файл .sbot из Submarine Bot")
     salt, nonce, body = raw[len(MAGIC):len(MAGIC)+16], raw[len(MAGIC)+16:len(MAGIC)+28], raw[len(MAGIC)+28:]
     key = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 600_000, 32)
-    return json.loads(AESGCM(key).decrypt(nonce, body, MAGIC))
+    profile = json.loads(AESGCM(key).decrypt(nonce, body, MAGIC))
+    if profile.get("group", {}).get("noAdminRelay"):
+        raise ValueError("Этот профиль запрещает пересылку через администратора, которую использует роутер")
+    return profile
 
 
 def kotlin_bytes(values):
@@ -804,7 +808,7 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
     group = profile["group"]
     cutoff = max(profile["exportedAt"] - 30_000, millis() - 172_800_000)
     if shared:
-        cutoff = max(cutoff, millis()-300_000)
+        cutoff = max(cutoff, millis()-COMMAND_MAX_AGE_MS)
     with db:
         db.execute("""CREATE TABLE IF NOT EXISTS received_events(
             id TEXT PRIMARY KEY, digest TEXT NOT NULL, received_at INTEGER NOT NULL)""")
@@ -895,7 +899,7 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
             version = wire.get("version")
             if (wire.get("op") == "line" and isinstance(row, dict) and type(version) is int
                     and version > group["version"] and row.get("author") not in group["members"]
-                    and isinstance(row.get("time"), int) and row["time"] >= millis()-300_000):
+                    and isinstance(row.get("time"), int) and row["time"] >= max(profile["exportedAt"], millis()-COMMAND_MAX_AGE_MS)):
                 # The administrator's roster may arrive after a new member's command.
                 continue
         row = wire.get("line") if wire is not None else None
@@ -961,13 +965,18 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
                             and isinstance(row, dict) and not row.get("attachment") and not event.get("attachment") and not row.get("system")
                             and row.get("author") != profile["identity"] and row.get("author") in group["members"]
                             and MESSAGE_ID.fullmatch(row.get("id", ""))
-                            and max(profile["exportedAt"], millis()-300_000) <= row.get("time", 0) <= millis()+30_000):
+                            and type(row.get("time")) is int):
                         command = row.get("text", "").strip()
                         if command in ("/h", "/help."):
                             command = "/help"
+                        now_ms = millis()
+                        fresh = max(profile["exportedAt"], now_ms-COMMAND_MAX_AGE_MS) <= row["time"] <= now_ms+30_000
+                        known_command = command == "/help" or command in commands
+                        if known_command and not fresh:
+                            print(f"Команда пропущена вне окна обработки, возраст {now_ms-row['time']} мс", flush=True)
                         cooldown_key = row["author"] + "/" + command
                         previous = db.execute("SELECT at FROM cooldown WHERE command=?", (cooldown_key,)).fetchone()
-                        if ((command == "/help" or command in commands) and
+                        if (known_command and fresh and
                                 (not previous or millis()-previous[0]>=10_000) and
                                 db.execute("INSERT OR IGNORE INTO received VALUES (?,?)",
                                            ("command:"+row["id"], millis())).rowcount):

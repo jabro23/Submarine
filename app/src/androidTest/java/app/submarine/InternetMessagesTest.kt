@@ -64,6 +64,7 @@ class InternetMessagesTest {
         val aliceAttempts=AtomicInteger()
         val probeCount=AtomicInteger()
         val receivedOffer=MutableStateFlow<CallSignal?>(null)
+        val retainBackground=java.util.concurrent.atomic.AtomicBoolean(false)
         lateinit var one:InternetMessages
         lateinit var two:InternetMessages
         one=InternetMessages(context,alice,{ _,signal -> launch { two.accept(alice.identity.id,signal) } },
@@ -74,7 +75,7 @@ class InternetMessagesTest {
                 }
             } },
             online={ _,typing -> aliceLink.value=typing },connecting={ aliceAttempts.incrementAndGet() },
-            localReadiness={aliceNetwork.value},elapsedNow=clock)
+            localReadiness={aliceNetwork.value},elapsedNow=clock,retainBackgroundLink=retainBackground::get)
         two=InternetMessages(context,bob,{ _,signal -> launch { one.accept(bob.identity.id,signal) } },
             probePeer={ peer,probe -> launch {
                 one.answerProbe(bob.identity.id,probe)?.let { proof -> two.acceptProof(peer,proof) }
@@ -163,9 +164,13 @@ class InternetMessagesTest {
             assertEquals(listOf("Direct message on both routes"),messages(bob.state.value,alice.identity.id,bob.identity.id).map { it.text })
 
             val beforeResume=probeCount.get()
+            retainBackground.set(true)
             BackgroundConnection.visible=false
             one.visibilityChanged(false)
             timeOffset.addAndGet(16_000)
+            one.tick(emptySet())
+            assertNotNull("A foreground service keeps the established link past the background grace",aliceLink.value)
+            retainBackground.set(false)
             one.tick(emptySet())
             assertNull("A long pause closes the previous channel",aliceLink.value)
             assertEquals("The app must not probe while in the background",beforeResume,probeCount.get())

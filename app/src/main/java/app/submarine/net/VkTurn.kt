@@ -28,9 +28,21 @@ internal fun trustedVkPage(value:String):Boolean=runCatching {
     uri.scheme=="https" && uri.rawUserInfo==null && uri.port in listOf(-1,443) &&
         uri.host?.let { it=="vk.ru" || it=="vk.com" || it.endsWith(".vk.ru") || it.endsWith(".vk.com") }==true
 }.getOrDefault(false)
-private fun loginPage(value:String?):String? = value?.takeIf(::trustedVkPage)?.takeIf {
-    Regex("""(?i)(login|signin|auth|oauth|войти|авториз)""").containsMatchIn(it)
-}
+private val vkAuthSteps=setOf("login","signin","sign-in","auth","authcheck","oauth","authorize")
+
+internal fun isVkLoginPage(value:String):Boolean = runCatching {
+    val uri=java.net.URI(value)
+    if(!trustedVkPage(value)) return@runCatching false
+    val path=uri.path.orEmpty().lowercase(java.util.Locale.ROOT)
+    if(path.startsWith("/call/join/")) return@runCatching false
+    val host=uri.host
+    val authHost=host.substringBefore('.') in setOf("id","login","oauth","connect")
+    val action=uri.rawQuery.orEmpty().split('&').firstOrNull { it.startsWith("act=",ignoreCase=true) }
+        ?.substringAfter('=')?.lowercase(java.util.Locale.ROOT)
+    authHost || path.split('/').any { it in vkAuthSteps } || action in vkAuthSteps
+}.getOrDefault(false)
+
+private fun loginPage(value:String?):String? = value?.takeIf(::isVkLoginPage)
 private fun looksLikeLoginError(value:String?):Boolean =
     Regex("""(?i)(auth|login|signin|session|token|unauthorized|войти|авториз|сесси|логин)""").containsMatchIn(value.orEmpty())
 private val expiredInvitation = Regex("""(?:call|conference|invitation|join)[ _-]+link[ _-]+(?:has[ _-]+)?expired|(?:call|conference)[ _-]+has[ _-]+ended|срок действия ссылки на звонок ист[её]к|ссылка на звонок (?:устарела|недействительна)""",RegexOption.IGNORE_CASE)

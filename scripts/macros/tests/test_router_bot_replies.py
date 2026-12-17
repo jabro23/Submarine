@@ -365,7 +365,7 @@ class RouterReplies(unittest.TestCase):
     def test_new_member_command_waits_for_roster_and_has_its_own_cooldown(self):
         now = millis()
         profile = {"identity": "bot", "name": "Bot", "status": "", "icon": "", "admin": {"id": "admin"},
-                   "group": {"id": "group", "members": ["bot", "known"], "version": 1}, "exportedAt": now-1000}
+                   "group": {"id": "group", "members": ["bot", "known"], "version": 1}, "exportedAt": now-120*60_000}
         outgoing = {}
         packets = {}
 
@@ -388,8 +388,9 @@ class RouterReplies(unittest.TestCase):
             packets[event_id+".bin"] = {"packet": {"event": {"kind": "GROUP", "id": event_id, "text": json.dumps(wire)}}}
             return event_id
 
-        new_line, known_line = str(uuid.uuid4()), str(uuid.uuid4())
-        new_event = add("line", line={"id": new_line, "text": "/help.", "author": "new", "time": now})
+        new_line, known_line, expired_line = (str(uuid.uuid4()) for _ in range(3))
+        new_event = add("line", line={"id": new_line, "text": "/help.", "author": "new", "time": now-35*60_000})
+        add("line", line={"id": expired_line, "text": "/help", "author": "known", "time": now-65*60_000})
         add("line", line={"id": known_line, "text": "/help", "author": "known", "time": now})
         with sqlite3.connect(":memory:") as db:
             db.executescript("CREATE TABLE received(name TEXT PRIMARY KEY, at INTEGER);"
@@ -404,6 +405,7 @@ class RouterReplies(unittest.TestCase):
             process(profile, FakeDisk(), FakeEnvelope(), db, {}, {})
             self.assertIn("ack-"+new_event+".bin", outgoing)
             self.assertIn(str(uuid.uuid5(uuid.UUID(new_line), "bot"))+".bin", outgoing)
+            self.assertNotIn(str(uuid.uuid5(uuid.UUID(expired_line), "bot"))+".bin", outgoing)
 
     def test_queued_reply_targets_the_original_group_line(self):
         event_id, line_id = str(uuid.uuid4()), str(uuid.uuid4())

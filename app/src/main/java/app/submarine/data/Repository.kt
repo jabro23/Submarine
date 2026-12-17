@@ -38,6 +38,8 @@ internal fun GroupWire.waitsForRoster(group:SubGroup?):Boolean {
     return group==null || !group.closed && (group.invited || epoch>(group.deliveryRoster?.version ?: group.version))
 }
 
+internal class GroupRouteNotReady(message:String):IllegalStateException(message)
+
 class AttachmentTooLarge(val uri:Uri,val filename:String):IllegalArgumentException("«$filename» превышает лимит $MAX_ATTACHMENT_MIB МБ")
 
 private val LIMITED_CONTROL_OPERATIONS=listOf("invite","inviteSuggest","inviteWithdraw","inviteGrant","inviteRelay",
@@ -221,8 +223,9 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         val now=System.currentTimeMillis()
         val macro=matchingMacro(state,text,group!=null,timestamp,now) ?: return state
         val reply=state.renderMacroReply(macro)?.take(if(group==null) 16_000 else 3_000) ?: return state
+        if(group?.noAdminRelay==true && !groupRoutesCoverMembers(state,group)) return state
         val updated=if(group==null) append(state,Event(chatId=chat,origin=identity.id,timestamp=state.nextMessageTime(chat),text=reply))
-            else if(BuildConfig.GROUP_BOT) enqueueGroupMessage(state,group,GroupWire("say",chat,reply),null)
+            else if(BuildConfig.GROUP_BOT || group.noAdminRelay) enqueueGroupMessage(state,group,GroupWire("say",chat,reply),null)
             else adminAction(state,group,identity.id,GroupWire("say",chat,reply))
         if(updated===state) return state
         return updated.copy(lastMacroReplyAt=now,chatMacros=updated.chatMacros.map {
@@ -482,21 +485,26 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     private fun putGroup(s:VaultState,g:SubGroup)=s.copy(groups=s.groups.filterNot { it.id==g.id }+g)
     private fun groupSend(s:VaultState,to:String,w:GroupWire,file:Attachment?=null,
         eventId:String=newId(),addPreview:Boolean=true,sentAt:Long?=null):VaultState {
-        val groupTime=sentAt ?: if(w.op=="say") nextGroupLineTime(s.groups.first { it.id==w.group }) else System.currentTimeMillis()
+        val relaysUserContent=w.op=="say" || w.op=="react" || w.op=="editLine"
+        val group=if(relaysUserContent) s.groups.firstOrNull { it.id==w.group } else null
+        check(group?.noAdminRelay!=true || to!=group.admin || to==identity.id) {
+            context.getString(app.submarine.R.string.group_no_admin_relay_action)
+        }
+        val groupTime=sentAt ?: if(w.op=="say") nextGroupLineTime(requireNotNull(group)) else System.currentTimeMillis()
         val event=Event(id=eventId,chatId=to,origin=identity.id,kind=Kind.GROUP,timestamp=groupTime,attachment=file,
             text=codec.encodeToString(GroupWire.serializer(),w.forTransport()))
         require(s.peers.any { it.id==to } || s.allowsScopedGroupEvent(identity.id,to,event))
         val queued=append(s,event)
         if(!addPreview || w.op!="say" && w.op!="leave") return queued
-        val group=s.groups.first { it.id==w.group }
-        require(to==group.admin && identity.id in group.members)
-        if(w.op=="leave") return putGroup(queued,group.copy(closed=true,members=group.members-identity.id))
+        val current=group ?: s.groups.first { it.id==w.group }
+        require(to==current.admin && identity.id in current.members)
+        if(w.op=="leave") return putGroup(queued,current.copy(closed=true,members=current.members-identity.id))
         val line=GroupLine(groupLineId(event),identity.id,s.name,w.value,event.timestamp,file,album=w.albumPart(file))
-        val quoted=group.lines.firstOrNull { it.id==w.author }
-        val lines=(group.lines+line)
-        return putGroup(queued,group.copy(lines=lines,pendingLineIds=(group.pendingLineIds+line.id).intersect(lines.map { it.id }.toSet()),
-            forwardedLines=if(w.author=="forwarded") group.forwardedLines+line.id else group.forwardedLines,
-            replies=if(quoted==null) group.replies else group.replies+(line.id to ReplyReference(quoted.id,quoted.author,radiogramPreview(quoted.text).take(500),quoted.attachment?.name.orEmpty()))))
+        val quoted=current.lines.firstOrNull { it.id==w.author }
+        val lines=current.lines+line
+        return putGroup(queued,current.copy(lines=lines,pendingLineIds=(current.pendingLineIds+line.id).intersect(lines.map { it.id }.toSet()),
+            forwardedLines=if(w.author=="forwarded") current.forwardedLines+line.id else current.forwardedLines,
+            replies=if(quoted==null) current.replies else current.replies+(line.id to ReplyReference(quoted.id,quoted.author,radiogramPreview(quoted.text).take(500),quoted.attachment?.name.orEmpty()))))
     }
     private fun broadcastGroupEvent(state:VaultState,recipients:Collection<String>,wire:GroupWire,file:Attachment?=null):VaultState {
         if(recipients.isEmpty()) return state
@@ -548,7 +556,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             hybridFeedPeers=g.hybridFeedPeers.intersect(w.members),hybridFeedProbes=g.hybridFeedProbes.intersect(w.members),
             progressivePeers=g.progressivePeers.intersect(w.members),
             progressiveProbes=(if(w.members==g.members) g.progressiveProbes else g.progressivePeers).intersect(w.members))
-        return prepareGroupDelivery(putGroup(discardQueuedMeshForRemoved(s,g,w.members),updated),updated)
+        return prepareGroupDelivery(putGroup(discardQueuedGroupContentForRemoved(s,g,w.members),updated),updated)
     }
 
     private fun receiveGroupMembership(s:VaultState,g:SubGroup,peer:String,w:GroupWire):VaultState {
@@ -585,6 +593,29 @@ class Repository(private val context: Context, identity: Identity = Identity(),
 
     private fun directGroupReady(s:VaultState,g:SubGroup):Boolean =
         hasGroupLinks(s,g) && g.deliveryRoster?.let { it.members==g.members && it.active && identity.id in it.ready }==true
+
+    internal fun groupAuthorRoutes(state:VaultState,group:SubGroup,allReady:Boolean=directGroupReady(state,group)):Set<String> {
+        val others=group.members-identity.id
+        return if(allReady) others
+            else others.intersect(group.progressivePeers).filterTo(hashSetOf()) { hasGroupLink(state,group,it) }
+    }
+
+    private fun groupRoutesCoverMembers(state:VaultState,group:SubGroup):Boolean =
+        group.members.size>1 && groupAuthorRoutes(state,group).size==group.members.size-1
+
+    internal suspend fun setGroupNoAdminRelay(groupId:String,enabled:Boolean)=change { state ->
+        val group=state.groups.first { it.id==groupId }
+        require(!group.closed && !group.invited && identity.id in group.members)
+        if(enabled && identity.id!=group.admin) {
+            require(state.outbox.none { id ->
+                val event=state.events.eventById(id)
+                event!=null && event.origin==identity.id && event.chatId==group.admin &&
+                    (event.isGroupWire("say") || event.isGroupWire("react") || event.isGroupWire("editLine")) &&
+                    event.groupMailboxContentScope()==groupId
+            }) { context.getString(app.submarine.R.string.group_no_admin_relay_pending) }
+        }
+        putGroup(state,group.copy(noAdminRelay=enabled))
+    }
 
     internal suspend fun prepareGroupDelivery(id:String)=change { state ->
         val group=state.groups.find { it.id==id } ?: return@change state
@@ -716,20 +747,22 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         return if(w.op=="meshReady") activateGroupDelivery(updated,group) else announceGroupDelivery(updated,group)
     }
 
-    private fun discardQueuedMeshForRemoved(s:VaultState,group:SubGroup,members:Set<String>):VaultState {
+    private fun discardQueuedGroupContentForRemoved(s:VaultState,group:SubGroup,members:Set<String>):VaultState {
         val removed=group.members-members
         if(removed.isEmpty()) return s
         val canceled=s.events.asSequence().filter {
-            it.id in s.outbox && it.chatId in removed &&
-                (it.isGroupWire("meshLine") || it.isGroupWire("meshReaction") || it.isGroupWire("meshRouteAck"))
-        }.filter { runCatching { codec.decodeFromString<GroupWire>(it.text).group }.getOrNull()==group.id }.map { it.id }.toSet()
+            it.id in s.outbox && it.chatId in removed && it.groupMailboxContentScope()==group.id
+        }.map { it.id }.toSet()
         return if(canceled.isEmpty()) s else s.copy(outbox=s.outbox-canceled)
     }
 
     private fun enqueueGroupMessage(s:VaultState,g:SubGroup,wire:GroupWire,file:Attachment?):VaultState {
         val full=directGroupReady(s,g)
         val others=g.members-identity.id
-        val direct=if(full) others else others.intersect(g.progressivePeers).filterTo(hashSetOf()) { hasGroupLink(s,g,it) }
+        val direct=groupAuthorRoutes(s,g,full)
+        if(g.noAdminRelay && (direct.isEmpty() || direct!=others)) {
+            throw GroupRouteNotReady(context.getString(app.submarine.R.string.group_no_admin_relay_wait))
+        }
         if(direct.isEmpty()) return if(g.admin==identity.id) adminAction(s,g,identity.id,wire,file)
             else groupSend(s,g.admin,wire,file)
         val pending=others-direct
@@ -1481,7 +1514,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             }
         }
     }
-    suspend fun sendGroup(id:String,text:String,attachments:List<Attachment>,replyTo:String?=null,shareReceipt:String?=null,radiogram:Boolean=false) {
+    suspend fun sendGroup(id:String,text:String,attachments:List<Attachment>,replyTo:String?=null,shareReceipt:String?=null,radiogram:Boolean=false,publicFileLink:Boolean=false) {
         require(attachments.size<=10)
         val resolved=state.value.snapshotMessage(text)
         require(!radiogram || attachments.isEmpty() && resolved.isNotBlank())
@@ -1491,6 +1524,10 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         val committed=changeShared(shareReceipt) { state ->
         val group=state.groups.first { it.id==id }
         require(!group.closed && identity.id in group.members && message.length<=3000 && (message.isNotBlank() || attachments.isNotEmpty()))
+        // A public file operation can finish uploading while the group preference changes.
+        if(publicFileLink && group.noAdminRelay) {
+            error(context.getString(app.submarine.R.string.group_no_admin_relay_public_file))
+        }
         val parts:List<Attachment?> = outgoing.ifEmpty { listOf(null) }
         parts.foldIndexed(state) { index,current,file ->
             val membership=if(album!=null && file.isAlbumPhoto()) setOf(GroupAlbumPart(album,index).wireToken()) else emptySet()
@@ -1603,7 +1640,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         fun reachable(ids:Set<String>)=(ids-identity.id).filter { id ->
             s.peers.any { it.id==id } || next.scopedInvitationPeer(identity.id,id)!=null
         }
-        val updated=putGroup(discardQueuedMeshForRemoved(s,g,next.members),next.copy(version=v))
+        val updated=putGroup(discardQueuedGroupContentForRemoved(s,g,next.members),next.copy(version=v))
         var result=broadcastGroupEvent(updated,reachable(recipients),event,
             if(event.op in setOf("line","wallpaper","avatar")) file else null)
         if(notice!=null) result=broadcastGroupEvent(result,reachable(next.members),notice)
@@ -1918,6 +1955,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                 val group=s.groups.firstOrNull {
                     it.id==groupId && !it.invited && !it.closed && identity.id in it.members && identity.id!=it.admin
                 } ?: error("Дождитесь подтверждения вступления в группу")
+                require(!group.noAdminRelay) { context.getString(app.submarine.R.string.group_no_admin_relay_router) }
                 val admin=s.peers.firstOrNull { it.id==group.admin && it.diskUrl.isNotBlank() && it.encryptionKey.isNotBlank() }
                     ?: error("Сначала обменяйтесь приглашениями с администратором")
                 require(app.submarine.net.PostQuantumCloud.importPublic(Base64.decode(admin.encryptionKey,Base64.NO_WRAP))==null) {

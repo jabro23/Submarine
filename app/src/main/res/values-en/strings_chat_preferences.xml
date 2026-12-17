@@ -135,4 +135,16 @@
     <string name="direct_chat_idle_closed_value">Chat closed on both devices · %1$d min</string>
     <string name="direct_chat_idle_open_value">Chat open on either device · %1$d min</string>
     <string name="direct_chat_idle_hint">Each case uses the longer of the two participants’ settings. Keepalive packets do not reset the idle timer.</string>
+    <string name="attachment_retake_photo">Retake</string>
+    <string name="group_delivery_direct">Delivery from the author to each member</string>
+    <string name="group_delivery_mixed">Some routes are still being set up</string>
+    <string name="group_delivery_compat">Compatibility delivery</string>
+    <string name="group_delivery_compat_hint">In compatibility mode, the group administrator may relay messages.</string>
+    <string name="group_no_admin_relay">Send my messages without an admin relay</string>
+    <string name="group_no_admin_relay_hint">This setting applies to this profile. Until every route is ready, text, attachments, and radiograms stay in the composer. The administrator receives messages as a regular member. Disk delivery uses separate encrypted packets.</string>
+    <string name="group_no_admin_relay_wait">Wait for routes to all group members.</string>
+    <string name="group_no_admin_relay_pending">Wait for earlier messages queued through the administrator to finish sending.</string>
+    <string name="group_no_admin_relay_action">This action needs an administrator route. Your sending settings block that relay.</string>
+    <string name="group_no_admin_relay_router">The router bot does not support disabling admin relay for this profile.</string>
+    <string name="group_no_admin_relay_public_file">Public file links are unavailable in this mode. Attach the file as an encrypted attachment.</string>
 </resources>

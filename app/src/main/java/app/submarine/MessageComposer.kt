@@ -149,8 +149,10 @@ import kotlinx.coroutines.flow.MutableSharedFlow
         if(showReplyOverlay) CompositionLocalProvider(LocalScrolledBackdrop provides scrolledBackdrop) {
             ReplyDraftOverlay(quote,visible=quote.isNotEmpty() && !editing,cancel=cancelReply)
         }
+        val panelHorizontalPadding=8.dp
+        val panelRadius=panelHorizontalPadding+ComposerActionTargetSize/2
         val panel=if(floating) Modifier.padding(start=8.dp,end=8.dp,bottom=navigationInPanel+6.dp)
-            .floatingConversationPanel(RoundedCornerShape(34.dp),scrolledBackdrop,panelOpacity,presses=editorPresses)
+            .floatingConversationPanel(RoundedCornerShape(panelRadius),scrolledBackdrop,panelOpacity,presses=editorPresses)
         else Modifier.glassConversationPanel(GlassPanelEdge.TOP,scrolledBackdrop,boundaryShade=true)
             .background(conversationPanelColor(panelOpacity)).padding(bottom=navigationInPanel)
         var modeChange by remember(chat) { mutableStateOf<RecordingModeChange?>(null) }
@@ -159,7 +161,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
         RecordingModeNotice(modeChange,sendRadio && radioAvailable,scrolledBackdrop,
             Modifier.align(Alignment.End).padding(end=14.dp),cancelRadio={sendRadio=false})
         Column(Modifier.fillMaxWidth().then(panel)) {
-        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=5.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal=panelHorizontalPadding,vertical=ComposerActionBottomInset)) {
             val density=androidx.compose.ui.platform.LocalDensity.current
             val measurer=androidx.compose.ui.text.rememberTextMeasurer()
             val bodyStyle=MaterialTheme.typography.bodyLarge
@@ -282,7 +284,8 @@ import kotlinx.coroutines.flow.MutableSharedFlow
                 ConversationPanelIndication(floating) {
                 if(editing) {
                     val colors=MaterialTheme.colorScheme
-                    Box(Modifier.padding(start=6.dp).width(48.dp+extraWidth).height(inputHeight).padding(bottom=6.dp),
+                    Box(Modifier.padding(start=6.dp).width(ComposerActionTargetSize+extraWidth).height(inputHeight)
+                        .padding(end=2.dp,bottom=ComposerActionBottomInset+2.dp),
                         contentAlignment=Alignment.BottomEnd) {
                         FilledIconButton(
                             onClick=::sendOrOpenMacro,enabled=!busy && canSend,
@@ -309,11 +312,12 @@ import kotlinx.coroutines.flow.MutableSharedFlow
                         }) {
                         recording=it; onRecordingChanged(it)
                     } }
-                else Box(Modifier.padding(start=6.dp).width(48.dp+extraWidth).height(inputHeight).padding(bottom=4.dp),contentAlignment=Alignment.BottomEnd) {
+                else Box(Modifier.padding(start=6.dp).width(ComposerActionTargetSize+extraWidth).height(inputHeight)
+                    .padding(bottom=ComposerActionBottomInset),contentAlignment=Alignment.BottomEnd) {
                     val enabled=!busy && canSend
                     val interaction=remember { MutableInteractionSource() }
                     val pressed by interaction.collectIsPressedAsState()
-                    IconButton(onClick=::sendOrOpenMacro,enabled=enabled,modifier=Modifier.size(48.dp),
+                    IconButton(onClick=::sendOrOpenMacro,enabled=enabled,modifier=Modifier.size(ComposerActionTargetSize),
                         interactionSource=interaction) {
                         ComposerActionFace(
                             if(sendRadio) ComposerActionGlyph.RADIO else ComposerActionGlyph.SEND,

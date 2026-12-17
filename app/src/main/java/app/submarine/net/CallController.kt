@@ -26,6 +26,7 @@ data class CallState(val id: String,val peer: String,val phase: CallPhase,val in
 
 /** Audio never starts before an explicit user action and RECORD_AUDIO grant. */
 class CallController(private val context: Context,private val repo: Repository,private val transport: DirectTransport,
+    private val hasVkSession:()->Boolean={ app.submarine.ui.VkWebSession.refresh() },
     private val outgoingTurn:suspend ()->TurnConfiguration? = { (context.applicationContext as app.submarine.SubmarineApp).vkTurn.outgoing() }) {
     private val scope = CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private val mutable = MutableStateFlow<CallState?>(null)
@@ -175,11 +176,13 @@ class CallController(private val context: Context,private val repo: Repository,p
                     proximity.start()
                 }
                 val config = try {
-                    if(s.incoming) {
+                    if(authorizedTurn!=null) authorizedTurn
+                    else if(direct) null
+                    else if(s.incoming) {
                         val enabled=turnStore.enabled()
                         val restricted=app.submarine.BackgroundConnection.directRestrictedNow()
                         val preference=servers.preferVk && enabled && !restricted &&
-                            runCatching { app.submarine.ui.VkWebSession.refresh() }.getOrDefault(false)
+                            runCatching(hasVkSession).getOrDefault(false)
                         when(incomingIce(restricted,enabled,turnStore.state.value.prepared,preference)) {
                             IncomingIce.DIRECT -> null
                             IncomingIce.RESTRICTED -> if(enabled) activeTurn?.takeIf { validTurnConfiguration(it) } ?: outgoingTurn() else null
@@ -187,21 +190,19 @@ class CallController(private val context: Context,private val repo: Repository,p
                                 catch(e:CancellationException) { throw e }
                                 catch(_:Exception) { null }
                         }
-                    } else if(direct) null else authorizedTurn ?: outgoingTurn()
+                    } else outgoingTurn()
                 } catch(e: CancellationException) {
                     throw e
                 } catch(e: VkVerificationRequired) {
                     if(mutable.value?.id==s.id && mutable.value?.phase==CallPhase.PERMISSION) {
                         val page=e.page.takeIf { it.isNotEmpty() }
-                        if(s.incoming) finish("VK запросил проверку для обновления параметров принимающего телефона.",true,turnFailure=true)
-                        else pauseForVk(s,if(page==null) "VK запросил проверку, но не передал ссылку на неё. Можно открыть приглашение VK вручную." else "Ожидаем подтверждения VK",page,needsSetup=page==null)
+                        pauseForVk(s,if(page==null) "VK запросил проверку, но не передал ссылку на неё. Можно открыть приглашение VK вручную." else "Ожидаем подтверждения VK",page,needsSetup=page==null)
                     }
                     return@launch
                 } catch(e: VkLoginRequired) {
                     if(mutable.value?.id==s.id && mutable.value?.phase==CallPhase.PERMISSION) {
                         val page=e.page?.takeIf(::trustedVkPage) ?: VK_MOBILE_LOGIN
-                        if(s.incoming) finish("VK просит подтвердить вход на принимающем телефоне.",true,turnFailure=true)
-                        else pauseForVk(s,context.getString(app.submarine.R.string.vk_call_manual_login),page,needsLogin=true)
+                        pauseForVk(s,context.getString(app.submarine.R.string.vk_call_manual_login),page,needsLogin=true)
                     }
                     return@launch
                 } catch(e: Exception) {
@@ -214,7 +215,9 @@ class CallController(private val context: Context,private val repo: Repository,p
                             )
                             else -> "Не удалось подготовить VK TURN для звонка."
                         }
-                        if(s.incoming) finish(detail,true,turnFailure=true) else pauseForVk(s,detail,null,needsSetup=e is VkSessionMissing || e is VkLinkExpired)
+                        if(s.incoming && (e !is VkSessionMissing || !e.hasCallLink && receivedVkLink(s)==null)) {
+                            finish(detail,true,turnFailure=true)
+                        } else pauseForVk(s,detail,null,needsSetup=e is VkSessionMissing || e is VkLinkExpired)
                     }
                     return@launch
                 }
@@ -280,13 +283,19 @@ class CallController(private val context: Context,private val repo: Repository,p
         val status = turnStore.state.value
         val callPage = status.link.takeIf { status.enabled && status.message != VK_LINK_EXPIRED && validVkCallLink(it) }
             ?: receivedVkLink(call)
-        val candidate = if(needsLogin) page ?: VK_MOBILE_LOGIN else page ?: callPage
-        val automatic = !needsLogin && status.enabled && !call.automaticVkAttempted && candidate != null
-        val automaticLogin=needsLogin && !call.automaticVkLoginAttempted
+        val retryJoin=needsLogin && !call.automaticVkAttempted && callPage!=null && runCatching(hasVkSession).getOrDefault(false)
+        val loginRequired=needsLogin && !retryJoin
+        val candidate=when {
+            retryJoin -> callPage
+            loginRequired -> page ?: VK_MOBILE_LOGIN
+            else -> page ?: callPage
+        }
+        val automatic=retryJoin || !loginRequired && status.enabled && !call.automaticVkAttempted && candidate!=null
+        val automaticLogin=loginRequired && !call.automaticVkLoginAttempted
         mutable.value=call.copy(
             awaitingVk=true,
             needsVkSetup=needsSetup || candidate==null,
-            needsVkLogin=needsLogin,
+            needsVkLogin=loginRequired,
             verificationPage=candidate,
             authorizationAttempt=if(automatic || automaticLogin) newId() else null,
             automaticVkAttempted=call.automaticVkAttempted || automatic,

@@ -213,8 +213,16 @@ class GroupExchangeTest {
             deliver(admin,alice,"meshRoster")
             for(member in listOf(alice,bob)) deliver(admin,member,"roster")
             deliver(admin,bob,"meshRoster")
+            alice.setGroupNoAdminRelay(group,true)
+            val queuedBefore=alice.state.value.outbox
+            assertTrue(runCatching { alice.sendGroup(group,"Private while routes are pending",emptyList()) }.isFailure)
+            assertEquals(queuedBefore,alice.state.value.outbox)
+            assertTrue(ProfileGroup(alice.state.value.groups.single()).restore().noAdminRelay)
+            alice.setGroupNoAdminRelay(group,false)
             alice.sendGroup(group,"Legacy until all members confirm",emptyList())
-            assertNotNull(outgoing(alice,admin,"say"))
+            val legacy=outgoing(alice,admin,"say")
+            assertTrue(runCatching { alice.setGroupNoAdminRelay(group,true) }.isFailure)
+            if(!BuildConfig.GROUP_BOT) alice.acknowledge(legacy)
             suspend fun enableBotCommand(client:Repository) {
                 val definition=File(root,"group-bot.json")
                 definition.writeText(codec.encodeToString(ChatMacro.serializer(),
@@ -265,6 +273,7 @@ class GroupExchangeTest {
             for(member in listOf(alice,bob)) deliver(admin,member,"meshActive")
             assertEquals(listOf(admin.identity.id),alice.state.value.peers.map { it.id })
             assertEquals(listOf(admin.identity.id),bob.state.value.peers.map { it.id })
+            alice.setGroupNoAdminRelay(group,true)
             val bobRoute=alice.state.value.groupDiskPeers(alice.identity.id).single { it.id==bob.identity.id }
             val aliceRoute=bob.state.value.groupDiskPeers(bob.identity.id).single { it.id==alice.identity.id }
             val privateEvent=Event(origin=alice.identity.id,chatId=bob.identity.id,text="Personal message outside group")
@@ -345,7 +354,13 @@ class GroupExchangeTest {
             assertFalse(newcomer.identity.id in bob.state.value.groups.single().members)
             assertEquals(forwarded.id,deliver(alice,bob,"meshMembership"))
             assertTrue(newcomer.identity.id in bob.state.value.groups.single().members)
-            // The new member has not synchronized, but the established route still carries traffic.
+            val beforeNewcomer=alice.state.value.outbox
+            val blocked=runCatching { alice.sendGroup(group,"Private while newcomer syncs",emptyList()) }.exceptionOrNull()
+            assertTrue(blocked is app.submarine.data.GroupRouteNotReady)
+            assertEquals(beforeNewcomer,alice.state.value.outbox)
+            alice.setGroupNoAdminRelay(group,false)
+
+            // Compatibility mode keeps established routes running while the newcomer synchronizes.
             alice.sendGroup(group,"Direct while newcomer syncs",emptyList())
             val directWhileJoining=outgoing(alice,bob,"meshLine")
             val mixedRelay=outgoing(alice,admin,"say")
@@ -460,7 +475,9 @@ class GroupExchangeTest {
                         groupReadStarted.complete(Unit)
                         allowGroupRead.await()
                     }
-                    return mailbox.listRecentGroupPosts(publicUrl,path,cutoff,onFile)
+                    val publishedAt=java.time.Instant.now().minus(java.time.Duration.ofDays(4))
+                    if(publishedAt.toEpochMilli()<cutoff) return emptyList()
+                    return mailbox.listRecentGroupPosts(publicUrl,path,0L) { file,_ -> onFile(file,publishedAt.toString()) }
                 }
             }
             val transports=clients.take(3).mapIndexed { index,(context,repo) ->

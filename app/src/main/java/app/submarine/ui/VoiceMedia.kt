@@ -374,7 +374,7 @@ private enum class RecordGesture { Tap, Switch, Cancel }
     var actionPressed by remember { mutableStateOf(false) }
     val ink=if(!floating) MaterialTheme.colorScheme.primary
         else if(started>0L) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary
-    Surface(Modifier.padding(start=6.dp).width(48.dp+extraWidth).height(maxOf(48.dp,inputHeight)),
+    Surface(Modifier.padding(start=6.dp).width(ComposerActionTargetSize+extraWidth).height(maxOf(ComposerActionTargetSize,inputHeight)),
         shape=RoundedCornerShape(23.dp),color=container) {
         Box(Modifier.fillMaxSize()) {
             AnimatedVisibility(started>0,modifier=Modifier.align(Alignment.CenterStart).padding(end=48.dp),
@@ -384,7 +384,7 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                     Text("%d:%02d".format(remaining/60,remaining%60),softWrap=false,maxLines=1,style=MaterialTheme.typography.titleSmall)
                 }
             }
-            Box(contentAlignment=Alignment.Center,modifier=Modifier.align(Alignment.BottomEnd).offset(y=(-4).dp).size(48.dp)
+            Box(contentAlignment=Alignment.Center,modifier=Modifier.align(Alignment.BottomEnd).offset(y=-ComposerActionBottomInset).size(ComposerActionTargetSize)
                 .composerActionFlash(enabled,ink)
                 .onGloballyPositioned { recordControl=it.boundsInRoot().center }.semantics {
                 role=Role.Button

@@ -305,6 +305,9 @@ class VoiceComposerTest {
                 } } }
             } }
             val compact=bounds("editor")
+            val compactAction=bounds(sendLabel)
+            assertTrue("The compact composer action is vertically centered",
+                kotlin.math.abs(compact.centerY()-compactAction.centerY())<=1)
             val attach="Прикрепить фото, GIF или файл"
             val emoji="Выбрать эмодзи"
             assertEquals(bounds(attach).centerY(),bounds(emoji).centerY())
@@ -312,6 +315,9 @@ class VoiceComposerTest {
             SystemClock.sleep(500)
             val expanded=bounds("editor")
             assertTrue(expanded.width()>compact.width() && expanded.height()>compact.height())
+            val expandedAction=bounds(sendLabel)
+            assertTrue("The action keeps the same bottom inset while the editor grows",
+                kotlin.math.abs((expanded.bottom-expandedAction.bottom)-(compact.bottom-compactAction.bottom))<=1)
             assertEquals(bounds(attach).centerX(),bounds(emoji).centerX())
             assertTrue(bounds(attach).centerY()<bounds(emoji).centerY())
             scenario.onActivity {draft.value="Подпись"}

@@ -75,11 +75,15 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
     private val weatherRequests=Mutex()
     private val base = "https://cloud-api.yandex.net/v1/disk"
     private fun query(params: Map<String,String>) = params.entries.joinToString("&") { URLEncoder.encode(it.key,"UTF-8")+"="+URLEncoder.encode(it.value,"UTF-8") }
-    suspend fun api(method: String,endpoint: String,params: Map<String,String>,authorized: Boolean = true,allowConflict: Boolean = false,body: JSONObject? = null): JSONObject {
+    suspend fun api(method: String,endpoint: String,params: Map<String,String>,authorized: Boolean = true,allowConflict: Boolean = false,body: JSONObject? = null): JSONObject = request(method,endpoint,params,authorized,allowConflict,body)
+
+    private suspend fun request(method:String,endpoint:String,params:Map<String,String>,authorized:Boolean=true,
+        allowConflict:Boolean=false,body:JSONObject?=null,mayStart:()->Boolean={ true }):JSONObject {
         checkRateLimit()
         val token = if(authorized) account.accessToken() else null
         return requests.withPermit { withContext(Dispatchers.IO) {
             checkRateLimit()
+            if(!mayStart()) throw UploadWithdrawn()
             val connection = URL("$base$endpoint?${query(params)}").openConnection() as HttpsURLConnection
             try {
                 connection.requestMethod = method; connection.connectTimeout = 10000; connection.readTimeout = 10000; connection.instanceFollowRedirects = false; connection.useCaches = false; connection.setRequestProperty("Cache-Control","no-cache")
@@ -195,21 +199,29 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
     suspend fun publicMetadata(url: String,path: String,offset: Int = 0) = api("GET","/public/resources",mapOf("public_key" to url,"path" to path,"limit" to "100","offset" to "$offset","sort" to "-modified"),false)
     // Small encrypted control packets use directory names: no download-host dependency.
     // Names contain only HPKE ciphertext, never plaintext, tokens, or keys.
-    override suspend fun uploadSmall(path: String,bytes: ByteArray) {
+    override suspend fun uploadSmall(path:String,bytes:ByteArray) = uploadSmallChecked(path,bytes) { true }
+
+    internal suspend fun uploadSmallIf(path:String,bytes:ByteArray,allowed:()->Boolean):Boolean {
+        if(!allowed()) return false
+        return try { uploadSmallChecked(path,bytes,allowed); true }
+        catch(_:UploadWithdrawn) { false }
+    }
+
+    private suspend fun uploadSmallChecked(path:String,bytes:ByteArray,allowed:()->Boolean) {
         require(bytes.size <= 16_384)
         val encoded = android.util.Base64.encodeToString(bytes,android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING)
         val root = path.removeSuffix(".bin")+".meta"
         // A packet is immutable. Retry completes missing parts; it never deletes an active subtree.
         val existing = try {
-            api("PUT","/resources",mapOf("path" to root))
+            request("PUT","/resources",mapOf("path" to root),mayStart=allowed)
             emptySet()
         } catch(e:DiskHttpException) {
             if(e.status!=409) throw e
             val names=hashSetOf<String>()
             var offset=0
             while(true) {
-                val items=api("GET","/resources",mapOf("path" to root,"limit" to "200","offset" to offset.toString(),
-                    "fields" to "_embedded.items.name")).getJSONObject("_embedded").getJSONArray("items")
+                val items=request("GET","/resources",mapOf("path" to root,"limit" to "200","offset" to offset.toString(),
+                    "fields" to "_embedded.items.name"),mayStart=allowed).getJSONObject("_embedded").getJSONArray("items")
                 for(i in 0 until items.length()) names.add(items.getJSONObject(i).getString("name"))
                 if(items.length()<200) break
                 offset+=items.length()
@@ -224,10 +236,10 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
         val expected = parts.mapIndexed { index,part -> "g${generation}_p${index.toString().padStart(3,'0')}_$part" }
         for(batch in expected.filterNot(existing::contains).chunked(4)) coroutineScope {
             batch.map { name -> async { partRequests.withPermit {
-                api("PUT","/resources",mapOf("path" to "$root/$name"),allowConflict = true)
+                request("PUT","/resources",mapOf("path" to "$root/$name"),allowConflict=true,mayStart=allowed)
             } } }.awaitAll()
         }
-        api("PUT","/resources",mapOf("path" to "$root/done_${parts.size}_${digest(bytes)}"),allowConflict = true)
+        request("PUT","/resources",mapOf("path" to "$root/done_${parts.size}_${digest(bytes)}"),allowConflict=true,mayStart=allowed)
     }
     suspend fun downloadSmall(url: String,path: String): ByteArray {
         val names = mutableSetOf<String>()
@@ -245,9 +257,21 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
     override suspend fun upload(path: String,bytes: ByteArray) = upload(path,bytes) {}
 
     override suspend fun upload(path:String,bytes:ByteArray,onProgress:(Float)->Unit) {
+        uploadChecked(path,bytes,onProgress) { true }
+    }
+
+    internal suspend fun uploadIf(path:String,bytes:ByteArray,onProgress:((Float)->Unit)?=null,allowed:()->Boolean):Boolean {
+        if(!allowed()) return false
+        return try { uploadChecked(path,bytes,onProgress,allowed); true }
+        catch(_:UploadWithdrawn) { false }
+    }
+
+    private class UploadWithdrawn:IllegalStateException()
+
+    private suspend fun uploadChecked(path:String,bytes:ByteArray,onProgress:((Float)->Unit)?,allowed:()->Boolean) {
         require(path.startsWith("app:/submarine-") && bytes.size <= app.submarine.core.MAX_ENVELOPE)
-        val href = api("GET","/resources/upload",mapOf("path" to path,"overwrite" to "true")).getString("href")
-        try { transfer(href,bytes,onProgress=onProgress) }
+        val href = request("GET","/resources/upload",mapOf("path" to path,"overwrite" to "true"),mayStart=allowed).getString("href")
+        try { transfer(href,bytes,onProgress=onProgress,mayUpload=allowed) }
         catch(timeout:java.net.SocketTimeoutException) {
             // The final response can time out after Disk has already committed the upload.
             val remote=try { api("GET","/resources",mapOf("path" to path,"fields" to "sha256,size")) }
@@ -321,12 +345,12 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
         listFiles(publicUrl,path,cutoff,"call-",onFile)
 
     override suspend fun listRecentGroupPosts(publicUrl:String,path:String,cutoff:Long,onFile:(String,String)->Unit):List<String> =
-        listFiles(publicUrl,path,cutoff,null,onFile)
+        listFiles(publicUrl,path,cutoff,null,onFile,maxEntries=Int.MAX_VALUE)
 
-    private suspend fun listFiles(publicUrl:String,path:String,cutoff:Long?,prefix:String?,onFile:(String,String)->Unit):List<String> {
+    private suspend fun listFiles(publicUrl:String,path:String,cutoff:Long?,prefix:String?,onFile:(String,String)->Unit,maxEntries:Int=10_000):List<String> {
         require(validPublicDiskUrl(publicUrl))
         val result = mutableListOf<String>(); var offset = 0
-        while(offset < 10000) {
+        while(offset < maxEntries) {
             val response = api("GET","/public/resources",mapOf("public_key" to publicUrl,"path" to path,"limit" to "100","offset" to "$offset","sort" to "-modified"),false)
             val items = response.getJSONObject("_embedded").getJSONArray("items")
             for(i in 0 until items.length()) {
@@ -360,7 +384,8 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
         val href=api("GET","/resources/download",mapOf("path" to path)).getString("href")
         return transfer(href,null,maxBytes)
     }
-    private suspend fun transfer(href: String,bytes: ByteArray?,downloadLimit:Int=app.submarine.core.MAX_ENVELOPE,onProgress:((Float)->Unit)?=null): ByteArray = requests.withPermit { withContext(Dispatchers.IO) {
+    private suspend fun transfer(href: String,bytes: ByteArray?,downloadLimit:Int=app.submarine.core.MAX_ENVELOPE,
+        onProgress:((Float)->Unit)?=null,mayUpload:()->Boolean={ true }): ByteArray = requests.withPermit { withContext(Dispatchers.IO) {
         checkRateLimit()
         var address = href
         repeat(4) {
@@ -373,11 +398,13 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
                     connection.requestMethod="PUT"
                     connection.doOutput=true
                     connection.setFixedLengthStreamingMode(bytes.size)
+                    if(!mayUpload()) throw UploadWithdrawn()
                     connection.outputStream.use { stream ->
                         var sent=0
                         var reportedAt=0L
                         while(sent<bytes.size) {
                             coroutineContext.ensureActive()
+                            if(!mayUpload()) throw UploadWithdrawn()
                             val count=minOf(65_536,bytes.size-sent)
                             stream.write(bytes,sent,count)
                             sent+=count
