@@ -617,7 +617,6 @@
     <string name="ui_there_are_no_photos_available">"Нет доступных фотографий."</string>
     <string name="ui_there_are_no_service_packages_in_line">"Служебных пакетов в очереди нет"</string>
     <string name="ui_this_is_what_your_nickname_looks_like">"Так выглядит ваш ник"</string>
-    <string name="ui_this_is_where_your_correspondence_begins">"Здесь начнётся ваша переписка"</string>
     <string name="ui_title">"Название"</string>
     <string name="ui_to_the_final_fixation">"К последнему закреплению"</string>
     <string name="ui_to_the_last_selected_message">"К последнему избранному сообщению"</string>

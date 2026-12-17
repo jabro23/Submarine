@@ -445,20 +445,16 @@ import java.util.Locale
                 cloudKey.isNotEmpty() -> R.string.chat_encryption_cloud
                 else -> R.string.chat_encryption_tls
             }
-            Column(Modifier.align(Alignment.Center).padding(horizontal=28.dp,vertical=8.dp).widthIn(max=340.dp)
-                .verticalScroll(rememberScrollState()),horizontalAlignment=Alignment.CenterHorizontally,
-                verticalArrangement=Arrangement.spacedBy(12.dp)) {
-            Surface(
-                shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha=.94f)) {
-                Column(Modifier.padding(16.dp),horizontalAlignment=Alignment.CenterHorizontally,
-                    verticalArrangement=Arrangement.spacedBy(6.dp)) {
+            EmptyHistorySurface(Modifier.align(Alignment.Center).padding(horizontal=20.dp,vertical=8.dp)
+                .widthIn(max=340.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+                    horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     Icon(Icons.Outlined.Lock,null,tint=MaterialTheme.colorScheme.primary)
-                    Text(stringResource(R.string.chat_encryption_title),style=MaterialTheme.typography.titleSmall)
+                    Text(stringResource(R.string.chat_encryption_title),style=MaterialTheme.typography.titleSmall,
+                        textAlign=androidx.compose.ui.text.style.TextAlign.Center)
                     Text(stringResource(explanation),style=MaterialTheme.typography.bodySmall,
                         textAlign=androidx.compose.ui.text.style.TextAlign.Center)
                 }
-            }
-            EmptyHistoryNotice(true,stringResource(LocalizedStrings.ui_this_is_where_your_correspondence_begins))
             }
         }
         val replyMotion=remember(chat) { ReplySwipeMotion() }
@@ -608,8 +604,6 @@ import java.util.Locale
             item(key = "chat-bottom") { Spacer(Modifier.height(13.dp)) }
         }
         }
-         EmptyHistoryNotice(peer==null && showEmptyHistory,stringResource(LocalizedStrings.ui_this_is_where_your_correspondence_begins),
-            Modifier.align(Alignment.Center))
         CompositionLocalProvider(LocalScrolledBackdrop provides scrolledBackdrop) {
         var lastQueuedCount by remember(chat) { mutableIntStateOf(queuedCount) }
         SideEffect { if(queuedCount > 0) lastQueuedCount = queuedCount }

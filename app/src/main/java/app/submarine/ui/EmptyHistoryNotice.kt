@@ -31,17 +31,23 @@ internal fun EmptyHistoryNotice(visible: Boolean, text: String, modifier: Modifi
         enter=fadeIn(tween(240))+slideInVertically(tween(240)) { it/4 },
         exit=fadeOut(tween(180))+slideOutVertically(tween(180)) { -it/4 }
     ) {
-        val shape=RoundedCornerShape(22.dp)
         Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
-            Surface(
-                modifier=Modifier.padding(horizontal=20.dp).cardBackdrop(shape),
-                shape=shape,
-                color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh,.72f),
-                contentColor=MaterialTheme.colorScheme.onSurfaceVariant
-            ) {
+            EmptyHistorySurface(Modifier.padding(horizontal=20.dp)) {
                 Text(text,Modifier.padding(horizontal=16.dp,vertical=10.dp),
                     textAlign=TextAlign.Center,style=MaterialTheme.typography.bodyMedium)
             }
         }
     }
+}
+
+@Composable
+internal fun EmptyHistorySurface(modifier:Modifier=Modifier,content:@Composable ()->Unit) {
+    val shape=RoundedCornerShape(22.dp)
+    Surface(
+        modifier=modifier.cardBackdrop(shape),
+        shape=shape,
+        color=frostedTint(MaterialTheme.colorScheme.surfaceContainerHigh,.72f),
+        contentColor=MaterialTheme.colorScheme.onSurfaceVariant,
+        content=content
+    )
 }
