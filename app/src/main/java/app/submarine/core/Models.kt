@@ -294,6 +294,7 @@ internal fun parseNickTint(data:String?):NickTint? {
     val unreadCardWater:Boolean=true,
     val sharePushDeviceStatistics:Boolean=true,
     val showCallRoute:Boolean=false,
+    val showFloatingVideoDuration:Boolean=true,
     val redUnreadBadges:Boolean=false,
     val conversationAlerts:Map<String,ConversationAlert> = emptyMap(),
     val groupUnread:Map<String,Set<String>> = emptyMap(),

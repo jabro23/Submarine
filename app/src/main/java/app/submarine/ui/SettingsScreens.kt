@@ -466,6 +466,9 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                 Toggle(stringResource(LocalizedStrings.ui_turn_on_the_camera_when_responding_to),state.answerWithCamera) { action {repo.answerWithCamera(it)} }
                 Toggle(stringResource(LocalizedStrings.ui_loud_communication_when_incoming_video),state.incomingVideoSpeaker) { enabled -> action { repo.incomingVideoSpeaker(enabled) } }
                 SettingsHint(stringResource(LocalizedStrings.ui_with_incoming_video_the_speakerphone_only_turns))
+                Toggle(stringResource(LocalizedStrings.call_floating_video_duration),state.showFloatingVideoDuration) { enabled ->
+                    action { repo.showFloatingVideoDuration(enabled) }
+                }
             }
             CallNetworkNotice()
             CallAlertPreferences()

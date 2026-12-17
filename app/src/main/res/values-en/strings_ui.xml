@@ -3,6 +3,8 @@
     <string name="call_video_self_preview">Your camera preview</string>
     <string name="call_floating_minimize">Minimize call</string>
     <string name="call_floating_expand">Expand call, %1$s</string>
+    <string name="call_floating_expand_without_time">Expand call</string>
+    <string name="call_floating_video_duration">Show elapsed time in the floating video call</string>
     <string name="call_floating_video">Video call</string>
     <string name="call_floating_permission_title">Floating call</string>
     <string name="call_floating_permission_body">Allow Submarine to show the floating call over other apps.</string>
@@ -522,6 +524,11 @@
     <string name="pixel_pet_wake">Wake the pet</string>
     <string name="pixel_pet_sleeping">Sleeping</string>
     <string name="pixel_pet_ball">Cat\'s ball</string>
+    <string name="pixel_octopus_pearl">Octopus pearl</string>
+    <string name="pixel_pet_throw_toy">Toss the toy</string>
+    <string name="pixel_cat_juggle">Juggles the ball with its hind paws</string>
+    <string name="pixel_cat_bat_ball">Bats the ball</string>
+    <string name="pixel_octopus_toss_pearl">Passes the pearl between its arms</string>
     <string name="ui_share_your_contact_by_qr_or_link">"Share your contact by QR or link, and the interviewer will be able to send you an invitation for mutual addition."</string>
     <string name="ui_short_vibration_before_recording">"Short vibration before recording"</string>
     <string name="ui_show_the_time_of_each_message">"Show the time of each message"</string>

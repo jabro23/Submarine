@@ -98,6 +98,7 @@ class ComposerMacroTest {
         val tapTarget="Tap target"
         val wake=app.getString(R.string.pixel_pet_wake)
         val ball=app.getString(R.string.pixel_pet_ball)
+        val pearl=app.getString(R.string.pixel_octopus_pearl)
         fun bounds(label:String)=Rect().also(checkNotNull(node(label),{label})::getBoundsInScreen)
         fun waitFor(check:()->Boolean)= (1..25).any { if(check()) true else { SystemClock.sleep(80); false } }
         fun sleeping(label:String)=node(label)?.actionList.orEmpty().any { it.label==wake }
@@ -144,17 +145,25 @@ class ComposerMacroTest {
                     assertTrue("The cat runs after the ball",waitFor {
                         kotlin.math.abs(bounds(petLabel).centerX()-initial.centerX())>initial.width()/3
                     })
-                    assertTrue("The first ball play finishes",waitFor { node(ball)==null })
+                    if(android.os.Build.VERSION.SDK_INT>=30) {
+                        val juggling=app.getString(R.string.pixel_cat_juggle)
+                        assertTrue("The cat juggles the ball after catching it",waitFor { node(petLabel)?.stateDescription==juggling })
+                    }
+                    click(ball)
+                    assertNotNull(node(ball))
                     val startX=center.exactCenterX()*.32f
                     val y=center.exactCenterY()*.55f
                     gesture(listOf(startX to y,center.exactCenterX()*.68f to y,center.exactCenterX() to y))
                     assertNotNull("A fast swipe flicks the ball",node(ball))
                 } else {
-                    assertTrue("The octopus follows a tap",waitFor {
-                        val petBounds=bounds(petLabel)
-                        kotlin.math.abs(petBounds.centerX()-center.centerX())<petBounds.width()/3 &&
-                            kotlin.math.abs(petBounds.centerY()-center.centerY())<petBounds.height()/3
+                    assertNotNull("A tap tosses the pearl",node(pearl))
+                    assertTrue("The octopus swims to the pearl",waitFor {
+                        kotlin.math.abs(bounds(petLabel).centerX()-initial.centerX())>initial.width()/3
                     })
+                    if(android.os.Build.VERSION.SDK_INT>=30) {
+                        val tossing=app.getString(R.string.pixel_octopus_toss_pearl)
+                        assertTrue("The octopus passes the pearl between its arms",waitFor { node(petLabel)?.stateDescription==tossing })
+                    }
                 }
             }
             assertNull(node(app.getString(R.string.pixel_cat_touch)))

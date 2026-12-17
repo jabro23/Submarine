@@ -639,8 +639,9 @@ class CallController(private val context: Context,private val repo: Repository,p
                 } else null
                 scope.launch { if(mutable.value?.id == id && mutable.value?.phase == CallPhase.ACTIVE && activeConnection() === sampledConnection) {
                     val milliseconds = rtt?.let { (it.toDouble()*1000).toLong() }
-                    val viaYgg=promotedLeg==null && yggRelayPort!=null && route?.remote?.port==yggRelayPort &&
-                        route?.remote?.address==yggLocalMedia?.host
+                    val selectedYgg=route?.remote?.port==yggRelayPort && route?.remote?.address==yggLocalMedia?.host
+                    // Local ICE metadata can omit or report a different address for the same bridge.
+                    val viaYgg=promotedLeg==null && yggRelayPort!=null && (selectedYgg || yggCallMediaActive(id))
                     mutable.value = mutable.value?.copy(rttMs=milliseconds,iceRoute=route.takeIf { repo.state.value.showCallRoute },
                         viaRelay=route?.let { it.local.type=="relay" || it.remote.type=="relay" },viaYggdrasil=viaYgg)
                     val now = SystemClock.elapsedRealtime()

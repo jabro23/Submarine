@@ -21,6 +21,7 @@ internal object EmbeddedYggdrasil {
     external fun connected():Boolean
     external fun probePeer(seed:ByteArray,peer:String):Long
     external fun openMedia(call:ByteArray,peer:ByteArray,host:String,port:Int):Int
+    external fun mediaActive(call:ByteArray):Boolean
     external fun closeMedia(call:ByteArray)
     external fun stop()
 }

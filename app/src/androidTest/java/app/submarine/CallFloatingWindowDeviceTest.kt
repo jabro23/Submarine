@@ -53,8 +53,10 @@ class CallFloatingWindowDeviceTest {
         val factory = PeerConnectionFactory.builder().createPeerConnectionFactory()
         val egl = EglBase.create()
         val video = CallVideo(app, egl, factory)
+        val originalTimer=app.repository.state.value.showFloatingVideoDuration
         var activity: Activity? = null
         try {
+            runBlocking { app.repository.showFloatingVideoDuration(true) }
             activity = instrumentation.startActivitySync(Intent(app, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             await { app.appLock.state.value.let { it.ready && !it.locked && !it.covered } }
@@ -143,6 +145,11 @@ class CallFloatingWindowDeviceTest {
             assertTrue("Video should use a floating preview", preview.height() > moved.height() * 2)
             assertEquals("The window must use the rotated portrait aspect ratio",9f/16f,
                 preview.width().toFloat()/preview.height(),.04f)
+            val untimed=app.getString(R.string.call_floating_expand_without_time)
+            runBlocking { app.repository.showFloatingVideoDuration(false) }
+            assertEquals("Hiding the timer should not change preview bounds", preview,bounds(awaitNode(untimed)))
+            runBlocking { app.repository.showFloatingVideoDuration(true) }
+            assertEquals(preview,bounds(awaitNode(expandPrefix,true)))
             pinchOpen(preview)
             await("Pinch should enlarge the preview") {
                 findNode(expandPrefix, true)?.let { bounds(it).width() > preview.width() + 10 } == true
@@ -173,6 +180,7 @@ class CallFloatingWindowDeviceTest {
             }
             factory.dispose()
             egl.release()
+            runBlocking { app.repository.showFloatingVideoDuration(originalTimer) }
         }
     }
 

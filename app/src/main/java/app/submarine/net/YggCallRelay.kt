@@ -32,6 +32,12 @@ internal fun openYggCallRelay(call:String,peer:String,media:YggLocalMedia):Int {
     catch(_:LinkageError) { 0 }
 }
 
+internal fun yggCallMediaActive(call:String):Boolean {
+    if(!EmbeddedYggdrasil.available || !validId(call)) return false
+    return try { EmbeddedYggdrasil.mediaActive(call.replace("-","").hexBytes()) }
+    catch(_:LinkageError) { false }
+}
+
 internal fun closeYggCallRelay(call:String) {
     if(EmbeddedYggdrasil.available && validId(call)) {
         try { EmbeddedYggdrasil.closeMedia(call.replace("-","").hexBytes()) }

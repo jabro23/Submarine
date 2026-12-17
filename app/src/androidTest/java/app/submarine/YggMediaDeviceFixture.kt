@@ -6,6 +6,7 @@ import app.submarine.core.CallSignalKind
 import app.submarine.net.closeYggCallRelay
 import app.submarine.net.openYggCallRelay
 import app.submarine.net.parseYggLocalMedia
+import app.submarine.net.yggCallMediaActive
 import kotlinx.coroutines.*
 import org.webrtc.*
 import org.webrtc.audio.JavaAudioDeviceModule
@@ -85,11 +86,12 @@ internal suspend fun verifyYggVideoPath(
     suspend fun stats():Map<String,RTCStats> = suspendCancellableCoroutine { result ->
         connection.getStats { report -> result.resume(report.statsMap) }
     }
-    fun Map<String,RTCStats>.selectedRemotePort():Int? {
+    fun Map<String,RTCStats>.selectedRemote():Map<String,Any> {
         val pairId=values.firstOrNull { it.type=="transport" }?.members?.get("selectedCandidatePairId") as? String
         val remoteId=pairId?.let(::get)?.members?.get("remoteCandidateId") as? String
-        return (remoteId?.let(::get)?.members?.get("port") as? Number)?.toInt()
+        return remoteId?.let(::get)?.members.orEmpty()
     }
+    fun Map<String,RTCStats>.selectedRemotePort()=(selectedRemote()["port"] as? Number)?.toInt()
     fun Map<String,RTCStats>.received(kind:String,metric:String):Long = values.asSequence()
         .filter { it.type=="inbound-rtp" && (it.members["kind"] ?: it.members["mediaType"])==kind }
         .sumOf { (it.members[metric] as? Number)?.toLong() ?: 0L }
@@ -172,11 +174,16 @@ internal suspend fun verifyYggVideoPath(
                 while(stats().received("audio","packetsReceived")<10) delay(250)
             }
             stage("media-microphone-rtp-received")
+            if(directJob==null) {
+                check(yggCallMediaActive(call)) { "The relay did not report active audio or video" }
+                stage("media-yggdrasil-active-confirmed")
+            }
             if(directJob!=null) {
                 withTimeout(10_000) {
                     while(stats().selectedRemotePort()!=directSocket?.localPort) delay(200)
                 }
                 stage("media-direct-route-confirmed")
+                check(!yggCallMediaActive(call)) { "Direct ICE must not be reported as Yggdrasil" }
                 check(connection.addIceCandidate(relay))
                 delay(1_500)
                 directJob.cancelAndJoin()
@@ -193,7 +200,15 @@ internal suspend fun verifyYggVideoPath(
                         delay(250)
                     }
                 }
+                check(yggCallMediaActive(call)) { "The relay did not report active audio or video after switching" }
+                stage("media-yggdrasil-active-confirmed")
                 stage("media-handoff-audio-and-video-confirmed")
+                val selected=stats().selectedRemote()
+                val candidateAddress=(selected["address"] ?: selected["ip"]) as? String
+                stage("media-candidate-type="+selected["candidateType"])
+                stage("media-relay-address-matches="+(candidateAddress==media.host))
+                stage("media-relay-address-present="+!candidateAddress.isNullOrBlank())
+                stage("media-relay-port-matches="+((selected["port"] as? Number)?.toInt()==port))
                 confirmed(CallSignal(callId=call,kind=CallSignalKind.ICE,body="fixture-handoff-complete"))
                 check(withTimeout(30_000) { receiveSignal(CallSignalKind.ICE) }.body=="fixture-handoff-complete")
             }

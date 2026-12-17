@@ -11,6 +11,7 @@ import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -49,6 +50,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import app.submarine.R
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.BufferOverflow
@@ -71,10 +73,10 @@ internal val LocalPixelPetMacro=staticCompositionLocalOf<PixelPetMacro?> { null 
 
 internal enum class PetPose {
     WATCH, WALK, RUN, DASH, STRETCH, SLEEP, PURR, WAKE,
-    SNEAK, POUNCE, GROOM, SCRATCH, ROLL, LAZE,
-    TWIRL, BUBBLES, HOVER, COIL, WAVE, CAMOUFLAGE, INK,
+    SNEAK, POUNCE, GROOM, SCRATCH, ROLL, LAZE, BAT, JUGGLE,
+    TWIRL, BUBBLES, HOVER, COIL, WAVE, CAMOUFLAGE, INK, TOSS,
 }
-private enum class PetGesture { PET, PLAY, NAP, WAKE, CHASE, FETCH, HOLD }
+private enum class PetGesture { PET, PLAY, NAP, WAKE, FETCH, HOLD }
 private enum class PetTouchRegion { HEAD, BODY, TIP }
 private data class PetAction(val gesture:PetGesture,val target:Offset?=null,val landing:Offset?=null,
     val region:PetTouchRegion=PetTouchRegion.BODY)
@@ -117,6 +119,8 @@ internal fun Modifier.observePixelPetTaps(taps:MutableSharedFlow<PixelPetTouch>)
     val ball=remember { Animatable(Offset.Zero,Offset.VectorConverter) }
     val lift=remember { Animatable(0f) }
     var ballVisible by remember { mutableStateOf(false) }
+    var toyReach by remember { mutableStateOf(Offset(.12f,.09f)) }
+    var toyPlayCount by remember { mutableIntStateOf(0) }
     var pose by remember { mutableStateOf(PetPose.WATCH) }
     var facingRight by remember { mutableStateOf(true) }
     var action by remember { mutableStateOf<PetAction?>(null) }
@@ -135,8 +139,14 @@ internal fun Modifier.observePixelPetTaps(taps:MutableSharedFlow<PixelPetTouch>)
     )
     fun react(gesture:PetGesture) {
         val next=if(pose==PetPose.SLEEP && gesture!=PetGesture.NAP) PetGesture.WAKE else gesture
-        if(next==PetGesture.PLAY) playCount++
-        perform(PetAction(next,region=region))
+        if(ballVisible && (next==PetGesture.PET || next==PetGesture.PLAY)) {
+            val from=ball.value
+            val direction=if(from.x>.55f) -1f else 1f
+            perform(PetAction(PetGesture.FETCH,from,(from+Offset(.23f*direction,-.14f)).withinPetArea()))
+        } else {
+            if(next==PetGesture.PLAY) playCount++
+            perform(PetAction(next,region=region))
+        }
         haptics.performHapticFeedback(if(next==PetGesture.NAP) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove)
     }
 
@@ -161,34 +171,73 @@ internal fun Modifier.observePixelPetTaps(taps:MutableSharedFlow<PixelPetTouch>)
             move(target,PetPose.POUNCE,880)
             hold(PetPose.WATCH,800)
         }
-        suspend fun kickBall(target:Offset,duration:Int) = coroutineScope {
+        suspend fun kickBall(target:Offset,duration:Int,height:Float=1f) = coroutineScope {
             launch {
                 lift.animateTo(0f,keyframes {
                     durationMillis=duration
                     0f at 0
-                    .85f at duration/4
+                    (.85f*height) at duration/4
                     0f at duration/2
-                    .28f at 3*duration/4
+                    (.28f*height) at 3*duration/4
                 })
             }
             ball.animateTo(target,tween(duration,easing=FastOutSlowInEasing))
         }
-        suspend fun fetch(from:Offset,landing:Offset) {
+suspend fun fetch(from:Offset,landing:Offset) {
             ball.snapTo(from)
             ballVisible=true
+            val trick=toyPlayCount++%3
+            val direction=if(landing.x>.73f) -1f else 1f
+            val gap=Offset(toyReach.x*.48f*direction,0f)
+            fun pawsBeside(target:Offset)=(target-gap).withinPetArea()
             coroutineScope {
                 launch { kickBall(landing,560) }
                 delay(90)
-                move(landing,PetPose.RUN,1450)
+                move(pawsBeside(landing),PetPose.RUN,1450)
             }
-            hold(PetPose.SNEAK,270)
-            val direction=if(facingRight) 1f else -1f
-            val nudge=(landing+Offset(direction*.14f,-.09f)).withinPetArea()
-            coroutineScope {
-                launch { kickBall(nudge,360) }
-                move(nudge,PetPose.POUNCE,950)
+            if(pet==PixelPet.CAT) {
+                when(trick) {
+                    0 -> {
+                        pose=PetPose.JUGGLE
+                        val above=position.value-Offset(0f,toyReach.y*.47f)
+                        kickBall(above.withinPetArea(),340)
+                        for(index in 0..3) {
+                            val toward=if(index%2==0) -.27f else .24f
+                            kickBall((above+Offset(toyReach.x*toward,0f)).withinPetArea(),420,.75f)
+                        }
+                        kickBall((position.value+gap).withinPetArea(),310,.36f)
+                    }
+                    1 -> {
+                        repeat(3) { step ->
+                            hold(PetPose.BAT,220)
+                            val next=(ball.value+Offset(gap.x*1.35f,toyReach.y*(if(step%2==0) -.46f else .38f))).withinPetArea()
+                            coroutineScope {
+                                launch { kickBall(next,350,.48f) }
+                                delay(90)
+                                move(pawsBeside(next),PetPose.POUNCE,1150)
+                            }
+                        }
+                    }
+                    2 -> {
+                        hold(PetPose.SNEAK,420)
+                        pose=PetPose.BAT
+                        val rebound=(ball.value+Offset(-gap.x*2.7f,toyReach.y*.35f)).withinPetArea()
+                        kickBall(rebound,550)
+                        move((rebound+gap).withinPetArea(),PetPose.DASH,880)
+                    }
+                }
+                hold(PetPose.PURR,850)
+            } else {
+                pose=if(trick==1) PetPose.TWIRL else PetPose.TOSS
+                val center=position.value
+                repeat(if(trick==2) 2 else 4) { pass ->
+                    val side=if(pass%2==0) 1f else -1f
+                    val height=if(trick==1 && pass%2==0) -.5f else -.12f
+                    val tip=(center+Offset(toyReach.x*side*.48f,toyReach.y*height)).withinPetArea()
+                    kickBall(tip,440,if(trick==2) .45f else .95f)
+                }
+                hold(if(trick==2) PetPose.CAMOUFLAGE else PetPose.BUBBLES,950)
             }
-            hold(PetPose.PURR,950)
             ballVisible=false
         }
         var trick=0
@@ -235,13 +284,6 @@ internal fun Modifier.observePixelPetTaps(taps:MutableSharedFlow<PixelPetTouch>)
             }
             PetGesture.HOLD -> hold(PetPose.WATCH,1250)
             PetGesture.PLAY -> { trick=playCount-1; playSpecial(); trick++ }
-            PetGesture.CHASE -> {
-                val target=checkNotNull(current.target)
-                val distance=(target-position.value).getDistance()
-                val near=distance<.24f
-                move(target,if(near) PetPose.WALK else PetPose.DASH,if(near) 2400 else 1450)
-                hold(if(near) PetPose.WAVE else PetPose.BUBBLES,1600)
-            }
             PetGesture.FETCH -> fetch(checkNotNull(current.target),checkNotNull(current.landing))
             PetGesture.WAKE -> {
                 hold(PetPose.WAKE,650)
@@ -285,6 +327,15 @@ internal fun Modifier.observePixelPetTaps(taps:MutableSharedFlow<PixelPetTouch>)
         val density=LocalDensity.current
         val sprite=with(density) { petSize.toPx() }
         val range=with(density) { Offset(travelX.toPx(),travelY.toPx()) }
+        SideEffect {
+            toyReach=Offset(sprite/range.x.coerceAtLeast(1f),sprite/range.y.coerceAtLeast(1f))
+        }
+        val toySize=petSize*.34f
+        val diameter=with(density) { toySize.toPx() }
+        fun toyCenter():Offset {
+            val point=ball.value
+            return Offset(range.x*point.x+sprite*.5f,range.y*point.y+sprite*.72f-diameter*lift.value*.8f)
+        }
         LaunchedEffect(taps,sprite,range) {
             taps?.collect { touch ->
                 val areaOrigin=origin ?: return@collect
@@ -293,42 +344,51 @@ internal fun Modifier.observePixelPetTaps(taps:MutableSharedFlow<PixelPetTouch>)
                 val relative=(touch.swipeStart ?: touch.point)-petOrigin
                 if(pressed!=null || relative.x in 0f..sprite && relative.y in 0f..sprite) return@collect
                 val swipe=touch.swipeStart?.let { touch.point-it }
+                if(ballVisible && swipe==null && (local-toyCenter()).getDistance()<=diameter*.75f) return@collect
                 if(local.x !in 0f..(range.x+sprite) || local.y !in 0f..(range.y+sprite)) return@collect
-                if(swipe!=null && (pet!=PixelPet.CAT || abs(swipe.y)>abs(swipe.x) && Random.nextInt(3)!=0)) return@collect
+                if(swipe!=null && abs(swipe.y)>abs(swipe.x) && Random.nextInt(3)!=0) return@collect
                 val target=Offset((local.x-sprite*.5f)/range.x.coerceAtLeast(1f),
                     (local.y-sprite*.5f)/range.y.coerceAtLeast(1f)).withinPetArea()
                 when {
                     pose==PetPose.SLEEP -> perform(PetAction(PetGesture.WAKE))
-                    pet==PixelPet.CAT -> {
+                    else -> {
                         val throwDirection=if(swipe!=null) swipe/swipe.getDistance() else {
                             val away=target-position.value
                             if(away.getDistance()<.04f) Offset(.7f,-.7f) else away/away.getDistance()
                         }
-                        val landing=(target+throwDirection*(if(swipe!=null) .34f else .20f)).withinPetArea()
+                        val distance=when {
+                            swipe!=null -> .34f
+                            pet==PixelPet.CAT -> .20f
+                            else -> .045f
+                        }
+                        val landing=(target+throwDirection*distance).withinPetArea()
                         perform(PetAction(PetGesture.FETCH,target,landing))
                     }
-                    else -> perform(PetAction(PetGesture.CHASE,target))
                 }
             }
         }
         if(ballVisible) {
-            val ballSize=petSize*.34f
-            val diameter=with(density) { ballSize.toPx() }
-            val label=stringResource(R.string.pixel_pet_ball)
+            val label=stringResource(if(pet==PixelPet.CAT) R.string.pixel_pet_ball else R.string.pixel_octopus_pearl)
             Canvas(Modifier.offset {
-                val point=ball.value
-                val x=(range.x*point.x+sprite*.5f-diameter*.5f).roundToInt()
-                val y=(range.y*point.y+sprite*.72f-diameter*.5f).roundToInt()
-                IntOffset(x,y)
-            }.size(ballSize).semantics { contentDescription=label }) {
-                drawPetBall(lift.value,frame.value)
+                val topLeft=toyCenter()-Offset(diameter*.5f,diameter*.5f)
+                IntOffset(topLeft.x.roundToInt(),topLeft.y.roundToInt())
+            }.size(toySize).zIndex(1f).semantics { contentDescription=label }
+                .clickable(interactionSource=remember { MutableInteractionSource() },indication=null,role=Role.Button,
+                    onClickLabel=stringResource(R.string.pixel_pet_throw_toy),onClick={ react(PetGesture.PLAY) })) {
+                drawPetToy(pet,frame.value)
             }
         }
         val petLabel=stringResource(pet.touch)
         val sleepLabel=stringResource(pet.sleep)
         val sleeping=pose==PetPose.SLEEP
         val tapLabel=if(sleeping) stringResource(R.string.pixel_pet_wake) else petLabel
-        val sleepState=if(sleeping) stringResource(R.string.pixel_pet_sleeping) else null
+        val petActivity=when(pose) {
+            PetPose.SLEEP -> stringResource(R.string.pixel_pet_sleeping)
+            PetPose.JUGGLE -> stringResource(R.string.pixel_cat_juggle)
+            PetPose.BAT -> stringResource(R.string.pixel_cat_bat_ball)
+            PetPose.TOSS -> stringResource(R.string.pixel_octopus_toss_pearl)
+            else -> null
+        }
         Canvas(Modifier.offset {
             IntOffset((travelX*position.value.x).roundToPx(),(travelY*position.value.y).roundToPx())
         }.size(petSize).pointerInput(pet) {
@@ -354,7 +414,7 @@ internal fun Modifier.observePixelPetTaps(taps:MutableSharedFlow<PixelPetTouch>)
                 }
                 feedback(down.position)
                 if(pose!=PetPose.SLEEP) {
-                    perform(PetAction(PetGesture.HOLD))
+                    if(!ballVisible) perform(PetAction(PetGesture.HOLD))
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 }
                 var stroked=false
@@ -382,7 +442,7 @@ internal fun Modifier.observePixelPetTaps(taps:MutableSharedFlow<PixelPetTouch>)
             }
         }.semantics {
             contentDescription=petLabel
-            if(sleepState!=null) stateDescription=sleepState
+            if(petActivity!=null) stateDescription=petActivity
         }.combinedClickable(
             interactionSource=interaction,indication=null,role=Role.Button,
             onClickLabel=tapLabel,onLongClickLabel=sleepLabel,onClick={ react(PetGesture.PET) },
@@ -405,6 +465,7 @@ internal fun Modifier.observePixelPetTaps(taps:MutableSharedFlow<PixelPetTouch>)
             val turn=when(drawnPose) {
                 PetPose.TWIRL -> 360f*progress
                 PetPose.ROLL -> 62f*sin(progress*3.141593f)
+                PetPose.JUGGLE -> 163f+12f*sin(progress*6.283185f)
                 else -> contact?.let { (it.x-.5f)*14f } ?: 0f
             }
             val squash=if(contact!=null && pose!=PetPose.SLEEP) .89f else 1f
@@ -422,21 +483,20 @@ internal fun Modifier.observePixelPetTaps(taps:MutableSharedFlow<PixelPetTouch>)
 
 private fun Offset.withinPetArea()=Offset(x.coerceIn(0f,1f),y.coerceIn(0f,1f))
 
-private fun DrawScope.drawPetBall(lift:Float,frame:Float) {
+private fun DrawScope.drawPetToy(pet:PixelPet,frame:Float) {
     val unit=size.width/12f
     fun pixels(x:Int,y:Int,w:Int,h:Int,color:Color) {
         drawRect(color,Offset(x*unit,y*unit),Size(w*unit,h*unit))
     }
-    pixels(3,10,6,1,Color.Black.copy(alpha=.30f-lift*.17f))
-    val height=2-(lift*10).roundToInt()
-    val rim=Color(0xff6a343c)
-    val fill=Color(0xfff28682)
+    val height=2
+    val rim=if(pet==PixelPet.CAT) Color(0xff6a343c) else Color(0xff425984)
+    val fill=if(pet==PixelPet.CAT) Color(0xfff28682) else Color(0xff9bd9dd)
     pixels(4,height,4,8,rim)
     pixels(2,height+2,8,4,rim)
     pixels(3,height+1,6,6,rim)
     pixels(4,height+1,4,6,fill)
     pixels(3,height+2,6,4,fill)
-    pixels(4+(frame*4).toInt()%3,height+2,2,3,Color(0xffffd6a5))
+    pixels(4+(frame*4).toInt()%3,height+2,2,3,if(pet==PixelPet.CAT) Color(0xffffd6a5) else Color.White)
 }
 
 private val catPixels=mapOf(
@@ -506,11 +566,17 @@ private fun DrawScope.drawCat(pose:PetPose,frame:Float) {
         val foot=hip+when {
             pose==PetPose.STRETCH && index>=2 -> 4
             pose==PetPose.SCRATCH && index>=2 -> 3+(phase+index)%2
+            pose==PetPose.BAT && index>=2 -> 5-(phase%3)
+            pose==PetPose.JUGGLE && index<2 -> (phase+index*2)%4-2
             moving && (phase+index)%2==0 -> 2
             moving -> -1
             else -> 0
         }
-        val endY=if(sleeping) 25 else 24+bob
+        val endY=when {
+            sleeping -> 25
+            pose==PetPose.JUGGLE && index<2 -> 23+(phase+index*2)%5
+            else -> 24+bob
+        }
         val jointY=bodyY+4
         // Keep the hip inside the body even when the paw swings out.
         for(y in jointY..endY) {
@@ -637,6 +703,7 @@ internal fun DrawScope.drawOctopus(pose:PetPose,frame:Float) {
         }
         val wave=when(pose) {
             PetPose.WAVE -> if(index>=6) -3-phase%4 else 0
+            PetPose.TOSS -> if((index<3)==(phase%2==0)) -4-phase%3 else 0
             PetPose.COIL -> -3+index%2
             PetPose.HOVER -> (phase+index)%2
             PetPose.SLEEP -> 1

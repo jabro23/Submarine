@@ -15,6 +15,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
@@ -28,14 +29,23 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,7 +56,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.submarine.net.*
 import org.webrtc.*
+import kotlinx.coroutines.delay
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 private val VideoControlInset = 12.dp
@@ -114,8 +126,9 @@ internal class CallTexture(context:Context,egl:EglBase.Context,private val frame
     }
 }
 
-@Composable private fun Feed(media:CallVideo,frames:CallFrames,mirror:Boolean,modifier:Modifier) {
-    AndroidView(modifier=modifier,factory={CallTexture(it,media.egl.eglBaseContext,frames)},onRelease={it.close()},
+@Composable private fun Feed(media:CallVideo,frames:CallFrames,mirror:Boolean,modifier:Modifier,onTexture:((CallTexture?)->Unit)?=null) {
+    AndroidView(modifier=modifier,factory={CallTexture(it,media.egl.eglBaseContext,frames).also { texture -> onTexture?.invoke(texture) }},
+        onRelease={ it.close(); onTexture?.invoke(null) },
         update={ it.renderer.setMirror(mirror) })
 }
 
@@ -123,9 +136,10 @@ internal class CallTexture(context:Context,egl:EglBase.Context,private val frame
     val media=controller.video ?: return
     var controls by remember(call.id) { mutableStateOf(true) }
     val controlsLabel=stringResource(LocalizedStrings.call_video_controls)
+    var remoteTexture by remember(media) { mutableStateOf<CallTexture?>(null) }
     Box(Modifier.fillMaxSize().background(Color(0xff101a21))) {
         Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
-            AnimatedVisibility(call.remoteVideo,enter=fadeIn(),exit=fadeOut()) { Feed(media,media.remote,false,Modifier.fillMaxSize()) }
+            AnimatedVisibility(call.remoteVideo,enter=fadeIn(),exit=fadeOut()) { Feed(media,media.remote,false,Modifier.fillMaxSize()) { remoteTexture=it } }
         }
         Box(Modifier.matchParentSize().semantics { contentDescription=controlsLabel }.clickable { controls=!controls })
         BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
@@ -289,7 +303,7 @@ internal class CallTexture(context:Context,egl:EglBase.Context,private val frame
                         Text(stringResource(LocalizedStrings.ui_turn_on_the_camera))
                     }
                 }
-                if(call.remoteVideo) VideoParticipantName(participantName)
+                if(call.remoteVideo) VideoParticipantName(participantName,remoteTexture)
                 BoxWithConstraints(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
                     val count=if(call.canInvite && !call.inviting && call.member==null) 5 else 4
                     val button=Modifier.size(((maxWidth-8.dp*count)/count).coerceIn(40.dp,60.dp))
@@ -310,13 +324,55 @@ internal class CallTexture(context:Context,egl:EglBase.Context,private val frame
     }
 }
 
-@Composable private fun VideoParticipantName(participantName:String?) {
+private data class VideoNameFrame(val bitmap:ImageBitmap,val bounds:Rect)
+
+@Composable private fun VideoParticipantName(participantName:String?,texture:CallTexture?=null) {
     val name=participantName?.takeIf { it.isNotBlank() } ?: return
-    Surface(Modifier.padding(horizontal=16.dp).widthIn(max=320.dp),shape=CircleShape,
-        color=MaterialTheme.colorScheme.secondaryContainer.copy(alpha=.94f),
-        contentColor=MaterialTheme.colorScheme.onSecondaryContainer) {
+    var bounds by remember { mutableStateOf(Rect.Zero) }
+    var sample by remember(texture) { mutableStateOf<VideoNameFrame?>(null) }
+    LaunchedEffect(texture) {
+        if(texture==null) return@LaunchedEffect
+        val origin=IntArray(2)
+        while(true) {
+            val width=texture.width
+            val height=texture.height
+            if(texture.isAvailable && width>0 && height>0) {
+                val scale=96f/maxOf(width,height)
+                val frame=texture.getBitmap((width*scale).roundToInt().coerceAtLeast(1),
+                    (height*scale).roundToInt().coerceAtLeast(1))
+                if(frame!=null) {
+                    texture.getLocationInWindow(origin)
+                    sample=VideoNameFrame(frame.asImageBitmap(),
+                        Rect(origin[0].toFloat(),origin[1].toFloat(),origin[0]+width.toFloat(),origin[1]+height.toFloat()))
+                }
+            }
+            delay(180)
+        }
+    }
+    val colors=MaterialTheme.colorScheme
+    val hasFrame=sample!=null
+    val tint=colors.surfaceContainerHigh
+    Box(Modifier.padding(horizontal=16.dp).widthIn(max=320.dp).clip(CircleShape)
+        .onGloballyPositioned {
+            bounds=Rect(it.positionInWindow(),Size(it.size.width.toFloat(),it.size.height.toFloat()))
+        }) {
+        Canvas(Modifier.matchParentSize().blur(8.dp,BlurredEdgeTreatment.Unbounded)) {
+            val image=sample ?: return@Canvas
+            val area=image.bounds
+            val bitmap=image.bitmap
+            val left=((bounds.left-area.left)*bitmap.width/area.width).toInt().coerceIn(0,bitmap.width-1)
+            val top=((bounds.top-area.top)*bitmap.height/area.height).toInt().coerceIn(0,bitmap.height-1)
+            val right=ceil((bounds.right-area.left)*bitmap.width/area.width).toInt().coerceIn(left+1,bitmap.width)
+            val bottom=ceil((bounds.bottom-area.top)*bitmap.height/area.height).toInt().coerceIn(top+1,bitmap.height)
+            drawImage(bitmap,srcOffset=IntOffset(left,top),srcSize=IntSize(right-left,bottom-top),
+                dstSize=IntSize(size.width.roundToInt(),size.height.roundToInt()),filterQuality=FilterQuality.Medium)
+        }
+        Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(
+            tint.copy(alpha=if(hasFrame) .74f else .82f),
+            tint.copy(alpha=if(hasFrame) .56f else .57f)
+        ))))
         Text(name,Modifier.padding(horizontal=14.dp,vertical=6.dp),maxLines=1,
-            overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleSmall)
+            overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleSmall,color=colors.onSurface)
     }
 }
 

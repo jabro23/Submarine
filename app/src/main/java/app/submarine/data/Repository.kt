@@ -237,6 +237,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     suspend fun unreadCardWater(enabled:Boolean)=change { it.copy(unreadCardWater=enabled) }
     suspend fun sharePushDeviceStatistics(enabled:Boolean)=change { it.copy(sharePushDeviceStatistics=enabled) }
     suspend fun showCallRoute(enabled:Boolean)=change { it.copy(showCallRoute=enabled) }
+    suspend fun showFloatingVideoDuration(enabled:Boolean)=change { it.copy(showFloatingVideoDuration=enabled) }
     suspend fun redUnreadBadges(enabled:Boolean)=change { it.copy(redUnreadBadges=enabled) }
     suspend fun conversationAlert(id:String,update:(ConversationAlert)->ConversationAlert)=change { state ->
         if(state.peers.none { it.id==id } && state.groups.none { it.id==id }) return@change state

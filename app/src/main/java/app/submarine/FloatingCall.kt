@@ -41,6 +41,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -65,7 +67,8 @@ internal class FloatingCall(private val app: SubmarineApp) {
 
     init {
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
-            combine(app.calls.state, app.appLock.state, app.profileSession.signedOut) { call, lock, signedOut ->
+            val videoDuration=app.repository.state.map { it.showFloatingVideoDuration }.distinctUntilChanged()
+            combine(app.calls.state, app.appLock.state, app.profileSession.signedOut, videoDuration) { call, lock, signedOut, _ ->
                 Triple(call, lock.ready && !lock.locked && !lock.covered, signedOut)
             }.collect { (call, unlocked, signedOut) ->
                 if (signedOut || call?.id != hiddenCall.value) restoreInApp()
@@ -240,7 +243,7 @@ private class CallWindow(
         scaleY = .86f
         return try {
             manager.addView(this, params)
-            timer.start()
+            if (badge.visibility == VISIBLE) timer.start()
             animate().alpha(1f).scaleX(1f).scaleY(1f).setInterpolator(DecelerateInterpolator())
                 .setDuration(FLOATING_CALL_TRANSITION_MS).start()
             true
@@ -280,6 +283,14 @@ private class CallWindow(
             call.continuingWith?.name ?: app.calls.contacts.find { it.id == call.peer }?.displayName
                 ?: context.getString(R.string.call_floating_video)
         else ""
+        val showDuration = !showVideo || app.repository.state.value.showFloatingVideoDuration
+        badge.visibility = if (showDuration) VISIBLE else GONE
+        if (showDuration) {
+            if (isAttachedToWindow) timer.start()
+        } else {
+            timer.stop()
+            contentDescription = context.getString(R.string.call_floating_expand_without_time)
+        }
         if (videoMode == showVideo && params.width > 0 && !sourceChanged) return
         videoMode = showVideo
         videoHost.visibility = if (showVideo) VISIBLE else GONE

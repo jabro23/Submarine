@@ -2,10 +2,11 @@ use ed25519_dalek::SigningKey;
 use jni::JNIEnv;
 use jni::objects::{JByteArray, JObject, JString};
 use jni::sys::{jboolean, jint, jlong, jstring};
+use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::runtime::{Builder, Runtime};
@@ -46,6 +47,7 @@ async fn bridge(first: impl AsyncRead + AsyncWrite, second: impl AsyncRead + Asy
 struct BridgeRuntime {
     runtime: Runtime,
     media: tokio::sync::mpsc::Sender<MediaCommand>,
+    media_activity: HashMap<[u8; MEDIA_TAG], Arc<MediaActivity>>,
 }
 
 enum MediaCommand {
@@ -53,14 +55,46 @@ enum MediaCommand {
         call: [u8; MEDIA_TAG],
         peer: [u8; 32],
         target: SocketAddrV4,
+        activity: Arc<MediaActivity>,
         reply: std::sync::mpsc::SyncSender<u16>,
     },
     Close([u8; MEDIA_TAG]),
 }
 
+struct MediaActivity {
+    started: Instant,
+    sent: AtomicU32,
+    received: AtomicU32,
+}
+
+impl MediaActivity {
+    fn new() -> Self {
+        Self { started: Instant::now(), sent: AtomicU32::new(0), received: AtomicU32::new(0) }
+    }
+
+    fn now(&self) -> u32 { self.started.elapsed().as_millis() as u32 }
+
+    fn record(&self, packet: &[u8], outgoing: bool) {
+        // RFC 5761 demultiplexing: checks, DTLS and RTCP are not media payload.
+        if packet.len() >= 12 && packet[0] >> 6 == 2 && !(192..=223).contains(&packet[1]) {
+            let last = if outgoing { &self.sent } else { &self.received };
+            last.store(self.now().saturating_add(1), Ordering::Relaxed);
+        }
+    }
+
+    fn recent(&self) -> bool {
+        let now = self.now();
+        [&self.sent, &self.received].iter().any(|last| {
+            let at = last.load(Ordering::Relaxed);
+            at > 0 && now.saturating_sub(at - 1) <= 4000
+        })
+    }
+}
+
 struct MediaSession {
     peer: Addr,
     socket: Arc<UdpSocket>,
+    activity: Arc<MediaActivity>,
     outbound: tokio::task::JoinHandle<()>,
 }
 
@@ -114,7 +148,7 @@ pub extern "system" fn Java_app_submarine_net_EmbeddedYggdrasil_start(
         config.node_info_privacy = true;
         let (media, media_requests)=tokio::sync::mpsc::channel(8);
         runtime.spawn(run(signing_key, config, proxy, incoming, gate, warm_targets, Some(media_requests)));
-        *bridge = Some(BridgeRuntime { runtime, media });
+        *bridge = Some(BridgeRuntime { runtime, media, media_activity: HashMap::new() });
         Some(format!("{port}:{public_key}"))
     })();
     result.and_then(|value| env.new_string(value).ok()).map_or(std::ptr::null_mut(), JString::into_raw)
@@ -169,12 +203,29 @@ pub extern "system" fn Java_app_submarine_net_EmbeddedYggdrasil_openMedia(
         let ip: Ipv4Addr = host.parse().ok()?;
         let port = u16::try_from(port).ok().filter(|port| *port!=0)?;
         let (reply, result) = std::sync::mpsc::sync_channel(1);
-        BRIDGE.lock().ok()?.as_ref()?.media.try_send(MediaCommand::Open {
-            call, peer, target: SocketAddrV4::new(ip,port), reply,
+        let media = BRIDGE.lock().ok()?.as_ref()?.media.clone();
+        let activity = Arc::new(MediaActivity::new());
+        media.try_send(MediaCommand::Open {
+            call, peer, target: SocketAddrV4::new(ip, port), activity: activity.clone(), reply,
         }).ok()?;
-        result.recv_timeout(Duration::from_secs(2)).ok()
+        let port = result.recv_timeout(Duration::from_secs(2)).ok()?;
+        let mut bridge = BRIDGE.lock().ok()?;
+        let bridge = bridge.as_mut().filter(|bridge| bridge.media.same_channel(&media))?;
+        bridge.media_activity.insert(call, activity);
+        Some(port)
     })();
     result.unwrap_or(0) as jint
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_submarine_net_EmbeddedYggdrasil_mediaActive(
+    env: JNIEnv<'_>, _object: JObject<'_>, call: JByteArray<'_>,
+) -> jboolean {
+    (|| {
+        let call: [u8; MEDIA_TAG] = env.convert_byte_array(call).ok()?.try_into().ok()?;
+        let bridge = BRIDGE.lock().ok()?;
+        Some(bridge.as_ref()?.media_activity.get(&call)?.recent())
+    })().unwrap_or(false) as jboolean
 }
 
 #[unsafe(no_mangle)]
@@ -182,8 +233,9 @@ pub extern "system" fn Java_app_submarine_net_EmbeddedYggdrasil_closeMedia(
     env: JNIEnv<'_>, _object: JObject<'_>, call: JByteArray<'_>,
 ) {
     if let Some(call) = env.convert_byte_array(call).ok().and_then(|bytes| bytes.try_into().ok()) {
-        if let Ok(bridge) = BRIDGE.lock() {
-            if let Some(bridge) = bridge.as_ref() {
+        if let Ok(mut bridge) = BRIDGE.lock() {
+            if let Some(bridge) = bridge.as_mut() {
+                bridge.media_activity.remove(&call);
                 let _ = bridge.media.try_send(MediaCommand::Close(call));
             }
         }
@@ -278,7 +330,7 @@ async fn relay_media(core: Arc<Core>, stack: Arc<TcpStack>, mut requests: tokio:
     loop {
         tokio::select! {
             request=requests.recv() => match request {
-                Some(MediaCommand::Open {call,peer,target,reply}) => {
+                Some(MediaCommand::Open {call,peer,target,activity,reply}) => {
                     if sessions.len()>=2 || sessions.contains_key(&call) { continue; }
                     let Ok(socket)=UdpSocket::bind(SocketAddrV4::new(*target.ip(),0)).await else { continue };
                     if socket.connect(target).await.is_err() { continue; }
@@ -289,6 +341,7 @@ async fn relay_media(core: Arc<Core>, stack: Arc<TcpStack>, mut requests: tokio:
                     let socket=Arc::new(socket);
                     let sender=socket.clone();
                     let overlay=stack.clone();
+                    let sent_activity=activity.clone();
                     let outbound=tokio::spawn(async move {
                         let mut data=[0;MAX_MEDIA_PACKET+1];
                         while let Ok(size)=sender.recv(&mut data).await {
@@ -296,10 +349,12 @@ async fn relay_media(core: Arc<Core>, stack: Arc<TcpStack>, mut requests: tokio:
                             let mut packet=Vec::with_capacity(MEDIA_TAG+size);
                             packet.extend_from_slice(&call);
                             packet.extend_from_slice(&data[..size]);
-                            let _=overlay.send_datagram(&peer,MEDIA_SERVICE,packet).await;
+                            if overlay.send_datagram(&peer,MEDIA_SERVICE,packet).await.is_ok() {
+                                sent_activity.record(&data[..size], true);
+                            }
                         }
                     });
-                    sessions.insert(call,MediaSession {peer,socket,outbound});
+                    sessions.insert(call,MediaSession {peer,socket,activity,outbound});
                 }
                 Some(MediaCommand::Close(call)) => { sessions.remove(&call); }
                 None => break,
@@ -309,7 +364,10 @@ async fn relay_media(core: Arc<Core>, stack: Arc<TcpStack>, mut requests: tokio:
                 if !(MEDIA_TAG+1..=MEDIA_TAG+MAX_MEDIA_PACKET).contains(&packet.len()) { continue; }
                 let tag: [u8;MEDIA_TAG]=packet[..MEDIA_TAG].try_into().expect("checked packet length");
                 if let Some(session)=sessions.get(&tag).filter(|session| session.peer==peer) {
-                    let _=session.socket.send(&packet[MEDIA_TAG..]).await;
+                    let media=&packet[MEDIA_TAG..];
+                    if session.socket.send(media).await.is_ok() {
+                        session.activity.record(media, false);
+                    }
                 }
             }
         }
@@ -358,12 +416,14 @@ mod tests {
         let media_a=UdpSocket::bind((Ipv4Addr::LOCALHOST,0)).await.unwrap();
         let media_b=UdpSocket::bind((Ipv4Addr::LOCALHOST,0)).await.unwrap();
         let tag=[14;MEDIA_TAG];
+        let first_activity=Arc::new(MediaActivity::new());
+        let second_activity=Arc::new(MediaActivity::new());
         let (first_reply,first_port)=std::sync::mpsc::sync_channel(1);
         let (second_reply,second_port)=std::sync::mpsc::sync_channel(1);
         first_tx.send(MediaCommand::Open {call:tag,peer:second_id,
-            target:SocketAddrV4::new(Ipv4Addr::LOCALHOST,media_a.local_addr().unwrap().port()),reply:first_reply}).await.unwrap();
+            target:SocketAddrV4::new(Ipv4Addr::LOCALHOST,media_a.local_addr().unwrap().port()),activity:first_activity.clone(),reply:first_reply}).await.unwrap();
         second_tx.send(MediaCommand::Open {call:tag,peer:first_id,
-            target:SocketAddrV4::new(Ipv4Addr::LOCALHOST,media_b.local_addr().unwrap().port()),reply:second_reply}).await.unwrap();
+            target:SocketAddrV4::new(Ipv4Addr::LOCALHOST,media_b.local_addr().unwrap().port()),activity:second_activity.clone(),reply:second_reply}).await.unwrap();
         let first_port=tokio::task::spawn_blocking(move || first_port.recv_timeout(Duration::from_secs(2)).unwrap()).await.unwrap();
         let second_port=tokio::task::spawn_blocking(move || second_port.recv_timeout(Duration::from_secs(2)).unwrap()).await.unwrap();
         media_a.connect((Ipv4Addr::LOCALHOST,first_port)).await.unwrap();
@@ -380,9 +440,14 @@ mod tests {
                 }
             };
             assert_eq!(&buffer[..size],b"media-a");
-            media_b.send(b"media-b").await.unwrap();
+            assert!(!first_activity.recent() && !second_activity.recent());
+            let rtp=[0x80,96,0,1,0,0,0,1,0,0,0,1,42];
+            media_b.send(&rtp).await.unwrap();
             let size=media_a.recv(&mut buffer).await.unwrap();
-            assert_eq!(&buffer[..size],b"media-b");
+            assert_eq!(&buffer[..size],&rtp);
+            while !(first_activity.recent() && second_activity.recent()) {
+                tokio::task::yield_now().await;
+            }
         }).await.expect("UDP packets should cross the Yggdrasil relay in both directions");
         first_task.abort();
         second_task.abort();
