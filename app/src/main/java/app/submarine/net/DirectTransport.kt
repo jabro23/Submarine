@@ -156,9 +156,11 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
         if(!enabled) return@combine regular
         regular+overlay.mapNotNull { (peer,verified) ->
             val existing=regular[peer]
-            if(existing?.connected==true && !priority.prefersYggdrasil(existing.internetDetails?.relayed!=true)) null
+            if(existing?.connected==true && !priority.prefersYggdrasil(existing.internetDetails?.relayed!=true)) {
+                peer to existing.copy(typingUntil=maxOf(existing.typingUntil,verified.typingUntil))
+            }
             else peer to LinkState(connected=true,detail="Yggdrasil · TLS 1.3",
-                typingUntil=existing?.typingUntil ?: 0L,connectedSince=verified.since,viaYggdrasil=true)
+                typingUntil=maxOf(existing?.typingUntil ?: 0L,verified.typingUntil),connectedSince=verified.since,viaYggdrasil=true)
         }.toMap()
     }
     internal fun hasDirectWebRtc(peer:String):Boolean = links.value[peer]?.let {
@@ -178,6 +180,7 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
     fun noteTyping(peer: String, active: Boolean) {
         if(BackgroundConnection.directRestrictedNow()) return
         val state = repo.state.value
+        yggdrasil.noteTyping(peer,active && state.sendTypingStatus)
         if(state.internetMessages) disk?.noteInternetTyping(peer,active && state.sendTypingStatus)
         if (active && state.sendTypingStatus && state.peers.any { it.id == peer && it.diskUrl.isEmpty() }) {
             typing.value = peer to (SystemClock.elapsedRealtime() + 4_000)
@@ -227,6 +230,7 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
             supervisorScope {
                 if(!app.submarine.BuildConfig.GROUP_BOT) {
                     launch { yggdrasil.listen() }
+                    launch { yggdrasil.sendTypingUpdates() }
                     launch { sendYggCalls() }
                     launch {
                         yggdrasil.sendQueued { peer ->

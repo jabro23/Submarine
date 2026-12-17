@@ -1,6 +1,7 @@
 package app.submarine
 
 import android.content.ContextWrapper
+import android.os.SystemClock
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -80,6 +81,7 @@ class TwoPhoneYggdrasilTest {
         }
         val listener=launch(Dispatchers.IO) { transport.listen() }
         val sender=launch(Dispatchers.IO) { transport.sendQueued { true } }
+        val typing=launch(Dispatchers.IO) { transport.sendTypingUpdates() }
         try {
             withTimeout(25_000) { repo.yggdrasilInvitationHost.first { it!=null } }
             stage("local-node-started")
@@ -115,6 +117,33 @@ class TwoPhoneYggdrasilTest {
                 }
             }
             stage("repeat-message-and-acknowledgment-confirmed")
+            if(InstrumentationRegistry.getArguments().getString("rtcIdleTyping")=="true") {
+                val initiallyConnected=transport.activePeers.value.getValue(peer).since
+                transport.focus(peer)
+                withTimeout(20_000) {
+                    while(true) {
+                        transport.noteTyping(peer,true)
+                        if(transport.activePeers.value[peer]?.typingUntil?.let { it>SystemClock.elapsedRealtime() }==true) break
+                        delay(700)
+                    }
+                }
+                delay(1_500)
+                transport.noteTyping(peer,false)
+                withTimeout(10_000) {
+                    while(transport.activePeers.value[peer]?.typingUntil?.let { it>SystemClock.elapsedRealtime() }==true) delay(150)
+                }
+                stage("typing-start-and-stop-confirmed")
+                delay(105_000)
+                repo.send(peer,"yggdrasil-after-idle-$role")
+                val sent=repo.state.value.events.last { it.kind==Kind.MESSAGE && it.origin==repo.identity.id }
+                val afterIdle=if(offer) "yggdrasil-after-idle-answer" else "yggdrasil-after-idle-offer"
+                withTimeout(25_000) { repo.state.first { state ->
+                    state.messageRoutes[sent.id]==MessageRoute.YGGDRASIL &&
+                        state.events.any { it.origin==peer && it.text==afterIdle }
+                } }
+                check(transport.activePeers.value.getValue(peer).since==initiallyConnected)
+                stage("direct-delivery-after-idle-confirmed")
+            }
             if(InstrumentationRegistry.getArguments().getString("rtcMedia")=="true") {
                 val call=java.util.UUID.nameUUIDFromBytes(listOf(repo.identity.id,peer).sorted().joinToString(":").encodeToByteArray()).toString()
                 val target=repo.state.value.peers.single { it.id==peer }
@@ -132,6 +161,7 @@ class TwoPhoneYggdrasilTest {
             val state=repo.state.value
             stage("received="+state.events.any { it.kind==Kind.MESSAGE && it.origin!=repo.identity.id })
             stage("acknowledged="+state.messageRoutes.values.any { it==MessageRoute.YGGDRASIL })
+            typing.cancelAndJoin()
             sender.cancelAndJoin()
             listener.cancelAndJoin()
             localInvite.delete()
