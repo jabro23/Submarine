@@ -28,7 +28,8 @@ import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 
 data class LinkState(val connected: Boolean = false, val detail: String = "Ожидаем соединение", val typingUntil: Long = 0,
-    val connecting:Boolean=false,val connectedSince:Long=0,val internetDetails:InternetLinkDetails?=null,val viaYggdrasil:Boolean=false)
+    val connecting:Boolean=false,val connectedSince:Long=0,val internetDetails:InternetLinkDetails?=null,val viaYggdrasil:Boolean=false,
+    val lastLanActivity:Long=0)
 data class InternetLinkDetails(val protocol:String?,val relayed:Boolean?,val rttMs:Int?)
 
 internal const val DIRECT_TYPING_TTL_MS = 5_500L
@@ -151,10 +152,12 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
         return signal.id
     }
     val links = MutableStateFlow<Map<String, LinkState>>(emptyMap())
-    internal val visibleLinks=combine(links,yggdrasil.activePeers,
-        repo.state.map { it.directMessagePriority to it.yggdrasilEnabled }.distinctUntilChanged()) { regular, overlay, (priority,enabled) ->
+    internal val visibleLinks=combine(links,yggdrasil.activePeers,yggdrasil.connectingPeers,
+        repo.state.map { it.directMessagePriority to it.yggdrasilEnabled }.distinctUntilChanged()) { regular, overlay, connecting, (priority,enabled) ->
         if(!enabled) return@combine regular
-        regular+overlay.mapNotNull { (peer,verified) ->
+        val pending=connecting.filterNot { regular[it]?.connected==true }
+            .associateWith { LinkState(connecting=true,viaYggdrasil=true) }
+        regular+pending+overlay.mapNotNull { (peer,verified) ->
             val existing=regular[peer]
             if(existing?.connected==true && !priority.prefersYggdrasil(existing.internetDetails?.relayed!=true)) {
                 peer to existing.copy(typingUntil=maxOf(existing.typingUntil,verified.typingUntil))
@@ -216,12 +219,14 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
         return typing.value?.let { it.first == peer && it.second > SystemClock.elapsedRealtime() } == true
     }
 
-    private fun online(peer: String, remoteTyping: Boolean) {
+    private fun online(peer: String, remoteTyping: Boolean, exchangedMessage:Boolean) {
+        val now=SystemClock.elapsedRealtime()
         val until = if (remoteTyping && repo.state.value.peers.any { it.id == peer && it.diskUrl.isEmpty() }) {
             SystemClock.elapsedRealtime() + DIRECT_TYPING_TTL_MS
         } else 0
         links.update { it + (peer to LinkState(connected = true, detail = "TLS 1.3 · ключ проверен", typingUntil = until,
-            connectedSince=it[peer]?.connectedSince?.takeIf { since -> since>0 } ?: SystemClock.elapsedRealtime())) }
+            connectedSince=it[peer]?.connectedSince?.takeIf { since -> since>0 } ?: now,
+            lastLanActivity=if(exchangedMessage) now else it[peer]?.lastLanActivity?.takeIf { last -> last>0 } ?: now)) }
     }
     @Synchronized fun start() {
         if(running?.isActive == true || !repo.ready.value) return
@@ -371,7 +376,7 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
                             val callAck = packet.callWithInvitation()?.let { signal -> receiveSignal(peer,signal) }
                             val state = repo.state.value
                             val directOnly = state.peers.any { p -> p.id == peer && p.diskUrl.isEmpty() }
-                            online(peer, packet.typing)
+                            online(peer,packet.typing,packet.event!=null && ack==packet.event.id)
                             writeFrame(DataOutputStream(it.outputStream),codec.encodeToString(Reply(ack = ack,name = state.name,status = state.publishedStatus(),avatar = state.avatar,callAck = callAck,typing = directOnly && typingFor(peer),
                                 macros=if(macroRequest) state.macroPublication(peer,repo.identity.id) else null)))
                         }
@@ -435,7 +440,7 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
             reply.macros?.let { repo.receiveMacroPublication(peer.id,it) }
             if(event != null && reply.ack == event.id) repo.acknowledge(event,app.submarine.core.MessageRoute.LAN)
             if(call != null && reply.callAck == call.id) callSignalDelivered(peer.id,call.id)
-            online(peer.id, reply.typing)
+            online(peer.id,reply.typing,event!=null && reply.ack==event.id)
         } } finally { deadline.cancel(); sockets.remove(socket); runCatching { socket.close() } }
     }
 }

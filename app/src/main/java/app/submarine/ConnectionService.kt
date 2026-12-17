@@ -28,6 +28,7 @@ object BackgroundConnection {
     val active = MutableStateFlow(false)
     val status = MutableStateFlow("Фоновая связь остановлена")
     val visibleState = MutableStateFlow(false)
+    internal val directServiceActive=MutableStateFlow(false)
     internal val reachability=MutableStateFlow(NetworkStatus())
     private val reachabilityRefresh=MutableSharedFlow<Unit>(extraBufferCapacity=1)
     @Volatile private var connectivity:ConnectivityManager?=null
@@ -76,7 +77,7 @@ object BackgroundConnection {
         catch(_: Exception) { active.value = false; status.value = "Android не разрешил фоновую связь. Откройте приложение и разрешите работу без ограничений батареи." }
     }
     fun releaseTransportIfUnused(app: SubmarineApp) {
-        if(!visible && (!active.value || directRestrictedNow()) && !callRequiresTransport(app.calls.state.value?.phase)) {
+        if(!visible && (!(active.value || directServiceActive.value) || directRestrictedNow()) && !callRequiresTransport(app.calls.state.value?.phase)) {
             app.transport.stop(preserveDirectResume=true)
         }
     }

@@ -87,7 +87,8 @@ internal fun Modifier.viewerPagingFallback(swipe:((Int)->Unit)?):Modifier {
     image:@Composable (T,Boolean,((Float)->Unit)?,((Int)->Unit)?,()->Unit)->Unit
 ) {
     if(pages.isEmpty()) return
-    val pager=rememberPagerState(initialPage=initialPage.coerceIn(pages.indices)) { pages.size }
+    val currentPages by rememberUpdatedState(pages)
+    val pager=rememberPagerState(initialPage=initialPage.coerceIn(pages.indices)) { currentPages.size }
     val page=pages[pager.currentPage.coerceIn(pages.indices)]
     val scope=rememberCoroutineScope()
     var controls by remember { mutableStateOf(true) }
@@ -125,11 +126,11 @@ internal fun Modifier.viewerPagingFallback(swipe:((Int)->Unit)?):Modifier {
         CompositionLocalProvider(LocalCardBackdrop provides null,LocalScrolledBackdrop provides backdrop,LocalBlurRadius provides blur) {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
                 Box(Modifier.fillMaxSize().captureScrolledBackdrop(backdrop)) {
-                    if(pages.size==1) image(page,true,null,null) { controls=!controls }
-                    else HorizontalPager(pager,modifier=Modifier.fillMaxSize(),userScrollEnabled=false,beyondViewportPageCount=1,
-                        key={pageKey(pages[it])}) { index ->
-                        image(pages[index],index==pager.currentPage,{ delta -> pager.dispatchRawDelta(-delta) },{ step ->
-                            scope.launch { pager.animateScrollToPage((index+step).coerceIn(pages.indices)) }
+                    HorizontalPager(pager,modifier=Modifier.fillMaxSize(),userScrollEnabled=false,beyondViewportPageCount=1,
+                        key={pageKey(currentPages[it])}) { index ->
+                        val item=currentPages.getOrNull(index) ?: return@HorizontalPager
+                        image(item,index==pager.currentPage,{ delta -> pager.dispatchRawDelta(-delta) },{ step ->
+                            scope.launch { pager.animateScrollToPage((index+step).coerceIn(currentPages.indices)) }
                         }) { controls=!controls }
                     }
                 }

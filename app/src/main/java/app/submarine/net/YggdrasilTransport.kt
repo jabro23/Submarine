@@ -71,6 +71,7 @@ internal class YggdrasilTransport(
     internal data class ActivePeer(val since:Long,val latest:Long,val typingUntil:Long=0)
     private val active=MutableStateFlow<Map<String,ActivePeer>>(emptyMap())
     val activePeers=active.asStateFlow()
+    internal val connectingPeers=MutableStateFlow<Set<String>>(emptySet())
 
     private data class Endpoint(val destination:String,val expiresAt:Long)
     private data class Proxy(val port:Int,val gate:ByteArray)
@@ -279,7 +280,9 @@ internal class YggdrasilTransport(
             val packet=Packet(name=state.name,status=state.publishedStatus(),typing=typingFor(peer.id,now),event=event)
             val sealed=repo.cloudCrypto.encrypt(peer,codec.encodeToString(Packet.serializer(),packet).encodeToByteArray())
             if(sealed.size>MAX_YGG_PACKET) return false
-            val acknowledged=transmit(peer,source,destination,waitForRoute,sealed,event.id)
+            connectingPeers.update { it+peer.id }
+            val acknowledged=try { transmit(peer,source,destination,waitForRoute,sealed,event.id) }
+                finally { connectingPeers.update { it-peer.id } }
             if(!acknowledged) deferRetry()
             if(acknowledged) {
                 repo.acknowledge(event,MessageRoute.YGGDRASIL)

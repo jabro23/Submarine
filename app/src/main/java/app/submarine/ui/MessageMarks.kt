@@ -95,7 +95,7 @@ import app.submarine.core.*
     if(mode == "Расширенный" || label == "локально") {
         Text(displayed,maxLines=1,softWrap=false,style=style)
     } else if(mode == "Пузырьки") {
-        val opacity = if(direct || diskSending) rememberInfiniteTransition(label="delivery").animateFloat(
+        val opacity = if(pending || direct || diskSending) rememberInfiniteTransition(label="delivery").animateFloat(
             initialValue=0.35f,targetValue=1f,animationSpec=infiniteRepeatable(tween(1000),RepeatMode.Reverse),label="opacity") else remember { mutableFloatStateOf(1f) }
         val color=when {
             read -> green
@@ -363,7 +363,7 @@ internal fun MessageRoute.marker():MessageTransportMarker? = when(this) {
     MessageRoute.WEBRTC_RELAY -> null
 }
 
-@Composable private fun MessageTransportIcon(marker:MessageTransportMarker) {
+@Composable internal fun MessageTransportIcon(marker:MessageTransportMarker) {
     when(marker) {
         MessageTransportMarker.DIRECT -> Icon(Icons.Outlined.Language,stringResource(LocalizedStrings.direct_transfer),
             Modifier.size(12.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant)

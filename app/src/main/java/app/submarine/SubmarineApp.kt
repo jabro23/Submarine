@@ -51,6 +51,7 @@ class SubmarineApp : Application() {
         BackgroundConnection.visible=false
         BackgroundConnection.active.value=false
         stopService(android.content.Intent(this,ConnectionService::class.java))
+        stopService(android.content.Intent(this,DirectSessionService::class.java))
         transport.stop()
         DiskSyncJob.pause(this)
         MessageNotifications.resetPostedState()
@@ -88,6 +89,7 @@ class SubmarineApp : Application() {
         })
         Diagnostics.load(this)
         BackgroundConnection.monitorReachability(this, incomingScope)
+        incomingScope.launch { observeDirectSessionService(this@SubmarineApp) }
         appLock.start()
         incomingScope.launch {
             repository.ready.first { it }

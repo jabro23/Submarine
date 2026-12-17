@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -55,6 +56,7 @@ import kotlinx.coroutines.withContext
 @Composable internal fun RecentPhotoSheet(busy: Boolean,onDismiss: ()->Unit,onSelect: (List<Uri>)->Unit,onDocuments: ()->Unit,onSystemPicker: ()->Unit,
     onLarge: (()->Unit)? = null,scrolledBackdrop:ScrolledBackdrop?=null) {
     val context = LocalContext.current
+    val camera=rememberAttachmentCamera(onSelect)
     val gridScroll = rememberLazyGridState()
     val permissions = remember { if(Build.VERSION.SDK_INT >= 34) arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) else if(Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES) else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE) }
     var permissionVersion by remember { mutableIntStateOf(0) }
@@ -92,6 +94,12 @@ import kotlinx.coroutines.withContext
             if(busy || loading) item(span={ GridItemSpan(maxLineSpan) }) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
             if(!loading && photos.isEmpty()) item(span={ GridItemSpan(maxLineSpan) }) {
                 Text(if(!allowed) stringResource(LocalizedStrings.ui_allow_access_to_photos_or_open_a) else if(failure) stringResource(LocalizedStrings.ui_i_couldn_t_upload_the_photos_you) else stringResource(LocalizedStrings.ui_there_are_no_photos_available),Modifier.padding(vertical=16.dp),style=MaterialTheme.typography.bodyMedium)
+            }
+            item(key="camera") {
+                Surface(onClick=camera,enabled=!busy,shape=RoundedCornerShape(14.dp),
+                    modifier=Modifier.aspectRatio(1f),color=MaterialTheme.colorScheme.primaryContainer) {
+                    Box(contentAlignment=Alignment.Center) { Icon(Icons.Outlined.PhotoCamera,"Снять фото",Modifier.size(30.dp)) }
+                }
             }
             items(photos,key = { it.toString() }) { uri ->
                 val thumbnail by produceState<android.graphics.Bitmap?>(null,uri) { value = withContext(Dispatchers.IO) { runCatching { context.contentResolver.loadThumbnail(uri,Size(240,240),null) }.getOrNull() } }

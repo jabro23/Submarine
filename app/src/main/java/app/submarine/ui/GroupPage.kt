@@ -898,6 +898,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 group.lines.mapNotNull { line -> line.id.takeIf { line.attachment?.isVideoCircle==true } }.toSet()
                             }
                             var recordingCircle by remember(group.id) { mutableStateOf(false) }
+                            val replyMotion=remember(group.id) { ReplySwipeMotion() }
                             val tailCircle=timeline.lastOrNull()?.let(::groupTimelineKey)?.takeIf { follow && it in circleIds }
                             val circleScrollSelection=remember(scroll) { CircleScrollSelection() }
                              val autoplayCircle=rememberCircleAutoplay(scroll,circleIds,tailCircle,recordingCircle,circleScrollSelection)
@@ -976,6 +977,12 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 fun jumpTo(id:String) {
                                     timelineIndexes[id]?.let { index -> pins.reveal(id,index) }
                                 }
+                                fun routeMarker(id:String):MessageTransportMarker? {
+                                    if(!state.showDirectDeliveryIndicator || !mine) return null
+                                    val ids=packets[id].orEmpty()
+                                    val marker=state.messageRoutes[ids.firstOrNull()]?.marker()
+                                    return marker?.takeIf { ids.all { state.messageRoutes[it]?.marker()==marker } }
+                                }
                                 if(row.size>1) {
                                     val photoMessages=remember(row,group) { row.map { it.asMessage(group) } }
                                     val measure=(if(rowIndex==timeline.lastIndex) Modifier.onGloballyPositioned { lastBounds=it.boundsInWindow() } else Modifier)
@@ -990,7 +997,9 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                             commonDelivery=row.mapNotNull { stages[it.id] }.minOrNull()?.label,
                                             reactionAction={ message,emoji -> run { repo.groupAction(group.id,"react",emoji,message.base.id) } },
                                             actorName=::name,captionMessageId=row.firstOrNull { it.album?.position==0 }?.id,headerEdge=bubbleShadeEdge,
-                                            bubbleTint=if(mine) state.outgoingBubbleTint else state.incomingBubbleTint,header={
+                                            bubbleTint=if(mine) state.outgoingBubbleTint else state.incomingBubbleTint,
+                                            swipeReply=if(selected.isEmpty()) { message -> row.firstOrNull { it.id==message.base.id }?.let(::beginReply) } else null,
+                                            transportFor={ routeMarker(it.base.id) },header={
                                                 if(!mine) Text(name(line.author),style=MaterialTheme.typography.labelMedium,
                                                     color=nickColor(line.author,MaterialTheme.colorScheme.surfaceContainer,MaterialTheme.colorScheme.primary))
                                                 if(reply!=null) GroupQuotedMessage(reply,name(reply.author)) { jumpTo(reply.messageId) }
@@ -1035,7 +1044,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                     )
                                 }
                                 val bubbleBackdrop=if(bareCircle) Modifier else Modifier.messageHeaderShade(bubbleShadeEdge,shape).messageBackdrop(shape,joinAbove,joinBelow,joinedBubble)
-                                Surface(modifier=measure.then(bubbleBackdrop).clip(shape).flashPin(pins.highlight==line.id),shape=shape,border=if(line.id in selected) BorderStroke(1.5.dp,MaterialTheme.colorScheme.primary) else null,color=messageTint(background)) {
+                                Surface(modifier=measure.replySwipe(mine,if(selected.isEmpty()) { { beginReply(line) } } else null,replyMotion,run?.let { group.lines[it.first].id }).then(bubbleBackdrop).clip(shape).flashPin(pins.highlight==line.id),shape=shape,border=if(line.id in selected) BorderStroke(1.5.dp,MaterialTheme.colorScheme.primary) else null,color=messageTint(background)) {
                                         val attachmentMessage=line.attachment?.let { file ->
                                             remember(line,origin) { line.asMessage(group) }
                                         }
@@ -1048,11 +1057,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                             runWidth=runWidth,naturalWidth={ width -> measurements.natural[line.id]=width },
                                             spacing=4.dp,timestamp=remember(line.time) {java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault()).format(java.util.Date(line.time))},
                                             delivery=if(!mine) null else (if(run!=null && !state.showEachMessageTime) run.mapNotNull { stages[group.lines[it].id] }.minOrNull() else stages[line.id])?.label,mode=state.deliveryMode,mine=mine,edited=group.lineChanges[line.id]?.text!=null,
-                                            transport=if(state.showDirectDeliveryIndicator && mine) {
-                                                val ids=packets[line.id].orEmpty()
-                                                val marker=state.messageRoutes[ids.firstOrNull()]?.marker()
-                                                marker?.takeIf { ids.all { state.messageRoutes[it]?.marker()==marker } }
-                                            } else null,
+                                            transport=routeMarker(line.id),
                                             showTransport=state.showDirectDeliveryIndicator,
                                             saveGif=null,
                                             reactions=if(reactions.isEmpty()) null else { { ReactionList(reactions,::name,photo={ actor -> if(actor==repo.identity.id) repo.state.value.avatar else repo.state.value.peers.find {it.id==actor}?.avatar.orEmpty() },visible=rowVisible) { emoji -> run {repo.groupAction(group.id,"react",emoji,line.id)} } } }

@@ -733,7 +733,7 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize(),color=if(showEntryWallpaper) Color.Transparent else MaterialTheme.colorScheme.surface, contentColor=MaterialTheme.colorScheme.onSurface) { Column(Modifier.fillMaxSize().padding(30.dp),
                     horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
                     Image(rememberLauncherIcon(84.dp),null,Modifier.sizeIn(maxWidth=84.dp,maxHeight=84.dp).aspectRatio(1f))
-                    Text(failure ?: "Открываем защищённую историю…",Modifier.padding(top=16.dp),style=MaterialTheme.typography.bodyLarge)
+                    Text(failure ?: "Открываем защищённую историю…",Modifier.padding(top=16.dp),style=androidx.compose.material3.Typography().bodyLarge)
                     if(failure == null) LinearProgressIndicator(Modifier.padding(top=24.dp))
                 } }
                 return@entry
@@ -980,7 +980,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         },
-                        videoCall={chat?.let {calls.start(it,true)}},call = { chat?.let {calls.start(it)} }, exportHistory = { exportChat = chat; historySaver.launch("Submarine-${java.time.LocalDate.now()}.txt") }, clearHistory = { clearChat = chat }, replySelection = { items.singleOrNull { it.base.id in selectedMessages }?.let { message -> composer.startReply(message); selectedMessages = emptySet() } }, forwardSelection = { items.filter { it.base.id in selectedMessages }.takeIf { it.size in 1..20 && it.none { m->m.deleted } }?.let(::beginForward) }, selected = selectedMessages, toggle = { message -> selectedMessages = if(message.base.id in selectedMessages) selectedMessages - message.base.id else selectedMessages + message.base.id }, clearSelection = { selectedMessages = emptySet() }, deleteSelection = { confirmDelete = items.filter { it.base.id in selectedMessages } }, editSelection = { items.singleOrNull { it.base.id in selectedMessages }?.let { composer.startEdit(it); selectedMessages = emptySet() } }, menu = { if(!it.deleted || state.extraQuickActions) messageMenu = it }, open = { media = it }, save = ::requestSave, info = { if(peer != null) editHost = peer },openGroup=::openGroup,removeContact = { deletingPeer = peer },manualRead = peer != null && !state.sendReadReceipts,reportRead = { action { repo.reportRead(chat); snack.showSnackbar("Подтверждения прочтения добавлены в очередь") } })
+                        videoCall={chat?.let {calls.start(it,true)}},call = { chat?.let {calls.start(it)} }, exportHistory = { exportChat = chat; historySaver.launch("Submarine-${java.time.LocalDate.now()}.txt") }, clearHistory = { clearChat = chat }, swipeReply={ composer.startReply(it) }, replySelection = { items.singleOrNull { it.base.id in selectedMessages }?.let { message -> composer.startReply(message); selectedMessages = emptySet() } }, forwardSelection = { items.filter { it.base.id in selectedMessages }.takeIf { it.size in 1..20 && it.none { m->m.deleted } }?.let(::beginForward) }, selected = selectedMessages, toggle = { message -> selectedMessages = if(message.base.id in selectedMessages) selectedMessages - message.base.id else selectedMessages + message.base.id }, clearSelection = { selectedMessages = emptySet() }, deleteSelection = { confirmDelete = items.filter { it.base.id in selectedMessages } }, editSelection = { items.singleOrNull { it.base.id in selectedMessages }?.let { composer.startEdit(it); selectedMessages = emptySet() } }, menu = { if(!it.deleted || state.extraQuickActions) messageMenu = it }, open = { media = it }, save = ::requestSave, info = { if(peer != null) editHost = peer },openGroup=::openGroup,removeContact = { deletingPeer = peer },manualRead = peer != null && !state.sendReadReceipts,reportRead = { action { repo.reportRead(chat); snack.showSnackbar("Подтверждения прочтения добавлены в очередь") } })
                     }
                 } else when(destination.first) {
                     "chats" -> {
@@ -1822,8 +1822,11 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
         })
     }
     folderEditor?.let { id ->
+        val index=state.contactFolders.indexOfFirst { it.id==id }
         ContactFolderEditor(state.contactFolders.firstOrNull { it.id==id },state.peers,groups.mapValues { it.value.title },close={folderEditor=null},
             backdrop=listContentBackdrop,
+            moveEarlier=if(index>0) { { folderChange { repo.moveContactFolder(id,-1) } } } else null,
+            moveLater=if(index in 0 until state.contactFolders.lastIndex) { { folderChange { repo.moveContactFolder(id,1) } } } else null,
             save={ folder -> folderChange { repo.saveContactFolder(folder); selectedFolder=folder.id; folderEditor=null } },
             delete={ folder -> folderChange { repo.deleteContactFolder(folder); selectedFolder=null; folderEditor=null } })
     }
@@ -2449,6 +2452,8 @@ private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val
                 Text(stringResource(LocalizedStrings.ui_first_connect_the_exchange_via_disk),style = MaterialTheme.typography.titleMedium)
                 Text(stringResource(LocalizedStrings.ui_in_the_connection_section_log_in_to))
             } else if(shareTab) {
+                Text("Прокрутите вниз, чтобы изменить тип приглашения и поделиться ссылкой",
+                    Modifier.then(controlsPadding),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Avatar(inviteState.name,photo = inviteState.avatar)
                 Text(inviteState.name,style = MaterialTheme.typography.titleLarge)
                 Surface(color = Color.White,shape = RoundedCornerShape(8.dp)) {
@@ -2474,6 +2479,9 @@ private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val
                         directInvitation = it
                     }
                 }
+                Text("Прямое приглашение работает в общей сети или через Yggdrasil, если он доступен обоим. "
+                    + "Для обмена без облака оба импортируют прямые приглашения. Если общего маршрута нет, сообщения дождутся подключения.",
+                    Modifier.then(controlsPadding),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 if(canCheckXWing && supportsXWing) {
                     FilledTonalButton(modifier=Modifier.fillMaxWidth().then(controlsPadding),enabled=qr!=null,onClick={
                         if(!switchingInvitation) {
@@ -2584,7 +2592,7 @@ private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val
                 ConnectionSubmarine(ServiceAccess.GOOGLE,
                     Modifier.sizeIn(maxWidth=260.dp,maxHeight=260.dp).aspectRatio(1f),rounded=rounded)
                 Spacer(Modifier.height(28.dp))
-                Text(stringResource(LocalizedStrings.app_slogan),modifier = Modifier.fillMaxWidth(),textAlign = androidx.compose.ui.text.style.TextAlign.Center,color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(LocalizedStrings.app_slogan),modifier = Modifier.fillMaxWidth(),style=androidx.compose.material3.Typography().bodyLarge,textAlign = androidx.compose.ui.text.style.TextAlign.Center,color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(16.dp))
 
             }

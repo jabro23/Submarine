@@ -425,6 +425,17 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     suspend fun conversationPanelOpacity(opacity:Float)=change { state ->
         state.copy(wallpaperPanelOpacity=state.wallpaperPanelOpacity+(CONVERSATION_PANEL_OPACITY to opacity.coerceIn(0f,1f)))
     }
+    suspend fun moveContactFolder(id:String,offset:Int)=change { state ->
+        val folders=state.contactFolders.toMutableList()
+        val from=folders.indexOfFirst { it.id==id }
+        val to=from+offset
+        if(from !in folders.indices || to !in folders.indices) state
+        else {
+            folders.add(to,folders.removeAt(from))
+            state.copy(contactFolders=folders)
+        }
+    }
+
     suspend fun deleteContactFolder(id:String)=change { state -> state.copy(contactFolders=state.contactFolders.filterNot { it.id==id }) }
     suspend fun wallpaperBrightness(screen:String,value:Float)=change { state ->
         state.copy(wallpaperBrightness=state.wallpaperBrightness+(screen to value.coerceIn(.10f,1f)))
@@ -2350,7 +2361,8 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     internal suspend fun acknowledge(events:List<Event>,route:MessageRoute?) = change { state ->
         val ids=events.mapTo(hashSetOf()) { it.id }
         val routes=if(route==null) state.messageRoutes else state.messageRoutes+events.asSequence()
-            .filter { it.id in state.outbox && (it.kind==Kind.MESSAGE || it.kind==Kind.GROUP) }
+            .filter { it.id !in state.messageRoutes && (it.id in state.outbox || it.id in state.delivered) &&
+                (it.kind==Kind.MESSAGE || it.kind==Kind.GROUP) }
             .associate { it.id to route }
         state.copy(outbox=state.outbox-ids,delivered=state.delivered+ids,messageRoutes=routes)
     }

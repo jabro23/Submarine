@@ -202,7 +202,7 @@ import app.submarine.UnreadBadge
 
 @Composable internal fun ContactFolderEditor(
     folder:ContactFolder?,peers:List<Peer>,groups:Map<String,String>,close:()->Unit,save:(ContactFolder)->Unit,delete:(String)->Unit,
-    backdrop:ScrolledBackdrop?=null
+    backdrop:ScrolledBackdrop?=null, moveEarlier:(()->Unit)?=null,moveLater:(()->Unit)?=null
 ) {
     val landscapeEditor = LocalLandscapeCategoryEditor.current
     DisposableEffect(landscapeEditor) {
@@ -253,6 +253,12 @@ import app.submarine.UnreadBadge
                         val start=iterator.previous()
                         emoji=if(start==android.icu.text.BreakIterator.DONE) "" else text.substring(start,end).takeIf { it.length<=24 }.orEmpty()
                     },Modifier.fillMaxWidth(),singleLine=true,label={Text(stringResource(LocalizedStrings.ui_his_emoji))})
+                }
+                if(folder!=null) item {
+                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(onClick={moveEarlier?.invoke()},enabled=moveEarlier!=null,modifier=Modifier.weight(1f)) { Text("Раньше") }
+                        FilledTonalButton(onClick={moveLater?.invoke()},enabled=moveLater!=null,modifier=Modifier.weight(1f)) { Text("Позже") }
+                    }
                 }
                 item { Text(stringResource(LocalizedStrings.ui_contacts),style=MaterialTheme.typography.titleSmall) }
                 items(peers.sortedBy { it.displayName.lowercase() },key={it.id}) { peer ->
