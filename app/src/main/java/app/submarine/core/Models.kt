@@ -243,6 +243,8 @@ internal fun parseNickTint(data:String?):NickTint? {
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val weatherMacroEnabled:Boolean = false,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val petMacrosEnabled:Boolean = true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val trainMacro:TrainMacroOptions = TrainMacroOptions(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val trainMacroValues:Map<String,MacroValue> = emptyMap(),

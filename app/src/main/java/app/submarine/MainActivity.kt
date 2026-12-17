@@ -369,6 +369,7 @@ class MainActivity : ComponentActivity() {
     var contactMarksRequest by remember { mutableStateOf<Pair<String,Boolean>?>(null) }
     val profileId=repo.identity.id
     var pixelPet by rememberSaveable(profileId) { mutableStateOf<PixelPet?>(null) }
+    LaunchedEffect(state.petMacrosEnabled) { if(!state.petMacrosEnabled) pixelPet=null }
     val recentChatHistories=remember(repo,profileId) { RecentChatHistories() }
     val chatComposers=remember(repo,profileId) { mutableMapOf<String,ChatComposeState>() }
     val groupComposers=remember(repo,profileId) { mutableMapOf<String,GroupComposeState>() }
@@ -613,7 +614,8 @@ class MainActivity : ComponentActivity() {
     val listBackdrop=remember(wideLandscape) { WallpaperBackdrop() }
     val chatBackdrop=remember { WallpaperBackdrop() }
     val activeBackdrop=(if(chat!=null) chatBackdrop else listBackdrop).takeIf {blurRadius>0f}
-    CompositionLocalProvider(LocalPixelPetMacro provides PixelPetMacro(pixelPet) { pet -> pixelPet=pet.takeUnless { it==pixelPet } },
+    val petMacro=if(state.petMacrosEnabled) PixelPetMacro(pixelPet) { pet -> pixelPet=pet.takeUnless { it==pixelPet } } else null
+    CompositionLocalProvider(LocalPixelPetMacro provides petMacro,
         LocalPlayerObstacles provides playerObstacles,LocalAudioMiniPlayerTravel provides audioPlayerTravel,LocalAudioMiniPlayerOverlay provides audioPlayerOverlay,
         LocalNickTints provides state.nickTints,LocalAudioChat provides (groupPage ?: chat),
         LocalActivityTimes provides (if(state.showActivity) activity ?: state.statusActivity else null),
@@ -701,7 +703,8 @@ class MainActivity : ComponentActivity() {
             presentationReady=entryTransition.currentState=="app" && entryTransition.targetState=="app" &&
                 !entryTransition.isRunning,sceneBackdrop=updateBackdrop,sceneBlur=updateBlur,
             onVisibilityChanged={ updateVisible=it })
-        val visiblePet=pixelPet.takeIf { entryTransition.targetState=="app" && callState==null && media==null }
+        val visiblePet=pixelPet.takeIf { state.petMacrosEnabled && state.showComposerMacros &&
+            entryTransition.targetState=="app" && callState==null && media==null }
         val petTaps=rememberPixelPetTaps()
         val petTapObserver=if(visiblePet!=null) Modifier.observePixelPetTaps(petTaps) else Modifier
         Box(Modifier.fillMaxSize().then(petTapObserver).captureScrolledBackdrop(updateBackdrop.takeIf { groupPage==null })) {

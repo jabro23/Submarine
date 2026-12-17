@@ -517,18 +517,18 @@ private val catBody=listOf(
 )
 
 private val catHead=listOf(
-    "oo.....oo.....",
-    "odo...ohdo....",
-    "ohdooohhho....",
-    "oahhhhhhhao...",
-    "ohaahhhhhaao..",
-    "ohdohaahhhaao.",
-    "oaagaaghaaccco",
-    "ohaaaaaccccpco",
-    ".odaaaccccccdo",
-    "..oooccccccoo.",
-    ".....oooooo...",
-)
+    "oo.......oo.",
+    "odo.....odo.",
+    "ohdoo.oohho.",
+    "oahhdoahhho.",
+    "ohaaahhahhao",
+    "ohdohaaohhao",
+    "oaagahagahao",
+    "ohhaacaahhho",
+    ".occpopccco.",
+    "..occcccco..",
+    "...oooooo...",
+).map { it.reversed() }
 
 private fun DrawScope.drawCat(pose:PetPose,frame:Float) {
     val unit=minOf(size.width,size.height)/32f
@@ -586,7 +586,10 @@ private fun DrawScope.drawCat(pose:PetPose,frame:Float) {
         }
     }
     pixels(catBody,if(sitting) 8 else 6,bodyY)
-    val headX=if(pose==PetPose.STRETCH) 17 else 15
+    val chest=catPixels.getValue('c')
+    rect(16,bodyY+4,4,1,chest)
+    rect(14,bodyY+5,4,1,chest)
+    val headX=if(pose==PetPose.STRETCH) 16 else 14
     val headY=when {
         sleeping -> 14
         crouching -> 10
@@ -595,11 +598,11 @@ private fun DrawScope.drawCat(pose:PetPose,frame:Float) {
     }
     pixels(catHead,headX,headY)
     if(sleeping || pose==PetPose.PURR || (pose==PetPose.WATCH || pose==PetPose.LAZE) && phase>=6) {
-        for(x in listOf(headX+2,headX+6)) rect(x,headY+6,2,1,outline)
+        for(x in listOf(headX+3,headX+7)) rect(x,headY+6,2,1,outline)
     }
     if(pose==PetPose.GROOM && phase<5) {
-        rect(headX+5,headY+8,4,3,outline)
-        rect(headX+6,headY+8,2,2,catPixels.getValue('c'))
+        rect(18,headY+8,4,3,outline)
+        rect(19,headY+8,2,2,catPixels.getValue('c'))
     }
     if(pose==PetPose.SCRATCH && phase%2==0) {
         for(index in 0..2) {

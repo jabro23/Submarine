@@ -380,6 +380,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     suspend fun showComposerMacros(value:Boolean)=change { it.copy(showComposerMacros=value) }
     internal suspend fun showComposerServiceCommands(value:Boolean)=change { it.copy(showComposerServiceCommands=value) }
     internal suspend fun enableWeatherMacro(value:Boolean)=change { it.copy(weatherMacroEnabled=value) }
+    internal suspend fun enablePetMacros(value:Boolean)=change { it.copy(petMacrosEnabled=value) }
     internal suspend fun updateTrainMacro(options:TrainMacroOptions) {
         var remindersChanged=false
         change {

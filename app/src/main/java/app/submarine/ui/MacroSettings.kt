@@ -91,6 +91,9 @@ import kotlinx.coroutines.launch
         Toggle(stringResource(Strings.weather_macro_title),state.weatherMacroEnabled) { enabled ->
             scope.launch { repo.enableWeatherMacro(enabled) }
         }
+        Toggle(stringResource(Strings.macro_pets_enabled),state.petMacrosEnabled) { enabled ->
+            scope.launch { repo.enablePetMacros(enabled) }
+        }
         Toggle("Радиограммы в меню макросов",radioMacroEnabled(),enabled=radioSendingEnabled()) { enabled ->
             setRadioMacroEnabled(context,enabled)
         }

@@ -33,6 +33,7 @@ import app.submarine.core.parseMacroDefinition
 import app.submarine.core.ChatMacro
 import app.submarine.ui.MacroExamplesMenu
 import app.submarine.ui.MacroVariablePicker
+import app.submarine.ui.MacroSettings
 import app.submarine.ui.PixelPet
 import app.submarine.ui.PixelPetMacro
 import app.submarine.ui.PixelPetOverlay
@@ -87,6 +88,29 @@ class ComposerMacroTest {
             assertEquals("hourly_text",chosen[2].source?.field)
             assertNull(node(examples.last()))
         }
+    }
+
+    @Test fun petMacroSwitchSavesThePreference() = runBlocking<Unit> {
+        val app=InstrumentationRegistry.getInstrumentation().targetContext
+        val root=kotlin.io.path.createTempDirectory(app.cacheDir.toPath(),"pet-settings-").toFile()
+        val context=object:ContextWrapper(app){override fun getFilesDir()=root}
+        val label=app.getString(R.string.macro_pets_enabled)
+        try {
+            val repo=Repository(context).also { it.load() }
+            assertTrue(repo.state.value.petMacrosEnabled)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent { MaterialTheme { MacroSettings(repo) } } }
+                click(label)
+                assertTrue("The switch disables the pet macros",(1..25).any {
+                    if(!repo.state.value.petMacrosEnabled) true else { SystemClock.sleep(80); false }
+                })
+                assertFalse(Repository(context).also { it.load() }.state.value.petMacrosEnabled)
+                click(label)
+                assertTrue("The switch enables the pet macros again",(1..25).any {
+                    if(repo.state.value.petMacrosEnabled) true else { SystemClock.sleep(80); false }
+                })
+            }
+        } finally { root.deleteRecursively() }
     }
 
     @Test fun macroPetsSwitchSleepWakeAndFollowTapsWithoutConsumingThem() {

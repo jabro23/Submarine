@@ -514,6 +514,7 @@
     <string name="ui_share_the_contact">"Поделиться контактом"</string>
     <string name="contact_share_confirm">Поделиться</string>
     <string name="pixel_cat_show">Выпустить котика</string>
+    <string name="macro_pets_enabled">Котик и осьминог</string>
     <string name="pixel_cat_hide">Спрятать котика</string>
     <string name="pixel_cat_touch">Погладить котика</string>
     <string name="pixel_cat_sleep">Уложить котика спать</string>
