@@ -1113,10 +1113,11 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                             if(line.text.isNotEmpty()) {
                                                 if(radio!=null) RadiogramCard(repo.identity.id,line.id,radio,backdrop=scrolledBackdrop,
                                                     onFirstPlayback={
-                                                        if(follow || expandingRadio!=null) {
-                                                            expandingRadio=line.id
-                                                            follow=false
-                                                        }
+                                                        expandingRadio=line.id
+                                                        follow=false
+                                                    },onTranscriptGrowth={ growth ->
+                                                        if(expandingRadio==line.id && !autoScrolling && !scroll.isScrollInProgress)
+                                                            scroll.dispatchRawDelta(growth.toFloat())
                                                     },onTranscriptSettled={
                                                         if(expandingRadio==line.id) {
                                                             expandingRadio=null

@@ -584,10 +584,11 @@ import java.util.Locale
                                 if(invitePreview==null && message.text.isNotEmpty()) {
                                     if(radio!=null) RadiogramCard(repo.identity.id,message.base.id,radio,backdrop=scrolledBackdrop,
                                         onFirstPlayback={
-                                            if(followingLatest || expandingRadio!=null) {
-                                                expandingRadio=message.base.id
-                                                followingLatest=false
-                                            }
+                                            expandingRadio=message.base.id
+                                            followingLatest=false
+                                        },onTranscriptGrowth={ growth ->
+                                            if(expandingRadio==message.base.id && !autoScrolling && !list.isScrollInProgress)
+                                                list.dispatchRawDelta(growth.toFloat())
                                         },onTranscriptSettled={
                                             if(expandingRadio==message.base.id) {
                                                 expandingRadio=null

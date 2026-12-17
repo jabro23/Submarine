@@ -9,12 +9,18 @@ import android.content.Intent
 import android.os.SystemClock
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
@@ -30,6 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -159,6 +166,71 @@ class RadiogramDeviceTest {
                 measured.zipWithNext().all { (before,after) -> after.second>=before.second })
             assertTrue(measured.last().second-measured.first().second>40*context.resources.displayMetrics.density)
             if(android.animation.ValueAnimator.areAnimatorsEnabled()) assertTrue(measured.distinct().size>=4)
+        } finally {
+            ins.runOnMainSync { RadiogramPlayer.disposePreview(key); window.finish() }
+        }
+    }
+
+    @Test fun firstPlaybackLiftsHistoryWhileKeepingTheBottomOfTheCardAnchored() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val context=ins.targetContext
+        val id=newId()
+        val text="EEEEEEEEEEEEEEEEEEEE"
+        val key=radioKey("scroll-test",id,text)
+        val options=RadioOptions(speed=RadioSpeed.DOUBLE,noise=false,requireSound=false)
+        val window=ins.startActivitySync(Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val bounds=ConcurrentLinkedQueue<Pair<Int,Int>>()
+        val started=AtomicBoolean(false)
+        val settled=AtomicBoolean(false)
+        fun playButton(node:android.view.accessibility.AccessibilityNodeInfo?):android.view.accessibility.AccessibilityNodeInfo? {
+            if(node==null) return null
+            if(node.contentDescription?.toString()=="Воспроизвести" && node.isVisibleToUser) {
+                return generateSequence(node) { it.parent }.firstOrNull { it.isClickable }
+            }
+            return (0 until node.childCount).firstNotNullOfOrNull { playButton(node.getChild(it)) }
+        }
+        try {
+            ins.runOnMainSync {
+                window.setContent {
+                    MaterialTheme {
+                        val history=rememberLazyListState(initialFirstVisibleItemIndex=2)
+                        LazyColumn(Modifier.width(180.dp).height(330.dp),state=history) {
+                            item { Spacer(Modifier.height(460.dp)) }
+                            item {
+                                RadiogramCard("scroll-test",id,text,preview=options,
+                                    modifier=Modifier.width(130.dp).onGloballyPositioned {
+                                        bounds.add(it.positionInRoot().y.roundToInt() to it.size.height)
+                                    },onFirstPlayback={ started.set(true) },
+                                    onTranscriptGrowth={ if(started.get() && !settled.get()) history.dispatchRawDelta(it.toFloat()) },
+                                    onTranscriptSettled={ if(started.get()) settled.set(true) })
+                            }
+                            item { Spacer(Modifier.height(8.dp)) }
+                        }
+                    }
+                }
+            }
+            val readyBy=SystemClock.elapsedRealtime()+5000
+            var play=playButton(ins.uiAutomation.rootInActiveWindow)
+            while((play==null || bounds.isEmpty()) && SystemClock.elapsedRealtime()<readyBy) {
+                Thread.sleep(25)
+                play=playButton(ins.uiAutomation.rootInActiveWindow)
+            }
+            val initial=requireNotNull(bounds.lastOrNull())
+            assertTrue(requireNotNull(play).performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
+            val completedBy=SystemClock.elapsedRealtime()+5000
+            while(!settled.get() && SystemClock.elapsedRealtime()<completedBy) Thread.sleep(25)
+            assertTrue("The Play button started and settled the expansion",settled.get())
+            ins.waitForIdleSync()
+            val frames=(listOf(initial)+bounds.toList().dropWhile { it==initial }).distinct()
+            val (finalTop,finalHeight)=frames.last()
+            val growth=finalHeight-initial.second
+            assertTrue("The transcript expanded: $frames",growth>30*context.resources.displayMetrics.density)
+            assertTrue("History moved upward smoothly: $frames",
+                frames.zipWithNext().all { (before,after) -> after.first<=before.first+1 })
+            assertTrue("The bottom stayed anchored: $frames",
+                abs(finalTop+finalHeight-initial.first-initial.second)<=2*context.resources.displayMetrics.density)
+            if(android.animation.ValueAnimator.areAnimatorsEnabled()) assertTrue("Movement spans several frames: $frames",
+                frames.map { it.first }.distinct().size>=4)
         } finally {
             ins.runOnMainSync { RadiogramPlayer.disposePreview(key); window.finish() }
         }
