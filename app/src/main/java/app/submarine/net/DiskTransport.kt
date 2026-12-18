@@ -96,7 +96,7 @@ internal fun currentCloudProfileFiles(names:List<String>,modified:Map<String,Str
     @EncodeDefault(EncodeDefault.Mode.NEVER) val retryAttempts:Map<String,Int> = emptyMap(),
     @EncodeDefault(EncodeDefault.Mode.NEVER) val sharedFeedPublished:Map<String,Set<String>> = emptyMap(),
     @EncodeDefault(EncodeDefault.Mode.NEVER) val sharedFeedScannedAt:Map<String,Long> = emptyMap(),
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val compatibilityPublished:Set<String> = emptySet(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val fallbackPublished:Set<String> = emptySet(),
     @EncodeDefault(EncodeDefault.Mode.NEVER) val binarySmallPublished:Set<String> = emptySet())
 
 /** Each account writes only app:/submarine-*; readers receive ciphertext through public links. */
@@ -851,7 +851,7 @@ class DiskTransport internal constructor(
             val now=ackClock()
             val progressBefore=progress!!
             if(progressBefore.uploaded.isNotEmpty() || progressBefore.retryAttempts.isNotEmpty() || progressBefore.sharedFeedPublished.isNotEmpty() ||
-                progressBefore.compatibilityPublished.isNotEmpty() || progressBefore.binarySmallPublished.isNotEmpty()) updateProgress { saved ->
+                progressBefore.fallbackPublished.isNotEmpty() || progressBefore.binarySmallPublished.isNotEmpty()) updateProgress { saved ->
                 // A retry counter is written only after a successful publication.
                 // Recover the status of retries already queued by older clients.
                 val uploaded=(saved.uploaded+saved.retryAttempts.keys).intersect(outbox)
@@ -860,7 +860,7 @@ class DiskTransport internal constructor(
                 for(id in uploaded) if((deadlines[id] ?: 0L)<=0L) deadlines[id]=nextDiskAckCheck(now,0)
                 saved.copy(uploaded=uploaded,batchFallback=deadlines,retryAttempts=saved.retryAttempts.filterKeys(outbox::contains),
                     sharedFeedPublished=saved.sharedFeedPublished.mapValues { (_,events) -> events.intersect(outbox) }
-                        .filterValues { it.isNotEmpty() },compatibilityPublished=saved.compatibilityPublished.intersect(outbox),
+                        .filterValues { it.isNotEmpty() },fallbackPublished=saved.fallbackPublished.intersect(outbox),
                     binarySmallPublished=saved.binarySmallPublished.intersect(outbox))
             }
             val callingPeers=signalQueue.mapTo(hashSetOf()) { it.first }
@@ -1041,7 +1041,7 @@ class DiskTransport internal constructor(
             val publishedIds=packets.mapNotNull { it.event?.id }.toSet().intersect(repo.state.value.outbox)
             if(publishedIds.isNotEmpty()) updateProgress { saved ->
                 if(smallFilePublished) saved.copy(binarySmallPublished=saved.binarySmallPublished+publishedIds)
-                else saved.copy(compatibilityPublished=saved.compatibilityPublished+publishedIds,binarySmallPublished=saved.binarySmallPublished-publishedIds)
+                else saved.copy(fallbackPublished=saved.fallbackPublished+publishedIds,binarySmallPublished=saved.binarySmallPublished-publishedIds)
             }
             if(packets.any { it.call?.kind==CallSignalKind.OFFER }) pushRelay?.published(peer.id,call=true)
             else if(packets.any { it.event?.canBatchDiskText()==true }) pushRelay?.published(peer.id,call=false)
@@ -1744,12 +1744,16 @@ class DiskTransport internal constructor(
             }
         }
         val batchSupported=(batchCapUntil[peer.id] ?: 0L)>now
-        // Old clients may never be able to download the regular file, even though its upload succeeded.
-        val compatibilityRetry=if(mailbox is DiskApi && !peerReadsRegularSmallFiles(peer.id)) pending.firstOrNull { event ->
-            event.id in saved.uploaded && event.id !in saved.compatibilityPublished && event.attachment==null &&
+        // A recipient may be unable to download a regular file even though its upload succeeded.
+        val metadataRetry=if(mailbox is DiskApi && !peerReadsRegularSmallFiles(peer.id)) pending.firstOrNull { event ->
+            event.id in saved.uploaded && event.id !in saved.fallbackPublished && event.attachment==null &&
                 (event.kind!=Kind.GROUP || event.canBatchDiskText()) && (attachmentRetry[event.id] ?: 0L)<=now
         } else null
-        val retry=compatibilityRetry ?: nextUnconfirmed(pending,saved.uploaded,saved.batchFallback,ackClock(),nextAckRetry[peer.id] ?: 0L)
+        val binaryRetry=pending.firstOrNull { event ->
+            event.id in saved.binarySmallPublished && (saved.batchFallback[event.id] ?: Long.MAX_VALUE)<=ackClock() &&
+                (attachmentRetry[event.id] ?: 0L)<=now
+        }
+        val retry=metadataRetry ?: binaryRetry ?: nextUnconfirmed(pending,saved.uploaded,saved.batchFallback,ackClock(),nextAckRetry[peer.id] ?: 0L)
         val remaining=fresh.filterNot { it.id==priorityText?.id }
         val eligible=if(retry==null) remaining else remaining+retry
         val wallTime=System.currentTimeMillis()

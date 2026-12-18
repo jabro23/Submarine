@@ -59,6 +59,8 @@ private const val YGG_ADDRESS_TTL=15*60_000L
 private const val YGG_PORT=DEFAULT_PORT+1
 private const val MAX_YGG_PACKET=65_536
 private const val YGG_FOCUS_INTERVAL=30_000L
+private const val YGG_OPEN_CHAT_PROBE_INTERVAL=10_000L
+private const val YGG_OPEN_CHAT_ROUTE_TIMEOUT=25_000L
 private const val YGG_FOCUS_TIMEOUT=75_000
 private const val YGG_FOCUS_ONLY=2
 private const val YGG_SHARED_IDLE_POLICY=3
@@ -134,12 +136,20 @@ internal class YggdrasilTransport(
         focusedPeer==peer && repo.state.value.sendTypingStatus &&
             draft?.let { it.first==peer && now<it.second }==true
 
+    private fun routeTimeout(peer:String)=if(focusedPeer==peer) YGG_OPEN_CHAT_ROUTE_TIMEOUT else YGG_FOCUS_TIMEOUT.toLong()
+    private fun probeInterval(peer:String)=if(focusedPeer==peer) YGG_OPEN_CHAT_PROBE_INTERVAL else YGG_FOCUS_INTERVAL
+
+    private fun invalidatePeerRoute(peer:String,attemptStartedAt:Long) {
+        // A concurrent successful inbound exchange is newer evidence than this failed attempt.
+        active.update { peers -> if(peers[peer]?.latest?.let { it<=attemptStartedAt }==true) peers-peer else peers }
+    }
+
     private fun verifiedPeer(peer:String,now:Long,typing:Boolean?=null) {
         if(!enabled()) return
         nextDial.remove(peer)
         dialFailures.remove(peer)
         active.update { peers ->
-            val since=peers[peer]?.takeIf { now-it.latest<YGG_FOCUS_TIMEOUT }?.since ?: now
+            val since=peers[peer]?.takeIf { now-it.latest<routeTimeout(peer) }?.since ?: now
             val typingUntil=when(typing) {
                 true -> now+DIRECT_TYPING_TTL_MS
                 false -> 0L
@@ -176,7 +186,7 @@ internal class YggdrasilTransport(
     }
 
     internal fun hasActiveRoute(peer:String):Boolean =
-        enabled() && active.value[peer]?.let { SystemClock.elapsedRealtime()-it.latest<YGG_FOCUS_TIMEOUT }==true
+        enabled() && active.value[peer]?.let { SystemClock.elapsedRealtime()-it.latest<routeTimeout(peer) }==true
 
     private fun transportPeer(state:VaultState,id:String):Peer? =
         state.peers.firstOrNull { it.id==id && it.encryptionKey.isNotEmpty() } ?: state.groupDirectPeer(repo.identity.id,id)
@@ -252,7 +262,7 @@ internal class YggdrasilTransport(
                             (settings.custom!=currentSettings.custom || settings.customFirst!=currentSettings.customFirst)) break
                         val now=SystemClock.elapsedRealtime()
                         if(now>=verifyAt) {
-                            active.update { peers -> peers.filterValues { now-it.latest<YGG_FOCUS_TIMEOUT } }
+                            active.update { peers -> peers.filter { (peer,verified) -> now-verified.latest<routeTimeout(peer) } }
                             recentSockets.values.forEach {
                                 if(it.probeAt<=now && socketLock(it.peer).tryLock()) {
                                     launch(start=kotlinx.coroutines.CoroutineStart.ATOMIC) {
@@ -318,8 +328,10 @@ internal class YggdrasilTransport(
         // Contacts with another delivery path keep the longer cooldown.
         fun deferRetry() {
             val attempt=dialFailures.merge(peer.id,1) { count,_ -> (count+1).coerceAtMost(5) } ?: 1
+            val hadActiveRoute=hasActiveRoute(peer.id)
+            invalidatePeerRoute(peer.id,now)
             val retryDelay=when {
-                hasActiveRoute(peer.id) -> 2_000L
+                hadActiveRoute -> 2_000L
                 focusedPeer==peer.id || waitForRoute -> (2_000L shl (attempt-1)).coerceAtMost(30_000L)
                 else -> 60_000L
             }
@@ -509,7 +521,7 @@ internal class YggdrasilTransport(
             }.getOrDefault(false)
             if(reusable && local===source && enabled()) {
                 verifiedPeer(connection.peer,connection.lastDeliveryAt,connection.remoteTyping)
-                connection.probeAt=connection.lastDeliveryAt+YGG_FOCUS_INTERVAL
+                connection.probeAt=connection.lastDeliveryAt+probeInterval(connection.peer)
                 if(cache) retain=retainSocket(connection,replace=true)
             }
             return true
@@ -533,6 +545,7 @@ internal class YggdrasilTransport(
 
     private fun refreshFocus(connection:OpenSocket) {
         recentSockets.remove(connection.peer,connection)
+        val startedAt=SystemClock.elapsedRealtime()
         var retained=false
         try {
             if(!enabled() || local!==connection.route) return
@@ -548,14 +561,17 @@ internal class YggdrasilTransport(
             input.readFocus().let { connection.remoteOpen=it!=0; connection.remoteTyping=it==2 }
             if(connection.sharesPolicy) connection.remotePolicy=input.readIdlePolicy()
             val refreshedAt=SystemClock.elapsedRealtime()
-            connection.probeAt=refreshedAt+YGG_FOCUS_INTERVAL
+            connection.probeAt=refreshedAt+probeInterval(connection.peer)
             if(!connection.idle.expired(refreshedAt,focusedPeer==connection.peer,connection.remoteOpen,
                     localPolicy,connection.remotePolicy)) {
                 retained=retainSocket(connection,replace=false)
                 if(retained) verifiedPeer(connection.peer,refreshedAt,connection.remoteTyping)
             }
         } catch(_:java.io.IOException) { /* A closed or expired socket is replaced on the next send. */ }
-        finally { if(!retained) runCatching { connection.socket.close() } }
+        finally { if(!retained) {
+            runCatching { connection.socket.close() }
+            invalidatePeerRoute(connection.peer,startedAt)
+        } }
     }
 
     suspend fun sendTypingUpdates() {
