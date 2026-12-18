@@ -119,14 +119,14 @@ class InternetMessagesTest {
             assertNull(aliceLink.value)
             assertFalse(one.dispatch(bob.identity.id,original))
             assertEquals("A negative answer suppresses repeated probes",1,probeCount.get())
+            // Disk delivers the message before the direct route is ready.
+            assertEquals(original.id,bob.receive(alice.identity.id,Packet(name="Alice",status="",event=original)).acknowledgment)
+            alice.acknowledge(original,app.submarine.core.MessageRoute.DISK)
+            assertTrue(alice.state.value.outbox.isEmpty())
             bobNetwork.value=true
-            timeOffset.addAndGet(46_000)
+            timeOffset.addAndGet(3_000)
             one.tick(emptySet())
-            assertFalse(one.dispatch(bob.identity.id,original))
-            assertEquals("Sending again during the cooldown must not start another probe",1,probeCount.get())
-            timeOffset.addAndGet(255_000)
-            assertFalse(one.dispatch(bob.identity.id,original))
-            assertEquals("Sending after five minutes should start a fresh probe",2,probeCount.get())
+            assertEquals("A focused route recovers even after Disk has confirmed delivery",2,probeCount.get())
             assertTrue("The peers should establish WebRTC after the positive readiness reply",withTimeoutOrNull(25_000) {
                 aliceLink.first { it!=null }
                 bobLink.first { it!=null }
@@ -229,6 +229,10 @@ class InternetMessagesTest {
                 withTimeoutOrNull(25_000) { aliceLink.first { it!=null } })
             one.typing(bob.identity.id,true).join()
             withTimeout(5_000) { bobLink.first { it==true } }
+            // Finish the focused recovery window before testing idle polling.
+            one.tick(emptySet())
+            timeOffset.addAndGet(121_000)
+            one.tick(emptySet())
             one.stop().join()
             one.focus(null).join()
             alice.directProbeOnOpen(true)

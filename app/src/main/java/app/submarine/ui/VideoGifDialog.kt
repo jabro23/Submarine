@@ -4,10 +4,13 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.graphics.drawable.Animatable
+import android.graphics.drawable.Drawable
+import android.os.Build
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.text.format.Formatter
 import android.widget.ImageView
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -15,6 +18,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -59,14 +63,20 @@ internal suspend fun convertVideo(context:Context,uri:Uri,info:GifVideoInfo,opti
     MediaMetadataRetriever().use { retriever ->
         retriever.setDataSource(context,uri)
         val (requestedWidth,requestedHeight)=gifSize(info.width,info.height,options.resolution)
+        val bitmapParams=if(Build.VERSION.SDK_INT>=30) MediaMetadataRetriever.BitmapParams().apply {
+            preferredConfig=Bitmap.Config.ARGB_8888
+        } else null
         var encoder:VideoGifEncoder?=null
         var width=0
         var height=0
         for(index in 0 until frames) {
             ensureActive()
             val timestamp=options.startMs+index*duration/frames
-            val source=checkNotNull(retriever.getScaledFrameAtTime(timestamp*1000,
-                MediaMetadataRetriever.OPTION_CLOSEST,requestedWidth,requestedHeight))
+            val source=checkNotNull(if(Build.VERSION.SDK_INT>=30 && bitmapParams!=null)
+                retriever.getScaledFrameAtTime(timestamp*1000,MediaMetadataRetriever.OPTION_CLOSEST,
+                    requestedWidth,requestedHeight,bitmapParams)
+            else retriever.getScaledFrameAtTime(timestamp*1000,MediaMetadataRetriever.OPTION_CLOSEST,
+                requestedWidth,requestedHeight))
             try {
                 if(encoder==null) {
                     val size=gifSize(source.width,source.height,options.resolution)
@@ -100,6 +110,9 @@ internal suspend fun convertVideo(context:Context,uri:Uri,info:GifVideoInfo,opti
     var resolution by remember(uri) { mutableIntStateOf(360) }
     var quality by remember(uri) { mutableStateOf(GifQuality.MEDIUM) }
     var result by remember(uri) { mutableStateOf<ByteArray?>(null) }
+    var preview by remember(uri) { mutableStateOf<Drawable?>(null) }
+    var previewLaidOut by remember(uri) { mutableStateOf(false) }
+    val scroll=rememberScrollState()
     var progress by remember(uri) { mutableStateOf<Float?>(null) }
     var job by remember(uri) { mutableStateOf<Job?>(null) }
     LaunchedEffect(uri) {
@@ -109,10 +122,15 @@ internal suspend fun convertVideo(context:Context,uri:Uri,info:GifVideoInfo,opti
             duration=minOf(5f,metadata.durationMs/1000f)
         } catch(e:CancellationException) { throw e } catch(_:Exception) { error="Не удалось открыть видео." }
     }
-    fun invalidate() { result=null; error="" }
+    fun invalidate() { result=null; preview=null; previewLaidOut=false; error="" }
+    LaunchedEffect(preview,previewLaidOut) {
+        if(preview!=null && previewLaidOut) {
+            scroll.animateScrollTo(scroll.maxValue,tween(380))
+        }
+    }
     FrostedAlertDialog(onDismissRequest={job?.cancel();close()},title={Text("GIF из видео")},
         text={
-            Column(Modifier.fillMaxWidth().heightIn(max=490.dp).verticalScroll(rememberScrollState()),
+            Column(Modifier.fillMaxWidth().heightIn(max=490.dp).verticalEdgeFade(scroll).verticalScroll(scroll),
                 verticalArrangement=Arrangement.spacedBy(9.dp)) {
                 val metadata=info
                 if(metadata==null && error.isBlank()) CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally))
@@ -136,28 +154,49 @@ internal suspend fun convertVideo(context:Context,uri:Uri,info:GifVideoInfo,opti
                     val (width,height)=gifSize(metadata.width,metadata.height,resolution)
                     val estimate=(width.toLong()*height*duration*quality.fps*.36).toLong().coerceAtLeast(1024L)
                     Text("${width} × ${height} · ${quality.fps} кадр/с · около ${Formatter.formatFileSize(context,estimate)}",style=MaterialTheme.typography.bodySmall)
-                    result?.let { bytes ->
-                        val drawable by produceState<android.graphics.drawable.Drawable?>(null,bytes) {
-                            value=withContext(Dispatchers.IO) { runCatching { ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) }.getOrNull() }
+                    val fraction=progress
+                    if(fraction!=null) {
+                        Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                            Text(if(fraction<1f) "Создаём GIF… ${(fraction*100).roundToInt()}%"
+                                else "Подготавливаем предпросмотр…",style=MaterialTheme.typography.bodyMedium)
+                            if(fraction<1f) LinearProgressIndicator(progress={fraction},modifier=Modifier.fillMaxWidth(),drawStopIndicator={})
+                            else LinearProgressIndicator(Modifier.fillMaxWidth())
                         }
-                        val image=drawable
-                        if(image!=null) AndroidView(factory={ImageView(it).apply { scaleType=ImageView.ScaleType.FIT_CENTER }},
-                            update={view -> if(view.drawable!==image){view.setImageDrawable(image);(image as? Animatable)?.start()}},
-                            onRelease={ (it.drawable as? Animatable)?.stop();it.setImageDrawable(null) },
-                            modifier=Modifier.fillMaxWidth().height(170.dp))
-                        Text("Размер ${Formatter.formatFileSize(context,bytes.size.toLong())}",style=MaterialTheme.typography.bodyMedium)
-                    }
-                    progress?.let { LinearProgressIndicator(progress={it},modifier=Modifier.fillMaxWidth(),drawStopIndicator={}) }
-                    if(progress==null) FilledTonalButton(onClick={
+                    } else FilledTonalButton(onClick={
                         invalidate()
                         val options=GifConversion((start*1000).toLong().coerceAtMost(metadata.durationMs-1),
                             (duration*1000).toLong().coerceAtLeast(1),resolution,quality)
+                        progress=0f
                         job=scope.launch {
-                            try { progress=0f; result=convertVideo(context,uri,metadata,options) { fraction -> withContext(Dispatchers.Main.immediate) { progress=fraction } } }
-                            catch(e:CancellationException) { throw e } catch(e:Exception) { error=e.message?.takeIf { it.startsWith("GIF") } ?: "Не удалось создать GIF." }
+                            try {
+                                val bytes=convertVideo(context,uri,metadata,options) { value ->
+                                    withContext(Dispatchers.Main.immediate) { progress=value }
+                                }
+                                val image=withContext(Dispatchers.IO) {
+                                    ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes)))
+                                }
+                                preview=image
+                                result=bytes
+                            } catch(e:CancellationException) { throw e }
+                            catch(e:Exception) { error=e.message?.takeIf { it.startsWith("GIF") } ?: "Не удалось создать GIF." }
                             finally { progress=null;job=null }
                         }
-                    },enabled=job==null,modifier=Modifier.fillMaxWidth(),colors=popupButtonColors()) {Text("Предпросмотр")}
+                    },enabled=job==null,modifier=Modifier.fillMaxWidth(),colors=popupButtonColors()) {Text(if(result==null) "Предпросмотр" else "Создать заново")}
+                    val image=preview
+                    val bytes=result
+                    if(image!=null && bytes!=null) {
+                        Column(Modifier.fillMaxWidth().onGloballyPositioned { previewLaidOut=true },
+                            verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                            AndroidView(factory={ImageView(it).apply { scaleType=ImageView.ScaleType.FIT_CENTER }},
+                                update={view -> if(view.drawable!==image){
+                                    (view.drawable as? Animatable)?.stop()
+                                    view.setImageDrawable(image);(image as? Animatable)?.start()
+                                }},
+                                onRelease={ (it.drawable as? Animatable)?.stop();it.setImageDrawable(null) },
+                                modifier=Modifier.fillMaxWidth().height(170.dp))
+                            Text("Размер ${Formatter.formatFileSize(context,bytes.size.toLong())}",style=MaterialTheme.typography.bodyMedium)
+                        }
+                    }
                 }
                 if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
             }

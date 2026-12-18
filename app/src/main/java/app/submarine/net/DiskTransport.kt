@@ -155,7 +155,9 @@ class DiskTransport internal constructor(
     },probePeer={ peer,probe ->
         internetProbes[peer]=probe
         wake.trySend(Unit)
-    },online=direct::internetLink,connecting=direct::internetConnecting,callOffer=direct::acceptCloudSignal,reportRoute=direct::internetRoute,onGroupDiskReady=::wakeForGroupDiskNotice)
+    },online=direct::internetLink,connecting=direct::internetConnecting,callOffer=direct::acceptCloudSignal,reportRoute=direct::internetRoute,onGroupDiskReady=::wakeForGroupDiskNotice,
+        allowProbe={ peer -> !callHandshakeInProgress() &&
+            (!repo.state.value.directMessagePriority.prefersYggdrasil(direct.hasDirectWebRtc(peer)) || !direct.yggdrasil.hasActiveRoute(peer)) })
     private val rtcInTransit=internet?.inTransit ?: MutableStateFlow(emptySet())
     internal val directInTransit=combine(rtcInTransit,direct.yggdrasil.attachmentsInTransit) { rtc,ygg -> rtc+ygg }
         .stateIn(scope,SharingStarted.Eagerly,emptySet())

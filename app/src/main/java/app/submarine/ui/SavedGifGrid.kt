@@ -108,9 +108,12 @@ import kotlin.math.roundToInt
     if(adding) FrostedAlertDialog(onDismissRequest={adding=false},title={Text("Добавить GIF")},text={
         Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             FilledTonalButton(onClick={adding=false;gifPicker.launch(arrayOf("image/gif"))},modifier=Modifier.fillMaxWidth(),colors=popupButtonColors()) { Text("Выбрать готовую GIF") }
-            FilledTonalButton(onClick={adding=false;videoPicker.launch(arrayOf("video/*"))},modifier=Modifier.fillMaxWidth(),colors=popupButtonColors()) { Text("Создать из видео") }
+            Button(onClick={adding=false;videoPicker.launch(arrayOf("video/*"))},modifier=Modifier.fillMaxWidth()) { Text("Создать из видео") }
         }
-    },confirmButton={FilledTonalButton(onClick={adding=false}) {Text("Закрыть")}})
+    },confirmButton={
+        OutlinedButton(onClick={adding=false},colors=ButtonDefaults.outlinedButtonColors(
+            containerColor=MaterialTheme.colorScheme.surfaceContainerLow)) {Text("Закрыть")}
+    })
     video?.let { uri -> VideoGifDialog(repo,uri,close={video=null},saved={revision++}) }
     preview?.let { hash ->
         SavedGifPreview(repo,hash,close={preview=null},remove={
