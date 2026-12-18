@@ -16,6 +16,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -58,6 +63,24 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+@Composable private fun ShareSendingIndicator() {
+    val phase by rememberInfiniteTransition(label="Share transfer").animateFloat(0f,360f,
+        infiniteRepeatable(tween(1000,easing=LinearEasing)),label="rotation")
+    val color=MaterialTheme.colorScheme.primary
+    Canvas(Modifier.size(30.dp)) {
+        val path=androidx.compose.ui.graphics.Path()
+        val radius=size.minDimension*.37f
+        for(step in 0..96) {
+            val angle=Math.toRadians((phase+step*270f/96f).toDouble())
+            val wave=kotlin.math.sin(angle*5).toFloat()*size.minDimension*.045f
+            val x=center.x+kotlin.math.cos(angle).toFloat()*(radius+wave)
+            val y=center.y+kotlin.math.sin(angle).toFloat()*(radius+wave)
+            if(step==0) path.moveTo(x,y) else path.lineTo(x,y)
+        }
+        drawPath(path,color,style=androidx.compose.ui.graphics.drawscope.Stroke(2.5.dp.toPx(),cap=androidx.compose.ui.graphics.StrokeCap.Round))
+    }
+}
 
 private const val SHARE_LIMIT=10
 private data class SharedContent(val text:String,val files:List<Uri>)
@@ -194,9 +217,9 @@ class ShareIntoSubmarine:ComponentActivity() {
                     ShareGlass(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=8.dp)) {
                         Column(Modifier.padding(10.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                             if(job!=null) {
-                                if(files.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+                                if(files.isEmpty() || loaded>=files.size) Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) { ShareSendingIndicator() }
                                 else {
-                                    LinearProgressIndicator(progress={loaded.toFloat()/files.size},modifier=Modifier.fillMaxWidth())
+                                    LinearProgressIndicator(progress={loaded.toFloat()/files.size},modifier=Modifier.fillMaxWidth(),drawStopIndicator={})
                                     Text(stringResource(R.string.share_import_progress,loaded,files.size))
                                 }
                             }

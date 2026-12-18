@@ -162,6 +162,20 @@ class InternetMessagesTest {
             withTimeout(5_000) { alice.state.first { original.id in it.delivered } }
             assertEquals(original.id,bob.receive(alice.identity.id,Packet(name="Alice",status="",event=original)).acknowledgment)
             assertEquals(listOf("Direct message on both routes"),messages(bob.state.value,alice.identity.id,bob.identity.id).map { it.text })
+            // Exercise the new encrypted, bounded multi-frame attachment path.
+            val fixture=File(root,"attachment.bin").apply { writeBytes(kotlin.random.Random(918).nextBytes(80_000)) }
+            val attachment=alice.importFile(android.net.Uri.fromFile(fixture))
+            alice.send(bob.identity.id,"Direct attachment",attachment=attachment)
+            val attachmentEvent=alice.state.value.events.last()
+            val recipient=alice.state.value.peers.single { it.id==bob.identity.id }
+            assertTrue("Direct attachment transfer failed",one.sendAttachment(recipient,attachmentEvent))
+            assertEquals(app.submarine.core.MessageRoute.WEBRTC,alice.state.value.messageRoutes[attachmentEvent.id])
+            assertArrayEquals(fixture.readBytes(),bob.attachmentBytes(alice.identity.id,attachment))
+            alice.send(bob.identity.id,"Receipt over direct route")
+            val diskEvent=alice.state.value.events.last()
+            assertEquals(diskEvent.id,bob.receive(alice.identity.id,Packet(name="Alice",status="",event=diskEvent)).acknowledgment)
+            assertTrue(two.sendDiskReceipts(alice.identity.id,listOf(diskEvent.id)))
+            assertEquals(app.submarine.core.MessageRoute.DISK,alice.state.value.messageRoutes[diskEvent.id])
 
             val beforeResume=probeCount.get()
             retainBackground.set(true)

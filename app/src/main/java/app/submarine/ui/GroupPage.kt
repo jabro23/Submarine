@@ -168,6 +168,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
     val cloud=submarineApp.disk
     val uploads by cloud.uploaded.collectAsState()
     val directInTransit by cloud.directInTransit.collectAsState()
+    val directLinks by submarineApp.transport.links.collectAsState()
     val diskInTransit by cloud.diskInTransit.collectAsState()
     val attachmentProgress by cloud.attachmentProgress.collectAsState()
     val packets by key(id,repo.identity.id) {
@@ -645,6 +646,14 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                                     Text(stringResource(LocalizedStrings.group_delivery_compat_hint),
                                                         style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                                                 }
+                                                if(admin) FilledTonalButton(onClick={ run {
+                                                    repo.recheckGroupRoutes(group.id)
+                                                    feedback("Проверка маршрутов запущена",true)
+                                                } },enabled=!busy,modifier=Modifier.fillMaxWidth(),colors=popupButtonColors()) {
+                                                    Icon(Icons.Outlined.Refresh,null)
+                                                    Spacer(Modifier.width(8.dp))
+                                                    Text("Проверить маршруты участников")
+                                                }
                                                 Toggle(stringResource(LocalizedStrings.group_no_admin_relay),group.noAdminRelay,!busy) { enabled ->
                                                     run { repo.setGroupNoAdminRelay(group.id,enabled) }
                                                 }
@@ -1018,8 +1027,11 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 fun routeMarker(id:String):MessageTransportMarker? {
                                     if(!state.showDirectDeliveryIndicator || !mine) return null
                                     val ids=deliveryPackets[id].orEmpty()
-                                    val marker=state.messageRoutes[ids.firstOrNull()]?.marker()
-                                    return marker?.takeIf { ids.all { state.messageRoutes[it]?.marker()==marker } }
+                                    fun packetMarker(id:String):MessageTransportMarker? = outgoingTransportMarker(state.messageRoutes[id],id in uploads,
+                                        id in directInTransit && state.events.eventById(id)?.chatId?.let { directLinks[it]?.internetDetails?.relayed==false }==true)
+                                    val known=ids.mapNotNull(::packetMarker).distinct()
+                                    if(ids.any { state.messageRoutes[it]==MessageRoute.WEBRTC_RELAY }) return null
+                                    return known.singleOrNull()
                                 }
                                 if(row.size>1) {
                                     val photoMessages=remember(row,group) { row.map { it.asMessage(group) } }

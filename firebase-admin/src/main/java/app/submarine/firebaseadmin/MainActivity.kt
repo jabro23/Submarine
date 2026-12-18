@@ -433,7 +433,25 @@ class MainActivity:ComponentActivity() {
                                     for(profile in matchingProfiles) key(profile.id) {
                                         Card(shape=RoundedCornerShape(24.dp)) {
                                             Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                                                Text(profile.id.take(16),style=MaterialTheme.typography.titleMedium)
+                                                val devices=status.devices.filter { it.profile==profile.id }
+                                                val titles=devices.map { device ->
+                                                    val local=note(device)
+                                                    local.copy(name=local.name.ifBlank { device.name },model=local.model.ifBlank { device.model }).title
+                                                }.filter { it.isNotBlank() }.distinct()
+                                                Text(titles.joinToString(" · ").ifBlank { profile.id.take(16) },style=MaterialTheme.typography.titleMedium)
+                                                if(titles.isNotEmpty()) Text(profile.id.take(16),style=MaterialTheme.typography.labelSmall)
+                                                if(devices.isEmpty()) Text(stringResource(R.string.device_registration_pending),style=MaterialTheme.typography.bodySmall)
+                                                for(device in devices) {
+                                                    val local=note(device)
+                                                    val title=local.copy(name=local.name.ifBlank { device.name },model=local.model.ifBlank { device.model }).title
+                                                    Text(title.ifBlank { device.id.take(12) },style=MaterialTheme.typography.bodyMedium)
+                                                    if(status.testPush && device.status=="registered") {
+                                                        AdminButton(stringResource(R.string.test_push_send),{sendDeviceRequest(device,false)},enabled=!busy)
+                                                    }
+                                                    if(title.isBlank() && status.requestDeviceInfo && device.status=="registered" && device.platform!="ios") {
+                                                        AdminButton(stringResource(R.string.device_info_request),{sendDeviceRequest(device,true)},enabled=!busy)
+                                                    }
+                                                }
                                                 val label=when {
                                                     profile.blocked -> R.string.enrollment_blocked
                                                     profile.allowed -> R.string.enrollment_allowed

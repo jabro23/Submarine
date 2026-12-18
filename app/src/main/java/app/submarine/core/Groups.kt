@@ -201,7 +201,7 @@ internal fun VaultState.allowsScopedGroupEvent(self:String,peer:String,event:Eve
 }
 
 internal fun Event.isGroupRoutingControl():Boolean =
-    isGroupWire("meshRoute") || isGroupWire("meshRouteRelay") || isGroupWire("meshRoster") ||
+    isGroupWire("meshRoute") || isGroupWire("meshRouteRelay") || isGroupWire("meshRouteRepair") || isGroupWire("meshRoster") ||
         isGroupWire("meshReady") || isGroupWire("meshActive") || isGroupWire("roster") || isGroupWire("meshMembership") ||
         isGroupWire("meshRouteAck") ||
         isGroupWire("contactAsk") || isGroupWire("contactAccept") || isGroupWire("contactDecline") ||

@@ -125,10 +125,12 @@ import androidx.compose.ui.text.style.TextAlign
                             if(sharedTime || delivery=="локально") {
                                 Column(Modifier.fillMaxWidth().padding(horizontal=3.dp,vertical=2.dp),
                                     horizontalAlignment=Alignment.End) {
-                                    if(photoEdited) AlbumEditedLabel(Modifier.align(Alignment.Start))
-                                    Row(horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically) {
+                                    Row(Modifier.align(Alignment.Start),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
                                         transportFor?.invoke(message)?.let { MessageTransportIcon(it) }
-                                        delivery?.let { Text(it,style=MaterialTheme.typography.labelSmall,textAlign=TextAlign.End) }
+                                        if(photoEdited) AlbumEditedLabel(mode=mode)
+                                    }
+                                    Row(horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically) {
+                                        delivery?.let { DeliveryMark(it,mode) }
                                     }
                                     if(!sharedTime && showTime) {
                                         Text(formatter.format(java.util.Date(message.base.timestamp)),
@@ -158,7 +160,7 @@ import androidx.compose.ui.text.style.TextAlign
                 Column(Modifier.fillMaxWidth()) {
                     if(sharedTime || captionEdited) {
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                            if(captionEdited) AlbumEditedLabel()
+                            if(captionEdited) AlbumEditedLabel(mode=mode)
                             if(sharedTime) {
                                 Spacer(Modifier.weight(1f))
                                 Text(formatter.format(java.util.Date(group.first().base.timestamp)),
@@ -190,9 +192,9 @@ import androidx.compose.ui.text.style.TextAlign
     }
 }
 
-@Composable private fun AlbumEditedLabel(modifier:Modifier=Modifier) {
+@Composable private fun AlbumEditedLabel(modifier:Modifier=Modifier,mode:String) {
     Row(modifier,verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
-        Icon(Icons.Outlined.Edit,null,Modifier.size(12.dp))
-        Text(stringResource(LocalizedStrings.ui_edited),style=MaterialTheme.typography.labelSmall)
+        Icon(Icons.Outlined.Edit,stringResource(LocalizedStrings.ui_edited),Modifier.size(12.dp))
+        if(mode=="Расширенный") Text(stringResource(LocalizedStrings.ui_edited),style=MaterialTheme.typography.labelSmall)
     }
 }

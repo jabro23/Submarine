@@ -27,6 +27,7 @@ internal class CallControl(private val scope: CoroutineScope, pc: PeerConnection
         })
     }
     val isOpen get() = live && channel.state() == DataChannel.State.OPEN
+    val bufferedAmount:Long get()=if(isOpen) channel.bufferedAmount() else 0L
     fun send(data:JSONObject):Boolean = isOpen &&
         channel.send(DataChannel.Buffer(ByteBuffer.wrap(data.toString().toByteArray()), false))
     fun close() { live=false; channel.unregisterObserver(); channel.dispose() }

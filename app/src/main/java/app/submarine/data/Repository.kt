@@ -43,7 +43,7 @@ internal class GroupRouteNotReady(message:String):IllegalStateException(message)
 class AttachmentTooLarge(val uri:Uri,val filename:String):IllegalArgumentException("«$filename» превышает лимит $MAX_ATTACHMENT_MIB МБ")
 
 private val LIMITED_CONTROL_OPERATIONS=listOf("invite","inviteSuggest","inviteWithdraw","inviteGrant","inviteRelay",
-    "inviteRelayAnswer","inviteGrantAnswer","contactAsk","contactIntro")
+    "inviteRelayAnswer","inviteGrantAnswer","contactAsk","contactIntro","meshRouteRepair")
 
 class Repository(private val context: Context, identity: Identity = Identity(),
     private val incomingClock:()->Long = android.os.SystemClock::elapsedRealtime) {
@@ -290,9 +290,12 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     suspend fun attachSavedGif(hash:String):Attachment = withContext(Dispatchers.IO) {
         val bytes=attachmentCache.gifBytes(hash)
         check(digest(bytes)==hash)
-        val bounds=android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds=true }
-        android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
-        val mime=bounds.outMimeType?.takeIf { it in setOf("image/gif","image/jpeg","image/png") } ?: error("GIF недоступна")
+        val header=bytes.take(6).toByteArray().decodeToString()
+        val mime=if(header=="GIF89a" || header=="GIF87a") "image/gif" else {
+            val bounds=android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds=true }
+            android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
+            bounds.outMimeType?.takeIf { it in setOf("image/jpeg","image/png") } ?: error("GIF недоступна")
+        }
         val attachment=Attachment(newId(),"GIF.gif",mime,bytes.size,hash)
         attachmentCache.indexImageHeader(identity.id,attachment,bytes)
         files.write("file-${identity.id}-${attachment.id}",bytes)
@@ -622,6 +625,18 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         prepareGroupDelivery(state,group)
     }
 
+    internal suspend fun recheckGroupRoutes(id:String)=change { state ->
+        val group=state.groups.first { it.id==id }
+        require(group.admin==identity.id && !group.closed && !group.invited)
+        val pending=state.outbox.asSequence().mapNotNull(state.events::eventById).filter { it.isGroupWire("meshRouteRepair") }
+            .filter { runCatching { codec.decodeFromString<GroupWire>(it.text).group==id }.getOrDefault(false) }.map { it.chatId }.toSet()
+        val recipients=(group.members-identity.id-pending).filter { hasGroupLink(state,group,it) }
+        val updated=group.copy(progressiveProbes=group.progressiveProbes.intersect(group.progressivePeers),
+            hybridFeedProbes=group.hybridFeedProbes.intersect(group.hybridFeedPeers))
+        val refreshed=prepareGroupDelivery(putGroup(state,updated),updated)
+        broadcastGroupEvent(refreshed,recipients,GroupWire("meshRouteRepair",id,members=group.members,version=System.currentTimeMillis()))
+    }
+
     internal suspend fun prepareGroupDeliveries()=change { state ->
         state.groups.fold(state.coalesceRouteUpdates(identity.id)) { next,group -> prepareGroupDelivery(next,group) }
     }
@@ -641,14 +656,14 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             value=app.submarine.net.SHARED_GROUP_FEED,members=g.members,version=app.submarine.net.HYBRID_GROUP_FEED_VERSION))
     }
 
-    private fun advertiseGroupRoute(s:VaultState,g:SubGroup):VaultState {
+    private fun advertiseGroupRoute(s:VaultState,g:SubGroup,requestRoutes:Boolean=false):VaultState {
         if(BuildConfig.GROUP_BOT || g.closed || g.invited || identity.id !in g.members || g.members.size<3 ||
             g.admin==identity.id || s.diskUrl.isEmpty() || !hasGroupLink(s,g,g.admin)) return s
         val signature=digest((s.diskUrl+"\n"+g.members.sorted().joinToString("\n")).toByteArray())
-        if(g.transportAdvertisement==signature) return s
+        if(g.transportAdvertisement==signature && !requestRoutes) return s
         val signed=encodeInvitationLink(cloudCrypto.invitation(s.name,s.diskUrl))
         val next=putGroup(s,g.copy(transportAdvertisement=signature))
-        return groupSend(next,g.admin,GroupWire("meshRoute",g.id,signed,members=g.members,version=System.currentTimeMillis()))
+        return groupSend(next,g.admin,GroupWire("meshRoute",g.id,signed,members=g.members,version=System.currentTimeMillis(),author=if(requestRoutes) "requestRoutes" else ""))
     }
 
     private fun receiveGroupRoute(s:VaultState,g:SubGroup,peer:String,w:GroupWire):VaultState {
@@ -1742,6 +1757,14 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             if(historyTime!=null || e.attachment!=null) return s
             return receiveGroupProposal(s,g,peer,w)
         }
+        if(w.op=="meshRouteRepair") {
+            if(historyTime!=null || e.attachment!=null || peer!=g.admin || g.admin==identity.id ||
+                g.invited || identity.id !in g.members || w.members!=g.members) return s
+            val updated=g.copy(progressiveProbes=g.progressiveProbes.intersect(g.progressivePeers),
+                hybridFeedProbes=g.hybridFeedProbes.intersect(g.hybridFeedPeers))
+            val advertised=advertiseGroupRoute(putGroup(s,updated),updated,requestRoutes=true)
+            return prepareGroupDelivery(advertised,advertised.groups.first { it.id==g.id })
+        }
         if(w.op=="meshRoute" || w.op=="meshRouteRelay") {
             if(historyTime!=null || e.attachment!=null) return s
             if(w.op=="meshRouteRelay" && peer==g.admin && (g.invited || w.members.any { it !in g.members })) {
@@ -2402,13 +2425,25 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     suspend fun acknowledge(event: Event,route:MessageRoute?=null) = acknowledge(listOf(event),route)
 
     internal suspend fun acknowledge(events:List<Event>,route:MessageRoute?) = change { state ->
-        val ids=events.mapTo(hashSetOf()) { it.id }
+        val ids=events.asSequence().map { it.id }.filter { it in state.outbox || it in state.delivered }.toSet()
         val routes=if(route==null) state.messageRoutes else state.messageRoutes+events.asSequence()
             .filter { it.id !in state.messageRoutes && (it.id in state.outbox || it.id in state.delivered) &&
                 (it.kind==Kind.MESSAGE || it.kind==Kind.GROUP) }
             .associate { it.id to route }
         state.copy(outbox=state.outbox-ids,delivered=state.delivered+ids,messageRoutes=routes)
     }
+    internal suspend fun acknowledgeDiskReceipts(peer:String,ids:List<String>):Boolean {
+        if(ids.isEmpty() || ids.size>48 || ids.distinct().size!=ids.size || ids.any { !validId(it) }) return false
+        val state=state.value
+        val personal=state.peers.any { it.id==peer }
+        val accepted=ids.mapNotNull { state.events.eventById(it) }.filter { event ->
+            event.origin==identity.id && event.chatId==peer && (event.id in state.outbox || event.id in state.delivered) &&
+                (personal || state.allowsScopedGroupEvent(identity.id,peer,event))
+        }
+        if(accepted.isNotEmpty()) acknowledge(accepted,MessageRoute.DISK)
+        return accepted.size==ids.size
+    }
+
     internal suspend fun receiveNickTint(peer:String,tint:NickTint) {
         change { state ->
             require(state.peers.any { it.id==peer })

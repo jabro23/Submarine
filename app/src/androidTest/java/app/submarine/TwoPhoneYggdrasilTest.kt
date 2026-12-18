@@ -38,7 +38,7 @@ class TwoPhoneYggdrasilTest {
         val role=InstrumentationRegistry.getArguments().getString("rtcRole")
         assumeTrue(role=="offer" || role=="answer")
         val app=InstrumentationRegistry.getInstrumentation().targetContext
-        check(app.packageName.endsWith(".audit3101"))
+        check(app.packageName.endsWith(".audit3101") || app.packageName.endsWith(".conversationtest"))
         assertTrue("The test APK must bundle the ARM64 Yggdrasil engine",EmbeddedYggdrasil.available)
         val application=app.applicationContext as SubmarineApp
         val foreground=if(InstrumentationRegistry.getArguments().getString("rtcForeground")=="true") {
@@ -117,6 +117,27 @@ class TwoPhoneYggdrasilTest {
                 }
             }
             stage("repeat-message-and-acknowledgment-confirmed")
+            if(InstrumentationRegistry.getArguments().getString("rtcAttachment")=="true") {
+                val remote=repo.state.value.peers.single { it.id==peer }
+                transport.observe(peer,invitation.hosts.single(::isYggNode)+"|"+System.currentTimeMillis(),attachments=true)
+                val fixture=File(folder,"fixture.bin").apply {
+                    writeBytes(kotlin.random.Random(if(offer) 1321 else 1322).nextBytes(128_000))
+                }
+                val attachment=repo.importFile(android.net.Uri.fromFile(fixture))
+                repo.send(peer,"yggdrasil-attachment-$role",attachment=attachment)
+                val event=repo.state.value.events.last()
+                withTimeout(25_000) {
+                    while(!transport.sendAttachment(remote,event)) delay(500)
+                }
+                val incoming=withTimeout(35_000) {
+                    repo.state.first { state -> state.events.any { it.origin==peer && it.attachment!=null } }
+                        .events.last { it.origin==peer && it.attachment!=null }
+                }
+                val expectedBytes=kotlin.random.Random(if(offer) 1322 else 1321).nextBytes(128_000)
+                assertTrue(repo.attachmentBytes(peer,requireNotNull(incoming.attachment)).contentEquals(expectedBytes))
+                assertTrue(repo.state.value.messageRoutes[event.id]==MessageRoute.YGGDRASIL)
+                stage("attachment-and-hash-confirmed")
+            }
             if(InstrumentationRegistry.getArguments().getString("rtcIdleTyping")=="true") {
                 val initiallyConnected=transport.activePeers.value.getValue(peer).since
                 transport.focus(peer)

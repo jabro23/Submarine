@@ -59,6 +59,10 @@ class AttachmentCache(private val context: Context) {
     private val contextResources=context.resources
     private val playedGifs=context.getSharedPreferences("gif-first-play",Context.MODE_PRIVATE)
     private val gifUsage=context.getSharedPreferences("gif-library-usage",Context.MODE_PRIVATE)
+    private val libraryPosters=object:LruCache<String,Bitmap>(8*1024*1024) {
+        override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount
+    }
+    private val libraryPosterWorker=Dispatchers.IO.limitedParallelism(2)
     private val dimensionsStore=context.getSharedPreferences("attachment-preview-dimensions",Context.MODE_PRIVATE)
     private val previewDimensions=LruCache<String,IntSize>(2048)
 
@@ -654,8 +658,33 @@ class AttachmentCache(private val context: Context) {
         }
     }
     suspend fun gifBytes(hash:String)=withContext(Dispatchers.IO) { mutex.withLock { files.read(gifKey(hash)) } }
+    private fun libraryPosterKey(hash:String)="gif-poster-"+gifKey(hash).removePrefix("file-gif-")
+    internal fun peekLibraryPoster(hash:String):Bitmap?=libraryPosters.get(hash)
+    internal suspend fun gifLibraryPoster(hash:String):Bitmap?=withContext(libraryPosterWorker) {
+        libraryPosters.get(hash)?.let { return@withContext it }
+        val posterKey=libraryPosterKey(hash)
+        val cached=mutex.withLock {
+            if(files.exists(posterKey)) runCatching { files.read(posterKey) }.getOrNull() else null
+        }
+        if(cached!=null) BitmapFactory.decodeByteArray(cached,0,cached.size)?.let { image ->
+            libraryPosters.put(hash,image);return@withContext image
+        }
+        val bytes=gifBytes(hash)
+        val bitmap=ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder,info,_ ->
+            val scale=minOf(1f,180f/maxOf(info.size.width,info.size.height))
+            decoder.setTargetSize((info.size.width*scale).toInt().coerceAtLeast(1),(info.size.height*scale).toInt().coerceAtLeast(1))
+        }
+        val preview=ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }.toByteArray()
+        mutex.withLock { if(files.exists(gifKey(hash))) {
+            libraryPosters.put(hash,bitmap)
+            runCatching { files.write(posterKey,preview) }
+        } }
+        bitmap
+    }
     suspend fun removeGif(hash:String)=withContext(Dispatchers.IO) { mutex.withLock {
         files.delete(gifKey(hash))
+        libraryPosters.remove(hash)
+        files.delete(libraryPosterKey(hash))
         gifUsage.edit().remove(hash).apply()
     } }
 
@@ -747,16 +776,16 @@ class AttachmentCache(private val context: Context) {
     suspend fun sizes(): Pair<Long,Long> = withContext(Dispatchers.IO) { mutex.withLock {
         val originalBytes=originalsLock.withLock { originals.listFiles().orEmpty().filter { it.isFile }.sumOf { it.length() } }
         (disk.listFiles().orEmpty().filter { it.isFile }.sumOf { it.length() } + originalBytes) to
-            (memory.size().toLong() + viewerPreviews.size() + gifPosters.size() + animatedBytes.size() + circleFrames.size() + circlePages.size() + circlePosters.size())
+            (memory.size().toLong() + libraryPosters.size() + viewerPreviews.size() + gifPosters.size() + animatedBytes.size() + circleFrames.size() + circlePages.size() + circlePosters.size())
     } }
     suspend fun clear(keepGifs:Boolean=false) = withContext(Dispatchers.IO) { mutex.withLock {
         waveLock.withLock {
-        waves.evictAll(); memory.evictAll(); gifPosters.evictAll(); animatedBytes.evictAll(); circleFrames.evictAll(); circlePages.evictAll()
+        waves.evictAll(); libraryPosters.evictAll(); memory.evictAll(); gifPosters.evictAll(); animatedBytes.evictAll(); circleFrames.evictAll(); circlePages.evictAll()
         viewerPreviews.evictAll(); circlePosters.evictAll()
         previewDimensions.evictAll(); runCatching { dimensionsStore.edit().clear().apply() }
         previewGeneration++; previewBytes=null
         originalsLock.withLock { clearOriginalsLocked() }
-        disk.listFiles()?.filter { it.isFile && (!keepGifs || !it.name.startsWith("file-gif-")) }?.forEach { check(it.delete()) { "Не удалось очистить кэш" } }
+        disk.listFiles()?.filter { it.isFile && (!keepGifs || !it.name.startsWith("file-gif-") && !it.name.startsWith("gif-poster-")) }?.forEach { check(it.delete()) { "Не удалось очистить кэш" } }
         }
     } }
 }

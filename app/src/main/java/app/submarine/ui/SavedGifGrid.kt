@@ -3,6 +3,11 @@ package app.submarine.ui
 import androidx.compose.ui.res.stringResource
 import app.submarine.R.string as LocalizedStrings
 import android.graphics.Bitmap
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import app.submarine.core.MAX_ATTACHMENT
+import java.io.ByteArrayOutputStream
 import android.graphics.ImageDecoder
 import android.graphics.drawable.Animatable
 import android.graphics.drawable.Drawable
@@ -37,9 +42,41 @@ import kotlin.math.roundToInt
     var revision by remember { mutableIntStateOf(0) }
     var preview by remember {mutableStateOf<String?>(null)}
     var loading by remember {mutableStateOf(false)}
+    var adding by remember {mutableStateOf(false)}
+    var video by remember {mutableStateOf<Uri?>(null)}
+    val gifPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if(uri!=null && !loading) scope.launch {
+            loading=true
+            try {
+                val bytes=withContext(Dispatchers.IO) {
+                    checkNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+                        val output=ByteArrayOutputStream()
+                        val buffer=ByteArray(16*1024)
+                        while(true) {
+                            ensureActive()
+                            val count=input.read(buffer)
+                            if(count<0) break
+                            require(output.size()+count<=MAX_ATTACHMENT)
+                            output.write(buffer,0,count)
+                        }
+                        output.toByteArray()
+                    }
+                }
+                repo.attachmentCache.saveGif(bytes);revision++
+            } catch(e:CancellationException) {throw e} catch(_:Exception) {
+                android.widget.Toast.makeText(context,"Не удалось добавить GIF",android.widget.Toast.LENGTH_SHORT).show()
+            } finally {loading=false}
+        }
+    }
+    val videoPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { video=it }
     val scroll=rememberLazyGridState()
     val hashes by produceState<List<String>?>(null,repo,revision) { value=repo.attachmentCache.savedGifs() }
     fun error() { android.widget.Toast.makeText(context,"GIF недоступна",android.widget.Toast.LENGTH_SHORT).show(); revision++ }
+    Column(Modifier.fillMaxSize()) {
+        FilledTonalButton(onClick={adding=true},enabled=!loading,modifier=Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=3.dp),
+            colors=popupButtonColors()) { Text("Добавить GIF") }
+        if(loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        Box(Modifier.weight(1f).fillMaxWidth()) {
     when {
         hashes==null -> Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) { CircularProgressIndicator() }
         hashes.orEmpty().isEmpty() -> Box(Modifier.fillMaxSize().padding(20.dp),contentAlignment=Alignment.Center) {
@@ -50,21 +87,14 @@ import kotlin.math.roundToInt
         else -> LazyVerticalGrid(GridCells.Adaptive(88.dp),modifier=Modifier.fillMaxSize().verticalEdgeFade(scroll),state=scroll,
             contentPadding=PaddingValues(8.dp),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
             items(hashes.orEmpty(),key={it}) { hash ->
-                val bitmap by produceState<Bitmap?>(null,repo,hash) {
-                    value=withContext(Dispatchers.IO) {
-                        try {
-                            val bytes=repo.attachmentCache.gifBytes(hash)
-                            ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder,info,_ ->
-                                val scale=180f/maxOf(info.size.width,info.size.height).coerceAtLeast(180)
-                                decoder.setTargetSize((info.size.width*scale).roundToInt().coerceAtLeast(1),
-                                    (info.size.height*scale).roundToInt().coerceAtLeast(1))
-                            }
-                        } catch(e:CancellationException) { throw e } catch(_:Exception) { null }
-                    }
+                val bitmap by produceState<Bitmap?>(repo.attachmentCache.peekLibraryPoster(hash),repo,hash) {
+                    value=try { repo.attachmentCache.gifLibraryPoster(hash) }
+                    catch(e:CancellationException) { throw e } catch(_:Exception) { null }
                 }
                 SavedGifThumbnail(bitmap,Modifier.combinedClickable(onLongClickLabel=stringResource(LocalizedStrings.saved_gif_preview),
                     onLongClick={preview=hash},onClickLabel=stringResource(LocalizedStrings.ui_attach_the_file),onClick={
-                        if(!loading && currentPick!=null) scope.launch {
+                        if(currentPick==null) preview=hash
+                        else if(!loading) scope.launch {
                             loading=true
                             try { val attachment=repo.attachSavedGif(hash); currentPick?.invoke(attachment) }
                             catch(e:CancellationException) {throw e} catch(_:Exception) {error()} finally { loading=false }
@@ -73,6 +103,15 @@ import kotlin.math.roundToInt
             }
         }
     }
+        }
+    }
+    if(adding) FrostedAlertDialog(onDismissRequest={adding=false},title={Text("Добавить GIF")},text={
+        Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(onClick={adding=false;gifPicker.launch(arrayOf("image/gif"))},modifier=Modifier.fillMaxWidth(),colors=popupButtonColors()) { Text("Выбрать готовую GIF") }
+            FilledTonalButton(onClick={adding=false;videoPicker.launch(arrayOf("video/*"))},modifier=Modifier.fillMaxWidth(),colors=popupButtonColors()) { Text("Создать из видео") }
+        }
+    },confirmButton={FilledTonalButton(onClick={adding=false}) {Text("Закрыть")}})
+    video?.let { uri -> VideoGifDialog(repo,uri,close={video=null},saved={revision++}) }
     preview?.let { hash ->
         SavedGifPreview(repo,hash,close={preview=null},remove={
             scope.launch {

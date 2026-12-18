@@ -28,6 +28,44 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MessageCheckLayoutTest {
+    @Test fun routeIconStaysAtLeadingEdgeOfWideBubble() {
+        val edited=mutableStateOf(false)
+        val mode=mutableStateOf("Расширенный")
+        val marker=mutableStateOf<app.submarine.ui.MessageTransportMarker?>(null)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.CenterEnd) {
+                    MessageBubbleContent(Modifier.semantics { contentDescription="wide-delivery-bubble" },4.dp,"12:34",
+                        "на Диске",mode.value,edited=edited.value,transport=marker.value) {
+                        androidx.compose.foundation.layout.Spacer(Modifier.size(250.dp,40.dp))
+                    }
+                }
+            } } }
+            val initial=bounds("wide-delivery-bubble")
+            scenario.onActivity { marker.value=app.submarine.ui.MessageTransportMarker.YANDEX }
+            Thread.sleep(350)
+            val disk=bounds("через Яндекс Диск")
+            val bubble=bounds("wide-delivery-bubble")
+            val density=InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density
+            assertTrue(disk.left-bubble.left in 0..(12*density).toInt())
+            assertEquals(initial.width(),bubble.width())
+            assertTrue(bounds("12:34").right>disk.right)
+            scenario.onActivity { edited.value=true }
+            Thread.sleep(350)
+            val ins=InstrumentationRegistry.getInstrumentation()
+            fun visibleEditText(node:AccessibilityNodeInfo?):Boolean {
+                if(node==null) return false
+                if(node.text?.toString()=="Изменено") return true
+                return (0 until node.childCount).any { visibleEditText(node.getChild(it)) }
+            }
+            assertTrue(visibleEditText(ins.uiAutomation.rootInActiveWindow))
+            scenario.onActivity { mode.value="Галочки" }
+            Thread.sleep(350)
+            assertFalse(visibleEditText(ins.uiAutomation.rootInActiveWindow))
+            assertNotNull(find(ins.uiAutomation.rootInActiveWindow,"Изменено"))
+        }
+    }
+
     @Test fun changingTheJoinedBubbleWidthDoesNotReflowTheMessage() {
         val runWidth=androidx.compose.runtime.mutableIntStateOf(0)
         val measurements=java.util.concurrent.LinkedBlockingQueue<Int>()
@@ -344,13 +382,18 @@ class MessageCheckLayoutTest {
             scenario.onActivity {right.value=false}
             Thread.sleep(200)
             assertTrue(bounds("я").left<shortTime.left)
+            val widths=mutableSetOf<Int>()
             for(label in listOf("в очереди","доставлено","прочитано","на Диске")) {
                 scenario.onActivity {status.value=label}
                 Thread.sleep(350)
-                assertEquals(textBubble,bounds("bubble"))
-                assertEquals(shortTime,bounds("12:34"))
-                assertTrue(bounds(label).right<=bounds("·").left && bounds("·").right<=shortTime.left)
+                val bubble=bounds("bubble")
+                val time=bounds("12:34")
+                widths+=bubble.width()
+                assertEquals(textBubble.right,bubble.right)
+                assertEquals(shortTime.right,time.right)
+                assertTrue(bounds(label).right<=bounds("·").left && bounds("·").right<=time.left)
             }
+            assertTrue("Extended statuses must use their current width",widths.size>1)
             val bodyBefore=bounds("я")
             val heightBefore=bounds("bubble").height()
             scenario.onActivity { reacting.value=true }

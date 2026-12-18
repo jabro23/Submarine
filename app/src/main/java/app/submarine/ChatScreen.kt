@@ -80,6 +80,11 @@ import java.util.Locale
     val disk=submarineApp.disk
     val uploaded by disk.uploaded.collectAsStateWithLifecycle()
     val directInTransit by disk.directInTransit.collectAsStateWithLifecycle()
+    val directLinks by submarineApp.transport.links.collectAsStateWithLifecycle()
+    val yggSent by disk.yggAttachmentsSent.collectAsStateWithLifecycle()
+    fun routeMarker(message:Message):MessageTransportMarker? = outgoingTransportMarker(
+        deliveryState.messageRoutes[message.base.id],message.base.id in uploaded,
+        message.base.id in directInTransit && directLinks[message.base.chatId]?.internetDetails?.relayed==false,message.base.id in yggSent)
     val diskInTransit by disk.diskInTransit.collectAsStateWithLifecycle()
     val attachmentProgress by disk.attachmentProgress.collectAsStateWithLifecycle()
     val attachmentScope=rememberCoroutineScope()
@@ -512,7 +517,7 @@ import java.util.Locale
                 val record:((Int)->Unit)?=if(run!=null || group.size==1) { width -> measurements.natural[entry.key]=width } else null
                 if(group.size > 1) AlbumBubble(repo,group,rowVisible,menu,open,toggle,save,selected,uploaded,deliveryState.deliveryMode,bubbleShape,measure,runWidth,record,showTimes=!tightBottom,lastTimeOnly=tightTop,highlight=pins.highlight,commonDelivery=commonDelivery ?: if(mine) slowestDelivery(group.asSequence(),repo.identity.id,uploaded) else null,joinAbove=joinAbove,joinBelow=joinBelow,joinedBubble=joinedBubble,headerEdge=bubbleShadeEdge,sendingFor=::sending,bubbleTint=if(mine) deliveryState.outgoingBubbleTint else deliveryState.incomingBubbleTint,swipeReply=swipeReply.takeIf { selected.isEmpty() && !editing },replyMotion=replyMotion,replyRun=run?.let { timeline[it.first].key },
                     transportFor=if(deliveryState.showDirectDeliveryIndicator && mine) { photo ->
-                        deliveryState.messageRoutes[photo.base.id]?.marker()
+                        routeMarker(photo)
                     } else null)
                 else {
                 val message = group.single()
@@ -546,7 +551,7 @@ import java.util.Locale
                             mine=mine,edited=message.edited && !message.deleted,
                             timestamp=remember(message.base.timestamp,androidx.compose.ui.platform.LocalConfiguration.current) { SimpleDateFormat("HH:mm",Locale.getDefault()).format(Date(message.base.timestamp)) },
                             delivery=commonDelivery ?: if(mine) deliveryLabel(message,repo.identity.id,uploaded,directInTransit,diskInTransit) else null,
-                            transport=deliveryState.messageRoutes[message.base.id]?.marker()
+                            transport=routeMarker(message)
                                 .takeIf { deliveryState.showDirectDeliveryIndicator && mine && !message.deleted },
                             showTransport=deliveryState.showDirectDeliveryIndicator,
                             saveGif=null,

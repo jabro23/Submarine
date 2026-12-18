@@ -1,6 +1,12 @@
 package app.submarine.net
 
 import android.os.SystemClock
+import android.util.Base64
+import app.submarine.core.Kind
+import app.submarine.core.MAX_ATTACHMENT
+import app.submarine.core.MAX_ENVELOPE
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import app.submarine.BackgroundConnection
 import app.submarine.core.ChatIdlePolicy
 import app.submarine.core.CallSignal
@@ -46,6 +52,8 @@ import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 
 internal const val YGG_CAPABILITY_FILE="capabilities-yggdrasil.bin"
+internal const val YGG_ATTACHMENT_CAPABILITY="attachments-v1"
+private const val YGG_DISK_RECEIPTS_PREFIX="disk-receipts:"
 internal const val YGG_CAPABILITY_INTERVAL=5*60_000L
 private const val YGG_ADDRESS_TTL=15*60_000L
 private const val YGG_PORT=DEFAULT_PORT+1
@@ -78,7 +86,7 @@ internal class YggdrasilTransport(
     val activePeers=active.asStateFlow()
     internal val connectingPeers=MutableStateFlow<Set<String>>(emptySet())
 
-    private data class Endpoint(val destination:String,val expiresAt:Long)
+    private data class Endpoint(val destination:String,val expiresAt:Long,val attachments:Boolean)
     private data class Proxy(val port:Int,val gate:ByteArray)
     private data class LocalRoute(val destination:String,val address:Inet6Address?=null,val proxy:Proxy?=null)
     private class OpenSocket(val socket:SSLSocket,val peer:String,val destination:String,val route:LocalRoute,now:Long) {
@@ -94,6 +102,12 @@ internal class YggdrasilTransport(
     private val nextDial=ConcurrentHashMap<String,Long>()
     private val sending=ConcurrentHashMap.newKeySet<String>()
     private val receiving=Semaphore(8)
+    private val receivingAttachment=Semaphore(1)
+    private val sendingAttachment=Semaphore(1)
+    private val attachmentTransfers=MutableStateFlow<Set<String>>(emptySet())
+    internal val attachmentsInTransit=attachmentTransfers.asStateFlow()
+    private val flushedAttachments=MutableStateFlow<Set<String>>(emptySet())
+    internal val attachmentsSent=flushedAttachments.asStateFlow()
     private val inbound=ConcurrentHashMap.newKeySet<SSLSocket>()
     private val recentSockets=ConcurrentHashMap<String,OpenSocket>()
     private val socketLocks=Array(32) { Mutex() }
@@ -107,7 +121,7 @@ internal class YggdrasilTransport(
         if(previous==peer) return
         focusedPeer=peer
         previous?.let { recentSockets[it]?.probeAt=0 }
-        peer?.let { recentSockets[it]?.probeAt=0 }
+        peer?.let { recentSockets[it]?.probeAt=0; nextDial.remove(it) }
     }
 
     fun noteTyping(peer:String,active:Boolean) {
@@ -173,13 +187,13 @@ internal class YggdrasilTransport(
         return (nextDial[peer.id] ?: 0L)<=now && if(source.proxy!=null) isYggNode(target) else parseYggdrasilAddress(target)!=null
     }
 
-    fun observe(peer:String,advertisement:String) {
+    fun observe(peer:String,advertisement:String,attachments:Boolean=false) {
         val published=advertisement.substringAfter('|',"").toLongOrNull() ?: return
         val age=System.currentTimeMillis()-published
         if(age !in -60_000L until YGG_ADDRESS_TTL) return
         val destination=advertisement.substringBefore('|')
         if(!isYggNode(destination) && parseYggdrasilAddress(destination)==null) return
-        val previous=peers.put(peer,Endpoint(destination,SystemClock.elapsedRealtime()+YGG_ADDRESS_TTL-age.coerceAtLeast(0)))
+        val previous=peers.put(peer,Endpoint(destination,SystemClock.elapsedRealtime()+YGG_ADDRESS_TTL-age.coerceAtLeast(0),attachments))
         if(previous?.destination!=destination) nextDial.remove(peer)
     }
 
@@ -320,6 +334,43 @@ internal class YggdrasilTransport(
         } finally { sending.remove(event.id) }
     }
 
+    suspend fun sendAttachment(peer:Peer,event:Event):Boolean = withContext(Dispatchers.IO) {
+        val file=event.attachment ?: return@withContext false
+        val state=repo.state.value
+        if(event.kind !in setOf(Kind.MESSAGE,Kind.EDIT) || file.size !in 1..MAX_ATTACHMENT ||
+            state.peers.none { it.id==peer.id } || event.chatId!=peer.id || event.id !in state.outbox ||
+            !hasActiveRoute(peer.id) || peers[peer.id]?.takeIf { it.expiresAt>SystemClock.elapsedRealtime() }?.attachments!=true ||
+            !sendingAttachment.tryAcquire()) return@withContext false
+        attachmentTransfers.update { it+event.id }
+        try {
+            val source=local ?: return@withContext false
+            val target=destination(peer,SystemClock.elapsedRealtime()) ?: return@withContext false
+            val bytes=repo.attachmentBytes(repo.identity.id,file)
+            val packet=Packet(name=state.name,status=state.publishedStatus(),event=event,data=Base64.encodeToString(bytes,Base64.NO_WRAP))
+            val sealed=repo.cloudCrypto.encrypt(peer,codec.encodeToString(Packet.serializer(),packet).encodeToByteArray())
+            val sent=sealed.size<=MAX_ENVELOPE && transmit(peer,source,target,waitForRoute=false,sealed=sealed,id=event.id,
+                maySend={ event.id in repo.state.value.outbox },isolated=true,onFlushed={ flushedAttachments.update { it+event.id } })
+            if(sent) repo.acknowledge(event,MessageRoute.YGGDRASIL)
+            sent
+        } catch(e:CancellationException) { throw e } catch(_:Exception) { false }
+        finally {
+            attachmentTransfers.update { it-event.id };flushedAttachments.update { it-event.id }
+            sendingAttachment.release()
+        }
+    }
+
+    suspend fun sendDiskReceipts(peer:Peer,ids:List<String>):Boolean {
+        if(ids.isEmpty() || ids.size>48 || !hasActiveRoute(peer.id) || peers[peer.id]?.attachments!=true) return false
+        val source=local ?: return false
+        val target=destination(peer,SystemClock.elapsedRealtime()) ?: return false
+        val nonce=app.submarine.core.newId()
+        return try {
+            val packet=Packet(name=repo.state.value.name,status="",data="$YGG_DISK_RECEIPTS_PREFIX$nonce:${ids.joinToString(",")}")
+            val sealed=repo.cloudCrypto.encrypt(peer,codec.encodeToString(Packet.serializer(),packet).encodeToByteArray())
+            transmit(peer,source,target,waitForRoute=false,sealed=sealed,id=nonce,reuseOnly=true)
+        } catch(e:CancellationException) { throw e } catch(_:Exception) { false }
+    }
+
     suspend fun announceGroupDiskReady(peer:Peer,group:String,eventId:String,maySend:()->Boolean):Boolean {
         if(!maySend() || !hasActiveRoute(peer.id) || !repo.state.value.canNotifyGroupDisk(repo.identity.id,peer.id,group)) return false
         val source=local ?: return false
@@ -333,7 +384,7 @@ internal class YggdrasilTransport(
     }
 
     private suspend fun transmit(peer:Peer,source:LocalRoute,destination:String,waitForRoute:Boolean,
-        sealed:ByteArray,id:String,maySend:()->Boolean={ true },priority:Boolean=false,reuseOnly:Boolean=false):Boolean {
+        sealed:ByteArray,id:String,maySend:()->Boolean={ true },priority:Boolean=false,reuseOnly:Boolean=false,isolated:Boolean=false,onFlushed:(()->Unit)?=null):Boolean {
         fun eligible()=maySend() && local===source && enabled()
         fun openAndExchange(cache:Boolean):Boolean {
             if(!eligible()) return false
@@ -341,6 +392,18 @@ internal class YggdrasilTransport(
             if(eligible()) return exchange(connection,source,sealed,id,cache)
             runCatching { connection.socket.close() }
             return false
+        }
+        if(isolated) {
+            if(!eligible()) return false
+            val connection=openSocket(peer.id,destination,source,waitForRoute) ?: return false
+            return coroutineScope {
+                val timeout=launch(Dispatchers.IO) {
+                    delay(30_000)
+                    runCatching { connection.socket.close() }
+                }
+                try { if(eligible()) exchange(connection,source,sealed,id,cache=false,onFlushed=onFlushed) else false }
+                finally { timeout.cancel(); runCatching { connection.socket.close() } }
+            }
         }
         val lock=socketLock(peer.id)
         if(priority) {
@@ -390,18 +453,19 @@ internal class YggdrasilTransport(
         }
     }
 
-    private fun exchange(connection:OpenSocket,source:LocalRoute,sealed:ByteArray,event:String,cache:Boolean=true):Boolean {
+    private fun exchange(connection:OpenSocket,source:LocalRoute,sealed:ByteArray,event:String,cache:Boolean=true,onFlushed:(()->Unit)?=null):Boolean {
         val socket=connection.socket
         var retain=false
         try {
             if(connection.idle.expired(SystemClock.elapsedRealtime(),focusedPeer==connection.peer,connection.remoteOpen,
                     repo.state.value.chatIdlePolicy,connection.remotePolicy)) return false
-            socket.soTimeout=2_500
+            socket.soTimeout=if(sealed.size>MAX_YGG_PACKET) 15_000 else 2_500
             DataOutputStream(socket.outputStream).apply {
                 writeInt(sealed.size)
                 write(sealed)
                 flush()
             }
+            onFlushed?.invoke()
             val input=DataInputStream(socket.inputStream)
             if(input.readUTF()!=event) return false
             connection.lastDeliveryAt=SystemClock.elapsedRealtime()
@@ -503,8 +567,10 @@ internal class YggdrasilTransport(
         }
     }
 
-    suspend fun sendQueued(allowGroupTraffic:()->Boolean={ true },shouldTry:(Peer)->Boolean)=coroutineScope {
+    suspend fun sendQueued(allowGroupTraffic:()->Boolean={ true },alreadyUploaded:()->Set<String> = { emptySet() },shouldTry:(Peer)->Boolean)=coroutineScope {
+        val workers=mutableMapOf<String,kotlinx.coroutines.Job>()
         while(isActive) {
+            workers.entries.removeAll { !it.value.isActive }
             if(enabled() && local!=null) {
                 val state=repo.state.value
                 val targets=state.peers.filter {
@@ -512,7 +578,8 @@ internal class YggdrasilTransport(
                         shouldTry(it)
                 }.associateBy { it.id }
                 val now=System.currentTimeMillis()
-                val firstByPeer=state.outbox.asSequence().mapNotNull(state.events::eventById).mapNotNull { event ->
+                val uploaded=alreadyUploaded()
+                val firstByPeer=state.outbox.asSequence().filterNot(uploaded::contains).mapNotNull(state.events::eventById).mapNotNull { event ->
                     if(!event.canUseInternetMessages()) return@mapNotNull null
                     val peer=if(event.isDirectGroupTraffic()) {
                         if(!allowGroupTraffic() || !groupDirectAttemptIsFresh(event,now)) return@mapNotNull null
@@ -520,14 +587,14 @@ internal class YggdrasilTransport(
                             ?.takeIf { shouldTry(it) && state.allowsScopedGroupEvent(repo.identity.id,it.id,event) }
                     } else targets[event.chatId]
                     peer?.let { it to event }
-                }.distinctBy { it.first.id }.filter { canDispatch(it.first) }.take(4).toList()
-                coroutineScope { firstByPeer.forEach { (peer,event) ->
-                    launch {
+                }.distinctBy { it.first.id }.filter { it.first.id !in workers && canDispatch(it.first) }.take((4-workers.size).coerceAtLeast(0)).toList()
+                firstByPeer.forEach { (peer,event) ->
+                    workers[peer.id]=launch {
                         if(!event.isDirectGroupTraffic() || allowGroupTraffic()) {
                             send(peer,event,waitForRoute=peer.diskUrl.isEmpty())
                         }
                     }
-                } }
+                }
             }
             delay(1_000)
         }
@@ -566,7 +633,10 @@ internal class YggdrasilTransport(
                 verifiedPeer(identity,SystemClock.elapsedRealtime(),focus==2)
                 continue
             }
-            require(size in 1..MAX_YGG_PACKET)
+            require(size in 1..(if(personal) MAX_ENVELOPE else MAX_YGG_PACKET))
+            val large=size>MAX_YGG_PACKET
+            if(large && !receivingAttachment.tryAcquire()) return
+            try {
             val sealed=ByteArray(size).also { input.readFully(it) }
             val packet=codec.decodeFromString(Packet.serializer(),repo.cloudCrypto.decrypt(peer,sealed).decodeToString())
             if(!enabled() || packet.macros!=null) return
@@ -574,6 +644,12 @@ internal class YggdrasilTransport(
                 if(packet.event!=null || !personal) return
                 val signal=packet.callWithInvitation()?.takeIf { validCallSignal(it) } ?: return
                 acceptCall(peer.id,signal)?.takeIf { it==signal.id }
+            } else if(packet.event==null && packet.data?.startsWith(YGG_DISK_RECEIPTS_PREFIX)==true) {
+                val receipt=packet.data.removePrefix(YGG_DISK_RECEIPTS_PREFIX)
+                val nonce=receipt.substringBefore(':')
+                val ids=receipt.substringAfter(':',"").split(',')
+                if(!app.submarine.core.validId(nonce) || !repo.acknowledgeDiskReceipts(peer.id,ids)) return
+                nonce
             } else if(packet.event==null && packet.data?.startsWith(GROUP_DISK_READY_PREFIX)==true) {
                 val notice=packet.data.removePrefix(GROUP_DISK_READY_PREFIX)
                 val group=notice.substringBefore(':')
@@ -583,7 +659,11 @@ internal class YggdrasilTransport(
                 eventId
             } else {
                 val event=packet.event ?: return
-                if(packet.data!=null || !event.canUseInternetMessages() || (!personal && !event.isDirectGroupTraffic())) return
+                val attachment=event.attachment
+                if(attachment!=null) {
+                    if(!personal || event.kind !in setOf(Kind.MESSAGE,Kind.EDIT) || packet.data==null ||
+                        attachment.size !in 1..MAX_ATTACHMENT) return
+                } else if(large || packet.data!=null || !event.canUseInternetMessages() || (!personal && !event.isDirectGroupTraffic())) return
                 repo.receive(peer.id,packet).acknowledgment
             } ?: return
             val receivedAt=SystemClock.elapsedRealtime()
@@ -596,6 +676,7 @@ internal class YggdrasilTransport(
                 writeIdlePolicy(localPolicy)
                 flush()
             }
+            } finally { if(large) receivingAttachment.release() }
         }
     }
 

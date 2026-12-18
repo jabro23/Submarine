@@ -20,7 +20,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -363,6 +362,10 @@ internal fun MessageRoute.marker():MessageTransportMarker? = when(this) {
     MessageRoute.WEBRTC_RELAY -> null
 }
 
+internal fun outgoingTransportMarker(route:MessageRoute?,uploaded:Boolean,directlySent:Boolean,yggSent:Boolean=false):MessageTransportMarker? =
+    if(route!=null) route.marker() else if(uploaded) MessageTransportMarker.YANDEX else if(yggSent) MessageTransportMarker.YGGDRASIL
+    else if(directlySent) MessageTransportMarker.DIRECT else null
+
 @Composable internal fun MessageTransportIcon(marker:MessageTransportMarker) {
     when(marker) {
         MessageTransportMarker.DIRECT -> Icon(Icons.Outlined.Language,stringResource(LocalizedStrings.direct_transfer),
@@ -430,8 +433,8 @@ internal fun MessageRoute.marker():MessageTransportMarker? = when(this) {
             FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp),verticalArrangement=Arrangement.spacedBy(4.dp),
                 modifier=Modifier.align(if(mine) Alignment.End else Alignment.Start)) {
                 if(edited) CircleMetadata {
-                    Icon(Icons.Outlined.Edit,null,Modifier.size(12.dp))
-                    Text(stringResource(LocalizedStrings.ui_edited),style=MaterialTheme.typography.labelSmall)
+                    Icon(Icons.Outlined.Edit,stringResource(LocalizedStrings.ui_edited),Modifier.size(12.dp))
+                    if(mode=="Расширенный") Text(stringResource(LocalizedStrings.ui_edited),style=MaterialTheme.typography.labelSmall)
                 }
                 if(timestamp!=null || delivery!=null) CircleMetadata {
                     AnimatedTransportMarker(transport)
@@ -449,40 +452,32 @@ internal fun MessageRoute.marker():MessageTransportMarker? = when(this) {
     }
     val extended=mode=="Расширенный" && delivery!=null
     val style=MaterialTheme.typography.labelSmall
-    val statusWidth=if(extended && timestamp!=null) {
-        val measurer=rememberTextMeasurer()
-        val labels=listOf(stringResource(LocalizedStrings.delivery_pending),stringResource(LocalizedStrings.delivery_direct_in_transit),
-            stringResource(LocalizedStrings.delivery_disk_in_transit),stringResource(LocalizedStrings.delivery_uploaded),
-            stringResource(LocalizedStrings.delivery_delivered),stringResource(LocalizedStrings.delivery_read))
-        with(LocalDensity.current) { remember(measurer,style,labels) {
-            labels.maxOf { measurer.measure(it,style).size.width }
-        }.toDp() }
-    } else 0.dp
     val scope=rememberCoroutineScope()
     val bubbleHeight=remember { DeferredTargetAnimation(Int.VectorConverter) }
-    val actionWidth=remember { DeferredTargetAnimation(Int.VectorConverter) }
+    val bubbleWidth=remember { DeferredTargetAnimation(Int.VectorConverter) }
     val footerY=remember { DeferredTargetAnimation(Int.VectorConverter) }
     val editY=remember { DeferredTargetAnimation(Int.VectorConverter) }
     val actionsY=remember { DeferredTargetAnimation(Int.VectorConverter) }
     val hasActions=saveGif!=null || reactions!=null
-    val showTime=showFooterTime || edited || hasActions
+    val showTime=showFooterTime || edited || transport!=null || hasActions
     val footerFraction by animateFloatAsState(if(showTime) 1f else 0f,tween(220),label="messageFooter")
     val alignRight=LocalMessageTextRight.current
     androidx.compose.ui.layout.Layout(modifier=modifier.clipToBounds(),content={
         Column(verticalArrangement=Arrangement.spacedBy(spacing),content=body)
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
-            AnimatedTransportMarker(transport)
-            if(extended && timestamp==null) Text(delivery!!,style=style)
-            else if(extended) {
-                Box(Modifier.widthIn(min=statusWidth),contentAlignment=Alignment.CenterEnd) { DeliveryMark(delivery!!,mode,style,showTransport) }
-                Text("·",style=style)
+            if(extended) {
+                DeliveryMark(delivery!!,mode,style,showTransport)
+                if(timestamp!=null) Text("·",style=style)
             }
             if(timestamp!=null) Text(timestamp,style=style,maxLines=1,softWrap=false)
             if(!extended && delivery!=null) Box(Modifier.widthIn(min=16.dp),contentAlignment=Alignment.CenterEnd) { DeliveryMark(delivery,mode,style,showTransport) }
         }
-        if(edited) Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
-            Icon(Icons.Outlined.Edit,null,Modifier.size(12.dp))
-            Text(stringResource(LocalizedStrings.ui_edited),style=style,maxLines=1)
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
+            AnimatedTransportMarker(transport)
+            if(edited) {
+                Icon(Icons.Outlined.Edit,stringResource(LocalizedStrings.ui_edited),Modifier.size(12.dp))
+                if(mode=="Расширенный") Text(stringResource(LocalizedStrings.ui_edited),style=style,maxLines=1)
+            }
         }
         if(saveGif!=null || reactions!=null) Row(verticalAlignment=Alignment.CenterVertically) {
             if(saveGif!=null) GifSaveButton(saveGif,compact=reactions!=null)
@@ -494,9 +489,9 @@ internal fun MessageRoute.marker():MessageTransportMarker? = when(this) {
         // A joined run can widen the painted bubble, but cannot change the measured text.
         val content=children[0].measure(inner)
         val clock=children[1].measure(inner)
-        val edit=if(edited) children[2].measure(inner) else null
+        val edit=children[2].measure(inner).takeIf { it.width>0 }
         val gap=4.dp.roundToPx()
-        val inline=!reactionsBelowMedia && !mine && !edited && content.width>=maxOf(144.dp.roundToPx(),clock.width+64.dp.roundToPx())
+        val inline=!reactionsBelowMedia && !mine && edit==null && content.width>=maxOf(144.dp.roundToPx(),clock.width+64.dp.roundToPx())
         val editWidth=edit?.let { it.width+gap } ?: 0
         val stackedEdit=editWidth+clock.width>inner.maxWidth
         val footerWidth=if(stackedEdit) maxOf(editWidth-gap,clock.width) else editWidth+clock.width
@@ -511,11 +506,9 @@ internal fun MessageRoute.marker():MessageTransportMarker? = when(this) {
         val measuredTextWidth=(padding*2+maxOf(content.width,footerWidth)).coerceIn(constraints.minWidth,constraints.maxWidth)
         val measured=maxOf(measuredTextWidth,(padding*2+reactionRowWidth).coerceAtMost(constraints.maxWidth))
         naturalWidth?.invoke(measured)
-        val baseWidth=maxOf(measuredTextWidth,runWidth.coerceAtMost(constraints.maxWidth))
-        // Keep outgoing text from drifting as delivery marks and joined widths settle.
-        // Only the extra width required by the action row animates.
-        val width=(baseWidth+actionWidth.updateTarget((measured-baseWidth).coerceAtLeast(0),scope,tween(220)))
-            .coerceAtMost(constraints.maxWidth)
+        val targetWidth=maxOf(measured,runWidth.coerceAtMost(constraints.maxWidth))
+        val width=bubbleWidth.updateTarget(targetWidth,scope,tween(200))
+            .coerceIn(constraints.minWidth,constraints.maxWidth)
         val top=content.height+if(showTime) spacing.roundToPx() else 0
         val reactionGap=if(inline && reactions!=null) 9.dp.roundToPx() else 0
         val footerTop=top+reactionGap

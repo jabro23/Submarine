@@ -238,7 +238,7 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
                     launch { yggdrasil.sendTypingUpdates() }
                     launch { sendYggCalls() }
                     launch {
-                        yggdrasil.sendQueued(allowGroupTraffic={ disk?.callHandshakeInProgress()!=true }) { peer ->
+                        yggdrasil.sendQueued(allowGroupTraffic={ disk?.callHandshakeInProgress()!=true },alreadyUploaded={ disk?.uploaded?.value.orEmpty() }) { peer ->
                             val state=repo.state.value
                             links.value[peer.id]?.connected!=true ||
                                 (state.directMessagePriority.prefersYggdrasil(hasDirectWebRtc(peer.id)) &&

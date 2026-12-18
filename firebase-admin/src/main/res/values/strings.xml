@@ -92,4 +92,5 @@
     <string name="enrollment_blocked">Profile blocked</string>
     <string name="enrollment_unblock">Unblock</string>
     <string name="enrollment_unblock_hint">Allow profile %1$s to submit new requests?</string>
+    <string name="device_registration_pending">Ожидается регистрация устройства</string>
 </resources>

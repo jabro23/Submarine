@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.HttpsURLConnection
 
 class DiskHttpException(val status: Int,message: String): IllegalStateException(message)
+internal class IncompleteDiskPacket:IllegalStateException("Диск: пакет ещё загружается")
 internal const val ATTACHMENT_BYTES_SENT=1f
 
 internal fun diskRetryDelayMillis(header: String?, nowMillis: Long): Long {
@@ -63,6 +64,7 @@ internal interface DiskMailbox {
     suspend fun list(publicUrl: String, path: String, onFile: (String, String) -> Unit = { _, _ -> }): List<String>
     suspend fun listRecentCalls(publicUrl:String,path:String,cutoff:Long,onFile:(String,String)->Unit) =
         list(publicUrl,path) { name,modified -> if(name.startsWith("call-")) onFile(name,modified) }
+    suspend fun listRecentMessages(publicUrl:String,path:String,cutoff:Long,onFile:(String,String)->Unit) = list(publicUrl,path,onFile)
     suspend fun listRecentGroupPosts(publicUrl:String,path:String,cutoff:Long,onFile:(String,String)->Unit) =
         list(publicUrl,path,onFile)
     suspend fun download(publicUrl: String, path: String, maxBytes: Int = app.submarine.core.MAX_ENVELOPE): ByteArray
@@ -251,27 +253,27 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
             if(items.length()<100) break
             offset+=items.length()
         }
-        error("Диск: пакет ещё загружается")
+        throw IncompleteDiskPacket()
     }
 
     override suspend fun upload(path: String,bytes: ByteArray) = upload(path,bytes) {}
 
     override suspend fun upload(path:String,bytes:ByteArray,onProgress:(Float)->Unit) {
-        uploadChecked(path,bytes,onProgress) { true }
+        uploadChecked(path,bytes,onProgress,allowed={true})
     }
 
-    internal suspend fun uploadIf(path:String,bytes:ByteArray,onProgress:((Float)->Unit)?=null,allowed:()->Boolean):Boolean {
+    internal suspend fun uploadIf(path:String,bytes:ByteArray,onProgress:((Float)->Unit)?=null,fastSmall:Boolean=false,allowed:()->Boolean):Boolean {
         if(!allowed()) return false
-        return try { uploadChecked(path,bytes,onProgress,allowed); true }
+        return try { uploadChecked(path,bytes,onProgress,allowed,fastSmall); true }
         catch(_:UploadWithdrawn) { false }
     }
 
     private class UploadWithdrawn:IllegalStateException()
 
-    private suspend fun uploadChecked(path:String,bytes:ByteArray,onProgress:((Float)->Unit)?,allowed:()->Boolean) {
+    private suspend fun uploadChecked(path:String,bytes:ByteArray,onProgress:((Float)->Unit)?,allowed:()->Boolean,fastSmall:Boolean=false) {
         require(path.startsWith("app:/submarine-") && bytes.size <= app.submarine.core.MAX_ENVELOPE)
         val href = request("GET","/resources/upload",mapOf("path" to path,"overwrite" to "true"),mayStart=allowed).getString("href")
-        try { transfer(href,bytes,onProgress=onProgress,mayUpload=allowed) }
+        try { transfer(href,bytes,onProgress=onProgress,mayUpload=allowed,fastSmall=fastSmall) }
         catch(timeout:java.net.SocketTimeoutException) {
             // The final response can time out after Disk has already committed the upload.
             val remote=try { api("GET","/resources",mapOf("path" to path,"fields" to "sha256,size")) }
@@ -344,6 +346,9 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
     override suspend fun listRecentCalls(publicUrl:String,path:String,cutoff:Long,onFile:(String,String)->Unit):List<String> =
         listFiles(publicUrl,path,cutoff,"call-",onFile)
 
+    override suspend fun listRecentMessages(publicUrl:String,path:String,cutoff:Long,onFile:(String,String)->Unit):List<String> =
+        listFiles(publicUrl,path,cutoff,null,onFile)
+
     override suspend fun listRecentGroupPosts(publicUrl:String,path:String,cutoff:Long,onFile:(String,String)->Unit):List<String> =
         listFiles(publicUrl,path,cutoff,null,onFile,maxEntries=Int.MAX_VALUE)
 
@@ -385,7 +390,7 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
         return transfer(href,null,maxBytes)
     }
     private suspend fun transfer(href: String,bytes: ByteArray?,downloadLimit:Int=app.submarine.core.MAX_ENVELOPE,
-        onProgress:((Float)->Unit)?=null,mayUpload:()->Boolean={ true }): ByteArray = requests.withPermit { withContext(Dispatchers.IO) {
+        onProgress:((Float)->Unit)?=null,mayUpload:()->Boolean={ true },fastSmall:Boolean=false): ByteArray = requests.withPermit { withContext(Dispatchers.IO) {
         checkRateLimit()
         var address = href
         repeat(4) {
@@ -393,7 +398,7 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
             require(url.protocol == "https" && url.userInfo == null && (url.port == -1 || url.port == 443) && listOf("yandex.net","yandex.ru","yandex.com","yandexcloud.net").any { url.host == it || url.host.endsWith(".$it") }) { "Диск вернул неподдерживаемый адрес загрузки" }
             val connection = url.openConnection() as HttpsURLConnection
             try {
-                connection.connectTimeout = 10000; connection.readTimeout = if(bytes != null && bytes.size >= 1024*1024) 120000 else 30000; connection.instanceFollowRedirects = false; connection.useCaches = false; connection.setRequestProperty("Cache-Control","no-cache")
+                connection.connectTimeout = if(fastSmall) 4000 else 10000; connection.readTimeout = if(fastSmall) 8000 else if(bytes != null && bytes.size >= 1024*1024) 120000 else 30000; connection.instanceFollowRedirects = false; connection.useCaches = false; connection.setRequestProperty("Cache-Control","no-cache")
                 if(bytes != null) {
                     connection.requestMethod="PUT"
                     connection.doOutput=true

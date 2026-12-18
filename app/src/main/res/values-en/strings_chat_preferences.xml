@@ -105,8 +105,8 @@
     <string name="red_unread_badges">Red unread badges</string>
     <string name="next_unread_chat">Next chat with new activity</string>
     <string name="direct_transfer">Direct transfer</string>
-    <string name="delivery_direct_in_transit">Sending · WebRTC</string>
-    <string name="delivery_disk_in_transit">Sending · Disk</string>
+    <string name="delivery_direct_in_transit">Direct</string>
+    <string name="delivery_disk_in_transit">To Disk</string>
     <string name="call_route_details">Connection details during calls</string>
     <string name="call_direct_stun">Direct connection · STUN</string>
     <string name="call_local_endpoint">Local address · %1$s</string>

@@ -31,6 +31,15 @@ private const val BACKGROUND_GRACE=15_000L
 private const val ICE_DISCONNECT_GRACE=12_000L
 private const val DIRECT_KEEPALIVE=45_000L
 private const val MAX_DIRECT_FRAME=30_000
+private const val ATTACHMENT_CHUNK_BYTES=16*1024
+private const val ATTACHMENT_STREAM_TIMEOUT=45_000L
+
+@Serializable private data class DirectAttachmentStart(val event:String,val size:Int)
+@Serializable private data class DirectDiskReceipts(val nonce:String,val events:List<String>)
+
+private class DirectAttachmentStream(val event:String,val bytes:ByteArray,val started:Long) {
+    var received=0
+}
 
 internal fun directProbeDue(last:Long?,now:Long,active:Boolean):Boolean =
     last==null || now-last>=if(active) ACTIVE_PROBE_INTERVAL else IDLE_PROBE_INTERVAL
@@ -66,7 +75,12 @@ internal fun directProbeDue(last:Long?,now:Long,active:Boolean):Boolean =
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val call:CallSignal?=null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val callReceipt:String?=null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val callData:String?=null,
-    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val groupDiskReady:String?=null
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val groupDiskReady:String?=null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val attachmentCapability:Boolean?=null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val attachmentStart:DirectAttachmentStart?=null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val attachmentReady:String?=null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val diskReceipts:DirectDiskReceipts?=null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val diskReceiptsConfirmed:String?=null
 )
 
 internal fun Event.isDirectGroupTraffic():Boolean = attachment==null &&
@@ -101,6 +115,9 @@ internal class InternetMessages(
     private val answeredProbes=mutableMapOf<String,DirectReadiness>()
     private val diskFallback=linkedMapOf<String,Long>()
     private val sending=kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
+    private val attachmentReceiving=kotlinx.coroutines.sync.Semaphore(1)
+    private val attachmentSending=kotlinx.coroutines.sync.Semaphore(1)
+    private val successfulConnections=mutableMapOf<String,Long>()
     internal val inTransit: kotlinx.coroutines.flow.StateFlow<Set<String>> = sending
     private var factory:PeerConnectionFactory?=null
     private var focus:String?=null
@@ -119,7 +136,8 @@ internal class InternetMessages(
             previous?.let { sessions[it]?.announceFocus(elapsedNow()) }
             peer?.let { sessions[it]?.announceFocus(elapsedNow()) }
             focusProbePending=peer!=null && repo.state.value.directProbeOnOpen
-            reconnectFocused=false
+            reconnectFocused=peer!=null && peer !in sessions && successfulConnections[peer]?.let { elapsedNow()-it<15*60_000L }==true
+            if(reconnectFocused && peer!=null && (attempts[peer]?.let { elapsedNow()-it>=10_000L }!=false)) attempts.remove(peer)
             resumePeer=null
             typingUntil=0
             probeFocusedChat()
@@ -245,6 +263,27 @@ internal class InternetMessages(
         session.sendEvent(event)
     }
 
+    suspend fun sendAttachment(peer:Peer,event:Event):Boolean = withContext(Dispatchers.Main.immediate) {
+        val file=event.attachment ?: return@withContext false
+        val session=sessions[peer.id]?.takeIf { it.canTransferAttachments() } ?: return@withContext false
+        val snapshot=repo.state.value
+        if(event.kind !in setOf(Kind.MESSAGE,Kind.EDIT) || event.chatId!=peer.id || event.id !in snapshot.outbox ||
+            snapshot.peers.none { it.id==peer.id } || file.size !in 1..MAX_ATTACHMENT || !attachmentSending.tryAcquire()) return@withContext false
+        try {
+            val sealed=withContext(Dispatchers.IO) {
+                val bytes=repo.attachmentBytes(repo.identity.id,file)
+                val packet=Packet(name=snapshot.name,status=snapshot.publishedStatus(),event=event,data=Base64.encodeToString(bytes,Base64.NO_WRAP))
+                repo.cloudCrypto.encrypt(peer,codec.encodeToString(packet).encodeToByteArray())
+            }
+            session.sendAttachment(event,sealed)
+        } catch(e:CancellationException) { throw e } catch(_:Exception) { false }
+        finally { attachmentSending.release() }
+    }
+
+    suspend fun sendDiskReceipts(peer:String,ids:List<String>):Boolean = withContext(Dispatchers.Main.immediate) {
+        sessions[peer]?.sendDiskReceipts(ids)==true
+    }
+
     suspend fun announceGroupDiskReady(peer:String,group:String):Boolean = withContext(Dispatchers.Main.immediate) {
         if(!repo.state.value.canNotifyGroupDisk(repo.identity.id,peer,group)) return@withContext false
         sessions[peer]?.sendGroupDiskReady(group)==true
@@ -262,11 +301,13 @@ internal class InternetMessages(
         val backgroundExpired=backgroundSince?.let { now-it>=BACKGROUND_GRACE }==true
         attempts.entries.removeAll { (peer,last) -> peer!=focus && now-last>=IDLE_PROBE_INTERVAL }
         recoveryPeers.entries.removeAll { it.value<=now || !configured(it.key) }
+        successfulConnections.entries.removeAll { now-it.value>=15*60_000L }
         val probes=pendingProbes.value
         if(probes.values.any { !it.valid() }) pendingProbes.value=probes.filterValues { it.valid() }
         answeredProbes.entries.removeAll { !it.value.canAcceptOffer() }
         for(session in sessions.values.toList()) {
             session.clearFinished(state.outbox,uploaded,now)
+            session.expireAttachment(now)
             when {
                 !enabled(session.peer) || backgroundExpired && !session.canStayInBackground() -> session.close()
                 session.disconnectedAt?.let { now-it>=ICE_DISCONNECT_GRACE }==true -> session.close(reconnect=true)
@@ -420,6 +461,12 @@ internal class InternetMessages(
         private var announcedIdlePolicy:ChatIdlePolicy?=null
         private val chatIdle=ChatIdleWindow(elapsedNow())
         private var usesRelay:Boolean=false
+        private var routeConfirmed=false
+        private var remoteAttachments=false
+        private var attachmentStream:DirectAttachmentStream?=null
+        private var attachmentReceipt:Pair<String,CompletableDeferred<Boolean>>?=null
+        private var attachmentReady:CompletableDeferred<Boolean>?=null
+        private val waitingDiskReceipts=mutableMapOf<String,CompletableDeferred<Boolean>>()
         private val waiting=linkedMapOf<String,Long>()
         private val sentReceipts=DirectReceiptWindow()
         private val waitingCalls=linkedMapOf<String,CompletableDeferred<Boolean>>()
@@ -461,6 +508,8 @@ internal class InternetMessages(
                 chatIdle.activity(activityAt)
                 announceFocus(activityAt)
                 attempts.remove(peer)
+                successfulConnections[peer]=activityAt
+                send(InternetFrame(id,attachmentCapability=true))
                 Diagnostics.info { "direct messages: data channel opened" }
                 online(peer,false)
                 reportSelectedRoute()
@@ -488,7 +537,7 @@ internal class InternetMessages(
                 val relayed=if(localType==null || remoteType==null) null else localType=="relay" || remoteType=="relay"
                 post {
                     Diagnostics.info { "direct messages: selected route local=$localType remote=$remoteType" }
-                    if(relayed!=null) usesRelay=relayed
+                    if(relayed!=null) { usesRelay=relayed;routeConfirmed=true }
                     reportRoute(peer,InternetLinkDetails(protocol,relayed,rtt))
                 }
             }
@@ -669,6 +718,85 @@ internal class InternetMessages(
             } finally { waitingCalls.remove(signal.id) }
         }
 
+        suspend fun sendDiskReceipts(ids:List<String>):Boolean {
+            if(!live || !open || usesRelay || !remoteAttachments || ids.isEmpty() || ids.size>48 || waitingDiskReceipts.size>=2) return false
+            val nonce=newId()
+            val result=CompletableDeferred<Boolean>()
+            waitingDiskReceipts[nonce]=result
+            return try {
+                send(InternetFrame(id,diskReceipts=DirectDiskReceipts(nonce,ids))) &&
+                    withTimeoutOrNull(1_500L) { result.await() }==true
+            } finally { waitingDiskReceipts.remove(nonce) }
+        }
+
+        fun canTransferAttachments()=live && open && routeConfirmed && !usesRelay && remoteAttachments
+
+        suspend fun sendAttachment(event:Event,sealed:ByteArray):Boolean {
+            if(!canTransferAttachments() || sealed.size !in 1..MAX_ENVELOPE || attachmentReceipt!=null) return false
+            val receipt=CompletableDeferred<Boolean>()
+            attachmentReceipt=event.id to receipt
+            val ready=CompletableDeferred<Boolean>()
+            attachmentReady=ready
+            sentReceipts.record(event.id,elapsedNow())
+            sending.value=sending.value+event.id
+            try {
+                return withTimeoutOrNull(ATTACHMENT_STREAM_TIMEOUT) {
+                    if(!send(InternetFrame(id,attachmentStart=DirectAttachmentStart(event.id,sealed.size)))) return@withTimeoutOrNull false
+                    if(withTimeoutOrNull(2_000L) { ready.await() }!=true) return@withTimeoutOrNull false
+                    var offset=0
+                    while(offset<sealed.size) {
+                        if(!canTransferAttachments() || event.id !in repo.state.value.outbox) return@withTimeoutOrNull false
+                        while(control.bufferedAmount>128*1024L && canTransferAttachments()) delay(12)
+                        if(!canTransferAttachments()) return@withTimeoutOrNull false
+                        val count=minOf(ATTACHMENT_CHUNK_BYTES,sealed.size-offset)
+                        val part=Base64.encodeToString(sealed,offset,count,Base64.NO_WRAP)
+                        val frame=JSONObject().put("attachment",event.id).put("session",id).put("offset",offset).put("part",part)
+                        if(!control.send(frame)) return@withTimeoutOrNull false
+                        offset+=count
+                        activityAt=elapsedNow();chatIdle.activity(activityAt)
+                        yield()
+                    }
+                    receipt.await()
+                }==true
+            } finally {
+                attachmentReceipt=null
+                attachmentReady=null
+                sending.value=sending.value-event.id
+            }
+        }
+
+        private fun discardAttachmentStream() {
+            if(attachmentStream==null) return
+            attachmentStream=null
+            attachmentReceiving.release()
+        }
+        fun expireAttachment(now:Long) {
+            if(attachmentStream?.let { now-it.started>=ATTACHMENT_STREAM_TIMEOUT }==true) discardAttachmentStream()
+        }
+        private suspend fun receiveAttachmentPart(payload:JSONObject,recipient:Peer) {
+            val stream=attachmentStream ?: return
+            if(payload.optString("session")!=id || payload.optString("attachment")!=stream.event) return
+            val text=payload.optString("part")
+            if(payload.optInt("offset",-1)!=stream.received || text.length !in 1..(ATTACHMENT_CHUNK_BYTES*4/3+8)) {
+                discardAttachmentStream();return
+            }
+            val part=runCatching { Base64.decode(text,Base64.NO_WRAP) }.getOrNull()
+            if(part==null) { discardAttachmentStream();return }
+            if(part.size !in 1..ATTACHMENT_CHUNK_BYTES || part.size>stream.bytes.size-stream.received) { discardAttachmentStream();return }
+            part.copyInto(stream.bytes,stream.received)
+            stream.received+=part.size
+            activityAt=elapsedNow();chatIdle.activity(activityAt)
+            if(stream.received!=stream.bytes.size) return
+            attachmentStream=null
+            try {
+                val packet=withContext(Dispatchers.IO) { codec.decodeFromString<Packet>(repo.cloudCrypto.decrypt(recipient,stream.bytes).decodeToString()) }
+                val event=packet.event?.takeIf { it.id==stream.event && it.origin==peer && it.attachment!=null && it.kind in setOf(Kind.MESSAGE,Kind.EDIT) } ?: return
+                if(!live || !enabled(peer) || repo.state.value.peers.none { it.id==peer }) return
+                val ack=repo.receive(peer,packet).acknowledgment
+                if(live && ack==event.id) send(InternetFrame(id,receipt=ack))
+            } finally { attachmentReceiving.release() }
+        }
+
         fun sendGroupDiskReady(group:String):Boolean = live && open && !usesRelay &&
             send(InternetFrame(id,groupDiskReady=group))
 
@@ -691,12 +819,31 @@ internal class InternetMessages(
             try {
                 val recipient=transportPeer(peer) ?: return
                 val personal=repo.state.value.peers.any { it.id==peer }
+                if(payload.has("attachment")) {
+                    if(personal) receiveAttachmentPart(payload,recipient)
+                    return
+                }
                 val content=payload.optString("sealed")
                 if(content.length !in 1..48_000) return
                 val frame=codec.decodeFromString<InternetFrame>(repo.cloudCrypto.decrypt(
                     recipient,Base64.decode(content,Base64.NO_WRAP)).decodeToString())
                 if(frame.session!=id || !live) return
                 activityAt=elapsedNow()
+                if(frame.attachmentCapability==true) remoteAttachments=true
+                frame.attachmentStart?.let { start ->
+                    if(personal && !usesRelay && validId(start.event) && start.size in 1..MAX_ENVELOPE && attachmentStream==null && attachmentReceiving.tryAcquire()) {
+                        try {
+                            attachmentStream=DirectAttachmentStream(start.event,ByteArray(start.size),activityAt)
+                            if(!send(InternetFrame(id,attachmentReady=start.event))) discardAttachmentStream()
+                        }
+                        catch(e:Throwable) { attachmentReceiving.release();throw e }
+                    }
+                }
+                frame.attachmentReady?.takeIf { it==attachmentReceipt?.first }?.let { attachmentReady?.complete(true) }
+                frame.diskReceipts?.takeIf { validId(it.nonce) }?.let { receipt ->
+                    if(repo.acknowledgeDiskReceipts(peer,receipt.events)) send(InternetFrame(id,diskReceiptsConfirmed=receipt.nonce))
+                }
+                frame.diskReceiptsConfirmed?.let { waitingDiskReceipts[it]?.complete(true) }
                 frame.groupDiskReady?.let { group ->
                     if(repo.state.value.canNotifyGroupDisk(repo.identity.id,peer,group)) onGroupDiskReady(peer)
                 }
@@ -726,6 +873,7 @@ internal class InternetMessages(
                         it.id in repo.state.value.outbox }?.let {
                         repo.acknowledge(it,if(usesRelay) MessageRoute.WEBRTC_RELAY else MessageRoute.WEBRTC)
                     }
+                    attachmentReceipt?.takeIf { it.first==receipt }?.second?.complete(true)
                     sentReceipts.remove(receipt)
                     waiting.remove(receipt)
                     diskFallback.remove(receipt)
@@ -741,13 +889,17 @@ internal class InternetMessages(
             emptyIceRetry?.cancel()
             emptyIceRetry=null
             waitingCalls.values.forEach { it.complete(false) }
+            waitingDiskReceipts.values.forEach { it.complete(false) }
+            attachmentReceipt?.second?.complete(false)
+            attachmentReady?.complete(false)
+            discardAttachmentStream()
             if(sessions[peer]===this) {
                 sessions.remove(peer)
                 online(peer,null)
                 val now=elapsedNow()
                 if(reconnect && open && BackgroundConnection.visible && enabled(peer)) {
-                    attempts[peer]=now
-                    if(peer==focus) reconnectFocused=true
+                    attempts[peer]=now-10_000L
+                    if(peer==focus) { reconnectFocused=true; attempts.remove(peer) }
                 }
             }
             waiting.keys.forEach { diskFallback[it]=elapsedNow()+15_000 }
