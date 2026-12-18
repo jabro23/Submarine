@@ -1,4 +1,4 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:locale="en">
     <string name="relay_host">Router address</string>
     <string name="ssh_port">SSH port</string>
     <string name="host_fingerprint">Router SSH fingerprint (SHA256)</string>
