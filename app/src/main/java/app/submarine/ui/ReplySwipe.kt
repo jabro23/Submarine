@@ -4,8 +4,6 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
-import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -18,11 +16,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 internal class ReplySwipeMotion {
     var owner by mutableStateOf<Any?>(null)
@@ -56,24 +55,44 @@ internal fun Modifier.replySwipeTarget(mine:Boolean,enabled:Boolean,motion:Reply
         }
         pointerInput(direction,threshold,shared,key) {
             awaitEachGesture {
-                val down=awaitFirstDown(requireUnconsumed=false)
+                // Observe the movement before nested message tap handlers and the vertical list.
+                // Claim only a deliberate horizontal swipe in the reply direction.
+                val down=awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
                 val reply=resolve(down.position) ?: return@awaitEachGesture
-                var start=0f
-                val drag=awaitHorizontalTouchSlopOrCancellation(down.id) { change,over ->
-                    if(over*direction>0f) {
-                        change.consume()
-                        start=over*direction+viewConfiguration.touchSlop
+                var dragging=false
+                var accepted=false
+                while(true) {
+                    val event=awaitPointerEvent(PointerEventPass.Initial)
+                    val change=event.changes.firstOrNull { it.id==down.id } ?: break
+                    if(event.changes.any { it.id!=down.id && it.pressed } || change.isConsumed) break
+                    if(!change.pressed) {
+                        if(dragging) {
+                            change.consume()
+                            accepted=shared.displacement>=threshold
+                        }
+                        break
                     }
-                } ?: return@awaitEachGesture
-                shared.animation?.cancel()
-                shared.row=row
-                shared.owner=key
-                shared.displacement=start.coerceAtMost(threshold)
-                val released=horizontalDrag(drag.id) { change ->
-                    shared.displacement=(shared.displacement+change.positionChange().x*direction).coerceIn(0f,threshold)
-                    change.consume()
+                    val delta=change.position-down.position
+                    if(!dragging) {
+                        val slop=viewConfiguration.touchSlop
+                        if(abs(delta.y)>slop && abs(delta.y)>=abs(delta.x)) break
+                        if(abs(delta.x)>slop && abs(delta.x)>abs(delta.y)) {
+                            if(delta.x*direction<=0f) break
+                            shared.animation?.cancel()
+                            shared.row=row
+                            shared.owner=key
+                            dragging=true
+                        } else {
+                            val final=awaitPointerEvent(PointerEventPass.Final)
+                            if(final.changes.firstOrNull { it.id==down.id }?.isConsumed==true) break
+                        }
+                    }
+                    if(dragging) {
+                        shared.displacement=(delta.x*direction).coerceIn(0f,threshold)
+                        change.consume()
+                    }
                 }
-                val accepted=released && shared.displacement>=threshold
+                if(!dragging) return@awaitEachGesture
                 shared.animation=scope.launch {
                     animate(shared.displacement,0f,animationSpec=tween(170)) { value,_ -> shared.displacement=value }
                     shared.owner=null

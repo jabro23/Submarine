@@ -1035,7 +1035,8 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                             reactionAction={ message,emoji -> toggleReaction(group.id,message.base.id,emoji) },
                                             actorName=::name,captionMessageId=row.firstOrNull { it.album?.position==0 }?.id,headerEdge=bubbleShadeEdge,
                                             bubbleTint=if(mine) state.outgoingBubbleTint else state.incomingBubbleTint,
-                                            swipeReply=if(selected.isEmpty()) { message -> row.firstOrNull { it.id==message.base.id }?.let(::beginReply) } else null,
+                                            swipeReply=if(selected.isEmpty() && editingLine==null) { message -> row.firstOrNull { it.id==message.base.id }?.let(::beginReply) } else null,
+                                            replyMotion=replyMotion,
                                             transportFor={ routeMarker(it.base.id) },header={
                                                 if(!mine) Text(name(line.author),style=MaterialTheme.typography.labelMedium,
                                                     color=nickColor(line.author,MaterialTheme.colorScheme.surfaceContainer,MaterialTheme.colorScheme.primary))
@@ -1081,7 +1082,9 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                     )
                                 }
                                 val bubbleBackdrop=if(bareCircle) Modifier else Modifier.messageHeaderShade(bubbleShadeEdge,shape).messageBackdrop(shape,joinAbove,joinBelow,joinedBubble)
-                                Surface(modifier=measure.replySwipe(mine,if(selected.isEmpty()) { { beginReply(line) } } else null,replyMotion,run?.let { group.lines[it.first].id }).then(bubbleBackdrop).clip(shape).flashPin(pins.highlight==line.id),shape=shape,border=if(line.id in selected) BorderStroke(1.5.dp,MaterialTheme.colorScheme.primary) else null,color=messageTint(background)) {
+                                Surface(modifier=measure.widthIn(max=290.dp).replySwipe(mine,if(selected.isEmpty() && editingLine==null) { { beginReply(line) } } else null,replyMotion,run?.let { group.lines[it.first].id }).then(bubbleBackdrop).clip(shape).flashPin(pins.highlight==line.id).combinedClickable(
+                                    interactionSource=null,indication=messageIndication,onClick={if(selected.isEmpty()) chosen=line.id else toggleLine(line.id)},
+                                    onLongClick={toggleLine(line.id)}),shape=shape,border=if(line.id in selected) BorderStroke(1.5.dp,MaterialTheme.colorScheme.primary) else null,color=messageTint(background)) {
                                         val attachmentMessage=line.attachment?.let { file ->
                                             remember(line,origin) { line.asMessage(group) }
                                         }

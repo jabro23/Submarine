@@ -597,6 +597,64 @@ class ConversationToolsUiTest {
         }
     }
 
+    @Test fun groupReplySwipeSelectsIncomingAndOutgoingMessages() = runBlocking {
+        val context=instrumentation.targetContext
+        val root=java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(),"group-reply-").toFile()
+        val repo=Repository(object:ContextWrapper(context){override fun getFilesDir()=root})
+        val peer=Peer("a".repeat(64),"Проверка","")
+        val time=System.currentTimeMillis()
+        val lines=listOf(
+            app.submarine.core.GroupLine("incoming1",peer.id,"Проверка","Первое сообщение",time),
+            app.submarine.core.GroupLine("incoming2",peer.id,"Проверка","Второе сообщение",time+1),
+            app.submarine.core.GroupLine("outgoing",repo.identity.id,"Вы","Моё сообщение",time+2)
+        )
+        val group=SubGroup(newId(),repo.identity.id,"Группа проверки",setOf(repo.identity.id,peer.id),lines=lines)
+        val composer=app.submarine.ui.GroupComposeState()
+        try {
+            repo.load()
+            for(merged in listOf(false,true)) {
+                ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                    scenario.onActivity { activity -> activity.setContent { SubmarineTheme(dark=true) {
+                        GroupPage(repo,VaultState(groups=listOf(group),peers=listOf(peer),mergeMinuteMessages=merged),
+                            group.id,open={},save={},forward={},composer=composer,close={})
+                    } } }
+                    val threshold=context.resources.displayMetrics.xdpi/25.4f*5f
+                    fun gesture(text:String,distance:Float) {
+                        val target=checkNotNull(await { it.text?.toString()?.contains(text)==true }) { "Missing message: $text" }
+                        val bounds=Rect().also(target::getBoundsInScreen)
+                        val x=bounds.exactCenterX()
+                        val y=bounds.exactCenterY()
+                        val down=android.os.SystemClock.uptimeMillis()
+                        fun send(action:Int,position:Float) {
+                            val event=android.view.MotionEvent.obtain(down,android.os.SystemClock.uptimeMillis(),action,position,y,0)
+                            try { instrumentation.sendPointerSync(event) } finally { event.recycle() }
+                        }
+                        send(android.view.MotionEvent.ACTION_DOWN,x)
+                        repeat(8) { step ->
+                            send(android.view.MotionEvent.ACTION_MOVE,x+distance*(step+1)/8)
+                            Thread.sleep(20)
+                        }
+                        assertNull("Reply selected before finger released",composer.reply.value)
+                        send(android.view.MotionEvent.ACTION_UP,x+distance)
+                        instrumentation.waitForIdleSync()
+                    }
+                    assertNotNull(await { it.text?.toString()?.contains(lines[1].text)==true })
+                    Thread.sleep(450)
+                    gesture(lines[1].text,threshold/2)
+                    assertNull(composer.reply.value)
+                    Thread.sleep(250)
+                    gesture(lines[1].text,threshold+24)
+                    assertEquals(lines[1].id,composer.reply.value?.id)
+                    scenario.onActivity { composer.reply.value=null }
+                    Thread.sleep(300)
+                    gesture(lines[2].text,-threshold-24)
+                    assertEquals(lines[2].id,composer.reply.value?.id)
+                    scenario.onActivity { composer.reply.value=null }
+                }
+            }
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun keyboardKeepsComposerInReachInSavedChatDirectChatAndGroup() = runBlocking {
         val dark=InstrumentationRegistry.getArguments().getString("appearanceTheme")=="dark"
         val app=instrumentation.targetContext
