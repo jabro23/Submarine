@@ -66,6 +66,8 @@ class DiskParallelDeliveryTest {
                     }
                     return mailbox.list(publicUrl, path, onFile)
                 }
+                override suspend fun listRecentMessages(publicUrl: String, path: String, cutoff: Long, onFile: (String, String) -> Unit): List<String> =
+                    list(publicUrl, path, onFile)
             }
             transports = repos.mapIndexed { index, repo ->
                 DiskTransport(contexts[index], repo, direct[index], if (index == 0) slowMailbox else mailbox)
