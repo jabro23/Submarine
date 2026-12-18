@@ -581,7 +581,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                         fun seamAt(index:Int):Boolean=ranges?.get(index)?.let { index>it.rows.first }==true
 
                         var follow by remember(group.id) { mutableStateOf(position.openedAtEnd) }
-                        var previousTail by remember(group.id) { mutableStateOf(group.lines.lastOrNull()?.id) }
+                        var scrollRequest by remember(group.id) { mutableIntStateOf(0) }
                         var knownIds by remember(group.id) { mutableStateOf(lineIndexes.keys.toSet()) }
                         var pendingNew by remember(group.id) { mutableStateOf(emptySet<String>()) }
                         var autoScrolling by remember(group.id) { mutableStateOf(false) }
@@ -975,21 +975,28 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 }
                             }
                             LaunchedEffect(group.lines) {
-                                val incoming=group.lines.filter { it.id !in knownIds && it.author!=repo.identity.id && !it.system }.map { it.id }
+                                val added=group.lines.filter { it.id !in knownIds && !it.system }
                                 knownIds=lineIndexes.keys.toSet()
-                                pendingNew=if(follow && pins.selected==null && !pins.listing) emptySet()
-                                    else pendingNew.intersect(knownIds)+incoming
-                            }
-                            LaunchedEffect(group.lines.lastOrNull()?.id) {
-                                val tail=group.lines.lastOrNull()
-                                if(!openApplications && pins.selected==null && !pins.listing &&
-                                    tail!=null && tail.id!=previousTail && tail.author==repo.identity.id && !follow) {
+                                if(added.any { it.author==repo.identity.id }) {
+                                    pins.close()
+                                    expandingRadio=null
                                     follow=true
-                                    autoScrolling=true
-                                    try { scroll.scrollToItem(tailIndex) }
-                                    finally { autoScrolling=false }
+                                    pendingNew=emptySet()
+                                    scrollRequest++
+                                } else {
+                                    pendingNew=if(follow && pins.selected==null && !pins.listing) emptySet()
+                                        else pendingNew.intersect(knownIds)+added.map { it.id }
                                 }
-                                previousTail=tail?.id
+                            }
+                            LaunchedEffect(scroll,scrollRequest,tailIndex,openApplications) {
+                                val request=scrollRequest
+                                if(request==0 || openApplications) return@LaunchedEffect
+                                autoScrolling=true
+                                try {
+                                    scroll.scrollToSentTail(tailIndex)
+                                    follow=true
+                                    if(scrollRequest==request) scrollRequest=0
+                                } finally { autoScrolling=false }
                             }
                             LaunchedEffect(scroll,tailIndex,openApplications) {
                                 scroll.followGrowingTail(tailIndex) { !openApplications && !autoScrolling && follow && pins.selected==null && !pins.listing }
@@ -1255,7 +1262,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 remindDiskSignIn()
                                 run {
                                     repo.sendGroup(group.id,outgoing,files,reply?.id,radiogram=radio)
-                                    reply=null; draft=""; attachments=emptyList(); follow=true
+                                    reply=null; draft=""; attachments=emptyList()
                                 }
                             },limit=3000,repo=repo,groupMacros=true,onVideoRecordingChanged={recordingCircle=it},showDraftOverlay=false,showReplyOverlay=false,panelOpacity=if(hasWallpaper) state.conversationPanelOpacity else 0f,sendCircle={ file ->
                                 remindDiskSignIn()

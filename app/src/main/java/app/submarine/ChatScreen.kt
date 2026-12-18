@@ -299,21 +299,28 @@ import java.util.Locale
         previousIds = messageIds
         pendingNew = pendingNew.intersect(messageIds)
         if(added.isNotEmpty()) {
-            if(followingLatest || added.any { it.origin == repo.identity.id }) {
-                if(!followingLatest) scrollRequest++
-                followingLatest = true; pendingNew = emptySet()
-            } else pendingNew = pendingNew + added.map { it.id }
+            if(added.any { it.origin == repo.identity.id }) {
+                pins.close()
+                expandingRadio=null
+                followingLatest=true
+                pendingNew=emptySet()
+                scrollRequest++
+            } else if(followingLatest) pendingNew=emptySet()
+            else pendingNew=pendingNew+added.map { it.id }
         }
     }
     // Status text and decoded previews can change item heights after the first scroll.
     // Keep the end anchored only while the user is following the latest messages.
-    LaunchedEffect(list,scrollRequest) {
-        if(scrollRequest==0) return@LaunchedEffect
-        if(pins.selected==null && !pins.listing && followingLatest && list.canScrollForward && timeline.isNotEmpty() && !list.isScrollInProgress && !autoScrolling) {
-            autoScrolling = true
-            try { withFrameNanos { }; list.scrollToItem(timeline.size+waitingRows.size) }
-            finally { autoScrolling = false }
-        }
+    val tailIndex=timeline.size+waitingRows.size
+    LaunchedEffect(list,scrollRequest,tailIndex) {
+        val request=scrollRequest
+        if(request==0) return@LaunchedEffect
+        autoScrolling=true
+        try {
+            list.scrollToSentTail(tailIndex)
+            followingLatest=true
+            if(scrollRequest==request) scrollRequest=0
+        } finally { autoScrolling=false }
     }
     LaunchedEffect(list,timeline.size,waitingRows.size) {
         list.followGrowingTail(timeline.size+waitingRows.size) { !autoScrolling && followingLatest && pins.selected==null && !pins.listing }

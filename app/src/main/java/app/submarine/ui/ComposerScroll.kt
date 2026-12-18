@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -64,6 +65,12 @@ internal fun Modifier.followComposer(list: LazyListState): Modifier = layout { m
     }
     val child = measurable.measure(constraints)
     layout(child.width, child.height) { child.placeRelative(0, 0) }
+}
+
+/** Wait until the committed message and footer belong to the measured list before jumping. */
+internal suspend fun LazyListState.scrollToSentTail(index:Int) {
+    snapshotFlow { layoutInfo.totalItemsCount==index+1 && !isScrollInProgress }.first { it }
+    scrollToItem(index)
 }
 
 /** Keep the tail anchored through media and reaction layout changes without starting a scroll gesture. */
