@@ -935,7 +935,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                             }
                             var recordingCircle by remember(group.id) { mutableStateOf(false) }
                             var expandingRadio by remember(group.id) { mutableStateOf<String?>(null) }
-                            val replyMotion=remember(group.id) { ReplySwipeMotion() }
+                            val replyMotion=remember(group.id) { ReplySwipeMotion(historyManaged=true) }
                             val tailCircle=timeline.lastOrNull()?.let(::groupTimelineKey)?.takeIf { follow && it in circleIds }
                             val circleScrollSelection=remember(scroll) { CircleScrollSelection() }
                              val autoplayCircle=rememberCircleAutoplay(scroll,circleIds,tailCircle,recordingCircle,circleScrollSelection)
@@ -992,6 +992,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                     requestNoticeBounds.takeIf { noticeVisible }
                                 }
                                 .trackCircleScrollSelection(circleScrollSelection).revealMeasuredHistory(scroll).followComposer(scroll)
+                                .replySwipeHistory(replyMotion)
                                 .scrollDecoration(scroll,true,topFade=historyTopOverlap,
                                     bottomFade=bottomOverlap.takeIf { it>0.dp } ?: 22.dp,
                                     topFadePlateau=0f,bottomFadePlateau=if(bottomOverlap>0.dp) 0f else .44f),
