@@ -67,11 +67,30 @@ import app.submarine.core.*
     if(!animate) return this
     val reveal=remember(id) { Animatable(0f) }
     LaunchedEffect(id) { reveal.animateTo(1f,tween(220)) }
-    return this.clipToBounds().layout { child,constraints ->
-        val row=child.measure(constraints)
-        layout(row.width,(row.height*reveal.value).roundToInt()) { row.placeRelative(0,0) }
-    }
+    return revealMessageRow { reveal.value }
 }
+
+/** Reveal the row height while feathering its moving lower edge into the history. */
+internal fun Modifier.revealMessageRow(progress:()->Float):Modifier =
+    graphicsLayer {
+        val fraction=progress().coerceIn(0f,1f)
+        clip=true
+        alpha=(fraction/.25f).coerceAtMost(1f)
+        compositingStrategy=if(fraction<1f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+    }.drawWithCache {
+        val edge=minOf(22.dp.toPx(),size.height)
+        val mask=if(edge>0f) Brush.verticalGradient(
+            listOf(Color.Transparent,Color.Black),startY=size.height-edge,endY=size.height) else null
+        onDrawWithContent {
+            drawContent()
+            val strength=((1f-progress())/.18f).coerceIn(0f,1f)
+            if(mask!=null && strength>0f) drawRect(mask,alpha=strength,blendMode=BlendMode.DstOut)
+        }
+    }.layout { child,constraints ->
+        val row=child.measure(constraints)
+        val height=(row.height*progress().coerceIn(0f,1f)).roundToInt()
+        layout(row.width,height) { row.placeRelative(0,0) }
+    }
 
 @Composable fun DeliveryMark(label:String?, mode:String,style:androidx.compose.ui.text.TextStyle=MaterialTheme.typography.labelSmall,
     showTransport:Boolean=true) {

@@ -3,8 +3,19 @@ package app.submarine
 import android.content.ContextWrapper
 import android.net.Uri
 import android.os.SystemClock
+import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
@@ -17,6 +28,7 @@ import app.submarine.data.Repository
 import app.submarine.net.Identity
 import app.submarine.ui.GroupPage
 import app.submarine.ui.PreparedChatHistory
+import app.submarine.ui.revealMessageRow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -64,6 +76,64 @@ class OutgoingHistoryScrollTest {
             SystemClock.sleep(400)
         }
         assertFalse("The previous latest message must be outside the viewport",visible(label))
+    }
+
+    @Test fun expandingRowDissolvesAtItsMovingEdgeAndFinishesOpaque() {
+        val progress=mutableFloatStateOf(.5f)
+        var rowBounds=Rect()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                val view=LocalView.current
+                Box(Modifier.fillMaxSize().background(Color.Black).padding(top=80.dp),
+                    contentAlignment=Alignment.TopCenter) {
+                    Box(Modifier.width(180.dp).onGloballyPositioned { coordinates ->
+                        val bounds=coordinates.boundsInWindow()
+                        val screen=IntArray(2).also(view::getLocationOnScreen)
+                        val window=IntArray(2).also(view::getLocationInWindow)
+                        rowBounds=Rect(bounds.left.toInt(),bounds.top.toInt(),bounds.right.toInt(),bounds.bottom.toInt())
+                        rowBounds.offset(screen[0]-window[0],screen[1]-window[1])
+                    }.revealMessageRow { progress.floatValue }.height(180.dp).background(Color.White))
+                }
+            } }
+            fun measuredBounds(heightDp:Int):Rect {
+                val deadline=SystemClock.elapsedRealtime()+5_000
+                var current=Rect()
+                var expected=0
+                while(SystemClock.elapsedRealtime()<deadline) {
+                    scenario.onActivity { activity ->
+                        current=Rect(rowBounds)
+                        expected=(heightDp*activity.resources.displayMetrics.density).toInt()
+                    }
+                    if(current.width()>0 && kotlin.math.abs(current.height()-expected)<=2) {
+                        SystemClock.sleep(120)
+                        return current
+                    }
+                    SystemClock.sleep(50)
+                }
+                throw AssertionError("Expected animated row height $expected, measured $current")
+            }
+            val half=measuredBounds(90)
+            val screenshot=checkNotNull(automation.takeScreenshot())
+            fun brightness(bitmap:android.graphics.Bitmap,bounds:Rect,y:Int)=
+                android.graphics.Color.red(bitmap.getPixel(bounds.centerX(),y))
+            try {
+                val edge=(half.height()*22f/90f).toInt().coerceAtLeast(4)
+                val center=brightness(screenshot,half,half.bottom-edge-2)
+                val middle=brightness(screenshot,half,half.bottom-edge/2)
+                val bottom=brightness(screenshot,half,half.bottom-2)
+                assertTrue("The revealed row should be opaque above its edge: $center",center>225)
+                assertTrue("The edge must dissolve gradually: $center, $middle, $bottom",
+                    center-middle>25 && middle-bottom>25 && bottom<80)
+            } finally { screenshot.recycle() }
+            scenario.onActivity { progress.floatValue=1f }
+            val full=measuredBounds(180)
+            assertTrue("The fade must not change the final layout",kotlin.math.abs(full.height()-2*half.height())<=2)
+            val finished=checkNotNull(automation.takeScreenshot())
+            try {
+                assertTrue("A completed message must have no residual gradient",
+                    brightness(finished,full,full.bottom-2)>225)
+            } finally { finished.recycle() }
+        }
     }
 
     @Test fun ownMessagesScrollToTheEndInPersonalAndGroupHistory()=runBlocking<Unit> {
