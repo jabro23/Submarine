@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="enrollment_first_time">Первые заявки</string>
+    <string name="enrollment_first_time_hint">Relay одобряет первые заявки от контактов телефона оператора. Профили с отозванным допуском потребуют ручного решения.</string>
+</resources>

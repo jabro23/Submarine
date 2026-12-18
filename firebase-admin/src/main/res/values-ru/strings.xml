@@ -92,4 +92,5 @@
     <string name="enrollment_blocked">Профиль заблокирован</string>
     <string name="enrollment_unblock">Разблокировать</string>
     <string name="enrollment_unblock_hint">Разрешить профилю %1$s подавать новые заявки?</string>
+    <string name="device_registration_pending">Ожидается регистрация устройства</string>
 </resources>
