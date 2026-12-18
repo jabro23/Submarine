@@ -80,6 +80,7 @@ class OutgoingHistoryScrollTest {
 
     @Test fun expandingRowDissolvesAtItsMovingEdgeAndFinishesOpaque() {
         val progress=mutableFloatStateOf(.5f)
+        val edgeFade=mutableFloatStateOf(1f)
         var rowBounds=Rect()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity -> activity.setContent {
@@ -92,7 +93,7 @@ class OutgoingHistoryScrollTest {
                         val window=IntArray(2).also(view::getLocationInWindow)
                         rowBounds=Rect(bounds.left.toInt(),bounds.top.toInt(),bounds.right.toInt(),bounds.bottom.toInt())
                         rowBounds.offset(screen[0]-window[0],screen[1]-window[1])
-                    }.revealMessageRow { progress.floatValue }.height(180.dp).background(Color.White))
+                    }.revealMessageRow(progress={ progress.floatValue },edgeFade={ edgeFade.floatValue }).height(180.dp).background(Color.White))
                 }
             } }
             fun measuredBounds(heightDp:Int):Rect {
@@ -125,9 +126,16 @@ class OutgoingHistoryScrollTest {
                 assertTrue("The edge must dissolve gradually: $center, $middle, $bottom",
                     center-middle>25 && middle-bottom>25 && bottom<80)
             } finally { screenshot.recycle() }
-            scenario.onActivity { progress.floatValue=1f }
+            scenario.onActivity { progress.floatValue=1f; edgeFade.floatValue=.5f }
             val full=measuredBounds(180)
             assertTrue("The fade must not change the final layout",kotlin.math.abs(full.height()-2*half.height())<=2)
+            val settling=checkNotNull(automation.takeScreenshot())
+            try {
+                assertTrue("The edge must continue dissolving after the height settles",
+                    brightness(settling,full,full.bottom-2) in 90..200)
+            } finally { settling.recycle() }
+            scenario.onActivity { edgeFade.floatValue=0f }
+            SystemClock.sleep(180)
             val finished=checkNotNull(automation.takeScreenshot())
             try {
                 assertTrue("A completed message must have no residual gradient",

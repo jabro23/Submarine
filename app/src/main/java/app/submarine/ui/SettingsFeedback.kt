@@ -28,6 +28,13 @@ internal val LocalSettingsFeedback = staticCompositionLocalOf<(String,Boolean)->
 internal val LocalSettingsActionFeedback = staticCompositionLocalOf<(String,String,()->Unit)->Unit> { { _,_,_ -> } }
 private class Notice(val text:String,val success:Boolean,val actionLabel:String?=null,val action:(()->Unit)?=null)
 
+@Composable internal fun CallFeedbackHost(content:@Composable ()->Unit) {
+    // The full-screen call owns its background, including notifications above its controls.
+    CompositionLocalProvider(LocalCardBackdrop provides null,LocalScrolledBackdrop provides null) {
+        SettingsFeedbackHost(noticeModifier=Modifier.statusBarsPadding(),captureContentBackdrop=true,content=content)
+    }
+}
+
 @Composable internal fun SettingsFeedbackHost(lowerNotice:Boolean=false,noticeModifier:Modifier=Modifier,captureContentBackdrop:Boolean=false,content:@Composable ()->Unit) {
     val scope=rememberCoroutineScope()
     val exitDuration=180

@@ -130,7 +130,7 @@ import kotlinx.coroutines.launch
     if(!showDialog) return
     Dialog(onDismissRequest = { if(call.phase == CallPhase.ENDED) closeAnimated() else minimizeAction?.invoke() },
         properties = DialogProperties(usePlatformDefaultWidth = false,decorFitsSystemWindows = false)) {
-        SettingsFeedbackHost(noticeModifier=Modifier.statusBarsPadding()) {
+        CallFeedbackHost {
         val feedback=LocalSettingsFeedback.current
         val remindDiskSignIn=rememberDiskSignInReminder(openDiskSignIn?.let { open -> {
             val current=controller.state.value
