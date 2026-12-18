@@ -73,7 +73,7 @@ import app.submarine.core.*
     }
 }
 
-@Composable fun DeliveryMark(label:String, mode:String,style:androidx.compose.ui.text.TextStyle=MaterialTheme.typography.labelSmall,
+@Composable fun DeliveryMark(label:String?, mode:String,style:androidx.compose.ui.text.TextStyle=MaterialTheme.typography.labelSmall,
     showTransport:Boolean=true) {
     val read = label == "прочитано"
     val pending = label == "в очереди"
@@ -90,7 +90,7 @@ import app.submarine.core.*
         "локально" -> stringResource(LocalizedStrings.delivery_local)
         "доставлено" -> stringResource(LocalizedStrings.delivery_delivered)
         "частично" -> stringResource(LocalizedStrings.delivery_partial)
-        else -> label
+        else -> label.orEmpty()
     }
     val green = Color(0xff269b53)
     if(mode == "Расширенный" || label == "локально") {
@@ -435,7 +435,8 @@ internal fun outgoingTransportMarker(route:MessageRoute?,uploaded:Boolean,direct
     reactions:(@Composable ()->Unit)?=null,
     body:@Composable ColumnScope.()->Unit
 ) {
-    val reserveTransport=showTransport && mine && delivery!=null && delivery!="локально"
+    val reserveTransport=showTransport && mine && delivery!="локально"
+    val extended=mode=="Расширенный" && mine
     if(floatingMetadata) {
         // Keep the padding inside the animated clip so the focused porthole can grow into it.
         Column(Modifier.animateContentSize(tween(225)).then(modifier).padding(horizontal=4.dp),
@@ -446,9 +447,9 @@ internal fun outgoingTransportMarker(route:MessageRoute?,uploaded:Boolean,direct
                 if(edited) CircleMetadata {
                     Icon(Icons.Outlined.Edit,stringResource(LocalizedStrings.ui_edited),Modifier.size(12.dp))
                 }
-                if(timestamp!=null || delivery!=null) CircleMetadata {
+                if(timestamp!=null || delivery!=null || extended) CircleMetadata {
                     AnimatedTransportMarker(transport,reserveTransport)
-                    if(delivery!=null && mode=="Расширенный") {
+                    if(extended) {
                         DeliveryMark(delivery,mode,showTransport=showTransport)
                         if(timestamp!=null) Text("·",style=MaterialTheme.typography.labelSmall)
                     }
@@ -460,7 +461,6 @@ internal fun outgoingTransportMarker(route:MessageRoute?,uploaded:Boolean,direct
         }
         return
     }
-    val extended=mode=="Расширенный" && delivery!=null
     val style=MaterialTheme.typography.labelSmall
     val scope=rememberCoroutineScope()
     val bubbleHeight=remember { DeferredTargetAnimation(Int.VectorConverter) }
@@ -476,7 +476,7 @@ internal fun outgoingTransportMarker(route:MessageRoute?,uploaded:Boolean,direct
         Column(verticalArrangement=Arrangement.spacedBy(spacing),content=body)
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
             if(extended) {
-                DeliveryMark(delivery!!,mode,style,showTransport)
+                DeliveryMark(delivery,mode,style,showTransport)
                 if(timestamp!=null) Text("·",style=style)
             }
             if(timestamp!=null) Text(timestamp,style=style,maxLines=1,softWrap=false)

@@ -59,11 +59,11 @@ class MessageCheckLayoutTest {
                 return (0 until node.childCount).any { visibleEditText(node.getChild(it)) }
             }
             assertFalse(visibleEditText(ins.uiAutomation.rootInActiveWindow))
-            assertNotNull(find(ins.uiAutomation.rootInActiveWindow,"Изменено"))
+            assertTrue(bounds("Изменено").width()>0)
             scenario.onActivity { mode.value="Галочки" }
             Thread.sleep(350)
             assertFalse(visibleEditText(ins.uiAutomation.rootInActiveWindow))
-            assertNotNull(find(ins.uiAutomation.rootInActiveWindow,"Изменено"))
+            assertTrue(bounds("Изменено").width()>0)
         }
     }
 
@@ -346,11 +346,12 @@ class MessageCheckLayoutTest {
         val reacting=mutableStateOf(false)
         val right=mutableStateOf(false)
         val mode=mutableStateOf("Галочки")
+        val route=mutableStateOf<app.submarine.ui.MessageTransportMarker?>(null)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { it.setContent { MaterialTheme {
                 CompositionLocalProvider(LocalMessageTextRight provides right.value) {
                 androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.CenterEnd) {
-                    MessageBubbleContent(Modifier.semantics {contentDescription="bubble"},6.dp,"12:34",status.value,mode.value,reactions=if(reacting.value) { { app.submarine.ui.ReactionList(mapOf("peer" to "👍","self" to "👍"),{it}) {} } } else null) {Text("я")}
+                    MessageBubbleContent(Modifier.semantics {contentDescription="bubble"},6.dp,"12:34",status.value,mode.value,mine=true,transport=route.value,reactions=if(reacting.value) { { app.submarine.ui.ReactionList(mapOf("peer" to "👍","self" to "👍"),{it}) {} } } else null) {Text("я")}
                 }
             } } } }
             var width=bounds("bubble").width()
@@ -395,6 +396,17 @@ class MessageCheckLayoutTest {
                 assertTrue(bounds(label).right<=bounds("·").left && bounds("·").right<=time.left)
             }
             assertEquals("Extended status width must remain stable",1,widths.size)
+            scenario.onActivity { status.value=null }
+            Thread.sleep(350)
+            assertEquals(textBubble.width(),bounds("bubble").width())
+            scenario.onActivity { status.value="на Диске" }
+            Thread.sleep(350)
+            scenario.onActivity { route.value=app.submarine.ui.MessageTransportMarker.YGGDRASIL }
+            Thread.sleep(400)
+            assertEquals(textBubble.width(),bounds("bubble").width())
+            scenario.onActivity { route.value=null }
+            Thread.sleep(350)
+            assertEquals(textBubble.width(),bounds("bubble").width())
             val bodyBefore=bounds("я")
             val heightBefore=bounds("bubble").height()
             scenario.onActivity { reacting.value=true }

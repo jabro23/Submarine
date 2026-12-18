@@ -126,11 +126,11 @@ import androidx.compose.ui.text.style.TextAlign
                                 Column(Modifier.fillMaxWidth().padding(horizontal=3.dp,vertical=2.dp),
                                     horizontalAlignment=Alignment.End) {
                                     Row(Modifier.align(Alignment.Start),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
-                                        AnimatedTransportMarker(transportFor?.invoke(message),showTransport && mine && delivery!=null && delivery!="локально")
+                                        AnimatedTransportMarker(transportFor?.invoke(message),showTransport && mine && delivery!="локально")
                                         if(photoEdited) AlbumEditedLabel()
                                     }
                                     Row(horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically) {
-                                        delivery?.let { DeliveryMark(it,mode) }
+                                        if(delivery!=null || mine && sharedTime) DeliveryMark(delivery,mode)
                                     }
                                     if(!sharedTime && showTime) {
                                         Text(formatter.format(java.util.Date(message.base.timestamp)),
