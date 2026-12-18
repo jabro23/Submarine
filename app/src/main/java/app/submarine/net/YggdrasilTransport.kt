@@ -674,7 +674,21 @@ internal class YggdrasilTransport(
                     } else targets[event.chatId]
                     peer?.let { it to event }
                 }
-                val firstByPeer=queued.distinctBy { it.first.id }.filter { it.first.id !in workers && canDispatch(it.first) }.take((4-workers.size).coerceAtLeast(0)).toList()
+                val focused=focusedPeer?.let(targets::get)
+                val focusNeedsRoute=focused!=null && !hasActiveRoute(focused.id) &&
+                    recentFocusedChatActivity(state,focused.id,now)
+                val focusedCandidate=focused?.let { peer -> queued.firstOrNull { it.first.id==peer.id } }
+                    ?.takeIf { it.first.id !in workers && canDispatch(it.first) }
+                if(focused!=null && focusedCandidate==null && focusNeedsRoute && focused.id !in workers &&
+                    workers.size<4 && allowGroupTraffic() && canDispatch(focused)) {
+                    workers[focused.id]=launch { probeFocusedRoute(focused) }
+                }
+                // Leave one lane available for route recovery in the active conversation rather than
+                // filling all four lanes with pending group or background contact traffic.
+                val reserve=if(focused!=null && focusNeedsRoute && focused.id !in workers && focusedCandidate==null) 1 else 0
+                val firstByPeer=(listOfNotNull(focusedCandidate).asSequence()+queued)
+                    .distinctBy { it.first.id }.filter { it.first.id !in workers && canDispatch(it.first) }
+                    .take((4-workers.size-reserve).coerceAtLeast(0)).toList()
                 firstByPeer.forEach { (peer,_) ->
                     workers[peer.id]=launch {
                         val limit=if(hasActiveRoute(peer.id)) 8 else 1
@@ -683,11 +697,6 @@ internal class YggdrasilTransport(
                             if(!send(peer,event,waitForRoute=peer.diskUrl.isEmpty() || focusedPeer==peer.id && !hasActiveRoute(peer.id))) break
                         }
                     }
-                }
-                val focused=focusedPeer?.let(targets::get)
-                if(focused!=null && focused.id !in workers && workers.size<4 && allowGroupTraffic() &&
-                    !hasActiveRoute(focused.id) && recentFocusedChatActivity(state,focused.id,now) && canDispatch(focused)) {
-                    workers[focused.id]=launch { probeFocusedRoute(focused) }
                 }
             }
             delay(1_000)
