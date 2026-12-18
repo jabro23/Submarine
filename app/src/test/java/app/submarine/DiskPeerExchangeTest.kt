@@ -55,6 +55,16 @@ class DiskPeerExchangeTest {
             exchange.join()
         }
     }
+    @Test fun directHandshakeGetsAReservedSlotDuringMessageBurst() {
+        val call="call-0-fixture.bin"
+        val texts=(1..10).map { "text-$it.bin" }
+        val signal=app.submarine.net.INTERNET_SIGNAL_FILE
+        val proof=app.submarine.net.INTERNET_PROOF_FILE
+        val ordered=listOf(call)+texts+listOf(proof,signal)
+        assertEquals(listOf(call,texts[0],signal,proof,texts[1],texts[2]),
+            app.submarine.net.prioritizedDiskReceiveBatch(ordered,6))
+        assertEquals(texts.take(6),app.submarine.net.prioritizedDiskReceiveBatch(texts,6))
+    }
     @Test fun backgroundPollingBacksOffEvenInFastMode() {
         assertEquals(1_500L, diskIdlePollLimit(true, 60))
         assertEquals(10_000L, diskIdlePollLimit(false, 2))

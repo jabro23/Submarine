@@ -150,7 +150,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
     attachmentJump:String?=null,onAttachmentJump:()->Unit={},
     openApplications:Boolean=false,onApplicationsOpened:()->Unit={},onInvitationPresented:(()->Unit)?=null,
     groupJoinClient:PublicGroupJoinClient=(androidx.compose.ui.platform.LocalContext.current.applicationContext as app.submarine.SubmarineApp).publicGroupJoin,
-    embedded:Boolean=false,active:Boolean=true,close:()->Unit) {
+    embedded:Boolean=false,active:Boolean=true,otherUnread:Int=0,close:()->Unit) {
     val scope=rememberCoroutineScope()
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -403,8 +403,10 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                     .padding(horizontal=if(floating || embedded) 8.dp else 4.dp,vertical=if(embedded) 8.dp else 6.dp)
                     .then(if(floating) Modifier.height(IntrinsicSize.Min) else Modifier),verticalAlignment=Alignment.CenterVertically,
                     horizontalArrangement=Arrangement.spacedBy(if(embedded) 8.dp else if(floating) 6.dp else 0.dp)) {
-                    ConversationHeaderPart(floating,headerGlass,headerOpacity,circle=true) {
-                    IconButton(onClick=::back) {Icon(Icons.AutoMirrored.Outlined.ArrowBack,stringResource(LocalizedStrings.ui_get_back))}
+                    ConversationBackBadge(otherUnread,state.redUnreadBadges) {
+                        ConversationHeaderPart(floating,headerGlass,headerOpacity,circle=true) {
+                            IconButton(onClick=::back) {Icon(Icons.AutoMirrored.Outlined.ArrowBack,stringResource(LocalizedStrings.ui_get_back))}
+                        }
                     }
                     if(group!=null && !group.invited) {
                         val portrait=rememberGroupAvatar(repo,group)

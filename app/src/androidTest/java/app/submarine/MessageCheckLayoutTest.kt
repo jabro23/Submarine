@@ -28,6 +28,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MessageCheckLayoutTest {
+    @Test fun otherUnreadBadgeAppearsWithoutChangingBackButtonSize() {
+        val unread=mutableStateOf(0)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                app.submarine.ui.ConversationBackBadge(unread.value,true) {
+                    androidx.compose.foundation.layout.Box(Modifier.size(48.dp).semantics { contentDescription="back-button" },contentAlignment=Alignment.Center) { Text("‹") }
+                }
+            } } }
+            val initial=bounds("back-button")
+            scenario.onActivity { unread.value=3 }
+            Thread.sleep(400)
+            assertTrue(bounds("Непрочитанные сообщения в других диалогах: 3").width()>0)
+            assertEquals(initial,bounds("back-button"))
+            scenario.onActivity { unread.value=0 }
+            Thread.sleep(400)
+            assertFalse(find(InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow,
+                "Непрочитанные сообщения в других диалогах: 3")!=null)
+        }
+    }
+
     @Test fun routeIconStaysAtLeadingEdgeOfWideBubble() {
         val edited=mutableStateOf(false)
         val mode=mutableStateOf("Расширенный")

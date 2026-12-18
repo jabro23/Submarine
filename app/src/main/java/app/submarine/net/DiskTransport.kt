@@ -52,6 +52,14 @@ private fun isDirectDiskHandshakeFile(name:String)=
 internal fun isDiskControlFile(name:String):Boolean =
     name==MACRO_VALUES_FILE || name==YGG_CAPABILITY_FILE || isPairingFile(name) || isDirectDiskHandshakeFile(name)
 
+internal fun prioritizedDiskReceiveBatch(ordered:List<String>,limit:Int):List<String> {
+    val calls=ordered.takeWhile { it.startsWith("call-") }
+    val remaining=ordered.drop(calls.size)
+    val firstText=remaining.firstOrNull()?.takeUnless { isDiskControlFile(it) || it.startsWith("ack-") || it.startsWith("00000000-") }
+    val directControls=remaining.filter { isDirectDiskHandshakeFile(it) || it==YGG_CAPABILITY_FILE }
+        .sortedBy { when(it) { INTERNET_SIGNAL_FILE -> 0; INTERNET_PROOF_FILE -> 1; INTERNET_PROBE_FILE -> 2; else -> 3 } }.take(2)
+    return (calls+listOfNotNull(firstText)+directControls+remaining).distinct().take(limit)
+}
 private fun recentDiskPublication(modified:String,cutoff:Long):Boolean =
     runCatching { OffsetDateTime.parse(modified).toInstant().toEpochMilli()>=cutoff }.getOrDefault(false)
 
@@ -964,8 +972,10 @@ class DiskTransport internal constructor(
         is IllegalStateException -> e.message?.takeIf { it.startsWith("Диск:") || it.startsWith("Сначала") || it.startsWith("Срок входа") } ?: "Обмен приостановлен; очередь сохранена"
         else -> "Не удалось подтвердить или получить данные; очередь сохранена"
     }
-    private fun peerReadsRegularSmallFiles(peer:String):Boolean =
-        regularSmallFilePeers[peer]?.let { it.first && System.currentTimeMillis()-it.second in 0..900_000L }==true
+    private fun peerRegularSmallFileReadiness(peer:String):Boolean? =
+        regularSmallFilePeers[peer]?.takeIf { System.currentTimeMillis()-it.second in 0..900_000L }?.first
+
+    private fun peerReadsRegularSmallFiles(peer:String):Boolean = peerRegularSmallFileReadiness(peer)==true
 
     private fun localReadsRegularSmallFiles():Boolean =
         app.submarine.BackgroundConnection.reachability.value.access==ServiceAccess.GOOGLE &&
@@ -1098,7 +1108,7 @@ class DiskTransport internal constructor(
         val lineId=wire.line?.id?.takeIf(::validId) ?: return false
         val self=repo.identity.id
         val group=state.groups.find { it.id==wire.group && !it.noAdminRelay && it.canShareFeed(self,event.chatId) } ?: return false
-        if(mailbox is DiskApi && !peerReadsRegularSmallFiles(event.chatId)) return false
+        if(mailbox is DiskApi && peerRegularSmallFileReadiness(event.chatId)==false) return false
         val root="${state.diskPath}/$SHARED_FEED_FOLDER"
         val record="shared-feed-"+digest("$root/$lineId".encodeToByteArray())
         return groupBlobLock(lineId).withLock {
@@ -1111,7 +1121,7 @@ class DiskTransport internal constructor(
                     val recipients=state.outbox.asSequence().mapNotNull { state.events.eventById(it) }.filter {
                         it.origin==self && it.id !in progress!!.uploaded &&
                             it.id !in progress!!.retryAttempts && it.attachment==null && it.text==event.text &&
-                            group.canShareFeed(self,it.chatId) && (mailbox !is DiskApi || peerReadsRegularSmallFiles(it.chatId)) &&
+                            group.canShareFeed(self,it.chatId) && (mailbox !is DiskApi || peerRegularSmallFileReadiness(it.chatId)!=false) &&
                             !waitForDirectGroupReceipt(it,System.currentTimeMillis(),activeGroupRoute(it.chatId))
                     }.mapNotNull { copy -> routes[copy.chatId]?.takeIf { it.hasGroupDiskKeys() }?.let { it to copy } }.toMap()
                     if(recipients.size<2 || recipients.values.none { it.id==event.id }) return@withLock false
@@ -1430,7 +1440,7 @@ class DiskTransport internal constructor(
             it.startsWith("00000000-") -> 6
             else -> 4
         } }.thenBy { timestamps[it].orEmpty().substringBefore('/') }.thenBy { it })
-        val pendingNames=if(fastFocus) orderedNames.filterNot(::oldMetadata).take(6)+orderedNames.filter(::oldMetadata).take(1)
+        val pendingNames=if(fastFocus) prioritizedDiskReceiveBatch(orderedNames.filterNot(::oldMetadata),6)+orderedNames.filter(::oldMetadata).take(1)
             else orderedNames.take(16)
         val batch=if(historyOnly) historicalBatch else pendingNames+if(fastFocus) historicalBatch.take(1) else historicalBatch
         val prefetched=if(historyOnly && batch.isNotEmpty()) prefetchHistory(peer,remote,batch) else emptyMap()
@@ -1728,7 +1738,6 @@ class DiskTransport internal constructor(
         if(priorityText!=null && !sendDirectText(peer,priorityText,own.internetMessages)) {
             uploadTextBatch(peer,listOf(Packet(name=own.name,status=publishedStatus,event=priorityText)))
         }
-        if(directPeer && (contact || !callHandshakeInProgress())) publishDirectReadiness(peer)
         if(directPeer && (contact || !callHandshakeInProgress())) internetSignals[peer.id]?.let { signal ->
             if(!own.internetMessages || app.submarine.BackgroundConnection.directRestrictedNow() || !signal.valid())
                 internetSignals.remove(peer.id,signal)
@@ -1743,10 +1752,15 @@ class DiskTransport internal constructor(
                 internetRetryAt[peer.id]=android.os.SystemClock.elapsedRealtime()+15_000
             }
         }
+        if(directPeer && (contact || !callHandshakeInProgress())) publishDirectReadiness(peer)
+        if(!callHandshakeInProgress() && (contact && peer.id==focusedInternetPeer || publishGroupAddress)) publishYggAddress(peer,now)
         val batchSupported=(batchCapUntil[peer.id] ?: 0L)>now
         // A recipient may be unable to download a regular file even though its upload succeeded.
-        val metadataRetry=if(mailbox is DiskApi && !peerReadsRegularSmallFiles(peer.id)) pending.firstOrNull { event ->
+        val recipientReadiness=peerRegularSmallFileReadiness(peer.id)
+        val sharedIds=saved.sharedFeedPublished.values.flatten().toSet()
+        val metadataRetry=if(mailbox is DiskApi && recipientReadiness!=true) pending.firstOrNull { event ->
             event.id in saved.uploaded && event.id !in saved.fallbackPublished && event.attachment==null &&
+                (event.id !in sharedIds || recipientReadiness==false) &&
                 (event.kind!=Kind.GROUP || event.canBatchDiskText()) && (attachmentRetry[event.id] ?: 0L)<=now
         } else null
         val binaryRetry=pending.firstOrNull { event ->

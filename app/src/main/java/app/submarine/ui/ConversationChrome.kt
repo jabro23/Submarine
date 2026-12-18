@@ -9,6 +9,8 @@ import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -18,6 +20,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.Flow
@@ -57,6 +61,20 @@ internal fun Modifier.conversationControlShadow(shape:Shape):Modifier =
     }
 }
 
+@Composable internal fun ConversationBackBadge(count:Int,red:Boolean,content:@Composable ()->Unit) {
+    var lastCount by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(count) }
+    androidx.compose.runtime.SideEffect { if(count>0) lastCount=count }
+    Box {
+        content()
+        androidx.compose.animation.AnimatedVisibility(count>0,Modifier.align(Alignment.TopEnd).offset(x=2.dp,y=(-2).dp),
+            enter=androidx.compose.animation.fadeIn()+androidx.compose.animation.scaleIn(initialScale=.75f),
+            exit=androidx.compose.animation.fadeOut()+androidx.compose.animation.scaleOut(targetScale=.75f)) {
+            val displayed=if(count>0) count else lastCount
+            val description=androidx.compose.ui.res.stringResource(app.submarine.R.string.other_conversations_unread,displayed)
+            app.submarine.UnreadBadge(displayed,red,modifier=Modifier.clearAndSetSemantics { contentDescription=description },compact=true)
+        }
+    }
+}
 internal fun TextStyle.withHeaderLineHeight(compact:Boolean):TextStyle =
     if(compact) copy(lineHeight=fontSize*1.16f) else this
 

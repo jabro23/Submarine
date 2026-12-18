@@ -583,6 +583,13 @@ class MainActivity : ComponentActivity() {
     }
     val dark = resolvedDark(state)
     val contactHistories=rememberContactHistorySummaries(state,if(ready) repo.identity.id else "",ready,recentChatHistories)
+    val summaries=contactHistories.value
+    val unreadPersonal=remember(summaries,state.peers) { state.peers.associate { it.id to (summaries?.get(it.id)?.unread ?: 0) } }
+    val unreadGroups=remember(state.groups,state.groupUnread) {
+        state.groups.filter { !it.closed && !it.invited }.associate { it.id to state.unreadGroupLines(it).size }
+    }
+    val totalUnreadPersonal=unreadPersonal.values.sum()
+    val totalUnreadGroups=unreadGroups.values.sum()
     val activity by produceState<Map<String,Long>?>(null,state.showActivity,state.events,state.callHistory,state.groups,state.statusActivity) {
         value=if(state.showActivity) withContext(Dispatchers.Default) { activityTimes(state) } else null
     }
@@ -693,7 +700,7 @@ class MainActivity : ComponentActivity() {
                         awaitingInvitationPage=null
                     }
                 }) else null,
-                updateBackdrop=updateBackdrop.takeIf { active },embedded=embedded,active=active,openPeer={ peerId ->
+                updateBackdrop=updateBackdrop.takeIf { active },embedded=embedded,active=active,otherUnread=totalUnreadPersonal+totalUnreadGroups-(unreadGroups[groupId] ?: 0),openPeer={ peerId ->
                     groupPage=null
                     tab="chats"
                     openChat(peerId)
@@ -935,7 +942,7 @@ class MainActivity : ComponentActivity() {
                         }
                         draft = value
                     },quote,editing != null,selectedFiles,busy,
-                        back = { openChatList() },videoOverlay={ visible -> chatVideo(screenChat,visible,false) },
+                        back = { openChatList() },otherUnread=totalUnreadPersonal+totalUnreadGroups-(unreadPersonal[screenChat] ?: 0),videoOverlay={ visible -> chatVideo(screenChat,visible,false) },
                         navigationInset=padding.calculateBottomPadding(),
                         statusInset=padding.calculateTopPadding(),
                         sharedHistoryBackdrop=menuHistoryBackdrop.takeIf { isCurrentChat },preparedHistory=history,
