@@ -95,7 +95,7 @@ internal fun VaultState.placeIncomingMessage(event:Event,receivedAt:Long):VaultS
     return copy(localTimelineTimes=localTimelineTimes+(event.id to orderTime))
 }
 
-/** Preserve local timeline slots while restoring the sender's order within a delivery burst. */
+/** Restore sender order across delivery routes while keeping local reply and call boundaries. */
 internal fun orderDelayedIncoming(messages:List<Message>,chat:String,self:String,calls:List<CallLog>):List<Message> =
     orderIncoming(messages,chat,self,calls,{ it.base },{ it.timelineTime }) { message,time -> message.copy(localTimelineTime=time) }
 
@@ -103,13 +103,13 @@ internal fun <T> orderIncoming(messages:List<T>,chat:String,self:String,calls:Li
     base:(T)->Event, time:(T)->Long, place:(T,Long)->T):List<T> {
     if(chat==self || messages.size<2) return messages
     val callTimes=calls.asSequence().filter { it.peer==chat }.map { it.timestamp }.sorted().toList()
-    fun delayed(message:T)=base(message).origin==chat && time(message)>base(message).timestamp
+    fun incoming(message:T)=base(message).origin==chat
     var changed:MutableList<T>?=null
     var callIndex=0
     var start=0
     while(start<messages.lastIndex) {
         val first=messages[start]
-        if(!delayed(first)) {
+        if(!incoming(first)) {
             start++
             continue
         }
@@ -120,7 +120,7 @@ internal fun <T> orderIncoming(messages:List<T>,chat:String,self:String,calls:Li
         while(end<messages.size) {
             val previous=messages[end-1]
             val next=messages[end]
-            if(!delayed(next) || time(next)>=nextCall || time(next)-time(previous)>120_000L) break
+            if(!incoming(next) || time(next)>=nextCall) break
             if(base(next).timestamp<base(previous).timestamp) needsReorder=true
             end++
         }

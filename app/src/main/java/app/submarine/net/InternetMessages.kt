@@ -260,6 +260,12 @@ internal class InternetMessages(
             return@withContext false
         }
         if(!event.canUseInternetMessages()) return@withContext false
+        // A newly typed message must not jump ahead of older pending messages for this peer.
+        val state=repo.state.value
+        for(pending in state.outbox.asSequence().mapNotNull(state.events::eventById).filter { it.chatId==peer && it.kind!=Kind.GROUP && it.canUseInternetMessages() }) {
+            if(pending.id==event.id) return@withContext session.sendEvent(event)
+            if(!session.sendEvent(pending)) return@withContext false
+        }
         session.sendEvent(event)
     }
 
@@ -306,7 +312,7 @@ internal class InternetMessages(
         if(probes.values.any { !it.valid() }) pendingProbes.value=probes.filterValues { it.valid() }
         answeredProbes.entries.removeAll { !it.value.canAcceptOffer() }
         for(session in sessions.values.toList()) {
-            session.clearFinished(state.outbox,uploaded,now)
+            session.clearFinished(state.outbox,now)
             session.expireAttachment(now)
             when {
                 !enabled(session.peer) || backgroundExpired && !session.canStayInBackground() -> session.close()
@@ -318,9 +324,9 @@ internal class InternetMessages(
                 session.open && (BackgroundConnection.visible || session.canStayInBackground()) -> session.keepAlive(now)
             }
         }
-        if(!state.internetMessages || !BackgroundConnection.visible) return@withContext
-        probeFocusedChat()
-        if(localReadiness()==true && now>=nextRecoveryAt) {
+        if(!state.internetMessages) return@withContext
+        if(BackgroundConnection.visible) probeFocusedChat()
+        if(BackgroundConnection.visible && localReadiness()==true && now>=nextRecoveryAt) {
             val candidates=recoveryPeers.keys
             val peer=focus?.takeIf { it in candidates && canProbe(it,now) }
                 ?: candidates.lastOrNull { canProbe(it,now) }
@@ -332,18 +338,19 @@ internal class InternetMessages(
         diskFallback.entries.removeAll { it.key !in state.outbox || it.value<=now }
         if(state.outbox.isEmpty()) return@withContext
         val directSessions=sessions.values.filter { session ->
-            session.open && transportPeer(session.peer)?.let(canDispatchQueued)==true
+            session.open && (BackgroundConnection.visible || session.canStayInBackground()) && transportPeer(session.peer)?.let(canDispatchQueued)==true
         }.associateBy { it.peer }
+        if(!BackgroundConnection.visible && directSessions.isEmpty()) return@withContext
         val queue=if(directSessions.isEmpty()) state.outbox.takeLast(64).asReversed() else state.outbox
         val events=queue.asSequence().mapNotNull(state.events::eventById)
-            .filter { it.canUseInternetMessages() }
+            .filter { it.id !in state.delivered && it.canUseInternetMessages() }
         var groupProbe:String?=null
         for(event in events) {
             if(event.kind==Kind.GROUP && (!allowGroupTraffic || !canUseGroupRoute(state,event))) continue
             val session=directSessions[event.chatId]
             if(session!=null) {
-                if(event.id !in uploaded) session.sendEvent(event)
-            } else if(groupProbe==null && !app.submarine.BuildConfig.GROUP_BOT && sessions.isEmpty() &&
+                session.sendEvent(event)
+            } else if(BackgroundConnection.visible && event.id !in uploaded && groupProbe==null && !app.submarine.BuildConfig.GROUP_BOT && sessions.isEmpty() &&
                 (focus==null || focus==event.chatId) && event.isGroupWire("meshLine") &&
                 groupDirectAttemptIsFresh(event,System.currentTimeMillis()) && canProbe(event.chatId,now)) groupProbe=event.chatId
         }
@@ -509,6 +516,8 @@ internal class InternetMessages(
                 announceFocus(activityAt)
                 attempts.remove(peer)
                 successfulConnections[peer]=activityAt
+                // A newly established channel can retry a prior failed delivery immediately.
+                diskFallback.keys.removeAll { repo.state.value.events.eventById(it)?.chatId==peer }
                 send(InternetFrame(id,attachmentCapability=true))
                 Diagnostics.info { "direct messages: data channel opened" }
                 online(peer,false)
@@ -653,7 +662,7 @@ internal class InternetMessages(
                 diskFallback[event.id]=now+15_000
                 return false
             }
-            if(waiting.size>=4) return false
+            if(waiting.size>=8) return false
             if(!send(InternetFrame(id,event=event))) return false
             waiting[event.id]=now
             sentReceipts.record(event.id,now)
@@ -663,13 +672,13 @@ internal class InternetMessages(
             return true
         }
 
-        fun clearFinished(outbox:Collection<String>,uploaded:Set<String>,now:Long) {
+        fun clearFinished(outbox:Collection<String>,now:Long) {
             sentReceipts.expire(now)
-            val finished=waiting.filter { (id,sentAt) -> id !in outbox || id in uploaded || now-sentAt>=3_000 }.keys
+            val finished=waiting.filter { (id,sentAt) -> id !in outbox || now-sentAt>=3_000 }.keys
             if(finished.isEmpty()) return
             for(id in finished) {
                 waiting.remove(id)
-                if(id in outbox && id !in uploaded) diskFallback[id]=now+15_000
+                if(id in outbox) diskFallback[id]=now+15_000
             }
             sending.value=sending.value-finished
         }

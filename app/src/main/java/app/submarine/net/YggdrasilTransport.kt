@@ -100,6 +100,7 @@ internal class YggdrasilTransport(
     }
     private val peers=ConcurrentHashMap<String,Endpoint>()
     private val nextDial=ConcurrentHashMap<String,Long>()
+    private val dialFailures=ConcurrentHashMap<String,Int>()
     private val sending=ConcurrentHashMap.newKeySet<String>()
     private val receiving=Semaphore(8)
     private val receivingAttachment=Semaphore(1)
@@ -121,7 +122,7 @@ internal class YggdrasilTransport(
         if(previous==peer) return
         focusedPeer=peer
         previous?.let { recentSockets[it]?.probeAt=0 }
-        peer?.let { recentSockets[it]?.probeAt=0; nextDial.remove(it) }
+        peer?.let { recentSockets[it]?.probeAt=0; nextDial.remove(it); dialFailures.remove(it) }
     }
 
     fun noteTyping(peer:String,active:Boolean) {
@@ -136,6 +137,7 @@ internal class YggdrasilTransport(
     private fun verifiedPeer(peer:String,now:Long,typing:Boolean?=null) {
         if(!enabled()) return
         nextDial.remove(peer)
+        dialFailures.remove(peer)
         active.update { peers ->
             val since=peers[peer]?.takeIf { now-it.latest<YGG_FOCUS_TIMEOUT }?.since ?: now
             val typingUntil=when(typing) {
@@ -194,7 +196,7 @@ internal class YggdrasilTransport(
         val destination=advertisement.substringBefore('|')
         if(!isYggNode(destination) && parseYggdrasilAddress(destination)==null) return
         val previous=peers.put(peer,Endpoint(destination,SystemClock.elapsedRealtime()+YGG_ADDRESS_TTL-age.coerceAtLeast(0),attachments))
-        if(previous?.destination!=destination) nextDial.remove(peer)
+        if(previous?.destination!=destination) { nextDial.remove(peer); dialFailures.remove(peer) }
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -293,6 +295,17 @@ internal class YggdrasilTransport(
         }
     }
 
+    internal suspend fun sendPendingText(peer:Peer,event:Event):Boolean {
+        if(!hasActiveRoute(peer.id) || !event.canUseInternetMessages()) return false
+        val state=repo.state.value
+        val pending=state.outbox.asSequence().mapNotNull(state.events::eventById)
+            .filter { it.chatId==peer.id && it.kind!=Kind.GROUP && it.canUseInternetMessages() && it.id !in state.delivered }
+        for(candidate in pending.take(8)) {
+            if(!send(peer,candidate)) return false
+            if(candidate.id==event.id) return true
+        }
+        return event.id in repo.state.value.delivered
+    }
     suspend fun send(peer:Peer,event:Event,waitForRoute:Boolean=false):Boolean {
         if(!enabled() || !event.canUseInternetMessages()) return false
         val source=local ?: return false
@@ -304,12 +317,17 @@ internal class YggdrasilTransport(
         // A newly connected node may need several route lookups before it can reach an invitation contact.
         // Contacts with another delivery path keep the longer cooldown.
         fun deferRetry() {
-            val retryDelay=if(waitForRoute || active.value[peer.id]?.let { now-it.latest<YGG_FOCUS_TIMEOUT }==true) 2_000L else 60_000L
+            val attempt=dialFailures.merge(peer.id,1) { count,_ -> (count+1).coerceAtMost(5) } ?: 1
+            val retryDelay=when {
+                hasActiveRoute(peer.id) -> 2_000L
+                focusedPeer==peer.id || waitForRoute -> (2_000L shl (attempt-1)).coerceAtMost(30_000L)
+                else -> 60_000L
+            }
             nextDial[peer.id]=SystemClock.elapsedRealtime()+retryDelay
         }
         return try {
             val state=repo.state.value
-            if(event.id !in state.outbox) return true
+            if(event.id !in state.outbox || event.id in state.delivered) return true
             val packet=Packet(name=state.name,status=state.publishedStatus(),typing=typingFor(peer.id,now),event=event)
             val sealed=repo.cloudCrypto.encrypt(peer,codec.encodeToString(Packet.serializer(),packet).encodeToByteArray())
             if(sealed.size>MAX_YGG_PACKET) return false
@@ -444,7 +462,7 @@ internal class YggdrasilTransport(
             val context=repo.identity.context { setOf(peer) }
             val socket=context.socketFactory.createSocket(raw,"localhost",YGG_PORT,true) as SSLSocket
             socket.enabledProtocols=arrayOf("TLSv1.3")
-            socket.soTimeout=if(source.proxy!=null) 2_500 else 1_500
+            socket.soTimeout=if(source.proxy!=null && waitForRoute) 5_000 else if(source.proxy!=null) 2_500 else 1_500
             socket.startHandshake()
             established=true
             return OpenSocket(socket,peer,destination,source,SystemClock.elapsedRealtime())
@@ -574,24 +592,29 @@ internal class YggdrasilTransport(
             if(enabled() && local!=null) {
                 val state=repo.state.value
                 val targets=state.peers.filter {
-                    (it.diskUrl.isEmpty() || state.directMessagePriority!=DirectMessagePriority.WEBRTC) &&
+                    (it.diskUrl.isEmpty() || state.directMessagePriority!=DirectMessagePriority.WEBRTC || hasActiveRoute(it.id)) &&
                         shouldTry(it)
                 }.associateBy { it.id }
                 val now=System.currentTimeMillis()
                 val uploaded=alreadyUploaded()
-                val firstByPeer=state.outbox.asSequence().filterNot(uploaded::contains).mapNotNull(state.events::eventById).mapNotNull { event ->
-                    if(!event.canUseInternetMessages()) return@mapNotNull null
+                val queued=state.outbox.asSequence().mapNotNull(state.events::eventById).mapNotNull { event ->
+                    if(event.id in state.delivered || !event.canUseInternetMessages()) return@mapNotNull null
+                    // Do not dial for an old Disk publication, but retry it immediately on any established route.
+                    if(event.id in uploaded && !hasActiveRoute(event.chatId)) return@mapNotNull null
                     val peer=if(event.isDirectGroupTraffic()) {
-                        if(!allowGroupTraffic() || !groupDirectAttemptIsFresh(event,now)) return@mapNotNull null
+                        if(!allowGroupTraffic() || !groupDirectAttemptIsFresh(event,now) && !hasActiveRoute(event.chatId)) return@mapNotNull null
                         targets[event.chatId] ?: state.groupDirectPeer(repo.identity.id,event.chatId)
                             ?.takeIf { shouldTry(it) && state.allowsScopedGroupEvent(repo.identity.id,it.id,event) }
                     } else targets[event.chatId]
                     peer?.let { it to event }
-                }.distinctBy { it.first.id }.filter { it.first.id !in workers && canDispatch(it.first) }.take((4-workers.size).coerceAtLeast(0)).toList()
-                firstByPeer.forEach { (peer,event) ->
+                }
+                val firstByPeer=queued.distinctBy { it.first.id }.filter { it.first.id !in workers && canDispatch(it.first) }.take((4-workers.size).coerceAtLeast(0)).toList()
+                firstByPeer.forEach { (peer,_) ->
                     workers[peer.id]=launch {
-                        if(!event.isDirectGroupTraffic() || allowGroupTraffic()) {
-                            send(peer,event,waitForRoute=peer.diskUrl.isEmpty())
+                        val limit=if(hasActiveRoute(peer.id)) 8 else 1
+                        for((_,event) in queued.filter { it.first.id==peer.id }.take(limit)) {
+                            if(event.isDirectGroupTraffic() && !allowGroupTraffic()) break
+                            if(!send(peer,event,waitForRoute=peer.diskUrl.isEmpty() || focusedPeer==peer.id && !hasActiveRoute(peer.id))) break
                         }
                     }
                 }

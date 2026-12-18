@@ -542,7 +542,7 @@ class DiskTransport internal constructor(
                                     !repo.state.value.directMessagePriority.prefersYggdrasil(direct.hasDirectWebRtc(peer.id)) ||
                                         !direct.yggdrasil.canDispatch(peer)
                                 }
-                                delay(1_000)
+                                delay(if(rtcInTransit.value.isNotEmpty()) 250L else 1_000L)
                             }
                         }
                     }
@@ -878,7 +878,10 @@ class DiskTransport internal constructor(
                         internetProbes.containsKey(it.id)) 1 else 0
                 }
             }
-            exchangeDiskPeers(peers) { peer ->
+            val priority=peers.firstOrNull { it.id==focus && app.submarine.BackgroundConnection.visible && !callHandshakeInProgress() }
+            exchangeDiskPeers(peers,priority,priorityInterval=2_000L,repeatPriority={
+                focusedInternetPeer==focus && app.submarine.BackgroundConnection.visible && !callHandshakeInProgress() && api.rateLimitRemainingMillis()==0L
+            }) { peer ->
                 if(api.rateLimitRemainingMillis()>0 ||
                     (retryAfter[peer.id] ?: 0L)>android.os.SystemClock.elapsedRealtime()) return@exchangeDiskPeers
                 try { syncPeer(peer); failures.remove(peer.id); retryAfter.remove(peer.id) }
@@ -900,8 +903,12 @@ class DiskTransport internal constructor(
         val groupMembers=focusedGroupMembers(state)
         val attachmentNotices=attachmentNoticePeers.toSet()
         attachmentNoticePeers.removeAll(attachmentNotices)
-        exchangeDiskPeers(state.groupDiskPeers(repo.identity.id).sortedByDescending {
+        val peers=state.groupDiskPeers(repo.identity.id).sortedByDescending {
             when(it.id) { in attachmentNotices -> 3; focus -> 2; in groupMembers -> 1; else -> 0 }
+        }
+        val priority=peers.firstOrNull { it.id==focus && app.submarine.BackgroundConnection.visible && !callHandshakeInProgress() }
+        exchangeDiskPeers(peers,priority,repeatPriority={
+            focusedInternetPeer==focus && app.submarine.BackgroundConnection.visible && !callHandshakeInProgress() && api.rateLimitRemainingMillis()==0L
         }) { peer ->
             if(api.rateLimitRemainingMillis()>0) return@exchangeDiskPeers
             try { receivePeer(peer) }
@@ -1380,21 +1387,32 @@ class DiskTransport internal constructor(
                 it.endsWith(".bin") -> it.removeSuffix(".bin")+".meta"
                 else -> ""
             }
+            // Prefer a complete regular file when both representations exist. If it fails, metadata is still eligible.
+            if(it.endsWith(".meta") && counterpart in timestamps && counterpart !in recorded && counterpart !in historic &&
+                (packetRetryAfter[peer.id+":"+counterpart] ?: 0L)<=android.os.SystemClock.elapsedRealtime()) return@filter false
             it !in historic && (counterpart.isEmpty() || counterpart !in recorded) && (!it.startsWith("00000000-") || it in currentProfiles) &&
             (it!=LIVE_PROFILE || modified.isEmpty() || liveProfileModified[peer.id]!=modified) &&
             (it.startsWith("00000000-0000-0000-0000-000000000000.") || it !in recorded) &&
                 (packetRetryAfter[marker] ?: 0L) <= android.os.SystemClock.elapsedRealtime()
         }
-        val pendingNames=eligibleNames.sortedBy { when {
+        val fastFocus=!historyOnly && !onlyCalls && peer.id==focusedInternetPeer && app.submarine.BackgroundConnection.visible
+        val oldMetadataCutoff=System.currentTimeMillis()-600_000L
+        fun oldMetadata(name:String)=name.endsWith(".meta") && !isDiskControlFile(name) && !name.startsWith("call-") &&
+            !recentDiskPublication(timestamps[name].orEmpty(),oldMetadataCutoff)
+        val orderedNames=eligibleNames.sortedWith(compareBy<String> { when {
             it.startsWith("call-0-") -> 0
             it.startsWith("call-") -> 1
             recentDiskPublication(timestamps[it].orEmpty(),recentCutoff) && !it.startsWith("ack-") && !isDiskControlFile(it) -> 2
-            isDirectDiskHandshakeFile(it) || it.startsWith("ack-") -> 3
+            isDirectDiskHandshakeFile(it) || it==YGG_CAPABILITY_FILE -> 3
+            it.startsWith("ack-") && recentDiskPublication(timestamps[it].orEmpty(),recentCutoff) -> 3
+            oldMetadata(it) -> 7
             it==MACRO_VALUES_FILE -> 5
             it.startsWith("00000000-") -> 6
             else -> 4
-        } }.take(16)
-        val batch=if(historyOnly) historicalBatch else pendingNames+historicalBatch
+        } }.thenBy { timestamps[it].orEmpty().substringBefore('/') }.thenBy { it })
+        val pendingNames=if(fastFocus) orderedNames.filterNot(::oldMetadata).take(6)+orderedNames.filter(::oldMetadata).take(1)
+            else orderedNames.take(16)
+        val batch=if(historyOnly) historicalBatch else pendingNames+if(fastFocus) historicalBatch.take(1) else historicalBatch
         val prefetched=if(historyOnly && batch.isNotEmpty()) prefetchHistory(peer,remote,batch) else emptyMap()
         for(name in batch) {
             try {
@@ -1552,7 +1570,7 @@ class DiskTransport internal constructor(
                 val incompleteDelay=when {
                     e !is IncompleteDiskPacket -> 0L
                     !recentDiskPublication(timestamps[name].orEmpty(),System.currentTimeMillis()-600_000L) ->
-                        maxOf(120_000L,30_000L shl attempt).coerceAtMost(600_000L)
+                        maxOf(600_000L,60_000L shl attempt).coerceAtMost(1_800_000L)
                     attempt>=3 -> (30_000L shl (attempt-3)).coerceAtMost(600_000L)
                     else -> 0L
                 }
@@ -1604,7 +1622,7 @@ class DiskTransport internal constructor(
     private suspend fun sendDirectText(peer:Peer,event:Event,webRtc:Boolean):Boolean =
         sendPreferredDirectMessage(repo.state.value.directMessagePriority,
             webRtc={ webRtc && internet?.dispatch(peer.id,event)==true },
-            yggdrasil={ direct.yggdrasil.hasActiveRoute(peer.id) && direct.yggdrasil.send(peer,event) },directWebRtc=webRtc && direct.hasDirectWebRtc(peer.id))
+            yggdrasil={ direct.yggdrasil.sendPendingText(peer,event) },directWebRtc=webRtc && direct.hasDirectWebRtc(peer.id))
 
     private suspend fun publishYggAddress(peer:Peer,now:Long) {
         val address=direct.yggdrasil.localAddress() ?: return
@@ -1649,7 +1667,7 @@ class DiskTransport internal constructor(
         val directNow=android.os.SystemClock.elapsedRealtime()
         if(contact && !callHandshakeInProgress() && (direct.hasDirectWebRtc(peer.id) || direct.yggdrasil.hasActiveRoute(peer.id)) &&
             attachmentJobs.keys.none { it.startsWith(peer.id+":") }) {
-            pending.firstOrNull { it.attachment!=null && it.kind in setOf(Kind.MESSAGE,Kind.EDIT) && it.id !in saved.uploaded &&
+            pending.firstOrNull { it.attachment!=null && it.kind in setOf(Kind.MESSAGE,Kind.EDIT) && it.id !in own.delivered &&
                 (attachmentDirectFallback[it.id] ?: 0L)<=directNow && (attachmentRetry[it.id] ?: 0L)<=directNow }?.let {
                 startActiveAttachment(peer,it,own.directMessagePriority)
             }

@@ -116,6 +116,13 @@ class ChatTimelineTest {
         assertEquals(listOf(1_000L,2_000L,3_000L),timeline.subList(1,4).map { it.timestamp })
     }
 
+    @Test fun mixedRoutesKeepSenderOrderEvenAfterLongDeliveryDelay() {
+        val first=Event(chatId="peer",origin="peer",timestamp=1000,text="first")
+        val second=Event(chatId="peer",origin="peer",timestamp=2000,text="second")
+        var state=VaultState(events=listOf(second))
+        state=state.placeIncomingMessage(first,200_000).copy(events=state.events+first)
+        assertEquals(listOf(first.id,second.id),messages(state,"peer","self").map { it.base.id })
+    }
     @Test fun forwardedRunsAreSeparate() {
         val flags=listOf(false,false,true,true,true,false,false)
         assertArrayEquals(booleanArrayOf(false,true,false,true,true,false,true),

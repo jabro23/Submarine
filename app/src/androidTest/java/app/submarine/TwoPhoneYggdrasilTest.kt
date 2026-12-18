@@ -13,6 +13,7 @@ import app.submarine.core.DirectMessagePriority
 import app.submarine.core.Kind
 import app.submarine.core.MessageRoute
 import app.submarine.core.newId
+import app.submarine.core.messages
 import app.submarine.data.Repository
 import app.submarine.net.EmbeddedYggdrasil
 import app.submarine.net.Identity
@@ -80,7 +81,9 @@ class TwoPhoneYggdrasilTest {
                 ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)==true
         }
         val listener=launch(Dispatchers.IO) { transport.listen() }
-        val sender=launch(Dispatchers.IO) { transport.sendQueued { true } }
+        val allowDispatch=java.util.concurrent.atomic.AtomicBoolean(true)
+        val uploaded=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val sender=launch(Dispatchers.IO) { transport.sendQueued(alreadyUploaded={ uploaded.toSet() }) { allowDispatch.get() } }
         val typing=launch(Dispatchers.IO) { transport.sendTypingUpdates() }
         try {
             withTimeout(25_000) { repo.yggdrasilInvitationHost.first { it!=null } }
@@ -117,6 +120,25 @@ class TwoPhoneYggdrasilTest {
                 }
             }
             stage("repeat-message-and-acknowledgment-confirmed")
+            // Pretend the next three entries were published to Disk, but are still unacknowledged.
+            allowDispatch.set(false)
+            val pending=(1..3).map { index ->
+                repo.send(peer,"rescue-$role-$index")
+                repo.state.value.events.last().id.also(uploaded::add)
+            }
+            allowDispatch.set(true)
+            val otherRole=if(offer) "answer" else "offer"
+            val expectedRescue=(1..3).map { "rescue-$otherRole-$it" }
+            withTimeout(25_000) {
+                repo.state.first { state ->
+                    pending.all { state.messageRoutes[it]==MessageRoute.YGGDRASIL } &&
+                        state.events.count { it.origin==peer && it.text in expectedRescue }==3
+                }
+            }
+            val rescued=messages(repo.state.value,peer,repo.identity.id)
+                .filter { it.base.origin==peer && it.text in expectedRescue }.map { it.text }
+            check(rescued==expectedRescue)
+            stage("already-uploaded-backlog-drained-in-order")
             if(InstrumentationRegistry.getArguments().getString("rtcAttachment")=="true") {
                 val remote=repo.state.value.peers.single { it.id==peer }
                 transport.observe(peer,invitation.hosts.single(::isYggNode)+"|"+System.currentTimeMillis(),attachments=true)

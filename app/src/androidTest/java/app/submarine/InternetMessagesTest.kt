@@ -177,6 +177,25 @@ class InternetMessagesTest {
             assertTrue(two.sendDiskReceipts(alice.identity.id,listOf(diskEvent.id)))
             assertEquals(app.submarine.core.MessageRoute.DISK,alice.state.value.messageRoutes[diskEvent.id])
 
+            // The Disk already has these event IDs; one recipient received the last event,
+            // but the sender still has no receipt. The open channel rescues the entire queue.
+            val pendingText=listOf("rescue first","rescue second","rescue third")
+            val pendingEvents=pendingText.map { text ->
+                alice.send(bob.identity.id,text)
+                alice.state.value.events.last()
+            }
+            val last=pendingEvents.last()
+            assertEquals(last.id,bob.receive(alice.identity.id,Packet(name="Alice",status="",event=last)).acknowledgment)
+            val uploaded=pendingEvents.map { it.id }.toSet()
+            withTimeout(10_000) {
+                while(!alice.state.value.delivered.containsAll(uploaded)) {
+                    one.tick(uploaded)
+                    delay(100)
+                }
+            }
+            assertEquals(pendingText,messages(bob.state.value,alice.identity.id,bob.identity.id)
+                .filter { it.base.id in uploaded }.map { it.text })
+            assertTrue(uploaded.none { it in alice.state.value.outbox })
             val beforeResume=probeCount.get()
             retainBackground.set(true)
             BackgroundConnection.visible=false
