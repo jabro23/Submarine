@@ -97,6 +97,19 @@ class TwoPhoneYggdrasilTest {
             stage("peer-invitation-accepted")
             withTimeout(45_000) { while(transport.localAddress()==null) delay(500) }
             stage("public-peer-connected")
+            // A recent message was already delivered by Disk. A focused chat should still
+            // establish Yggdrasil independently, without transmitting that confirmed event.
+            allowDispatch.set(false)
+            repo.send(peer,"warm-confirmed-$role")
+            val warmEvent=repo.state.value.events.last()
+            repo.acknowledge(warmEvent,MessageRoute.DISK)
+            check(warmEvent.id !in repo.state.value.outbox)
+            transport.focus(peer)
+            allowDispatch.set(true)
+            withTimeout(80_000) { transport.activePeers.first { peer in it } }
+            val oppositeRole=if(offer) "answer" else "offer"
+            check(repo.state.value.events.none { it.origin==peer && it.text=="warm-confirmed-$oppositeRole" })
+            stage("focused-route-opened-without-resending-confirmed-event")
             repo.send(peer,"yggdrasil-$role")
             stage("message-queued")
             val original=repo.state.value.events.last { it.kind==Kind.MESSAGE && it.origin==repo.identity.id }
