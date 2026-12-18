@@ -80,6 +80,7 @@ import app.submarine.core.*
     val direct = label == "через WebRTC"
     val diskSending = label == "отправляется через Диск"
     val uploaded = label == "на Диске"
+    val partial = label == "частично"
     val displayed = when(label) {
         "прочитано" -> stringResource(LocalizedStrings.delivery_read)
         "в очереди" -> stringResource(LocalizedStrings.delivery_pending)
@@ -88,18 +89,27 @@ import app.submarine.core.*
         "отправляется через Диск" -> stringResource(LocalizedStrings.delivery_disk_in_transit)
         "локально" -> stringResource(LocalizedStrings.delivery_local)
         "доставлено" -> stringResource(LocalizedStrings.delivery_delivered)
+        "частично" -> stringResource(LocalizedStrings.delivery_partial)
         else -> label
     }
     val green = Color(0xff269b53)
     if(mode == "Расширенный" || label == "локально") {
-        Text(displayed,maxLines=1,softWrap=false,style=style)
+        val labels=listOf(stringResource(LocalizedStrings.delivery_read),stringResource(LocalizedStrings.delivery_pending),
+            stringResource(LocalizedStrings.delivery_uploaded),stringResource(LocalizedStrings.delivery_direct_in_transit),
+            stringResource(LocalizedStrings.delivery_disk_in_transit),stringResource(LocalizedStrings.delivery_delivered),
+            stringResource(LocalizedStrings.delivery_partial))
+        val measurer=androidx.compose.ui.text.rememberTextMeasurer()
+        val width=with(LocalDensity.current) { labels.maxOf { measurer.measure(it,style,softWrap=false,maxLines=1).size.width }.toDp() }
+        Box(if(mode=="Расширенный" && label!="локально") Modifier.widthIn(min=width) else Modifier,contentAlignment=Alignment.CenterEnd) {
+            Text(displayed,maxLines=1,softWrap=false,style=style)
+        }
     } else if(mode == "Пузырьки") {
         val opacity = if(pending || direct || diskSending) rememberInfiniteTransition(label="delivery").animateFloat(
             initialValue=0.35f,targetValue=1f,animationSpec=infiniteRepeatable(tween(1000),RepeatMode.Reverse),label="opacity") else remember { mutableFloatStateOf(1f) }
         val color=when {
             read -> green
             pending -> Color.Gray
-            uploaded || diskSending -> Color(0xffd69c22)
+            uploaded || diskSending || partial -> Color(0xffd69c22)
             label == "доставлено" -> if(MaterialTheme.colorScheme.surface.luminance()>.5f) Color(0xff7947d0) else Color(0xffb793f6)
             else -> Color(0xff29b6f6)
         }
@@ -112,7 +122,7 @@ import app.submarine.core.*
             else -> MaterialTheme.colorScheme.onSurfaceVariant
         }
         if(direct && showTransport) Icon(Icons.Outlined.Language,displayed,Modifier.size(size),tint=Color(0xff29b6f6))
-        else if(pending || uploaded || diskSending || direct) Canvas(Modifier.size(size).semantics { contentDescription=displayed }) {
+        else if(pending || uploaded || diskSending || direct || partial) Canvas(Modifier.size(size).semantics { contentDescription=displayed }) {
             val clock=pending || diskSending || direct
             val side=this.size.minDimension * if(clock) 0.72f else 0.76f
             val x=(this.size.width-side)/2
@@ -393,14 +403,14 @@ internal fun outgoingTransportMarker(route:MessageRoute?,uploaded:Boolean,direct
     }
 }
 
-@Composable private fun AnimatedTransportMarker(marker:MessageTransportMarker?) {
+@Composable internal fun AnimatedTransportMarker(marker:MessageTransportMarker?,reserve:Boolean=false) {
     var last by remember { mutableStateOf(marker) }
     SideEffect { if(marker!=null) last=marker }
-    AnimatedVisibility(marker!=null,
-        enter=fadeIn(tween(160))+expandHorizontally(tween(160),expandFrom=Alignment.End),
-        exit=fadeOut(tween(140))+shrinkHorizontally(tween(140),shrinkTowards=Alignment.End)) {
-        val visible=marker ?: last ?: return@AnimatedVisibility
-        Crossfade(visible,animationSpec=tween(160),label="Message transport") { MessageTransportIcon(it) }
+    Box(if(reserve) Modifier.size(12.dp) else Modifier,contentAlignment=Alignment.Center) {
+        AnimatedVisibility(marker!=null,enter=fadeIn(tween(160)),exit=fadeOut(tween(140))) {
+            val visible=marker ?: last ?: return@AnimatedVisibility
+            Crossfade(visible,animationSpec=tween(160),label="Message transport") { MessageTransportIcon(it) }
+        }
     }
 }
 
@@ -425,6 +435,7 @@ internal fun outgoingTransportMarker(route:MessageRoute?,uploaded:Boolean,direct
     reactions:(@Composable ()->Unit)?=null,
     body:@Composable ColumnScope.()->Unit
 ) {
+    val reserveTransport=showTransport && mine && delivery!=null && delivery!="локально"
     if(floatingMetadata) {
         // Keep the padding inside the animated clip so the focused porthole can grow into it.
         Column(Modifier.animateContentSize(tween(225)).then(modifier).padding(horizontal=4.dp),
@@ -434,10 +445,9 @@ internal fun outgoingTransportMarker(route:MessageRoute?,uploaded:Boolean,direct
                 modifier=Modifier.align(if(mine) Alignment.End else Alignment.Start)) {
                 if(edited) CircleMetadata {
                     Icon(Icons.Outlined.Edit,stringResource(LocalizedStrings.ui_edited),Modifier.size(12.dp))
-                    if(mode=="Расширенный") Text(stringResource(LocalizedStrings.ui_edited),style=MaterialTheme.typography.labelSmall)
                 }
                 if(timestamp!=null || delivery!=null) CircleMetadata {
-                    AnimatedTransportMarker(transport)
+                    AnimatedTransportMarker(transport,reserveTransport)
                     if(delivery!=null && mode=="Расширенный") {
                         DeliveryMark(delivery,mode,showTransport=showTransport)
                         if(timestamp!=null) Text("·",style=MaterialTheme.typography.labelSmall)
@@ -473,10 +483,9 @@ internal fun outgoingTransportMarker(route:MessageRoute?,uploaded:Boolean,direct
             if(!extended && delivery!=null) Box(Modifier.widthIn(min=16.dp),contentAlignment=Alignment.CenterEnd) { DeliveryMark(delivery,mode,style,showTransport) }
         }
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
-            AnimatedTransportMarker(transport)
+            AnimatedTransportMarker(transport,reserveTransport)
             if(edited) {
                 Icon(Icons.Outlined.Edit,stringResource(LocalizedStrings.ui_edited),Modifier.size(12.dp))
-                if(mode=="Расширенный") Text(stringResource(LocalizedStrings.ui_edited),style=style,maxLines=1)
             }
         }
         if(saveGif!=null || reactions!=null) Row(verticalAlignment=Alignment.CenterVertically) {

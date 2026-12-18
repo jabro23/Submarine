@@ -292,5 +292,8 @@ internal fun groupDelivery(ids:List<String>,uploaded:Set<String>,delivered:Set<S
     ids.all { it in uploaded || it in delivered } -> DeliveryStage.UPLOADED
     ids.all { it in uploaded || it in delivered || it in diskInTransit } -> DeliveryStage.DISK_IN_TRANSIT
     ids.all { it in directInTransit || it in uploaded || it in delivered || it in diskInTransit } -> DeliveryStage.DIRECT_IN_TRANSIT
+    ids.any { it in uploaded || it in delivered } -> DeliveryStage.PARTIAL
+    ids.any { it in diskInTransit } -> DeliveryStage.DISK_IN_TRANSIT
+    ids.any { it in directInTransit } -> DeliveryStage.DIRECT_IN_TRANSIT
     else -> DeliveryStage.QUEUED
 }

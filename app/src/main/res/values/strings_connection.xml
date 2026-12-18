@@ -20,6 +20,7 @@
     <string name="delivery_uploaded">на Диске</string>
     <string name="delivery_local">локально</string>
     <string name="delivery_delivered">доставлено</string>
+    <string name="delivery_partial">частично</string>
     <string name="yandex_signed_in_check_failed">Вход выполнен. %1$s</string>
     <string name="yandex_folder_check_failed">Не удалось проверить сохранённую папку.</string>
     <string name="yandex_request_running">Выполняем запрос к Яндексу…</string>

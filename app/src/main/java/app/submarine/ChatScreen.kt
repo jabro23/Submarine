@@ -516,7 +516,7 @@ import java.util.Locale
                     .map { it.base.id },mine)
                 val record:((Int)->Unit)?=if(run!=null || group.size==1) { width -> measurements.natural[entry.key]=width } else null
                 if(group.size > 1) AlbumBubble(repo,group,rowVisible,menu,open,toggle,save,selected,uploaded,deliveryState.deliveryMode,bubbleShape,measure,runWidth,record,showTimes=!tightBottom,lastTimeOnly=tightTop,highlight=pins.highlight,commonDelivery=commonDelivery ?: if(mine) slowestDelivery(group.asSequence(),repo.identity.id,uploaded) else null,joinAbove=joinAbove,joinBelow=joinBelow,joinedBubble=joinedBubble,headerEdge=bubbleShadeEdge,sendingFor=::sending,bubbleTint=if(mine) deliveryState.outgoingBubbleTint else deliveryState.incomingBubbleTint,swipeReply=swipeReply.takeIf { selected.isEmpty() && !editing },replyMotion=replyMotion,replyRun=run?.let { timeline[it.first].key },
-                    transportFor=if(deliveryState.showDirectDeliveryIndicator && mine) { photo ->
+                    showTransport=deliveryState.showDirectDeliveryIndicator,transportFor=if(deliveryState.showDirectDeliveryIndicator && mine) { photo ->
                         routeMarker(photo)
                     } else null)
                 else {

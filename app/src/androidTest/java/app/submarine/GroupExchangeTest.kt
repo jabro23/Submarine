@@ -547,6 +547,9 @@ class GroupExchangeTest {
                     repeat(6) { transports.forEach { it.syncOnce() } }
                     assertTrue(ready.all { member -> member.state.value.groups.single().lines.any { it.text==text } })
                     assertTrue(directIds.none { it in admin.state.value.outbox })
+                    val sentLine=admin.state.value.groups.single { it.id==group }.lines.single { it.text==text }
+                    val sentPackets=groupLinePackets(admin.state.value.events,group,admin.identity.id).getValue(sentLine.id)
+                    assertEquals(DeliveryStage.DELIVERED,groupDelivery(sentPackets,transports[0].uploaded.value,admin.state.value.delivered))
                     assertEquals(1,uploads.get())
                 }
             } finally {

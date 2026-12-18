@@ -58,7 +58,8 @@ class MessageCheckLayoutTest {
                 if(node.text?.toString()=="Изменено") return true
                 return (0 until node.childCount).any { visibleEditText(node.getChild(it)) }
             }
-            assertTrue(visibleEditText(ins.uiAutomation.rootInActiveWindow))
+            assertFalse(visibleEditText(ins.uiAutomation.rootInActiveWindow))
+            assertNotNull(find(ins.uiAutomation.rootInActiveWindow,"Изменено"))
             scenario.onActivity { mode.value="Галочки" }
             Thread.sleep(350)
             assertFalse(visibleEditText(ins.uiAutomation.rootInActiveWindow))
@@ -393,7 +394,7 @@ class MessageCheckLayoutTest {
                 assertEquals(shortTime.right,time.right)
                 assertTrue(bounds(label).right<=bounds("·").left && bounds("·").right<=time.left)
             }
-            assertTrue("Extended statuses must use their current width",widths.size>1)
+            assertEquals("Extended status width must remain stable",1,widths.size)
             val bodyBefore=bounds("я")
             val heightBefore=bounds("bubble").height()
             scenario.onActivity { reacting.value=true }

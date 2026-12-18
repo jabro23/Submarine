@@ -461,7 +461,7 @@ fun readFrame(input: DataInputStream, inspectPrefix:((ByteArray,Int)->Unit)?=nul
 }
 
 internal enum class DeliveryStage(val label:String) {
-    QUEUED("в очереди"), DIRECT_IN_TRANSIT("через WebRTC"), DISK_IN_TRANSIT("отправляется через Диск"),
+    QUEUED("в очереди"), PARTIAL("частично"), DIRECT_IN_TRANSIT("через WebRTC"), DISK_IN_TRANSIT("отправляется через Диск"),
     UPLOADED("на Диске"), DELIVERED("доставлено"), READ("прочитано"), LOCAL("локально")
 }
 

@@ -20,6 +20,7 @@
     <string name="delivery_uploaded">on Yandex Disk</string>
     <string name="delivery_local">on device</string>
     <string name="delivery_delivered">delivered</string>
+    <string name="delivery_partial">partial</string>
     <string name="yandex_signed_in_check_failed">Signed in. %1$s</string>
     <string name="yandex_folder_check_failed">Could not verify the saved folder.</string>
     <string name="yandex_request_running">Contacting Yandex…</string>

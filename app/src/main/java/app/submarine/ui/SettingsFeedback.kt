@@ -28,7 +28,7 @@ internal val LocalSettingsFeedback = staticCompositionLocalOf<(String,Boolean)->
 internal val LocalSettingsActionFeedback = staticCompositionLocalOf<(String,String,()->Unit)->Unit> { { _,_,_ -> } }
 private class Notice(val text:String,val success:Boolean,val actionLabel:String?=null,val action:(()->Unit)?=null)
 
-@Composable internal fun SettingsFeedbackHost(lowerNotice:Boolean=false,noticeModifier:Modifier=Modifier,content:@Composable ()->Unit) {
+@Composable internal fun SettingsFeedbackHost(lowerNotice:Boolean=false,noticeModifier:Modifier=Modifier,captureContentBackdrop:Boolean=false,content:@Composable ()->Unit) {
     val scope=rememberCoroutineScope()
     val exitDuration=180
     var notice by remember { mutableStateOf<Notice?>(null) }
@@ -46,7 +46,10 @@ private class Notice(val text:String,val success:Boolean,val actionLabel:String?
         visible=false
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        CompositionLocalProvider(LocalSettingsFeedback provides show,LocalSettingsActionFeedback provides showAction) { content() }
+        val contentBackdrop=rememberScrolledBackdrop(captureContentBackdrop && LocalBlurRadius.current>0f)
+        Box(Modifier.fillMaxSize().captureScrolledBackdrop(contentBackdrop.takeIf { visible })) {
+            CompositionLocalProvider(LocalSettingsFeedback provides show,LocalSettingsActionFeedback provides showAction) { content() }
+        }
         AnimatedVisibility(visible,Modifier.align(Alignment.TopCenter).then(noticeModifier).offset(y=if(lowerNotice) maxHeight*.17f else 0.dp).padding(horizontal=16.dp,vertical=8.dp),
             enter=fadeIn(tween(180))+slideInVertically(tween(220)) { -it/4 },
             exit=fadeOut(tween(exitDuration))+slideOutVertically(tween(exitDuration)) { -it/4 }) {
@@ -54,7 +57,7 @@ private class Notice(val text:String,val success:Boolean,val actionLabel:String?
                 val accent=LocalConversationAccentStrength.current
                 val colors=MaterialTheme.colorScheme
                 val successColor=androidx.compose.ui.graphics.lerp(Color(0xff174b37),colors.primaryContainer,accent)
-                Surface(modifier=Modifier.cardBackdrop(18.dp).then(if(item.action==null) Modifier.clickable { visible=false } else Modifier),
+                Surface(modifier=Modifier.cardBackdrop(RoundedCornerShape(18.dp),scroll=contentBackdrop ?: LocalScrolledBackdrop.current).then(if(item.action==null) Modifier.clickable { visible=false } else Modifier),
                     shape=RoundedCornerShape(18.dp),shadowElevation=6.dp,
                     color=frostedTint(if(item.success) successColor else colors.errorContainer),
                     contentColor=if(item.success) androidx.compose.ui.graphics.lerp(Color.White,colors.onPrimaryContainer,accent)

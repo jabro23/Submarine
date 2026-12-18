@@ -200,6 +200,8 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
     fun sending(line:String):AttachmentSending? {
         val group=id ?: return null
         val ids=packets[line].orEmpty()
+        // Once one recipient has the file, the remaining mailbox envelopes are delivery work.
+        if(ids.any { it in uploads || it in state.delivered }) return null
         val pending=ids.filter { it in state.outbox && it !in uploads }
         if(pending.isEmpty()) return null
         val progress=pending.mapNotNull(attachmentProgress::get).maxOrNull()
@@ -339,7 +341,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
             alpha=pageProgress.value
             translationX=size.width*(1f-pageProgress.value)*0.1f
         }) {
-            SettingsFeedbackHost(noticeModifier=Modifier.statusBarsPadding()) {
+            SettingsFeedbackHost(noticeModifier=Modifier.statusBarsPadding(),captureContentBackdrop=true) {
             val feedback=LocalSettingsFeedback.current
             val remindDiskSignIn=rememberDiskSignInReminder(openDiskSignIn,state.diskUrl.isNotEmpty())
             LaunchedEffect(error) { if(error.isNotBlank()) { feedback(error,false); error="" } }
@@ -1050,7 +1052,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                             bubbleTint=if(mine) state.outgoingBubbleTint else state.incomingBubbleTint,
                                             swipeReply=if(selected.isEmpty() && editingLine==null) { message -> row.firstOrNull { it.id==message.base.id }?.let(::beginReply) } else null,
                                             replyMotion=replyMotion,
-                                            transportFor={ routeMarker(it.base.id) },header={
+                                            transportFor={ routeMarker(it.base.id) },showTransport=state.showDirectDeliveryIndicator,header={
                                                 if(!mine) Text(name(line.author),style=MaterialTheme.typography.labelMedium,
                                                     color=nickColor(line.author,MaterialTheme.colorScheme.surfaceContainer,MaterialTheme.colorScheme.primary))
                                                 if(reply!=null) GroupQuotedMessage(reply,name(reply.author)) { jumpTo(reply.messageId) }
@@ -1105,11 +1107,11 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                         val radio=radiogramText(line.text)
                                         MessageBubbleContent(
                                             modifier=Modifier.widthIn(max=290.dp).padding(top=androidx.compose.animation.core.animateDpAsState(if(tightTop) 1.dp else 7.dp,androidx.compose.animation.core.tween(220),label="bubbleTop").value,bottom=androidx.compose.animation.core.animateDpAsState(if(tightBottom) 1.dp else 7.dp,androidx.compose.animation.core.tween(220),label="bubbleBottom").value),
-                                            floatingMetadata=bareCircle,reactionsBelowMedia=line.attachment!=null || line.id in group.replies || app.submarine.net.firstWebLink(line.text)!=null,showFooterTime=!tightBottom,
+                                            floatingMetadata=bareCircle,reactionsBelowMedia=line.attachment!=null || line.id in group.replies || app.submarine.net.firstWebLink(line.text)!=null,showFooterTime=!tightBottom || mine,
                                             animateHeight=radio==null,
                                             runWidth=runWidth,naturalWidth={ width -> measurements.natural[line.id]=width },
-                                            spacing=4.dp,timestamp=remember(line.time) {java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault()).format(java.util.Date(line.time))},
-                                            delivery=if(!mine) null else (if(run!=null && !state.showEachMessageTime) run.mapNotNull { stages[group.lines[it].id] }.minOrNull() else stages[line.id])?.label,mode=state.deliveryMode,mine=mine,edited=group.lineChanges[line.id]?.text!=null,
+                                            spacing=4.dp,timestamp=if(tightBottom && mine) null else remember(line.time) {java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault()).format(java.util.Date(line.time))},
+                                            delivery=if(!mine) null else stages[line.id]?.label,mode=state.deliveryMode,mine=mine,edited=group.lineChanges[line.id]?.text!=null,
                                             transport=routeMarker(line.id),
                                             showTransport=state.showDirectDeliveryIndicator,
                                             saveGif=null,

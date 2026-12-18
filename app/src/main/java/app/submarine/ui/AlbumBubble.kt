@@ -60,7 +60,7 @@ import androidx.compose.ui.text.style.TextAlign
     mine:Boolean=group.first().base.origin==repo.identity.id,deliveryFor:((Message)->String?)?=null,reactionAction:((Message,String)->Unit)?=null,
     actorName:((String)->String)?=null,captionMessageId:String?=group.first().base.id,
     joinAbove:Boolean=false,joinBelow:Boolean=false,joinedBubble:JoinedBubble?=null,headerEdge:ConversationHeaderEdge?=null,
-    sendingFor:((Message)->AttachmentSending?)?=null,bubbleTint:Int=-1,header:(@Composable ()->Unit)?=null,swipeReply:((Message)->Unit)?=null,replyMotion:ReplySwipeMotion?=null,replyRun:Any?=null,transportFor:((Message)->MessageTransportMarker?)?=null) {
+    sendingFor:((Message)->AttachmentSending?)?=null,bubbleTint:Int=-1,header:(@Composable ()->Unit)?=null,swipeReply:((Message)->Unit)?=null,replyMotion:ReplySwipeMotion?=null,replyRun:Any?=null,transportFor:((Message)->MessageTransportMarker?)?=null,showTransport:Boolean=true) {
     val scope=rememberCoroutineScope()
     val sharedTime=mode=="Расширенный"
     val formatter=remember(androidx.compose.ui.platform.LocalConfiguration.current) { java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault()) }
@@ -126,8 +126,8 @@ import androidx.compose.ui.text.style.TextAlign
                                 Column(Modifier.fillMaxWidth().padding(horizontal=3.dp,vertical=2.dp),
                                     horizontalAlignment=Alignment.End) {
                                     Row(Modifier.align(Alignment.Start),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
-                                        transportFor?.invoke(message)?.let { MessageTransportIcon(it) }
-                                        if(photoEdited) AlbumEditedLabel(mode=mode)
+                                        AnimatedTransportMarker(transportFor?.invoke(message),showTransport && mine && delivery!=null && delivery!="локально")
+                                        if(photoEdited) AlbumEditedLabel()
                                     }
                                     Row(horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically) {
                                         delivery?.let { DeliveryMark(it,mode) }
@@ -139,9 +139,9 @@ import androidx.compose.ui.text.style.TextAlign
                                 }
                             } else {
                                 MessageBubbleContent(Modifier.fillMaxWidth(),2.dp,
-                                    formatter.format(java.util.Date(message.base.timestamp)),commonDelivery ?: delivery,mode,
+                                    formatter.format(java.util.Date(message.base.timestamp)),deliveryFor?.invoke(message) ?: commonDelivery ?: delivery,mode,
                                     mine=mine,edited=photoEdited,reactionsBelowMedia=message.base.attachment!=null,
-                                    transport=transportFor?.invoke(message),
+                                    transport=transportFor?.invoke(message),showTransport=showTransport,
                                     showFooterTime=showTime
                                 ) {}
                             }
@@ -160,7 +160,7 @@ import androidx.compose.ui.text.style.TextAlign
                 Column(Modifier.fillMaxWidth()) {
                     if(sharedTime || captionEdited) {
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                            if(captionEdited) AlbumEditedLabel(mode=mode)
+                            if(captionEdited) AlbumEditedLabel()
                             if(sharedTime) {
                                 Spacer(Modifier.weight(1f))
                                 Text(formatter.format(java.util.Date(group.first().base.timestamp)),
@@ -192,9 +192,8 @@ import androidx.compose.ui.text.style.TextAlign
     }
 }
 
-@Composable private fun AlbumEditedLabel(modifier:Modifier=Modifier,mode:String) {
+@Composable private fun AlbumEditedLabel(modifier:Modifier=Modifier) {
     Row(modifier,verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
         Icon(Icons.Outlined.Edit,stringResource(LocalizedStrings.ui_edited),Modifier.size(12.dp))
-        if(mode=="Расширенный") Text(stringResource(LocalizedStrings.ui_edited),style=MaterialTheme.typography.labelSmall)
     }
 }
