@@ -11,6 +11,7 @@
     <string name="push_pair_waiting">Waiting for the relay owner to approve. The request is valid for up to one week.</string>
     <string name="push_pair_queue">Requests in queue: %1$d</string>
     <string name="push_pair_review">Push enrollment requests</string>
+    <string name="push_pair_notice_text">New Push enrollment request. Tap to view requests.</string>
     <string name="push_pair_relay_queue">Requests on the relay: %1$d</string>
     <string name="push_pair_relay_admin">Review and approve all requests on the relay in Firebase Admin.</string>
     <string name="push_pair_empty">No enrollment requests.</string>
@@ -32,6 +33,7 @@
     <string name="push_pair_standard_ready">Submarine can send your request over Yandex Disk. Go back and turn on push notifications.</string>
     <string name="push_pair_contact_missing">The standard relay requires a verified Submarine contact with the operator. After exchanging keys, turn on push notifications again. Submarine sends the request via Yandex Disk.</string>
     <string name="push_off">Push is off</string>
+    <string name="push_paused_saved">Push is off. The relay connection is saved.</string>
     <string name="push_checking">Connecting to the relay…</string>
     <string name="push_registered">Device registered</string>
     <string name="push_offline">The relay or Firebase is unavailable. Scheduled background checks still apply.</string>

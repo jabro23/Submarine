@@ -1,6 +1,22 @@
 package app.submarine.push
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import app.submarine.AlertSettings
 import app.submarine.BuildConfig
+import app.submarine.Diagnostics
+import app.submarine.LauncherIcons
+import app.submarine.MainActivity
+import app.submarine.MessageNotifications
+import app.submarine.R
 import app.submarine.SubmarineApp
 import app.submarine.core.Peer
 import app.submarine.core.codec
@@ -26,6 +42,12 @@ import javax.crypto.spec.SecretKeySpec
 
 internal const val PAIR_REQUEST_FILE="push-pair-request.bin"
 internal const val PAIR_REPLY_FILE="push-pair-reply.bin"
+private val pairingMetadataName=Regex("push-pair-(request|reply)-[a-f0-9]{32}\\.meta")
+internal fun pairingFileKind(name:String):String? = when(name) {
+    PAIR_REQUEST_FILE,PAIR_REPLY_FILE -> name
+    else -> pairingMetadataName.matchEntire(name)?.groupValues?.get(1)?.let { "push-pair-$it.bin" }
+}
+internal fun pairingMetadataFile(file:String,nonce:String)="${file.removeSuffix(".bin")}-$nonce.meta"
 private const val RECORD="push-pairing-v1"
 private const val REPLY_RETRY_INTERVAL=5*60_000L
 private const val MAX_REQUEST_RENEWALS=2
@@ -34,7 +56,8 @@ internal enum class PairingNotice { NONE, EXPIRED, FAILED, DECLINED }
 internal data class PairingState(val canRequest:Boolean=false,val waiting:Boolean=false,val incomingName:String="",
     val requestId:String="",val operatorBusy:Boolean=false,val queued:Int=0,val canCancel:Boolean=false,
     val notice:PairingNotice=PairingNotice.NONE,val relayQueued:Int=0)
-internal data class PairingDelivery(val file:String,val data:String)
+internal data class PairingDelivery(val file:String,val data:String,val nonce:String)
+internal data class PairingReplyPoll(val peer:String,val nonce:String)
 
 private val canonicalKeys=listOf("expires","nonce","profile","relay","replyKey")
 private fun canonical(request:JSONObject):String = canonicalKeys.joinToString(",",prefix="{",postfix="}") { key ->
@@ -62,6 +85,10 @@ internal class PushPairing(private val app:SubmarineApp) {
     private var nextQueueCheck=0L
     private val ui=MutableStateFlow(PairingState())
     val state=ui.asStateFlow()
+    @Volatile var exchangePeers:Set<String> = emptySet()
+        private set
+    @Volatile var replyPoll:PairingReplyPoll?=null
+        private set
 
     fun start() {
         if(!operator.isHex(64) || relay.standard==null || !relay.supported) return
@@ -149,10 +176,36 @@ internal class PushPairing(private val app:SubmarineApp) {
 
     private fun contactLabel(uid:String)=contact(uid)?.displayName?.filter { it.code>=32 && it.code!=127 }
         ?.trim()?.take(80)?.takeIf { it.isNotBlank() }
+
+    private fun notifyEnrollment(peer:Peer) {
+        val manager=app.getSystemService(NotificationManager::class.java)
+        if(!manager.areNotificationsEnabled() || Build.VERSION.SDK_INT>=33 &&
+            ContextCompat.checkSelfPermission(app,Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) return
+        val channel="push_enrollment_requests"
+        if(manager.getNotificationChannel(channel)==null) manager.createNotificationChannel(
+            NotificationChannel(channel,app.getString(R.string.push_pair_review),NotificationManager.IMPORTANCE_HIGH))
+        val intent=Intent(app,MainActivity::class.java).setData(Uri.parse("submarine://push-requests"))
+            .putExtra("push-requests",true).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val open=PendingIntent.getActivity(app,0,intent,PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val title=app.getString(R.string.push_pair_review)
+        val generic=app.getString(R.string.push_pair_notice_text)
+        val icon=LauncherIcons.notificationIcon(app)
+        val public=NotificationCompat.Builder(app,channel).setSmallIcon(icon).setContentTitle(title).setContentText(generic).build()
+        val preview=!MessageNotifications.protected(app) && AlertSettings.showMessageContent(app)
+        val notice=NotificationCompat.Builder(app,channel).setSmallIcon(icon).setContentTitle(title)
+            .setContentText(if(preview) app.getString(R.string.push_pair_from,peer.displayName) else generic)
+            .setPriority(NotificationCompat.PRIORITY_HIGH).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(public).setContentIntent(open).setAutoCancel(true).setTimeoutAfter(5*60_000L).build()
+        try { manager.notify("push-enrollment/${peer.id}",8,notice) }
+        catch(_:SecurityException) { /* Notification permission can change during enrollment. */ }
+    }
     private fun publish() {
         val active=record.operator
         val deciding=active?.takeIf { it.relayQueued && it.reply.isEmpty() && it.decision.isEmpty() }
         val incoming=deciding ?: record.waiting.firstOrNull { it.decision.isEmpty() }
+        exchangePeers=listOfNotNull(record.requester?.takeIf { it.reply.isEmpty() }?.peer,
+            active?.takeIf { it.reply.isNotEmpty() && !it.sent }?.peer).toSet()
+        replyPoll=record.requester?.takeIf { it.sent && it.reply.isEmpty() }?.let { PairingReplyPoll(it.peer,it.nonce) }
         ui.value=PairingState(canRequest=relay.supported && relay.standard!=null && operator.isHex(64) &&
             repo.identity.id!=operator && repo.state.value.diskPath.isNotEmpty() && contact(operator)!=null &&
             !app.profileSession.signedOut.value,
@@ -208,12 +261,12 @@ internal class PushPairing(private val app:SubmarineApp) {
             val now=System.currentTimeMillis()
             record.requester?.takeIf { it.peer==peer && !it.sent && it.ready(now) }?.let {
                 save(record.copy(requester=it.attempted(now)))
-                return@withLock PairingDelivery(PAIR_REQUEST_FILE,it.request)
+                return@withLock PairingDelivery(PAIR_REQUEST_FILE,it.request,it.nonce)
             }
             val active=record.operator?.takeIf { it.peer==peer && !it.sent && it.reply.isNotEmpty() && it.ready(now) }
                 ?: return@withLock null
             save(record.copy(operator=active.attempted(now)))
-            PairingDelivery(PAIR_REPLY_FILE,if(active.approved) active.reply else decline(active.nonce))
+            PairingDelivery(PAIR_REPLY_FILE,if(active.approved) active.reply else decline(active.nonce),active.nonce)
         }
     }
 
@@ -222,10 +275,12 @@ internal class PushPairing(private val app:SubmarineApp) {
         if(delivery.file==PAIR_REQUEST_FILE) {
             val pending=record.requester?.takeIf { it.peer==peer && it.request==delivery.data } ?: return@withLock
             save(record.copy(requester=pending.copy(sent=true,sentAt=System.currentTimeMillis()).nextStage()))
+            Diagnostics.info { "push pairing request uploaded" }
         } else {
             val pending=record.operator?.takeIf { it.peer==peer &&
                 (if(it.approved) it.reply else decline(it.nonce))==delivery.data } ?: return@withLock
             save(record.copy(operator=if(pending.approved) pending.copy(sent=true).nextStage() else null))
+            Diagnostics.info { "push pairing reply uploaded" }
         }
     }
 
@@ -292,7 +347,10 @@ internal class PushPairing(private val app:SubmarineApp) {
                     if(found) save(next)
                     found
                 }
-                if(accepted) app.disk.wakePairing()
+                if(accepted) {
+                    Diagnostics.info { "push pairing relay reply received" }
+                    app.disk.wakePairing()
+                }
                 else if(lock.withLock { nonce in record.reviewed && nonce!=record.operator?.nonce &&
                         record.waiting.none { it.nonce==nonce } }) relay.clearPairingReply()
             } else if(!work.submitted) {
@@ -381,6 +439,7 @@ internal class PushPairing(private val app:SubmarineApp) {
 
     suspend fun receive(peer:Peer,file:String,data:String):Boolean {
         if(!operator.isHex(64) || !relay.supported || data.length>8192) return true
+        val kind=pairingFileKind(file) ?: return true
         return lock.withLock {
             refresh()
             if(app.profileSession.signedOut.value) return@withLock true
@@ -388,7 +447,7 @@ internal class PushPairing(private val app:SubmarineApp) {
             try {
                 val value=JSONObject(data)
                 val now=System.currentTimeMillis()
-                if(file==PAIR_REQUEST_FILE && repo.identity.id==operator && contact(peer.id)!=null) {
+                if(kind==PAIR_REQUEST_FILE && repo.identity.id==operator && contact(peer.id)!=null) {
                     val identifier=value.getString("nonce")
                     if(value.getString("relay")==descriptor.relayId &&
                         value.getString("profile")==peer.id && identifier.isHex(32) &&
@@ -398,9 +457,12 @@ internal class PushPairing(private val app:SubmarineApp) {
                         if(next==record && record.waiting.size+(if(record.operator==null) 0 else 1)>=MAX_PAIRING_WAITING &&
                             identifier !in record.reviewed && record.waiting.none { it.peer==peer.id } &&
                             record.operator?.peer!=peer.id) return@withLock false
-                        save(next)
+                        if(next!=record) {
+                            save(next)
+                            notifyEnrollment(peer)
+                        }
                     }
-                } else if(file==PAIR_REPLY_FILE && peer.id==operator && contact(peer.id)!=null) {
+                } else if(kind==PAIR_REPLY_FILE && peer.id==operator && contact(peer.id)!=null) {
                     val pending=record.requester ?: return@withLock true
                     if(value.optString("declined")==pending.nonce && pending.reply.isEmpty()) {
                         notice=PairingNotice.DECLINED
@@ -408,8 +470,10 @@ internal class PushPairing(private val app:SubmarineApp) {
                         return@withLock true
                     }
                     val response=readRelayRecord(descriptor,value)
-                    if(response.getString("request")==pending.nonce && pending.reply.isEmpty())
+                    if(response.getString("request")==pending.nonce && pending.reply.isEmpty()) {
                         save(record.copy(requester=pending.copy(reply=data).nextStage()))
+                        Diagnostics.info { "push pairing reply downloaded" }
+                    }
                 }
             } catch(e:CancellationException) { throw e }
             catch(_:Exception) { /* An invalid or unrelated packet must not replace a waiting request. */ }

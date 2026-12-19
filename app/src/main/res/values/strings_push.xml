@@ -11,6 +11,7 @@
     <string name="push_pair_waiting">Ожидаем подтверждения от владельца Relay. Заявка действует до недели.</string>
     <string name="push_pair_queue">Запросов в очереди: %1$d</string>
     <string name="push_pair_review">Заявки на подключение пушей</string>
+    <string name="push_pair_notice_text">Новая заявка на подключение Push. Нажмите, чтобы открыть заявки.</string>
     <string name="push_pair_relay_queue">Заявок на сервере: %1$d</string>
     <string name="push_pair_relay_admin">Все заявки на сервере можно посмотреть и одобрить в Firebase Admin.</string>
     <string name="push_pair_empty">Нет заявок на подключение.</string>
@@ -32,6 +33,7 @@
     <string name="push_pair_standard_ready">Submarine может отправить заявку через Яндекс Диск. Вернитесь и включите Push.</string>
     <string name="push_pair_contact_missing">Для стандартного Relay нужен подтверждённый контакт оператора Submarine. После обмена ключами включите Push ещё раз. Заявка уйдёт через Яндекс Диск.</string>
     <string name="push_off">Push выключены</string>
+    <string name="push_paused_saved">Push выключены. Подключение Relay сохранено.</string>
     <string name="push_checking">Подключение к Relay…</string>
     <string name="push_registered">Устройство зарегистрировано</string>
     <string name="push_offline">Relay или Firebase недоступен. Фоновая проверка сообщений работает по расписанию.</string>

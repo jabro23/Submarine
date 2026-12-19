@@ -176,7 +176,7 @@ import kotlinx.coroutines.launch
                     style=MaterialTheme.typography.bodyMedium)
             } else Column {
                 PushCheck(status.enabled && status.stage==RelayStage.REGISTERED,
-                    if(!status.enabled && status.stage==RelayStage.REGISTERED) R.string.push_off else stateText)
+                    if(!status.enabled && status.fingerprint.isNotBlank()) R.string.push_paused_saved else stateText)
                 if(status.enabled) PushCheck(status.receivedPush,
                     if(status.receivedPush) R.string.push_received else R.string.push_awaiting_first)
             }
@@ -195,7 +195,7 @@ import kotlinx.coroutines.launch
         PairingNotice.FAILED -> R.string.push_pair_error
     }
     pairingMessage?.let { Text(stringResource(it),color=MaterialTheme.colorScheme.error) }
-    if(((!showSwitch && !status.enabled) || status.stage==RelayStage.AUTH_FAILED) && !pairing.waiting) {
+    if(((!showSwitch && !status.enabled) || (status.enabled && status.stage==RelayStage.AUTH_FAILED)) && !pairing.waiting) {
         FilledTonalButton(onClick=::startSetup,enabled=!busy) {
             Text(stringResource(if(status.enabled) R.string.push_configure else R.string.push_enable))
         }

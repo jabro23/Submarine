@@ -9,6 +9,8 @@ import app.submarine.data.EncryptedFiles
 import app.submarine.data.Repository
 import app.submarine.push.PAIR_REQUEST_FILE
 import app.submarine.push.PAIR_REPLY_FILE
+import app.submarine.push.pairingFileKind
+import app.submarine.push.pairingMetadataFile
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,7 +48,7 @@ private const val SHARED_FEED_IDLE_POLL_MS=30_000L
 internal const val DISK_CAPABILITIES_PREFIX="capabilities-"
 private const val PUSH_CAPABILITY_DATA="submarine-push-v2/"
 
-private fun isPairingFile(name:String)=name==PAIR_REQUEST_FILE || name==PAIR_REPLY_FILE
+private fun isPairingFile(name:String)=pairingFileKind(name)!=null
 private fun isDirectDiskHandshakeFile(name:String)=
     name==INTERNET_SIGNAL_FILE || name==INTERNET_PROBE_FILE || name==INTERNET_PROOF_FILE
 internal fun isDiskControlFile(name:String):Boolean =
@@ -58,7 +60,8 @@ internal fun prioritizedDiskReceiveBatch(ordered:List<String>,limit:Int):List<St
     val firstText=remaining.firstOrNull()?.takeUnless { isDiskControlFile(it) || it.startsWith("ack-") || it.startsWith("00000000-") }
     val directControls=remaining.filter { isDirectDiskHandshakeFile(it) || it==YGG_CAPABILITY_FILE }
         .sortedBy { when(it) { INTERNET_SIGNAL_FILE -> 0; INTERNET_PROOF_FILE -> 1; INTERNET_PROBE_FILE -> 2; else -> 3 } }.take(2)
-    return (calls+listOfNotNull(firstText)+directControls+remaining).distinct().take(limit)
+    val pairingControls=remaining.filter(::isPairingFile)
+    return (calls+listOfNotNull(firstText)+directControls+pairingControls+remaining).distinct().take(limit)
 }
 private fun recentDiskPublication(modified:String,cutoff:Long):Boolean =
     runCatching { OffsetDateTime.parse(modified).toInstant().toEpochMilli()>=cutoff }.getOrDefault(false)
@@ -884,11 +887,13 @@ class DiskTransport internal constructor(
                     (it.kind==Kind.MESSAGE || it.isDirectGroupTraffic()) && it.timestamp>=recent && !it.isGroupInvitationNotice()
                 }.mapTo(hashSetOf()) { it.chatId }
             val focusedMembers=focusedGroupMembers(state)
+            val pairingPeers=pushPairing?.exchangePeers.orEmpty()
             val peers=state.groupDiskPeers(repo.identity.id).sortedByDescending {
                 when(it.id) {
-                    in callingPeers -> 5
-                    focus -> 4
-                    in freshPeers -> 3
+                    in callingPeers -> 6
+                    focus -> 5
+                    in freshPeers -> 4
+                    in pairingPeers -> 3
                     in pendingReceiptPeers -> 2
                     in focusedMembers -> 1
                     else -> if(internetSignals.containsKey(it.id) || internetProofRequests.containsKey(it.id) ||
@@ -920,8 +925,9 @@ class DiskTransport internal constructor(
         val groupMembers=focusedGroupMembers(state)
         val attachmentNotices=attachmentNoticePeers.toSet()
         attachmentNoticePeers.removeAll(attachmentNotices)
+        val pairingPeers=pushPairing?.exchangePeers.orEmpty()
         val peers=state.groupDiskPeers(repo.identity.id).sortedByDescending {
-            when(it.id) { in attachmentNotices -> 3; focus -> 2; in groupMembers -> 1; else -> 0 }
+            when(it.id) { in attachmentNotices -> 4; focus -> 3; in pairingPeers -> 2; in groupMembers -> 1; else -> 0 }
         }
         val priority=peers.firstOrNull { it.id==focus && app.submarine.BackgroundConnection.visible && !callHandshakeInProgress() }
         exchangeDiskPeers(peers,priority,repeatPriority={
@@ -984,7 +990,7 @@ class DiskTransport internal constructor(
             android.os.SystemClock.elapsedRealtime()>=binaryDownloadRetryAt
 
     private suspend fun upload(peer:Peer,name:String,payload:CloudPayload,onProgress:((Float)->Unit)?=null,
-        attachmentBytes:ByteArray?=null,mayPublish:(()->Boolean)?=null,forceMetadata:Boolean=false):Boolean {
+        attachmentBytes:ByteArray?=null,mayPublish:(()->Boolean)?=null,forceMetadata:Boolean=false,pairingNonce:String?=null):Boolean {
         if(mayPublish?.invoke()==false) return false
         val root = repo.state.value.diskPath+"/"+pair(repo.identity.id,peer.id)
         val compressed=java.io.ByteArrayOutputStream().also { output ->
@@ -1009,7 +1015,17 @@ class DiskTransport internal constructor(
             }
         }.toByteArray()
         if(name==LIVE_PROFILE || isDiskControlFile(name)) {
-            mailbox.upload("$root/$name",repo.cloudCrypto.encrypt(peer,compressed))
+            val encrypted=repo.cloudCrypto.encrypt(peer,compressed)
+            if(pairingNonce!=null && mailbox is DiskApi) {
+                var fallback=peerRegularSmallFileReadiness(peer.id)!=true
+                try { mailbox.upload("$root/$name",encrypted) }
+                catch(e:CancellationException) { throw e }
+                catch(e:Exception) {
+                    if(e is DiskHttpException && e.status in setOf(401,429,507)) throw e
+                    fallback=true
+                }
+                if(fallback) mailbox.uploadSmall("$root/${pairingMetadataFile(name,pairingNonce).removeSuffix(".meta")}.bin",encrypted)
+            } else mailbox.upload("$root/$name",encrypted)
             return true
         }
         val cacheKey = "upload-"+digest("${repo.state.value.diskPath}:${peer.id}:$name".toByteArray())
@@ -1370,7 +1386,7 @@ class DiskTransport internal constructor(
         val selected=state.diskHistoryContacts[peer.id]
         val cutoff=selected ?: state.diskHistoryCutoff
         val historyOnly=inventory!=null
-        val timestamps=try {
+        val listed=try {
             inventory ?: if(onlyCalls) buildMap {
                 mailbox.listRecentCalls(peer.diskUrl,remote,System.currentTimeMillis()-CALL_SIGNAL_TTL_MS) { name,modified ->
                     put(name,modified)
@@ -1383,6 +1399,13 @@ class DiskTransport internal constructor(
             }
             throw e
         }
+        val replyPoll=pushPairing?.replyPoll?.takeIf { it.peer==peer.id && !onlyCalls && !historyOnly && !callHandshakeInProgress() }
+        val timestamps=if(replyPoll!=null) {
+            // Public folder inventories may cache overwritten control files. Probe the two
+            // expected reply paths at a bounded interval while an enrollment is outstanding.
+            val revision="pairing-poll-${android.os.SystemClock.elapsedRealtime()/30_000L}"
+            listed+mapOf(PAIR_REPLY_FILE to revision,pairingMetadataFile(PAIR_REPLY_FILE,replyPoll.nonce) to revision)
+        } else listed
         val names=if(onlyCalls) timestamps.keys.filter { it.startsWith("call-") } else timestamps.keys.toList()
 
         val currentProfiles=currentCloudProfileFiles(names,timestamps)
@@ -1404,7 +1427,12 @@ class DiskTransport internal constructor(
             if(isDiskControlFile(it)) {
                 if(it==YGG_CAPABILITY_FILE && (!directPeer || historyOnly || !state.yggdrasilEnabled ||
                         app.submarine.BuildConfig.GROUP_BOT || direct.yggdrasil.localAddress()==null)) return@filter false
-                if(isPairingFile(it) && (!contact || historyOnly || app.submarine.BuildConfig.PUSH_PAIRING_OPERATOR.isEmpty())) return@filter false
+                if(isPairingFile(it)) {
+                    if(!contact || historyOnly || app.submarine.BuildConfig.PUSH_PAIRING_OPERATOR.isEmpty()) return@filter false
+                    if(pairingFileKind(it)==PAIR_REQUEST_FILE && repo.identity.id!=app.submarine.BuildConfig.PUSH_PAIRING_OPERATOR) return@filter false
+                    if(pairingFileKind(it)==PAIR_REPLY_FILE &&
+                        (replyPoll==null || it!=PAIR_REPLY_FILE && it!=pairingMetadataFile(PAIR_REPLY_FILE,replyPoll.nonce))) return@filter false
+                }
                 if((it==INTERNET_PROBE_FILE || it==INTERNET_PROOF_FILE) &&
                     (!directPeer || internet==null || !app.submarine.BackgroundConnection.visible)) return@filter false
                 if(it==INTERNET_SIGNAL_FILE && (!directPeer || historyOnly || internet==null || !state.internetMessages || !app.submarine.BackgroundConnection.visible ||
@@ -1437,10 +1465,11 @@ class DiskTransport internal constructor(
             recentDiskPublication(timestamps[it].orEmpty(),recentCutoff) && !it.startsWith("ack-") && !isDiskControlFile(it) -> 2
             isDirectDiskHandshakeFile(it) || it==YGG_CAPABILITY_FILE -> 3
             it.startsWith("ack-") && recentDiskPublication(timestamps[it].orEmpty(),recentCutoff) -> 3
-            oldMetadata(it) -> 7
-            it==MACRO_VALUES_FILE -> 5
-            it.startsWith("00000000-") -> 6
-            else -> 4
+            isPairingFile(it) -> 4
+            oldMetadata(it) -> 8
+            it==MACRO_VALUES_FILE -> 6
+            it.startsWith("00000000-") -> 7
+            else -> 5
         } }.thenBy { timestamps[it].orEmpty().substringBefore('/') }.thenBy { it })
         val pendingNames=if(fastFocus) prioritizedDiskReceiveBatch(orderedNames.filterNot(::oldMetadata),6)+orderedNames.filter(::oldMetadata).take(1)
             else orderedNames.take(16)
@@ -1450,7 +1479,7 @@ class DiskTransport internal constructor(
             try {
                 val marker = peer.id+":"+name
                 val profile = name.startsWith("00000000-")
-                if(!profile && name!=MACRO_VALUES_FILE && name!=INTERNET_SIGNAL_FILE && marker in receipts) continue
+                if(!profile && !isDiskControlFile(name) && marker in receipts) continue
                 if(name==LIVE_PROFILE && modified.isEmpty() && (profileReadAt[peer.id] ?: 0L) > android.os.SystemClock.elapsedRealtime()) continue
                 val bytes = prefetched[name] ?: if(historyOnly) error("Пакет истории не загружен") else try {
                     mailbox.download(peer.diskUrl,"$remote/$name")
@@ -1608,6 +1637,10 @@ class DiskTransport internal constructor(
                 else if(!name.startsWith("00000000-0000-0000-0000-000000000000.")) receipts.record(marker)
                 if(name in historic) stored(restoredMessage)
             } catch(e: CancellationException) { throw e } catch(e: Exception) {
+                if(replyPoll!=null && name !in listed && isPairingFile(name) && e is DiskHttpException && e.status==404) {
+                    macroRead[peer.id+":"+name]=timestamps[name].orEmpty() to (android.os.SystemClock.elapsedRealtime()+30_000)
+                    continue
+                }
                 app.submarine.Diagnostics.warning { "packet read failed type=${e.javaClass.simpleName} detail=${safeError(e)}" }
                 val key=peer.id+":"+name
                 val attempt=((packetFailures[key] ?: 0)+1).coerceAtMost(6)
@@ -1790,6 +1823,18 @@ class DiskTransport internal constructor(
             !(contact && !urgent.isDirectGroupTraffic() && sendDirectText(peer,urgent,own.internetMessages))) {
             uploadTextBatch(peer,listOf(Packet(name=own.name,status=publishedStatus,event=urgent)))
         }
+        if(contact && signalQueue.none { it.first==peer.id }) {
+            val pairing=pushPairing
+            pairing?.outbound(peer.id)?.let { delivery ->
+                try {
+                    upload(peer,delivery.file,CloudPayload(packet=Packet(name=own.name,status="",data=delivery.data)),pairingNonce=delivery.nonce)
+                    pairing.sent(peer.id,delivery)
+                } catch(e:CancellationException) { throw e }
+                catch(e:Exception) {
+                    app.submarine.Diagnostics.warning { "push pairing upload delayed (${e.javaClass.simpleName})" }
+                }
+            }
+        }
         if((peer.id in pendingBatchHello || !batchSupported && texts.size>=3) &&
             (batchHelloSent[peer.id] ?: 0L)<=now && (batchHelloAttempt[peer.id] ?: 0L)<=now) {
             val interval=DISK_BATCH_LEASE_MS/3
@@ -1859,16 +1904,6 @@ class DiskTransport internal constructor(
         if(sendToDisk.isNotEmpty() && signalQueue.none { it.first==peer.id }) {
             val packets=sendToDisk.filter { requireNotNull(it.event).id in repo.state.value.outbox }
             if(packets.isNotEmpty()) uploadTextBatch(peer,packets)
-        }
-        if(contact) {
-            val pairing=pushPairing
-            pairing?.outbound(peer.id)?.let { delivery ->
-                try {
-                    upload(peer,delivery.file,CloudPayload(packet=Packet(name=own.name,status="",data=delivery.data)))
-                    pairing.sent(peer.id,delivery)
-                } catch(e:CancellationException) { throw e }
-                catch(_:Exception) { /* Preserve the encrypted local record for the next sync. */ }
-            }
         }
         // Receive messages/call offers before attempting a potentially blocked large upload.
         if(signalQueue.none { it.first==peer.id } && attachmentJobs.keys.none { it.startsWith(peer.id+":") }) eligible.firstOrNull {

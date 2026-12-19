@@ -113,10 +113,12 @@ import java.util.Date
 import java.util.Locale
 
 private const val CONTACT_APPLICATIONS="submarine://contact-applications"
+private const val PUSH_APPLICATIONS="submarine://push-requests"
 
 class MainActivity : ComponentActivity() {
     private val requestedInvitation = mutableStateOf<String?>(null)
     private fun invitationFrom(intent: Intent): String? =
+        if(!BuildConfig.GROUP_BOT && intent.getBooleanExtra("push-requests",false)) PUSH_APPLICATIONS else
         if(!BuildConfig.GROUP_BOT && intent.getBooleanExtra("contact-applications",false)) CONTACT_APPLICATIONS else
             intent.dataString?.takeIf { intent.action == Intent.ACTION_VIEW &&
                 (it.startsWith(INVITATION_LINK_PREFIX) && it.length<MAX_INVITATION_LINK_LENGTH ||
@@ -231,7 +233,7 @@ class MainActivity : ComponentActivity() {
             // After unlocking, consume the answer before composing the old INCOMING screen.
             if(requestedCall.value == null) {
                 Submarine(app.repository,app.transport,requestedChat.value,requestedInvitation.value,
-                    invitationHandled={ requestedInvitation.value=null; intent.data=null; intent.removeExtra("contact-applications") },handledChat={
+                    invitationHandled={ requestedInvitation.value=null; intent.data=null; intent.removeExtra("contact-applications"); intent.removeExtra("push-requests") },handledChat={
                         requestedChat.value=null
                         this@MainActivity.intent.removeExtra("chat")
                         this@MainActivity.intent.removeExtra("group-applications")
@@ -330,6 +332,11 @@ class MainActivity : ComponentActivity() {
         if(requestedInvitation!=null && ready && state.profileComplete) {
             dive=false
             if(requestedInvitation==CONTACT_APPLICATIONS) reviewContactApplications=true
+            else if(requestedInvitation==PUSH_APPLICATIONS) {
+                chat=null
+                groupPage=null
+                tab="push-requests"
+            }
             else if(groupJoinAddress(requestedInvitation)!=null || contactJoinAddress(requestedInvitation)!=null) {
                 awaitingInvitationPage=null
                 groupInvite=requestedInvitation
