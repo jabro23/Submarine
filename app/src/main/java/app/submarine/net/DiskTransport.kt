@@ -9,6 +9,7 @@ import app.submarine.data.EncryptedFiles
 import app.submarine.data.Repository
 import app.submarine.push.PAIR_REQUEST_FILE
 import app.submarine.push.PAIR_REPLY_FILE
+import app.submarine.push.PairingReplyPoll
 import app.submarine.push.pairingFileKind
 import app.submarine.push.pairingMetadataFile
 import kotlinx.coroutines.*
@@ -1017,7 +1018,7 @@ class DiskTransport internal constructor(
         if(name==LIVE_PROFILE || isDiskControlFile(name)) {
             val encrypted=repo.cloudCrypto.encrypt(peer,compressed)
             if(pairingNonce!=null && mailbox is DiskApi) {
-                var fallback=peerRegularSmallFileReadiness(peer.id)!=true
+                var fallback=name==PAIR_REPLY_FILE || peerRegularSmallFileReadiness(peer.id)!=true
                 try { mailbox.upload("$root/$name",encrypted) }
                 catch(e:CancellationException) { throw e }
                 catch(e:Exception) {
@@ -1083,6 +1084,38 @@ class DiskTransport internal constructor(
             }
             app.submarine.Diagnostics.warning { "upload failed bytes=${envelope.size} ms=${android.os.SystemClock.elapsedRealtime()-started} type=${e.javaClass.simpleName} detail=${safeError(e)}" }
             throw e
+        }
+    }
+
+    private suspend fun decodeMailboxPayload(peer:Peer,bytes:ByteArray):CloudPayload {
+        val compressed=repo.cloudCrypto.decrypt(peer,bytes)
+        val plain=java.io.ByteArrayOutputStream()
+        java.util.zip.InflaterInputStream(java.io.ByteArrayInputStream(compressed)).use { input ->
+            val buffer=ByteArray(16384)
+            while(true) {
+                val count=input.read(buffer)
+                if(count<0) break
+                require(plain.size()+count<=MAX_FRAME)
+                plain.write(buffer,0,count)
+            }
+        }
+        return transportCodec.decodeFromString<CloudPayload>(plain.toString("UTF-8"))
+    }
+
+    internal suspend fun fetchPairingReply(probe:PairingReplyPoll) {
+        if(!repo.ready.value || callHandshakeInProgress() || signalQueue.isNotEmpty() || api.rateLimitRemainingMillis()>0L) return
+        val peer=repo.state.value.peers.firstOrNull { it.id==probe.peer && it.diskUrl.isNotEmpty() } ?: return
+        val remote="/"+pair(peer.id,repo.identity.id)
+        val pairing=pushPairing ?: return
+        for(name in listOf(pairingMetadataFile(PAIR_REPLY_FILE,probe.nonce),PAIR_REPLY_FILE)) {
+            if(pairing.replyPoll!=probe || callHandshakeInProgress() || signalQueue.isNotEmpty()) return
+            try {
+                val payload=decodeMailboxPayload(peer,mailbox.download(peer.diskUrl,"$remote/$name"))
+                payload.packet?.data?.let { pairing.receive(peer,name,it) }
+            } catch(e:CancellationException) { throw e }
+            catch(e:Exception) {
+                app.submarine.Diagnostics.info { "push pairing reply probe: ${if(e is DiskHttpException) e.status else e.javaClass.simpleName}" }
+            }
         }
     }
     private suspend fun listIncoming(peer:Peer):Map<String,String> {
@@ -1386,7 +1419,7 @@ class DiskTransport internal constructor(
         val selected=state.diskHistoryContacts[peer.id]
         val cutoff=selected ?: state.diskHistoryCutoff
         val historyOnly=inventory!=null
-        val listed=try {
+        val timestamps=try {
             inventory ?: if(onlyCalls) buildMap {
                 mailbox.listRecentCalls(peer.diskUrl,remote,System.currentTimeMillis()-CALL_SIGNAL_TTL_MS) { name,modified ->
                     put(name,modified)
@@ -1400,12 +1433,6 @@ class DiskTransport internal constructor(
             throw e
         }
         val replyPoll=pushPairing?.replyPoll?.takeIf { it.peer==peer.id && !onlyCalls && !historyOnly && !callHandshakeInProgress() }
-        val timestamps=if(replyPoll!=null) {
-            // Public folder inventories may cache overwritten control files. Probe the two
-            // expected reply paths at a bounded interval while an enrollment is outstanding.
-            val revision="pairing-poll-${android.os.SystemClock.elapsedRealtime()/30_000L}"
-            listed+mapOf(PAIR_REPLY_FILE to revision,pairingMetadataFile(PAIR_REPLY_FILE,replyPoll.nonce) to revision)
-        } else listed
         val names=if(onlyCalls) timestamps.keys.filter { it.startsWith("call-") } else timestamps.keys.toList()
 
         val currentProfiles=currentCloudProfileFiles(names,timestamps)
@@ -1488,10 +1515,7 @@ class DiskTransport internal constructor(
                         binaryDownloadRetryAt=android.os.SystemClock.elapsedRealtime()+300_000L
                     throw e
                 }
-                val compressed = repo.cloudCrypto.decrypt(peer,bytes)
-                val plain = java.io.ByteArrayOutputStream()
-                java.util.zip.InflaterInputStream(java.io.ByteArrayInputStream(compressed)).use { input -> val buffer = ByteArray(16384); while(true) { val n = input.read(buffer); if(n < 0) break; require(plain.size()+n <= MAX_FRAME); plain.write(buffer,0,n) } }
-                val payload = transportCodec.decodeFromString<CloudPayload>(plain.toString("UTF-8"))
+                val payload=decodeMailboxPayload(peer,bytes)
                 if(!historyOnly) payload.regularSmallFiles?.let { readable ->
                     val publishedAt=runCatching { OffsetDateTime.parse(timestamps[name].orEmpty().substringBefore('/')).toInstant().toEpochMilli() }.getOrNull()
                     if(publishedAt!=null && System.currentTimeMillis()-publishedAt in -60_000L..900_000L)
@@ -1637,10 +1661,6 @@ class DiskTransport internal constructor(
                 else if(!name.startsWith("00000000-0000-0000-0000-000000000000.")) receipts.record(marker)
                 if(name in historic) stored(restoredMessage)
             } catch(e: CancellationException) { throw e } catch(e: Exception) {
-                if(replyPoll!=null && name !in listed && isPairingFile(name) && e is DiskHttpException && e.status==404) {
-                    macroRead[peer.id+":"+name]=timestamps[name].orEmpty() to (android.os.SystemClock.elapsedRealtime()+30_000)
-                    continue
-                }
                 app.submarine.Diagnostics.warning { "packet read failed type=${e.javaClass.simpleName} detail=${safeError(e)}" }
                 val key=peer.id+":"+name
                 val attempt=((packetFailures[key] ?: 0)+1).coerceAtMost(6)

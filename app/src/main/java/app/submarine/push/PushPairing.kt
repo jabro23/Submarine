@@ -83,6 +83,7 @@ internal class PushPairing(private val app:SubmarineApp) {
     private var notice=PairingNotice.NONE
     private var relayQueued=0
     private var nextQueueCheck=0L
+    private var nextReplyProbe=0L
     private val ui=MutableStateFlow(PairingState())
     val state=ui.asStateFlow()
     @Volatile var exchangePeers:Set<String> = emptySet()
@@ -294,6 +295,12 @@ internal class PushPairing(private val app:SubmarineApp) {
         if(forward && relay.hasPairingQueue()) lock.withLock {
             refresh()
             save(record.moveToRelay(System.currentTimeMillis()))
+        }
+        val probe=replyPoll
+        val elapsed=android.os.SystemClock.elapsedRealtime()
+        if(probe!=null && elapsed>=nextReplyProbe) {
+            nextReplyProbe=elapsed+20_000L
+            app.disk.fetchPairingReply(probe)
         }
         val work=lock.withLock {
             refresh()
