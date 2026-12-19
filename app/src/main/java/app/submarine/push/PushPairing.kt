@@ -49,7 +49,7 @@ internal fun pairingFileKind(name:String):String? = when(name) {
 }
 internal fun pairingMetadataFile(file:String,nonce:String)="${file.removeSuffix(".bin")}-$nonce.meta"
 private const val RECORD="push-pairing-v1"
-private const val REPLY_RETRY_INTERVAL=5*60_000L
+private const val REPLY_RETRY_INTERVAL=10*60_000L
 private const val MAX_REQUEST_RENEWALS=2
 
 internal enum class PairingNotice { NONE, EXPIRED, FAILED, DECLINED }
@@ -301,6 +301,9 @@ internal class PushPairing(private val app:SubmarineApp) {
         if(probe!=null && elapsed>=nextReplyProbe) {
             nextReplyProbe=elapsed+20_000L
             app.disk.fetchPairingReply(probe)
+        } else if(repo.identity.id==operator && elapsed>=nextReplyProbe) {
+            nextReplyProbe=elapsed+20_000L
+            app.disk.fetchFocusedPairingRequest()
         }
         val work=lock.withLock {
             refresh()
@@ -466,6 +469,7 @@ internal class PushPairing(private val app:SubmarineApp) {
                             record.operator?.peer!=peer.id) return@withLock false
                         if(next!=record) {
                             save(next)
+                            Diagnostics.info { "push pairing request downloaded" }
                             notifyEnrollment(peer)
                         }
                     }
@@ -480,7 +484,7 @@ internal class PushPairing(private val app:SubmarineApp) {
                     if(response.getString("request")==pending.nonce && pending.reply.isEmpty()) {
                         save(record.copy(requester=pending.copy(reply=data).nextStage()))
                         Diagnostics.info { "push pairing reply downloaded" }
-                    }
+                    } else if(pending.reply.isEmpty()) Diagnostics.info { "push pairing reply belongs to an earlier request" }
                 }
             } catch(e:CancellationException) { throw e }
             catch(_:Exception) { /* An invalid or unrelated packet must not replace a waiting request. */ }

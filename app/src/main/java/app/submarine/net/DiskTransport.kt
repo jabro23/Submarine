@@ -172,6 +172,7 @@ class DiskTransport internal constructor(
     private val transferProgress=MutableStateFlow<Map<String,Float>>(emptyMap())
     internal val attachmentProgress=transferProgress.asStateFlow()
     @Volatile private var focusedInternetPeer:String?=null
+    @Volatile private var focusedInternetSince=0L
     private val yggAdvertised=ConcurrentHashMap<String,Pair<String,Long>>()
     @Volatile private var focusedGroup:String?=null
     private val sharedReceiveWake=Channel<Unit>(Channel.CONFLATED)
@@ -199,6 +200,7 @@ class DiskTransport internal constructor(
     internal fun focusInternetChat(peer:String?) {
         if(focusedInternetPeer!=peer) {
             focusedInternetPeer=peer
+            focusedInternetSince=android.os.SystemClock.elapsedRealtime()
             if(peer!=null) receiveWake.trySend(Unit)
         }
         internet?.focus(peer)
@@ -1018,14 +1020,14 @@ class DiskTransport internal constructor(
         if(name==LIVE_PROFILE || isDiskControlFile(name)) {
             val encrypted=repo.cloudCrypto.encrypt(peer,compressed)
             if(pairingNonce!=null && mailbox is DiskApi) {
-                var fallback=name==PAIR_REPLY_FILE || peerRegularSmallFileReadiness(peer.id)!=true
                 try { mailbox.upload("$root/$name",encrypted) }
                 catch(e:CancellationException) { throw e }
                 catch(e:Exception) {
                     if(e is DiskHttpException && e.status in setOf(401,429,507)) throw e
-                    fallback=true
                 }
-                if(fallback) mailbox.uploadSmall("$root/${pairingMetadataFile(name,pairingNonce).removeSuffix(".meta")}.bin",encrypted)
+                // Enrollment packets are infrequent. A nonce-specific immutable copy also
+                // survives public listing caches that may hide an overwritten legacy file.
+                mailbox.uploadSmall("$root/${pairingMetadataFile(name,pairingNonce).removeSuffix(".meta")}.bin",encrypted)
             } else mailbox.upload("$root/$name",encrypted)
             return true
         }
@@ -1116,6 +1118,21 @@ class DiskTransport internal constructor(
             catch(e:Exception) {
                 app.submarine.Diagnostics.info { "push pairing reply probe: ${if(e is DiskHttpException) e.status else e.javaClass.simpleName}" }
             }
+        }
+    }
+
+    internal suspend fun fetchFocusedPairingRequest() {
+        if(!repo.ready.value || !app.submarine.BackgroundConnection.visible || callHandshakeInProgress() || api.rateLimitRemainingMillis()>0L) return
+        if(android.os.SystemClock.elapsedRealtime()-focusedInternetSince>120_000L) return
+        val peer=repo.state.value.peers.firstOrNull { it.id==focusedInternetPeer && it.diskUrl.isNotEmpty() } ?: return
+        val pairing=pushPairing ?: return
+        val remote="/"+pair(peer.id,repo.identity.id)
+        try {
+            val payload=decodeMailboxPayload(peer,mailbox.download(peer.diskUrl,"$remote/$PAIR_REQUEST_FILE"))
+            payload.packet?.data?.let { pairing.receive(peer,PAIR_REQUEST_FILE,it) }
+        } catch(e:CancellationException) { throw e }
+        catch(e:Exception) {
+            if(e !is DiskHttpException || e.status!=404) app.submarine.Diagnostics.info { "push pairing request probe: ${if(e is DiskHttpException) e.status else e.javaClass.simpleName}" }
         }
     }
     private suspend fun listIncoming(peer:Peer):Map<String,String> {
