@@ -35,6 +35,8 @@
     <string name="push_checking">Connecting to the relay…</string>
     <string name="push_registered">Device registered</string>
     <string name="push_offline">The relay or Firebase is unavailable. Scheduled background checks still apply.</string>
+    <string name="push_firebase_offline_fallback">Firebase could not provide an FCM token. Scheduled background checks still apply.</string>
+    <string name="push_relay_offline_fallback">The relay is unavailable. The FCM token is ready. Scheduled background checks still apply.</string>
     <string name="push_incompatible">Check the connection ticket, Firebase project and relay signature</string>
     <string name="push_auth_failed">Registration expired or was revoked. Check the connection or get a new ticket.</string>
     <string name="push_unconfirmed">Waiting for registration confirmation from the relay</string>

@@ -107,8 +107,8 @@ private class FingerprintRepository(private val expected:String?):HostKeyReposit
 
 internal data class Device(val id:String,val status:String,val until:Long,val wake:Int,val call:Int,val name:String,val model:String,
     val profile:String,val platform:String="android")
-internal data class EnrollmentRequest(val nonce:String,val profile:String,val expires:Long,val decision:String)
-internal data class EnrollmentProfile(val id:String,val allowed:Boolean,val withdrawn:Boolean,val blocked:Boolean)
+internal data class EnrollmentRequest(val nonce:String,val profile:String,val expires:Long,val decision:String,val label:String="")
+internal data class EnrollmentProfile(val id:String,val allowed:Boolean,val withdrawn:Boolean,val blocked:Boolean,val label:String="")
 internal data class RelayStatus(val devices:List<Device>,val operatorConfigured:Boolean,
     val enrollmentMode:String?,val requests:List<EnrollmentRequest>,val profiles:List<EnrollmentProfile>?,
     val testPush:Boolean,val requestDeviceInfo:Boolean,val batchApproval:Boolean)
@@ -220,12 +220,12 @@ internal class RelaySsh(context:Context) {
         },result.getBoolean("operatorConfigured"),result.optString("enrollmentMode").takeIf { it in setOf("manual","automatic","first-time") },
             List(size) { index ->
                 val row=checkNotNull(requests).getJSONObject(index)
-                EnrollmentRequest(row.getString("nonce"),row.getString("profile"),row.getLong("expires"),row.getString("decision"))
+                EnrollmentRequest(row.getString("nonce"),row.getString("profile"),row.getLong("expires"),row.getString("decision"),row.optString("label"))
             },result.optJSONArray("enrollmentProfiles")?.let { values ->
                 require(values.length()<=128)
                 List(values.length()) { index ->
                     val row=values.getJSONObject(index)
-                    EnrollmentProfile(row.getString("profile"),row.getBoolean("allowed"),row.getBoolean("withdrawn"),row.getBoolean("blocked"))
+                    EnrollmentProfile(row.getString("profile"),row.getBoolean("allowed"),row.getBoolean("withdrawn"),row.getBoolean("blocked"),row.optString("label"))
                 }
             },result.optBoolean("testPush"),result.optBoolean("requestDeviceInfo"),result.optBoolean("batchApproval"))
     }

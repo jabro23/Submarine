@@ -79,7 +79,11 @@ import kotlinx.coroutines.launch
         RelayStage.OFF -> R.string.push_off
         RelayStage.CONNECTING -> R.string.push_checking
         RelayStage.REGISTERED -> R.string.push_registered
-        RelayStage.OFFLINE -> R.string.push_offline
+        RelayStage.OFFLINE -> when(status.firebase) {
+            FirebaseStage.UNAVAILABLE -> R.string.push_firebase_offline_fallback
+            FirebaseStage.TOKEN_READY -> R.string.push_relay_offline_fallback
+            else -> R.string.push_offline
+        }
         RelayStage.INCOMPATIBLE -> R.string.push_incompatible
         RelayStage.AUTH_FAILED -> R.string.push_auth_failed
         RelayStage.UNCONFIRMED -> R.string.push_unconfirmed
@@ -178,7 +182,7 @@ import kotlinx.coroutines.launch
             }
         }
     }
-    if(pairing.canCancel) TextButton(onClick={runAction { app.pushPairing.cancel() }},enabled=!busy) {
+    if(pairing.canCancel) FilledTonalButton(onClick={runAction { app.pushPairing.cancel() }},enabled=!busy) {
         Text(stringResource(R.string.ui_cancellation))
     }
     PushPairingReview(pairing,status.stage==RelayStage.REGISTERED,busy) { request,approved ->

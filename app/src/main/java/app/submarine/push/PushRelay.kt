@@ -83,6 +83,7 @@ internal class PushRelay(private val app:SubmarineApp) {
     @Volatile private var nextNetworkAttempt=0L
     private var lastRegistrationAt=0L
     private var lastRegistrationDevice:String?=null
+    private var lastTokenConflictDevice:String?=null
     private var registrationRetry:Job?=null
 
     private fun read():PushSettingsRecord {
@@ -207,7 +208,7 @@ internal class PushRelay(private val app:SubmarineApp) {
         relay.heartbeat(session.descriptor,token)
     }
     suspend fun clearPairingReply() = withPairingSession(RelayApi::clearPairingReply)
-    suspend fun enrollmentCount():Int = withPairingSession(RelayApi::enrollmentCount)
+    suspend fun enrollmentSummary():JSONObject? = withPairingSession(RelayApi::enrollmentSummary)
 
     private suspend fun <T> withPairingSession(action:(RelayApi,PushSession,String)->T):T =
         withContext(Dispatchers.IO) { lock.withLock {
@@ -245,12 +246,13 @@ internal class PushRelay(private val app:SubmarineApp) {
     suspend fun resume():Boolean = withContext(Dispatchers.IO) { lock.withLock {
         val record=read()
         val session=record.active?.takeIf { record.paused && it.profile==repo.identity.id } ?: return@withLock false
-        if(session.until<=System.currentTimeMillis() || state.value.stage==RelayStage.AUTH_FAILED) {
+        if(session.until<=System.currentTimeMillis()) {
             save(record.copy(active=null,paused=false))
             status(null,RelayStage.OFF)
             return@withLock false
         }
         save(record.copy(paused=false))
+        // A temporary authorization/network error must not discard a valid paused lease.
         status(session,RelayStage.CONNECTING)
         scheduleMaintenance(force=true)
         true
@@ -391,12 +393,24 @@ internal class PushRelay(private val app:SubmarineApp) {
                 delay(wait)
                 val ack=relay.status(active,auth.token) ?: continue
                 if(ack.optString("request")!=request.id) continue
+                if(ack.optString("result")=="conflict") {
+                    // A renewed relay lease may still point at an FCM token attached to the old lease.
+                    // Rotate the installation's token once, then register with the current lease.
+                    if(!active.registered && lastTokenConflictDevice!=active.device) {
+                        lastTokenConflictDevice=active.device
+                        withTimeout(10_000) { messaging().deleteToken().result() }
+                        scheduleRegistrationAfterCooldown(12_000)
+                    }
+                    status(active,RelayStage.UNCONFIRMED)
+                    return@withLock
+                }
                 require(ack.optString("result")=="registered" && ack.getLong("until")>now)
                 val registered=active.copy(until=ack.getLong("until"),refreshToken=auth.refresh,registered=true,
                     registrationKey=key,deviceStatisticsSupported=ack.optBoolean("deviceStatistics"))
                 save(read().copy(active=registered))
                 lastRegistrationAt=System.currentTimeMillis()
                 lastRegistrationDevice=registered.device
+                lastTokenConflictDevice=null
                 status(registered,RelayStage.REGISTERED)
                 if(!active.deviceStatisticsSupported && registered.deviceStatisticsSupported && settings.sharePushDeviceStatistics) {
                     scheduleRegistrationAfterCooldown(12_000)

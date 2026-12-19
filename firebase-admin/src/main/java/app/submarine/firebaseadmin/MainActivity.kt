@@ -367,9 +367,11 @@ class MainActivity:ComponentActivity() {
                             for(request in pending) {
                                 AdminCard {
                                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                                        Text(request.profile.take(16))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(request.label.ifBlank { request.profile.take(16) })
+                                            if(request.label.isNotBlank()) Text(request.profile.take(16),style=MaterialTheme.typography.labelSmall)
+                                        }
                                         if(canBatch) {
-                                            Spacer(Modifier.weight(1f))
                                             Checkbox(checked=request.nonce in selectedRequests,enabled=!busy,onCheckedChange={ checked ->
                                                 selectedRequests=if(checked) selectedRequests+request.nonce else selectedRequests-request.nonce
                                             })
@@ -397,9 +399,10 @@ class MainActivity:ComponentActivity() {
                                 }
                             }
                             val search=remember(deviceQuery) { deviceQuery.trim().split(Regex("\\s+")).filter(String::isNotEmpty) }
+                            val labels=status.profiles.orEmpty().associate { it.id to it.label }
                             val matchingDevices=status.devices.filter { device ->
                                 val local=note(device)
-                                matchesDeviceQuery(search,local.name,local.model,device.name,device.model,device.profile,device.id)
+                                matchesDeviceQuery(search,local.name,local.model,device.name,device.model,device.profile,device.id,labels[device.profile].orEmpty())
                             }
                             val matchingProfileIds=matchingDevices.mapTo(hashSetOf()) { it.profile }
                             TextField(deviceQuery,{deviceQuery=it.take(128)},Modifier.fillMaxWidth(),singleLine=true,
@@ -427,7 +430,7 @@ class MainActivity:ComponentActivity() {
                                         label={Text(stringResource(R.string.profile_fingerprint))})
                                     AdminButton(stringResource(R.string.grant_enrollment),{profilePermission(profileFingerprint.lowercase(),true)},
                                         enabled=!busy && profileFingerprint.matches(Regex("[a-fA-F0-9]{64}")))
-                                    val matchingProfiles=profiles.filter { it.id in matchingProfileIds || matchesDeviceQuery(search,it.id) }
+                                    val matchingProfiles=profiles.filter { it.id in matchingProfileIds || matchesDeviceQuery(search,it.id,it.label) }
                                     if(matchingProfiles.isEmpty() && search.isNotEmpty())
                                         Text(stringResource(R.string.device_search_empty),style=MaterialTheme.typography.bodySmall)
                                     for(profile in matchingProfiles) key(profile.id) {
@@ -438,8 +441,8 @@ class MainActivity:ComponentActivity() {
                                                     val local=note(device)
                                                     local.copy(name=local.name.ifBlank { device.name },model=local.model.ifBlank { device.model }).title
                                                 }.filter { it.isNotBlank() }.distinct()
-                                                Text(titles.joinToString(" · ").ifBlank { profile.id.take(16) },style=MaterialTheme.typography.titleMedium)
-                                                if(titles.isNotEmpty()) Text(profile.id.take(16),style=MaterialTheme.typography.labelSmall)
+                                                Text(titles.joinToString(" · ").ifBlank { profile.label.ifBlank { profile.id.take(16) } },style=MaterialTheme.typography.titleMedium)
+                                                if(titles.isNotEmpty() || profile.label.isNotBlank()) Text(profile.id.take(16),style=MaterialTheme.typography.labelSmall)
                                                 if(devices.isEmpty()) Text(stringResource(R.string.device_registration_pending),style=MaterialTheme.typography.bodySmall)
                                                 for(device in devices) {
                                                     val local=note(device)
@@ -484,7 +487,7 @@ class MainActivity:ComponentActivity() {
                                     var actionsExpanded by rememberSaveable { mutableStateOf(false) }
                                     AdminCard(compact=true) {
                                             val local=note(device)
-                                            val details=local.copy(name=local.name.ifBlank { device.name },model=local.model.ifBlank { device.model })
+                                            val details=local.copy(name=local.name.ifBlank { device.name.ifBlank { labels[device.profile].orEmpty() } },model=local.model.ifBlank { device.model })
                                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),
                                                 verticalAlignment=Alignment.CenterVertically) {
                                                 Text(details.title.ifBlank { device.id.take(12) },Modifier.weight(1f),

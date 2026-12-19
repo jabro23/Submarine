@@ -165,6 +165,7 @@ def prepare_enrollment(config, db, remote, account, info, signer, now):
     item=db.execute(f"""SELECT q.* FROM v2_enrollment q WHERE q.result IS NULL AND q.expires>?
         AND (q.decision<>'pending' OR ({AUTO_ENROLLMENT_SQL} AND
              (EXISTS (SELECT 1 FROM v2_enrollment_allow a WHERE a.profile=q.profile) OR
+              EXISTS (SELECT 1 FROM v2_enrolled_profiles h WHERE h.profile=q.profile) OR
               (SELECT count(*) FROM v2_enrolled_profiles WHERE first_auto_at>?)<8)))
         ORDER BY q.expires LIMIT 1""",(now,now-86_400_000)).fetchone()
     if not item:
@@ -225,6 +226,26 @@ def set_operator(db, remote, device, now):
         db.execute("INSERT OR REPLACE INTO v2_meta VALUES ('pairing-operator',?)",(device,))
 
 
+def known_label_profiles(db):
+    return {row[0] for row in db.execute("""SELECT profile FROM v2_enrollment
+        UNION SELECT profile FROM v2_enrollment_allow UNION SELECT profile FROM v2_enrolled_profiles
+        UNION SELECT profile FROM v2_devices WHERE profile IS NOT NULL
+        UNION SELECT profile FROM v2_enrollment_withdrawn UNION SELECT profile FROM v2_blocked_profiles""")}
+
+
+def store_profile_labels(db, labels):
+    if not isinstance(labels,dict) or not 1<=len(labels)<=8:
+        raise ValueError("profile labels")
+    known=known_label_profiles(db)
+    for profile,label in labels.items():
+        if not hex_id(profile,64) or profile not in known or not isinstance(label,str) or not 1<=len(label)<=80:
+            raise ValueError("profile label")
+        if not label.strip() or any(ord(char)<32 or ord(char)==127 for char in label):
+            raise ValueError("profile label")
+    with transaction(db):
+        db.executemany("INSERT OR REPLACE INTO v2_profile_labels VALUES (?,?)",labels.items())
+
+
 def publish_enrollment_summary(db, remote, signer, now, previous):
     operator=db.execute("""SELECT device,epoch FROM v2_devices JOIN v2_meta ON value=device
                            WHERE key='pairing-operator' AND deadline>? AND token IS NOT NULL""",(now,)).fetchone()
@@ -232,11 +253,14 @@ def publish_enrollment_summary(db, remote, signer, now, previous):
         return None
     count=db.execute("SELECT count(*) FROM v2_enrollment WHERE decision='pending' AND expires>?",(now,)).fetchone()[0]
     device,epoch=operator["device"],operator["epoch"]
-    key=(device,epoch,count)
+    labelled={row[0] for row in db.execute("SELECT profile FROM v2_profile_labels")}
+    missing=sorted(known_label_profiles(db)-labelled)[:64]
+    key=(device,epoch,count,tuple(missing))
     if previous and previous[0]==key and now-previous[1]<60_000:
         return previous
     remote.change("PUT",f"status/{device}/enrollment",signed(signer,
-        {"device":device,"epoch":epoch,"pending":count,"issuedAt":now,"until":now+90_000}))
+        {"device":device,"epoch":epoch,"pending":count,"issuedAt":now,"until":now+90_000,
+         "missingLabels":missing}))
     return key,now
 
 
@@ -280,6 +304,16 @@ def serve_operator(config, db, remote, account, info, signer, now):
         intent=approval.get("intent") if isinstance(approval,dict) else None
         if intent=="queue":
             enqueue_request(config,db,approval["envelope"],device,now)
+            label=approval.get("label")
+            if label:
+                try:
+                    store_profile_labels(db,{approval["envelope"]["request"]["profile"]:label})
+                except ValueError:
+                    pass  # An invalid optional contact label must not reject an enrollment.
+            remote.change("PUT",f"{path}/request",None)
+            return True
+        if intent=="labels":
+            store_profile_labels(db,approval["labels"])
             remote.change("PUT",f"{path}/request",None)
             return True
         if intent in ("approve","reject"):

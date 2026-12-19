@@ -27,6 +27,8 @@ import javax.crypto.spec.SecretKeySpec
 internal const val PAIR_REQUEST_FILE="push-pair-request.bin"
 internal const val PAIR_REPLY_FILE="push-pair-reply.bin"
 private const val RECORD="push-pairing-v1"
+private const val REPLY_RETRY_INTERVAL=5*60_000L
+private const val MAX_REQUEST_RENEWALS=2
 
 internal enum class PairingNotice { NONE, EXPIRED, FAILED, DECLINED }
 internal data class PairingState(val canRequest:Boolean=false,val waiting:Boolean=false,val incomingName:String="",
@@ -81,15 +83,32 @@ internal class PushPairing(private val app:SubmarineApp) {
         val visible=withContext(Dispatchers.Main.immediate) {
             ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         }
-        val count=if(visible && repo.identity.id==operator && !app.profileSession.signedOut.value &&
+        val summary=if(visible && repo.identity.id==operator && !app.profileSession.signedOut.value &&
             relay.status.value.stage==RelayStage.REGISTERED) {
-            try { relay.enrollmentCount() }
+            try { relay.enrollmentSummary() }
             catch(e:CancellationException) { throw e }
-            catch(_:Exception) { 0 }
-        } else 0
+            catch(_:Exception) { null }
+        } else null
         lock.withLock {
-            relayQueued=count
+            refresh()
+            relayQueued=summary?.optInt("pending") ?: 0
             publish()
+        }
+        // The signed summary only lists profiles that already exist in the relay.
+        // Populate their labels from the operator's own trusted contacts when the mailbox is idle.
+        val idle=lock.withLock { record.operator==null && record.waiting.none { !it.submitted || it.decision.isNotEmpty() } }
+        val missing=summary?.optJSONArray("missingLabels") ?: return
+        if(!idle) return
+        val labels=JSONObject()
+        for(index in 0 until minOf(missing.length(),64)) {
+            val profile=missing.optString(index)
+            if(profile.isHex(64)) contactLabel(profile)?.let { labels.put(profile,it) }
+            if(labels.length()>=8) break
+        }
+        if(labels.length()>0) {
+            try { relay.submitPairing(JSONObject().put("intent","labels").put("labels",labels).toString()) }
+            catch(e:CancellationException) { throw e }
+            catch(_:Exception) { /* Busy mailbox. Retry on the next signed summary. */ }
         }
     }
 
@@ -127,6 +146,9 @@ internal class PushPairing(private val app:SubmarineApp) {
     private fun contact(uid:String)=repo.state.value.peers.firstOrNull {
         it.id==uid && it.diskUrl.isNotEmpty() && it.signingKey.isNotEmpty() && it.encryptionKey.isNotEmpty()
     }
+
+    private fun contactLabel(uid:String)=contact(uid)?.displayName?.filter { it.code>=32 && it.code!=127 }
+        ?.trim()?.take(80)?.takeIf { it.isNotBlank() }
     private fun publish() {
         val active=record.operator
         val deciding=active?.takeIf { it.relayQueued && it.reply.isEmpty() && it.decision.isEmpty() }
@@ -148,15 +170,19 @@ internal class PushPairing(private val app:SubmarineApp) {
         lock.withLock {
             refresh()
             if(!ui.value.canRequest || relay.status.value.enabled || record.requester!=null) return@withLock
-            val key=X25519PrivateKeyParameters(random)
-            val request=JSONObject().put("relay",checkNotNull(relay.standard).relayId)
-                .put("profile",repo.identity.id).put("nonce",ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it.toInt() and 255) })
-                .put("expires",System.currentTimeMillis()+PAIRING_TTL).put("replyKey",sprEncode(key.generatePublicKey().encoded))
-            request.put("signature",sprEncode(repo.identity.sign(context("submarine-push/pair/request/v1",request))))
             notice=PairingNotice.NONE
-            save(record.copy(requester=PendingPair(repo.identity.id,operator,request.toString(),sprEncode(key.encoded)).restore()))
+            save(record.copy(requester=newRequest(0)))
         }
         app.disk.wakePairing()
+    }
+
+    private fun newRequest(renewals:Int):PendingPair {
+        val key=X25519PrivateKeyParameters(random)
+        val request=JSONObject().put("relay",checkNotNull(relay.standard).relayId)
+            .put("profile",repo.identity.id).put("nonce",ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it.toInt() and 255) })
+            .put("expires",System.currentTimeMillis()+PAIRING_TTL).put("replyKey",sprEncode(key.generatePublicKey().encoded))
+        request.put("signature",sprEncode(repo.identity.sign(context("submarine-push/pair/request/v1",request))))
+        return checkNotNull(PendingPair(repo.identity.id,operator,request.toString(),sprEncode(key.encoded),renewals=renewals).restore())
     }
 
     suspend fun cancel()=withContext(Dispatchers.IO) { lock.withLock {
@@ -195,7 +221,7 @@ internal class PushPairing(private val app:SubmarineApp) {
         refresh()
         if(delivery.file==PAIR_REQUEST_FILE) {
             val pending=record.requester?.takeIf { it.peer==peer && it.request==delivery.data } ?: return@withLock
-            save(record.copy(requester=pending.copy(sent=true).nextStage()))
+            save(record.copy(requester=pending.copy(sent=true,sentAt=System.currentTimeMillis()).nextStage()))
         } else {
             val pending=record.operator?.takeIf { it.peer==peer &&
                 (if(it.approved) it.reply else decline(it.nonce))==delivery.data } ?: return@withLock
@@ -223,6 +249,13 @@ internal class PushPairing(private val app:SubmarineApp) {
                 pending.attempts>=MAX_PAIRING_ATTEMPTS && now>=pending.nextAttempt) {
                 notice=PairingNotice.FAILED
                 save(record.copy(requester=null))
+            }
+            if(pending!=null && pending.sent && pending.reply.isEmpty() && pending.renewals<MAX_REQUEST_RENEWALS &&
+                now-(pending.sentAt.takeIf { it>0 } ?: (pending.expires-PAIRING_TTL))>=REPLY_RETRY_INTERVAL*(pending.renewals+1)) {
+                // A server-side approval can expire while its encrypted reply is delayed by the disk.
+                // Renew with a fresh nonce and reply key; the relay deduplicates the previous request.
+                save(record.copy(requester=newRequest(pending.renewals+1)))
+                app.disk.wakePairing()
             }
             if(active!=null && active.attempts>=MAX_PAIRING_ATTEMPTS && now>=active.nextAttempt) {
                 if(active.relayQueued && active.submitted && active.reply.isEmpty()) {
@@ -265,7 +298,9 @@ internal class PushPairing(private val app:SubmarineApp) {
             } else if(!work.submitted) {
                 val spki=android.util.Base64.decode(checkNotNull(contact(work.peer)).signingKey,android.util.Base64.DEFAULT)
                 val request=JSONObject().put("spki",sprEncode(spki)).put("request",JSONObject(work.request))
-                val envelope=if(work.relayQueued) JSONObject().put("intent","queue").put("envelope",request) else request
+                val envelope=if(work.relayQueued) JSONObject().put("intent","queue").put("envelope",request).apply {
+                    contactLabel(work.peer)?.let { put("label",it) }
+                } else request
                 relay.submitPairing(envelope.toString())
                 updateOperator(work,work.copy(submitted=true).nextStage())
             } else if(work.relayQueued && work.decision.isNotEmpty() && !work.decisionSent) {
@@ -312,12 +347,29 @@ internal class PushPairing(private val app:SubmarineApp) {
         mac.init(SecretKeySpec(ByteArray(32),"HmacSHA256"))
         mac.init(SecretKeySpec(mac.doFinal(shared),"HmacSHA256"))
         val aes=mac.doFinal(associated+byteArrayOf(1))
-        val ticket=relay.preview(Cipher.getInstance("AES/GCM/NoPadding").run {
+        val raw=Cipher.getInstance("AES/GCM/NoPadding").run {
             init(Cipher.DECRYPT_MODE,SecretKeySpec(aes,"AES"),GCMParameterSpec(128,box.copyOfRange(32,44)))
             updateAAD(associated)
             doFinal(box,44,box.size-44).decodeToString()
-        },true)
-        require(ticket.until<=pending.expires && pending.fresh(repo.identity.id,System.currentTimeMillis()))
+        }
+        val decoded=codec.decodeFromString<RelayTicket>(raw)
+        val now=System.currentTimeMillis()
+        require(decoded.descriptor==descriptor && decoded.until<=pending.expires && pending.fresh(repo.identity.id,now))
+        if(decoded.until<=now) {
+            lock.withLock {
+                if(record.requester==pending) {
+                    if(pending.renewals<MAX_REQUEST_RENEWALS) {
+                        save(record.copy(requester=newRequest(pending.renewals+1)))
+                        app.disk.wakePairing()
+                    } else {
+                        notice=PairingNotice.EXPIRED
+                        save(record.copy(requester=null))
+                    }
+                }
+            }
+            return
+        }
+        val ticket=relay.preview(raw,true)
         relay.enable(ticket,requireUnused=true)
         if(relay.status.value.enabled) lock.withLock {
             if(record.requester==pending) {

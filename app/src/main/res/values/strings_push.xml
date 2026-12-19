@@ -35,6 +35,8 @@
     <string name="push_checking">Подключение к Relay…</string>
     <string name="push_registered">Устройство зарегистрировано</string>
     <string name="push_offline">Relay или Firebase недоступен. Фоновая проверка сообщений работает по расписанию.</string>
+    <string name="push_firebase_offline_fallback">Firebase не выдал токен FCM. Фоновая проверка сообщений работает по расписанию.</string>
+    <string name="push_relay_offline_fallback">Relay недоступен. Токен FCM получен. Фоновая проверка сообщений работает по расписанию.</string>
     <string name="push_incompatible">Проверьте билет, проект Firebase и подпись Relay</string>
     <string name="push_auth_failed">Регистрация истекла или была отозвана. Проверьте подключение или получите новый билет.</string>
     <string name="push_unconfirmed">Ожидаем подтверждение регистрации от Relay</string>

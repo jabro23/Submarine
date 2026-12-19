@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from relay_protocol import identity_uid, lines, millis
 from pairing_lab import (REQUEST_TTL, approve_request, approve_requests, decide_request, enqueue_request, make_request, open_response,
                          publish_enrollment_summary,
-                         prepare_enrollment, publish_enrollment, serve_operator, set_operator)
+                         prepare_enrollment, publish_enrollment, serve_operator, set_operator, store_profile_labels)
 from relay_state import connect
 from relay_transport import RemoteError, b64, json_bytes, session, unb64
 from relay_v2 import (DAILY_SLOTS, SCHEMA, EnrollmentPolicyChanged, Fcm, FcmDispatch, admin_devices, admin_device_signal, admin_enrollment_permission,
@@ -340,7 +340,13 @@ class RelayV2Tests(unittest.TestCase):
         signer.public_key().verify(unb64(record["signature"]),lines("submarine-push/record/v2",record["data"]))
         payload=json.loads(unb64(record["data"]))
         self.assertEqual(payload,{"device":operator.device,"epoch":operator.epoch,"pending":1,
-                                  "issuedAt":self.now+2,"until":self.now+90_002})
+                                  "issuedAt":self.now+2,"until":self.now+90_002,
+                                  "missingLabels":sorted([operator.profile.uid,profile.uid])})
+        store_profile_labels(self.db,{profile.uid:"S22"})
+        from relay_v2 import admin_enrollment_requests
+        self.assertEqual(admin_enrollment_requests(self.db,self.now)[0]["label"],"S22")
+        with self.assertRaises(ValueError):
+            store_profile_labels(self.db,{"f"*64:"Unknown"})
 
     def test_week_long_request_keeps_short_ticket_and_cannot_replay_after_ticket_expiry(self):
         profile=self.profile()
@@ -409,9 +415,20 @@ class RelayV2Tests(unittest.TestCase):
         self.db.execute("DELETE FROM v2_enrollment WHERE nonce=?",(nonce,))
         enqueue(operator.device,self.now)
         self.assertTrue(prepare_enrollment(self.config,self.db,remote,account,{},signer,self.now))
+        store_profile_labels(self.db,{profile.uid:"samsung"})
+        permission=next(row for row in admin_enrollment_profiles(self.db) if row["profile"]==profile.uid)
+        self.assertTrue(permission["allowed"])
+        self.assertEqual(permission["label"],"samsung")
         device=self.db.execute("SELECT device FROM v2_devices WHERE profile=?",(profile.uid,)).fetchone()[0]
-        admin_revoke_device(self.db,remote,device)
+        # A profile with a prior approval can reconnect using the same trusted operator.
         later=self.now+360_000
+        enqueue(operator.device,later)
+        self.assertTrue(prepare_enrollment(self.config,self.db,remote,account,{},signer,later))
+        admin_revoke_device(self.db,remote,device)
+        permission=next(row for row in admin_enrollment_profiles(self.db) if row["profile"]==profile.uid)
+        self.assertFalse(permission["allowed"])
+        self.assertTrue(permission["withdrawn"])
+        later+=360_000
         enqueue(operator.device,later)
         self.assertFalse(prepare_enrollment(self.config,self.db,remote,account,{},signer,later))
         admin_enrollment_permission(self.db,profile.uid,True)

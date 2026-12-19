@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS v2_devices (
 );
 CREATE INDEX IF NOT EXISTS v2_profile ON v2_devices(profile);
 CREATE TABLE IF NOT EXISTS v2_device_statistics (device TEXT PRIMARY KEY,name TEXT NOT NULL,model TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS v2_profile_labels (profile TEXT PRIMARY KEY,label TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS v2_seen (device TEXT,id TEXT,until INTEGER NOT NULL,PRIMARY KEY(device,id));
 CREATE TABLE IF NOT EXISTS v2_slots (
  device TEXT,kind TEXT,fingerprint TEXT,ack TEXT,deadline INTEGER,due INTEGER,attempts INTEGER DEFAULT 0,
@@ -79,8 +80,7 @@ AUTO_ENROLLMENT_SQL = """
     AND ((SELECT value FROM v2_meta WHERE key='enrollment-mode') IN ('automatic','first-time')
          AND EXISTS (SELECT 1 FROM v2_enrollment_allow a WHERE a.profile=q.profile)
       OR (SELECT value FROM v2_meta WHERE key='enrollment-mode')='first-time'
-         AND q.origin=(SELECT value FROM v2_meta WHERE key='pairing-operator')
-         AND NOT EXISTS (SELECT 1 FROM v2_enrolled_profiles h WHERE h.profile=q.profile))
+         AND q.origin=(SELECT value FROM v2_meta WHERE key='pairing-operator'))
 """
 
 
@@ -580,7 +580,8 @@ def reserve_tickets(config, db, remote, account, info, count, *, approval=None, 
                 AND {AUTO_ENROLLMENT_SQL}""",
                 (nonce,profile)).fetchone():
                 raise EnrollmentPolicyChanged()
-            first_auto = automatic and not db.execute("SELECT 1 FROM v2_enrollment_allow WHERE profile=?",(profile,)).fetchone()
+            first_auto = automatic and not db.execute("""SELECT 1 FROM v2_enrollment_allow WHERE profile=?
+                UNION SELECT 1 FROM v2_enrolled_profiles WHERE profile=?""",(profile,profile)).fetchone()
             if first_auto and db.execute("SELECT count(*) FROM v2_enrolled_profiles WHERE first_auto_at>?",
                                          (now-86_400_000,)).fetchone()[0]>=8:
                 raise EnrollmentPolicyChanged()
@@ -668,22 +669,31 @@ def admin_device_signal(db, config, sender, device, now, kind="test"):
 
 
 def admin_enrollment_requests(db, now):
-    return [dict(row) for row in db.execute("""SELECT nonce,profile,expires,decision,
-                     result IS NOT NULL AS ready FROM v2_enrollment WHERE expires>? ORDER BY expires""",(now,))]
+    return [{key:value for key,value in dict(row).items() if value is not None} for row in db.execute("""SELECT
+                     q.nonce,q.profile,q.expires,q.decision,q.result IS NOT NULL AS ready,l.label
+                     FROM v2_enrollment q LEFT JOIN v2_profile_labels l ON l.profile=q.profile
+                     WHERE q.expires>? ORDER BY q.expires""",(now,))]
 
 
 def admin_enrollment_profiles(db):
     rows=db.execute("""WITH known(profile) AS (
         SELECT profile FROM v2_enrollment_allow UNION SELECT profile FROM v2_enrollment_withdrawn
         UNION SELECT profile FROM v2_blocked_profiles UNION SELECT profile FROM v2_devices WHERE profile IS NOT NULL
+        UNION SELECT profile FROM v2_enrolled_profiles
     )
     SELECT profile,
-        profile IN (SELECT profile FROM v2_enrollment_allow) AS allowed,
+        (profile IN (SELECT profile FROM v2_enrollment_allow) OR (
+            (SELECT value FROM v2_meta WHERE key='enrollment-mode')='first-time' AND
+            profile IN (SELECT profile FROM v2_enrolled_profiles))) AND
+            profile NOT IN (SELECT profile FROM v2_enrollment_withdrawn) AND
+            profile NOT IN (SELECT profile FROM v2_blocked_profiles) AS allowed,
         profile IN (SELECT profile FROM v2_enrollment_withdrawn) AS withdrawn,
-        profile IN (SELECT profile FROM v2_blocked_profiles) AS blocked
+        profile IN (SELECT profile FROM v2_blocked_profiles) AS blocked,
+        (SELECT label FROM v2_profile_labels WHERE v2_profile_labels.profile=known.profile) AS label
     FROM known ORDER BY blocked DESC,withdrawn DESC,allowed DESC,profile LIMIT 128""")
     return [{"profile":row["profile"],"allowed":bool(row["allowed"]),
-             "withdrawn":bool(row["withdrawn"]),"blocked":bool(row["blocked"])} for row in rows]
+             "withdrawn":bool(row["withdrawn"]),"blocked":bool(row["blocked"]),
+             **({"label":row["label"]} if row["label"] else {})} for row in rows]
 
 
 def admin_enrollment_permission(db, profile, allowed):

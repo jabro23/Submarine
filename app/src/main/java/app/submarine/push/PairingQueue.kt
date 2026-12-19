@@ -11,7 +11,8 @@ internal const val PAIRING_CLOCK_MARGIN=5_000L
     val profile:String,val peer:String,val request:String,val key:String="",
     val approved:Boolean=false,val submitted:Boolean=false,val sent:Boolean=false,val reply:String="",
     val nonce:String="",val expires:Long=0,val attempts:Int=0,val nextAttempt:Long=0,
-    val relayQueued:Boolean=false,val decision:String="",val decisionSent:Boolean=false
+    val relayQueued:Boolean=false,val decision:String="",val decisionSent:Boolean=false,
+    val sentAt:Long=0,val renewals:Int=0
 ) {
     fun fresh(profile:String,now:Long)=this.profile==profile && expires-now in 1L..(PAIRING_TTL+PAIRING_CLOCK_MARGIN)
     fun ready(now:Long)=now<expires && attempts<MAX_PAIRING_ATTEMPTS && now>=nextAttempt

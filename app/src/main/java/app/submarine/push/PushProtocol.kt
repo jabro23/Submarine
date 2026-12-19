@@ -185,16 +185,17 @@ internal class RelayApi(private val settings:PushFirebaseConfig) {
     fun clearPairingReply(session:PushSession,token:String) {
         request(address(session.descriptor,"pairingBox/${session.device}/reply",token),"DELETE")
     }
-    fun enrollmentCount(session:PushSession,token:String):Int {
+    fun enrollmentSummary(session:PushSession,token:String):JSONObject? {
         val result=request("${address(session.descriptor,"status/${session.device}/enrollment")}?auth=${encode(token)}")
-        if(result=="null") return 0
+        if(result=="null") return null
         val status=readRelayRecord(session.descriptor,JSONObject(result))
         val now=System.currentTimeMillis()
         val issued=status.getLong("issuedAt")
         val until=status.getLong("until")
         require(status.getString("device")==session.device && status.getString("epoch")==session.epoch)
-        if(issued>now+5_000 || until<=now || until-issued !in 1L..90_000L) return 0
-        return status.getInt("pending").also { require(it in 0..MAX_PAIRING_WAITING) }
+        if(issued>now+5_000 || until<=now || until-issued !in 1L..90_000L) return null
+        require(status.getInt("pending") in 0..MAX_PAIRING_WAITING)
+        return status
     }
     fun status(session:PushSession,token:String):JSONObject? {
         val url="${session.descriptor.databaseUrl}/spr_v2/${session.descriptor.relayId}/status/${session.device}.json?auth=${encode(token)}"
