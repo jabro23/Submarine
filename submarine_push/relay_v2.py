@@ -17,6 +17,8 @@ import sqlite3
 import threading
 import time
 
+import web_push
+
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -43,6 +45,7 @@ CREATE TABLE IF NOT EXISTS v2_devices (
  profile TEXT,spki BLOB,token TEXT UNIQUE,allow TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS v2_profile ON v2_devices(profile);
+CREATE TABLE IF NOT EXISTS v2_web_badges (device TEXT PRIMARY KEY, issued INTEGER NOT NULL, count INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS v2_device_statistics (device TEXT PRIMARY KEY,name TEXT NOT NULL,model TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS v2_profile_labels (profile TEXT PRIMARY KEY,label TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS v2_seen (device TEXT,id TEXT,until INTEGER NOT NULL,PRIMARY KEY(device,id));
@@ -94,6 +97,8 @@ class Realtime(Database):
 class Fcm(Messaging):
     def send_signal(self, token, data, ttl):
         kind = data["kind"]
+        if token.startswith(web_push.PREFIX):
+            return web_push.send_signal(self.client, token, data, ttl)
         if token.startswith("ios|"):
             headers = {"apns-push-type": "background", "apns-priority": "5",
                        "apns-expiration": str(int(time.time()) + ttl)}
@@ -192,7 +197,7 @@ def decode_request(relay, enc, device, kind, value, lease, now):
         if not fields <= set(body) <= fields | {"statistics", "platform"}:
             raise ValueError("register body")
         platform = body.get("platform", "android")
-        if platform not in ("android", "ios"):
+        if platform not in ("android", "ios", "web"):
             raise ValueError("platform")
         if "statistics" in body:
             stats = body["statistics"]
@@ -208,10 +213,13 @@ def decode_request(relay, enc, device, kind, value, lease, now):
             raise ValueError("profile key")
         if not lease["spki"]:
             verify(spki, context + b"\n" + value["box"].encode("ascii"), proof)
-        if not re.fullmatch(r"[A-Za-z0-9_:.-]{20,1024}", body["token"]):
-            raise ValueError("token format")
-        if platform == "ios":
-            body["token"] = "ios|" + body["token"]
+        if platform == "web":
+            body["token"] = web_push.normalize_token(body["token"])
+        else:
+            if not isinstance(body["token"], str) or not re.fullmatch(r"[A-Za-z0-9_:.-]{20,1024}", body["token"]):
+                raise ValueError("token format")
+            if platform == "ios":
+                body["token"] = "ios|" + body["token"]
         if set(body["allow"]) != {"wake", "call"}:
             raise ValueError("permissions")
         for signal_kind in ("wake", "call"):
@@ -221,10 +229,16 @@ def decode_request(relay, enc, device, kind, value, lease, now):
         if set(body) != {"profile"}:
             raise ValueError("revoke body")
     else:
-        if set(body) != {"profile", "targets"}:
+        fields = {"profile", "targets"}
+        if kind == "wake" and "badge" in body:
+            fields.add("badge")
+            if (not lease["token"] or not lease["token"].startswith(web_push.PREFIX)
+                    or type(body["badge"]) is not int or not 0 <= body["badge"] <= 9999):
+                raise ValueError("web badge")
+        if set(body) != fields:
             raise ValueError("signal body")
         body["targets"] = fingerprints(body["targets"], 32)
-        if not body["targets"] or body["profile"] in body["targets"]:
+        if (not body["targets"] and "badge" not in body) or body["profile"] in body["targets"]:
             raise ValueError("targets")
     return body
 
@@ -270,10 +284,14 @@ def ingest_slot(db, relay, enc, device, kind, slot, now=None):
                 result, deadline = "revoked", now
                 db.execute("UPDATE v2_devices SET token=NULL,allow='{}',deadline=? WHERE device=?", (deadline, device))
                 db.execute("DELETE FROM v2_push WHERE device=?", (device,))
+                db.execute("DELETE FROM v2_web_badges WHERE device=?", (device,))
                 db.execute("DELETE FROM v2_device_statistics WHERE device=?", (device,))
             elif db.execute("SELECT 1 FROM v2_devices WHERE token=? AND device<>?", (body["token"], device)).fetchone():
                 result, deadline = "conflict", lease["deadline"]
             else:
+                if lease["token"] != body["token"]:
+                    db.execute("DELETE FROM v2_web_badges WHERE device=?", (device,))
+                    db.execute("DELETE FROM v2_push WHERE device=? AND kind='badge'", (device,))
                 db.execute("UPDATE v2_devices SET profile=?,spki=?,token=?,allow=?,deadline=? WHERE device=?",
                            (profile,body["spki"],body["token"],json_bytes(body["allow"]).decode(),deadline,device))
                 db.execute("INSERT OR IGNORE INTO v2_enrolled_profiles(profile) VALUES (?)",(profile,))
@@ -290,6 +308,17 @@ def ingest_slot(db, relay, enc, device, kind, slot, now=None):
             return
         if not lease["token"]:
             return
+        if "badge" in body:
+            previous_badge = db.execute("SELECT issued FROM v2_web_badges WHERE device=?", (device,)).fetchone()
+            if not previous_badge or value["iat"] >= previous_badge["issued"]:
+                db.execute("INSERT OR REPLACE INTO v2_web_badges VALUES (?,?,?)",
+                           (device, value["iat"], body["badge"]))
+                gate = db.execute("SELECT until FROM v2_rate WHERE device=? AND kind='badge'", (device,)).fetchone()
+                due = max(gate[0] if gate else 0, now + 1000)
+                if due < value["exp"]:
+                    event = f'{value["id"]}:{body["badge"]}:{value["iat"]}'
+                    db.execute("INSERT OR REPLACE INTO v2_push VALUES (?,?,?,?,?,?,0)",
+                               (device, "badge", profile, event, value["exp"], due))
         for target in body["targets"]:
             for dest in db.execute("SELECT * FROM v2_devices WHERE profile=?", (target,)).fetchall():
                 if not accepts(dest, profile, kind, now):
@@ -305,11 +334,11 @@ def ingest_slot(db, relay, enc, device, kind, slot, now=None):
 def ready_pushes(db, now, active_devices=()):
     db.execute("DELETE FROM v2_push WHERE expires<=?", (now,))
     pause = db.execute("SELECT value FROM v2_meta WHERE key='fcm_pause'").fetchone()
-    if pause and int(pause[0]) > now:
-        return []
     excluded = ""
+    if pause and int(pause[0]) > now:
+        excluded = " AND device IN (SELECT device FROM v2_devices WHERE token LIKE 'web|%')"
     if active_devices:
-        excluded = " AND device NOT IN (" + ",".join("?" for _ in active_devices) + ")"
+        excluded += " AND device NOT IN (" + ",".join("?" for _ in active_devices) + ")"
     rows = []
     for condition in ("kind='call'","kind!='call'"):
         rows.extend(db.execute("SELECT * FROM v2_push WHERE due<=? AND "+condition+excluded+
@@ -319,7 +348,12 @@ def ready_pushes(db, now, active_devices=()):
 
 def prepare_push(db, job, now):
     lease = db.execute("SELECT * FROM v2_devices WHERE device=?", (job["device"],)).fetchone()
-    if not lease or not accepts(lease, job["origin"], job["kind"], now):
+    if job["kind"] == "badge":
+        allowed = (lease and lease["deadline"] > now and lease["profile"] == job["origin"]
+                   and lease["token"] and lease["token"].startswith(web_push.PREFIX))
+    else:
+        allowed = lease and accepts(lease, job["origin"], job["kind"], now)
+    if not allowed:
         db.execute("DELETE FROM v2_push WHERE device=? AND kind=? AND event=?",
                    (job["device"],job["kind"],job["event"]))
         return None
@@ -331,6 +365,9 @@ def send_push(config, sender, job, token, now):
         return "expired", 0
     data = {"spr_v": "2", "relay": config.relay_id, "device": job["device"], "kind": job["kind"],
             "event_id": job["event"], "expires": str(job["expires"])}
+    if job["kind"] == "badge":
+        event, count, issued = job["event"].split(":")
+        data.update(event_id=event, badge=count, badge_at=issued)
     try:
         return sender.send_signal(token, data, max(1, (job["expires"]-now)//1000))
     except REMOTE_FAILURE:
@@ -340,7 +377,7 @@ def send_push(config, sender, job, token, now):
 def finish_push(db, job, token, outcome, now):
     result, delay = outcome
     key = (job["device"],job["kind"])
-    if result == "quota":
+    if result == "quota" and not token.startswith(web_push.PREFIX):
         pause = db.execute("SELECT value FROM v2_meta WHERE key='fcm_pause'").fetchone()
         until = max(int(pause[0]) if pause else 0,now+int(delay*1000))
         db.execute("INSERT OR REPLACE INTO v2_meta VALUES ('fcm_pause',?)",(str(until),))
@@ -542,7 +579,7 @@ def run(config, db, remote, fcm, enc, signer, info, account):
                     try:
                         remote.change("PATCH","",{f"{path}/{identifier}":None for path in ("access","status","queue")})
                         with transaction(db):
-                            for table in ("v2_devices","v2_slots","v2_push","v2_rate","v2_seen","v2_budget","v2_delivery_totals","v2_device_statistics"):
+                            for table in ("v2_devices","v2_slots","v2_push","v2_rate","v2_seen","v2_budget","v2_delivery_totals","v2_device_statistics","v2_web_badges"):
                                 db.execute(f"DELETE FROM {table} WHERE device=?",(identifier,))
                     except REMOTE_FAILURE:
                         pass
@@ -627,7 +664,7 @@ def issue_tickets(config, db, remote, account, info, folder, count):
 def admin_devices(db, now):
     rows = db.execute("""
         SELECT d.device,d.profile,d.deadline,d.token IS NOT NULL AS registered,
-               CASE WHEN d.token LIKE 'ios|%' THEN 'ios' ELSE 'android' END AS platform,
+               CASE WHEN d.token LIKE 'web|%' THEN 'ios' WHEN d.token LIKE 'ios|%' THEN 'ios' ELSE 'android' END AS platform,
                wake.count AS wake,call.count AS call,stats.name,stats.model
         FROM v2_devices d
         LEFT JOIN v2_delivery_totals wake ON wake.device=d.device AND wake.kind='wake'

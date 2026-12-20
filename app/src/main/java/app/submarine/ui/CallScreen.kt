@@ -48,7 +48,25 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalSharedTransitionApi::class,ExperimentalLayoutApi::class)
 @Composable fun CallScreen(call: CallState,peer: Peer?,controller: CallController,recordingEnabled:Boolean,videoEnabled:Boolean,openDiskSignIn:(()->Unit)?=null,
-    minimized:Boolean=false,onMinimize:(()->Unit)?=null,avatar: @Composable ()->Unit) {
+    minimized:Boolean=false,onMinimize:(()->Unit)?=null,links:Map<String,LinkState> = emptyMap(),showActivity:Boolean=true,
+    contactPresence:Map<String,Long> = emptyMap(),avatar: (@Composable ()->Unit)?=null) {
+    fun contact(id:String)=peer?.takeIf { it.id==id } ?: controller.contacts.find { it.id==id }
+    fun name(member:RoomMember)=contact(member.id)?.displayName ?: member.name.ifBlank { "Собеседник" }
+    val latestCall by rememberUpdatedState(call)
+    val latestLinks by rememberUpdatedState(links)
+    val latestContactPresence by rememberUpdatedState(contactPresence)
+    val latestShowActivity by rememberUpdatedState(showActivity)
+    val participantAvatar:@Composable (CallState,RoomMember,androidx.compose.ui.unit.Dp)->Unit = { state,member,size ->
+        if(avatar!=null && member.id==state.peer && state.continuingWith==null && state.member==null) avatar()
+        else key(member.id) {
+            val link=latestLinks[member.id]
+            val presence=callPresence(state,member.id,link.confirmedDirectForCall())
+            val last=maxOf(LocalActivityTimes.current?.get(member.id) ?: 0L,latestContactPresence[member.id] ?: 0L)
+            app.submarine.Avatar(name(member),photo=contact(member.id)?.avatar.orEmpty(),size=size,
+                actor=member.id.takeIf { latestShowActivity },directLink=latestShowActivity && presence.direct,
+                activityTime=last.takeIf { latestShowActivity },callOnline=latestShowActivity && presence.online)
+        }
+    }
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var requested by remember(call.id) { mutableStateOf(false) }
@@ -211,6 +229,8 @@ import kotlinx.coroutines.launch
         }) {
             SharedTransitionLayout {
             AnimatedContent(showingVideo,Modifier.fillMaxSize(),transitionSpec={fadeIn() togetherWith fadeOut()},label="videoMode") { video ->
+            val call=latestCall
+            val primary=call.primaryMember()
             val pingModifier=Modifier.sharedBounds(rememberSharedContentState("callPing"),this)
             if(call.turnFailure) {
                 val reveal = remember(call.id) { androidx.compose.animation.core.MutableTransitionState(false).apply { targetState = true } }
@@ -221,8 +241,10 @@ import kotlinx.coroutines.launch
                 var lastVideo by remember(call.id) { mutableStateOf(call) }
                 SideEffect { if(showingVideo) lastVideo=call }
                 val videoCall=if(showingVideo) call else lastVideo
-                val participantName=videoCall.continuingWith?.name ?: peer?.displayName
-                VideoCallScreen(videoCall,participantName,controller,::enableCamera,{inviting=true},pingModifier,avatar)
+                val videoMember=videoCall.primaryMember()
+                VideoCallScreen(videoCall,name(videoMember),controller,::enableCamera,{inviting=true},pingModifier) {
+                    participantAvatar(videoCall,videoMember,96.dp)
+                }
             } else BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                 val panelHeight=maxHeight
                 val compactLandscape=maxWidth>panelHeight
@@ -243,27 +265,24 @@ import kotlinx.coroutines.launch
                     verticalArrangement=Arrangement.spacedBy(if(compactLandscape) 12.dp else 22.dp)) {
                 if(call.member!=null) {
                     Row(horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically) {
-                        listOf("Вы",peer?.displayName ?: "Собеседник",call.member.name).forEach { name ->
+                        Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally) {
+                            app.submarine.Avatar("Вы",size=48.dp)
+                            Text("Вы",style=MaterialTheme.typography.labelSmall)
+                        }
+                        listOf(primary,call.member).forEach { member ->
                             Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally) {
-                                val person=when(name) {
-                                    peer?.displayName -> peer
-                                    call.member.name -> controller.contacts.find { it.id==call.member.id }
-                                    else -> null
-                                }
-                                app.submarine.Avatar(name,size=48.dp,photo=person?.avatar.orEmpty())
-                                Text(name,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,style=MaterialTheme.typography.labelSmall)
+                                participantAvatar(call,member,48.dp)
+                                Text(name(member),maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
                 } else Box(Modifier.size(100.dp),contentAlignment = Alignment.Center) {
                     CallSonar(call,controller)
                     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant,LocalAvatarShape.current),contentAlignment = Alignment.Center) {
-                        val survivor=call.continuingWith
-                        if (survivor == null) avatar() else app.submarine.Avatar(survivor.name,size=84.dp,
-                            photo=controller.contacts.find { it.id==survivor.id }?.avatar.orEmpty())
+                        participantAvatar(call,primary,if(call.continuingWith==null) 96.dp else 84.dp)
                     }
                 }
-                Text(if(call.member!=null) stringResource(LocalizedStrings.ui_group_call) else call.continuingWith?.name ?: peer?.displayName ?: "Собеседник",Modifier.nickShimmer(peer?.id?.takeIf {call.member==null}),color=nickColor(peer?.id?.takeIf {call.member==null}),style = MaterialTheme.typography.headlineMedium)
+                Text(if(call.member!=null) stringResource(LocalizedStrings.ui_group_call) else name(primary),Modifier.nickShimmer(primary.id.takeIf {call.member==null}),color=nickColor(primary.id.takeIf {call.member==null}),style = MaterialTheme.typography.headlineMedium)
                 val detail=when {
                     !call.awaitingVk && (call.phase==CallPhase.INCOMING && !call.conferenceInvite ||
                         call.phase==CallPhase.CONNECTING && call.connectedAt==0L) ->

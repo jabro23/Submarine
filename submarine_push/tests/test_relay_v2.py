@@ -131,6 +131,34 @@ class RelayV2Tests(unittest.TestCase):
         self.assertNotIn("apns", android)
         self.assertEqual(android["android"]["restricted_package_name"], "app.submarine")
 
+    def test_web_registration_badge_and_wake_use_correct_device(self):
+        alice, bob = self.profile(), self.profile()
+        sender, recipient = self.ticket(alice), self.ticket(bob)
+        self.register(sender)
+        web_key = ec.generate_private_key(ec.SECP256R1())
+        web_token = b64(json_bytes({
+            "endpoint": "https://web.push.apple.com/example",
+            "p256dh": b64(web_key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)),
+            "auth": b64(secrets.token_bytes(16)),
+            "vapid": b64((1).to_bytes(32, "big")),
+            "subject": "https://example.org",
+        }))
+        register = {"profile": bob.uid, "spki": b64(bob.spki), "token": web_token,
+                    "platform": "web", "allow": {"wake": [alice.uid], "call": []}}
+        self.ingest(recipient, "register", self.slot(recipient, "register", "register", register))
+        self.ingest(sender, "wake", self.signal(sender, "wake", [bob.uid]))
+        self.db.execute("INSERT OR REPLACE INTO v2_meta VALUES ('fcm_pause',?)",
+                        (str(self.now+60_000),))
+        self.assertTrue(dispatch(self.db, self.config, self, self.now + 2000))
+        self.assertTrue(self.sent[0][0].startswith("web|"))
+        self.assertEqual(self.sent[0][1]["device"], recipient.device)
+        badge = {"profile": bob.uid, "targets": [], "badge": 3}
+        self.ingest(recipient, "wake", self.slot(recipient, "wake", "wake", badge))
+        self.assertTrue(dispatch(self.db, self.config, self, self.now + 2000))
+        self.assertEqual(self.sent[1][1]["kind"], "badge")
+        self.assertEqual(self.sent[1][1]["badge"], "3")
+        self.assertEqual(self.sent[1][1]["device"], recipient.device)
+
     def test_slow_wake_does_not_hold_call_for_another_device(self):
         sender=self.profile()
         a,b,c=self.ticket(sender),self.ticket(self.profile()),self.ticket(self.profile())

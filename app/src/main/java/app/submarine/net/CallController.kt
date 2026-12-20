@@ -22,7 +22,27 @@ data class CallIceRoute(val local:IceEndpoint,val remote:IceEndpoint)
 data class CallState(val id: String,val peer: String,val phase: CallPhase,val incoming: Boolean = false,val connectedAt: Long = 0,val rttMs: Long? = null,val muted: Boolean = false,val speaker: Boolean = false,val detail: String = "",val startedAt: Long = System.currentTimeMillis(),val recording:Boolean=false,val canInvite:Boolean=false,val inviting:Boolean=false,val member:RoomMember?=null,val videoAvailable:Boolean=false,val localVideo:Boolean=false,val remoteVideo:Boolean=false,val frontCamera:Boolean=true,val conferenceInvite:Boolean=false,val videoRequest:Boolean=false,val turnFailure:Boolean=false,val verificationPage:String?=null,val awaitingVk:Boolean=false,val needsVkSetup:Boolean=false,val needsVkLogin:Boolean=false,val authorizationAttempt:String?=null,val automaticVkAttempted:Boolean=false,val iceRoute:CallIceRoute?=null,
     val automaticVkLoginAttempted:Boolean=false,val vkLoginSilently:Boolean=false,
     val continuingWith:RoomMember?=null,val vkAuthorizationInteractive:Boolean=false,val viaRelay:Boolean?=null,
-    val viaYggdrasil:Boolean=false)
+    val viaYggdrasil:Boolean=false,val memberOnline:Boolean=false,val memberViaRelay:Boolean?=null)
+
+private fun selectedCallRoute(report:RTCStatsReport):Pair<Number?,CallIceRoute?> {
+    val items=report.statsMap
+    val selected=items.values.firstNotNullOfOrNull { stat ->
+        if(stat.type=="transport") (stat.members["selectedCandidatePairId"] as? String)?.let(items::get) else null
+    }?.takeIf { it.members["state"]=="succeeded" } ?: items.values.firstOrNull { it.type=="candidate-pair" && it.members["state"]=="succeeded" && it.members["nominated"]==true }
+    val rtt=selected?.members?.get("currentRoundTripTime") as? Number
+    val route=if(selected!=null) {
+        fun candidate(key:String):IceEndpoint? {
+            val fields=(selected.members[key] as? String)?.let(items::get)?.members ?: return null
+            return IceEndpoint(fields["candidateType"] as? String ?: return null,
+                (fields["address"] ?: fields["ip"]) as? String,(fields["port"] as? Number)?.toInt(),
+                fields["protocol"] as? String)
+        }
+        val local=candidate("localCandidateId")
+        val remote=candidate("remoteCandidateId")
+        if(local!=null && remote!=null) CallIceRoute(local,remote) else null
+    } else null
+    return rtt to route
+}
 
 /** Audio never starts before an explicit user action and RECORD_AUDIO grant. */
 class CallController(private val context: Context,private val repo: Repository,private val transport: DirectTransport,
@@ -461,7 +481,11 @@ class CallController(private val context: Context,private val repo: Repository,p
             if(member!=null || pending) {
                 stopCamera(); setRemoteCamera(false)
             }
-            mutable.value=mutable.value?.copy(member=member,inviting=pending,videoAvailable=member==null && !pending && peerVideo && (promotedLeg?.supportsVideo ?: (primaryVideo!=null)))
+            mutable.value=mutable.value?.let { current ->
+                current.copy(member=member,inviting=pending,videoAvailable=member==null && !pending && peerVideo && (promotedLeg?.supportsVideo ?: (primaryVideo!=null)),
+                    memberOnline=current.memberOnline && member!=null && current.member?.id==member.id,
+                    memberViaRelay=current.memberViaRelay.takeIf { member!=null && current.member?.id==member.id })
+            }
         },::notice,lastPeerLeft={ finish("Звонок завершён",false) })
     }
     private fun hello(supportsVideo: Boolean, requestReply: Boolean) {
@@ -630,36 +654,37 @@ class CallController(private val context: Context,private val repo: Repository,p
         stats = scope.launch { while(isActive && mutable.value?.id == id) {
             val sampledConnection = activeConnection()
             sampledConnection?.getStats { report ->
-                val items=report.statsMap
-                val selected=items.values.firstNotNullOfOrNull { stat ->
-                    if(stat.type=="transport") (stat.members["selectedCandidatePairId"] as? String)?.let(items::get) else null
-                } ?: items.values.firstOrNull { it.type=="candidate-pair" && it.members["state"]=="succeeded" && it.members["nominated"]==true }
-                val rtt=selected?.members?.get("currentRoundTripTime") as? Number
-                val route=if(selected!=null) {
-                    fun candidate(key:String):IceEndpoint? {
-                        val fields=(selected.members[key] as? String)?.let(items::get)?.members ?: return null
-                        return IceEndpoint(fields["candidateType"] as? String ?: return null,
-                            (fields["address"] ?: fields["ip"]) as? String,(fields["port"] as? Number)?.toInt(),
-                            fields["protocol"] as? String)
-                    }
-                    val local=candidate("localCandidateId")
-                    val remote=candidate("remoteCandidateId")
-                    if(local!=null && remote!=null) CallIceRoute(local,remote) else null
-                } else null
+                val (rtt,route)=selectedCallRoute(report)
                 scope.launch { if(mutable.value?.id == id && mutable.value?.phase == CallPhase.ACTIVE && activeConnection() === sampledConnection) {
                     val milliseconds = rtt?.let { (it.toDouble()*1000).toLong() }
-                    val selectedYgg=route?.remote?.port==yggRelayPort && route?.remote?.address==yggLocalMedia?.host
+                    val mediaConnected=sampledConnection.iceConnectionState() in setOf(PeerConnection.IceConnectionState.CONNECTED,PeerConnection.IceConnectionState.COMPLETED)
+                    val selectedYgg=mediaConnected && route?.remote?.port==yggRelayPort && route?.remote?.address==yggLocalMedia?.host
                     // Local ICE metadata can omit or report a different address for the same bridge.
                     val viaYgg=promotedLeg==null && yggRelayPort!=null && (selectedYgg || yggCallMediaActive(id))
                     mutable.value = mutable.value?.copy(rttMs=milliseconds,iceRoute=route.takeIf { repo.state.value.showCallRoute },
-                        viaRelay=route?.let { it.local.type=="relay" || it.remote.type=="relay" },viaYggdrasil=viaYgg)
+                        viaRelay=route?.let { it.local.type=="relay" || it.remote.type=="relay" }.takeIf { mediaConnected },viaYggdrasil=viaYgg)
                     val now = SystemClock.elapsedRealtime()
                     if(milliseconds != null && milliseconds >= 700) {
                         if(poorSince == 0L) poorSince = now
                         if(now-poorSince >= 6000 && (lastQualityCue == 0L || now-lastQualityCue >= 60000)) { lastQualityCue = now; scope.launch { app.submarine.ui.playCallCue() } }
                     } else poorSince = 0L
                 } }
-            }; delay(2000)
+            }
+            val extra=room?.additionalLeg
+            if(extra!=null) {
+                val online=extra.pc.iceConnectionState() in setOf(PeerConnection.IceConnectionState.CONNECTED,PeerConnection.IceConnectionState.COMPLETED)
+                extra.pc.getStats { report ->
+                    val route=selectedCallRoute(report).second
+                    scope.launch {
+                        val current=mutable.value
+                        if(current?.id==id && current.phase==CallPhase.ACTIVE && current.member?.id==extra.peer && room?.additionalLeg===extra) {
+                            val stillOnline=online && extra.pc.iceConnectionState() in setOf(PeerConnection.IceConnectionState.CONNECTED,PeerConnection.IceConnectionState.COMPLETED)
+                            mutable.value=current.copy(memberOnline=stillOnline,memberViaRelay=route?.let { it.local.type=="relay" || it.remote.type=="relay" }.takeIf { stillOnline })
+                        }
+                    }
+                }
+            }
+            delay(2000)
         } }
     }
     private fun setSpeaker(enabled: Boolean) {
@@ -796,7 +821,7 @@ class CallController(private val context: Context,private val repo: Repository,p
         setRemoteCamera(false)
         val current = mutable.value ?: call
         mutable.value = current.copy(phase=CallPhase.ACTIVE, continuingWith=remaining,
-            member=null, inviting=false, canInvite=false, videoAvailable=false, rttMs=null, iceRoute=null, viaRelay=null,viaYggdrasil=false,
+            member=null, inviting=false, canInvite=false, videoAvailable=false, rttMs=null, iceRoute=null, viaRelay=null,viaYggdrasil=false,memberOnline=false,memberViaRelay=null,
             detail="Защищённый голосовой канал")
         deadline?.cancel()
         stats?.cancel()

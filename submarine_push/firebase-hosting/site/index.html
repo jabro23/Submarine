@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#061b25">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="app.css">
+  <title>Submarine Push</title>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main>
+    <img class="icon" src="icon-192.png" alt="Submarine" width="90" height="90">
+    <h1>Submarine Push</h1>
+    <p id="status" role="status">Подключение уведомлений</p>
+    <a class="action primary" id="open" href="submarine://push/open">Открыть Submarine</a>
+    <section id="install" hidden>
+      <h2>Добавьте на экран «Домой»</h2>
+      <p>В Safari нажмите «Поделиться», затем «На экран «Домой»». Запустите Submarine Push с новой иконки.</p>
+    </section>
+    <section id="connect" hidden>
+      <h2>Подключить уведомления</h2>
+      <div id="code-controls">
+        <p>Вставьте код из быстрой настройки Submarine и разрешите уведомления на этом устройстве.</p>
+        <label for="code">Код подключения</label>
+        <textarea id="code" rows="3" spellcheck="false" autocapitalize="off" autocorrect="off"></textarea>
+        <button class="action" id="paste" type="button">Вставить код</button>
+        <button class="action primary" id="subscribe">Разрешить уведомления</button>
+      </div>
+      <a class="action primary" id="finish" hidden>Завершить подключение в Submarine</a>
+    </section>
+    <button class="secondary" id="settings" hidden>Настроить уведомления заново</button>
+    <p id="error" role="alert"></p>
+  </main>
+</body>
+</html>

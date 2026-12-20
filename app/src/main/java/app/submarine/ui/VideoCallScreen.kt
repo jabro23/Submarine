@@ -158,7 +158,7 @@ internal class CallTexture(context:Context,egl:EglBase.Context,private val frame
             Box(Modifier.fillMaxSize().padding(bottom=avatarInset),contentAlignment=Alignment.Center) {
                 Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)) {
                     avatar()
-                    if(call.localVideo) VideoParticipantName(participantName)
+                    VideoParticipantName(participantName)
                 }
             }
         }

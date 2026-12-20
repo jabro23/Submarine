@@ -1187,9 +1187,8 @@ class MainActivity : ComponentActivity() {
         }
         callState?.let { call -> val callPeer = state.peers.find { it.id == call.peer }
             CallScreen(call,callPeer,calls,state.callRecordingEnabled,state.experimentalVideo,openDiskSignIn=::openDiskSignIn,
-                minimized=hiddenCallId==call.id,onMinimize=minimizeCall?.let { action -> { action(call.id) } }) {
-                Avatar(callPeer?.displayName ?: "",photo = callPeer?.avatar.orEmpty(),size = 96.dp,actor=callPeer?.id)
-            }
+                minimized=hiddenCallId==call.id,onMinimize=minimizeCall?.let { action -> { action(call.id) } },
+                links=links,showActivity=state.showActivity,contactPresence=state.contactPresence)
         }
         messageMenu?.let { message ->
             MessageMenuDialog(stringResource(LocalizedStrings.extra_message),if(message.deleted) "Сообщение удалено" else radiogramPreview(message.text).ifBlank { message.base.attachment?.name.orEmpty() },
@@ -1458,7 +1457,7 @@ private data class DiskSignInSnackbarVisuals(
 }
 
 @Composable internal fun Avatar(name: String,saved: Boolean = false,photo: String = "",size: androidx.compose.ui.unit.Dp = 50.dp, actor:String?=null,previewEnabled:Boolean=false,alert:ConversationAlert?=null,
-    animateActivityChanges:Boolean=true,directLink:Boolean=false) {
+    animateActivityChanges:Boolean=true,directLink:Boolean=false,activityTime:Long?=null,callOnline:Boolean=false) {
     var expanded by remember(photo) { mutableStateOf(false) }
     val thumbnailSize=with(androidx.compose.ui.platform.LocalDensity.current) { size.roundToPx() }
     val image=rememberAvatarImage(photo,if(thumbnailSize<=192) 192 else 384,!saved)
@@ -1481,8 +1480,8 @@ private data class DiskSignInSnackbarVisuals(
         else if(saved) Icon(Icons.Outlined.BookmarkBorder,null,tint = MaterialTheme.colorScheme.primary) else Text(name.take(1).uppercase(),fontSize = 21.sp,color = MaterialTheme.colorScheme.primary)
     }
         val activity=LocalActivityTimes.current
-        val hasActivityDot=actor!=null && (activity!=null || directLink)
-        if(hasActivityDot) ActivityDot(activity?.get(actor) ?: 0L,Modifier.align(Alignment.BottomEnd),animateActivityChanges,directLink)
+        val hasActivityDot=actor!=null && (activity!=null || directLink || activityTime!=null || callOnline)
+        if(hasActivityDot) ActivityDot(activityTime ?: activity?.get(actor) ?: 0L,Modifier.align(Alignment.BottomEnd),animateActivityChanges,directLink,callOnline)
         ConversationAlertIcon(alert,Modifier.align(if(hasActivityDot) Alignment.BottomStart else Alignment.BottomEnd),badge=true)
     }
 }

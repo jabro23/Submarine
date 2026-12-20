@@ -1,5 +1,7 @@
 # Submarine Push Relay v2 на OpenWrt
 
+Для нового Firebase-проекта и Apple Web Push используйте [инструкцию Android и iOS](../docs/FIREBASE-SETUP.md). В комплекте Relay 0.3.154 модуль `web_push.py` устанавливается вместе с `relay_v2.py`.
+
 Relay использует исходящие соединения к Firebase. Публичный адрес, домен и открытые входящие порты не требуются. Код совместим с установленными `python3`, `requests`, `cryptography` и SQLite. Сервис обслуживает до 64 действующих билетов и устройств в одной инсталляции.
 
 ## Firebase Console

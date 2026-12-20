@@ -22,6 +22,7 @@ internal class CallRoom(
     private var primaryGone = false
     private var extraMember: RoomMember? = null
     val canContinue get() = introduced && extra?.control?.isOpen == true
+    val additionalLeg get() = extra.takeIf { introduced }
     private var requestedPeer:String?=null
     private var host=!call.incoming
     private var primaryPeer=call.peer
