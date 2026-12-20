@@ -260,29 +260,7 @@ import kotlinx.coroutines.launch
                     Text(title,Modifier.fillMaxWidth(),textAlign=TextAlign.Center,style=MaterialTheme.typography.titleLarge)
                 }
                 }
-                val participantContent: @Composable ()->Unit = {
-                Column(horizontalAlignment=Alignment.CenterHorizontally,
-                    verticalArrangement=Arrangement.spacedBy(if(compactLandscape) 12.dp else 22.dp)) {
-                if(call.member!=null) {
-                    Row(horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally) {
-                            app.submarine.Avatar("Вы",size=48.dp)
-                            Text("Вы",style=MaterialTheme.typography.labelSmall)
-                        }
-                        listOf(primary,call.member).forEach { member ->
-                            Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally) {
-                                participantAvatar(call,member,48.dp)
-                                Text(name(member),maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                    }
-                } else Box(Modifier.size(100.dp),contentAlignment = Alignment.Center) {
-                    CallSonar(call,controller)
-                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant,LocalAvatarShape.current),contentAlignment = Alignment.Center) {
-                        participantAvatar(call,primary,if(call.continuingWith==null) 96.dp else 84.dp)
-                    }
-                }
-                Text(if(call.member!=null) stringResource(LocalizedStrings.ui_group_call) else name(primary),Modifier.nickShimmer(primary.id.takeIf {call.member==null}),color=nickColor(primary.id.takeIf {call.member==null}),style = MaterialTheme.typography.headlineMedium)
+                val detailContent: @Composable ()->Unit = {
                 val detail=when {
                     !call.awaitingVk && (call.phase==CallPhase.INCOMING && !call.conferenceInvite ||
                         call.phase==CallPhase.CONNECTING && call.connectedAt==0L) ->
@@ -300,6 +278,33 @@ import kotlinx.coroutines.launch
                         }
                     } else Text(text,style=MaterialTheme.typography.bodyMedium,textAlign=TextAlign.Center)
                 }
+                }
+                val participantContent: @Composable ()->Unit = {
+                Column(horizontalAlignment=Alignment.CenterHorizontally,
+                    verticalArrangement=Arrangement.spacedBy(if(compactLandscape) 12.dp else 22.dp)) {
+                if(call.member!=null) {
+                    Row(horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally) {
+                            app.submarine.Avatar("Вы",size=48.dp)
+                            Text("Вы",style=MaterialTheme.typography.labelSmall)
+                        }
+                        listOf(primary,call.member).forEach { member ->
+                            Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally) {
+                                participantAvatar(call,member,48.dp)
+                                Text(name(member),maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                } else Box(Modifier.size(if(compactLandscape) 88.dp else 100.dp),contentAlignment = Alignment.Center) {
+                    CallSonar(call,controller,if(compactLandscape) 112.dp else 140.dp)
+                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant,LocalAvatarShape.current),contentAlignment = Alignment.Center) {
+                        participantAvatar(call,primary,if(compactLandscape) 76.dp else if(call.continuingWith==null) 96.dp else 84.dp)
+                    }
+                }
+                Text(if(call.member!=null) stringResource(LocalizedStrings.ui_group_call) else name(primary),Modifier.nickShimmer(primary.id.takeIf {call.member==null}),color=nickColor(primary.id.takeIf {call.member==null}),
+                    style = if(compactLandscape) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium,
+                    textAlign=TextAlign.Center,maxLines=if(compactLandscape) 2 else Int.MAX_VALUE,overflow=TextOverflow.Ellipsis)
+                if(!compactLandscape) detailContent()
                 }
                 }
                 val optionsContent: @Composable ()->Unit = {
@@ -416,7 +421,7 @@ import kotlinx.coroutines.launch
                             .heightIn(min=(panelHeight-24.dp).coerceAtLeast(0.dp)),
                             horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
                             headingContent()
-                            Spacer(Modifier.height(20.dp))
+                            Spacer(Modifier.height(8.dp))
                             participantContent()
                         }
                         Column(Modifier.weight(1f).fillMaxHeight(),
@@ -424,6 +429,7 @@ import kotlinx.coroutines.launch
                             CallVpnNoticePane(call.id,warnAboutVpn,Modifier.weight(1f).fillMaxWidth()) { inset ->
                                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).then(inset),
                                     horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                                    detailContent()
                                     optionsContent()
                                 }
                             }

@@ -50,12 +50,25 @@ class CallAvatarPresenceDeviceTest {
             assertTrue("Missing labels: $missing. Visible: ${descriptions(root)}",missing.isEmpty())
         }
         ActivityScenario.launch(MainActivity::class.java).use { screen ->
-            screen.onActivity { activity -> activity.setContent {
-                MaterialTheme {
-                    CallScreen(call.value,peer,(activity.application as SubmarineApp).calls,false,true,
-                        showActivity=true,contactPresence=presence.value)
+            val landscape=InstrumentationRegistry.getArguments().getString("landscapePreview")=="true"
+            screen.onActivity { activity ->
+                activity.setContent {
+                    MaterialTheme {
+                        CallScreen(call.value,peer,(activity.application as SubmarineApp).calls,false,true,
+                            showActivity=true,contactPresence=presence.value)
+                    }
                 }
-            } }
+                if(landscape) activity.requestedOrientation=android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            }
+            if(landscape) {
+                val deadline=SystemClock.elapsedRealtime()+5000
+                while(instrumentation.targetContext.resources.configuration.orientation!=android.content.res.Configuration.ORIENTATION_LANDSCAPE &&
+                    SystemClock.elapsedRealtime()<deadline) SystemClock.sleep(80)
+                screen.onActivity { activity ->
+                    assertTrue("Activity must be in landscape",
+                        activity.resources.configuration.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE)
+                }
+            }
             awaitLabels(online,"Локальное имя")
             screen.onActivity { call.value=call.value.copy(phase=CallPhase.OUTGOING); presence.value=mapOf(peer.id to now-600_000) }
             awaitLabels(idle)
