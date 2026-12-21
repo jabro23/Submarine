@@ -345,6 +345,7 @@ struct PushNotificationSettings: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("remoteWakeEnabled") private var remoteWake = false
+    @AppStorage("warnActiveVPN") private var warnActiveVPN = true
     @AppStorage("messageNotifications") private var messages = true
     @AppStorage(PushNotifications.foregroundMessageBannersKey) private var foregroundBanners = true
     @AppStorage("callNotifications") private var calls = true
@@ -353,6 +354,7 @@ struct PushNotificationSettings: View {
         OceanSettingsForm {
             Section("Уведомления Submarine") {
                 if !compact {
+                    Toggle("Предупреждать об активном VPN", isOn: $warnActiveVPN)
                     Toggle("Новые сообщения", isOn: $messages)
                     Toggle("Баннеры сообщений в открытом приложении", isOn: $foregroundBanners)
                         .disabled(!messages)

@@ -18,7 +18,7 @@ private val settingsAliases=mapOf(
     "appearance" to "appearance theme glass blur wallpaper fonts colors bubble",
     "privacy" to "privacy security lock PIN biometric password encryption",
     "security" to "security cryptography encryption PQ X-Wing post quantum",
-    "notifications" to "notifications push Firebase relay PythonAnywhere contact invitation background",
+    "notifications" to "Предупреждать об активном VPN ВПН notifications push Firebase relay PythonAnywhere contact invitation background",
     "calls" to "call calls video audio VK TURN STUN WebRTC Yggdrasil diagnostics VPN ping ICE server",
     "network" to "network Yandex Disk WebRTC Yggdrasil STUN TURN VPN direct connection",
     "attachment-storage-search" to "storage cache attachments original archive GIF Yandex Disk",

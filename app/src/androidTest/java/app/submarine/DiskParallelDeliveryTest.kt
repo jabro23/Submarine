@@ -224,6 +224,8 @@ class DiskParallelDeliveryTest {
             val eventId=a.state.value.outbox.single()
             sender.syncOnce()
             assertTrue(eventId in sender.uploaded.value)
+            assertEquals(MessageRoute.DISK,a.state.value.messageRoutes[eventId])
+            assertTrue(eventId !in a.state.value.delivered)
             assertTrue(mailbox.drop("$sendPrefix$eventId.bin"))
             receiver.syncOnce()
             assertTrue(b.state.value.events.none { it.id==eventId })
@@ -248,6 +250,8 @@ class DiskParallelDeliveryTest {
             assertTrue(mailbox.ackPaths(receivePrefix).single()!=firstAck)
             assertEquals(1,b.state.value.events.count { it.id==eventId })
             assertTrue(eventId !in a.state.value.outbox)
+            a.acknowledge(a.state.value.events.first { it.id==eventId },MessageRoute.YGGDRASIL)
+            assertEquals(MessageRoute.DISK,a.state.value.messageRoutes[eventId])
         } finally {
             transports.forEach { it.stopAndJoin() }
             root.deleteRecursively()

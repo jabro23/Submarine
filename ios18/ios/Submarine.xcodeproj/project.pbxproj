@@ -562,14 +562,14 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(SUBMARINE_WIDGETS_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = MacroWidgets/Entitlements.plist;
-				CURRENT_PROJECT_VERSION = 154;
+				CURRENT_PROJECT_VERSION = 157;
 				INFOPLIST_FILE = MacroWidgets/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.3.154;
+				MARKETING_VERSION = 0.3.157;
 				PRODUCT_BUNDLE_IDENTIFIER = app.submarine.ios.widgets;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -583,14 +583,14 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(SUBMARINE_WIDGETS_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = MacroWidgets/Entitlements.plist;
-				CURRENT_PROJECT_VERSION = 154;
+				CURRENT_PROJECT_VERSION = 157;
 				INFOPLIST_FILE = MacroWidgets/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.3.154;
+				MARKETING_VERSION = 0.3.157;
 				PRODUCT_BUNDLE_IDENTIFIER = app.submarine.ios.widgets;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -605,7 +605,7 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(SUBMARINE_APNS_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "Submarine-APNs-and-Widgets.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 154;
+				CURRENT_PROJECT_VERSION = 157;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"\"XWingBridge\"",
@@ -615,7 +615,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.3.154;
+				MARKETING_VERSION = 0.3.157;
 				PRODUCT_BUNDLE_IDENTIFIER = app.submarine.ios;
 				SDKROOT = iphoneos;
 				SUBMARINE_APNS_ENVIRONMENT = production;
@@ -632,7 +632,7 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(SUBMARINE_APNS_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "Submarine-APNs-and-Widgets.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 154;
+				CURRENT_PROJECT_VERSION = 157;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited) $(SRCROOT)/../kmp-port/shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)",
@@ -644,7 +644,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.3.154;
+				MARKETING_VERSION = 0.3.157;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-framework",
@@ -665,14 +665,14 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(SUBMARINE_WIDGETS_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = MacroWidgets/Entitlements.plist;
-				CURRENT_PROJECT_VERSION = 154;
+				CURRENT_PROJECT_VERSION = 157;
 				INFOPLIST_FILE = MacroWidgets/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.3.154;
+				MARKETING_VERSION = 0.3.157;
 				PRODUCT_BUNDLE_IDENTIFIER = app.submarine.ios.widgets;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -813,7 +813,7 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(SUBMARINE_APNS_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "Submarine-APNs-and-Widgets.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 154;
+				CURRENT_PROJECT_VERSION = 157;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"\"XWingBridge\"",
@@ -823,7 +823,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.3.154;
+				MARKETING_VERSION = 0.3.157;
 				PRODUCT_BUNDLE_IDENTIFIER = app.submarine.ios;
 				SDKROOT = iphoneos;
 				SUBMARINE_APNS_ENVIRONMENT = development;

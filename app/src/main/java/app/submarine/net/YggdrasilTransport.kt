@@ -147,8 +147,13 @@ internal class YggdrasilTransport(
         active.update { peers -> if(peers[peer]?.latest?.let { it<=attemptStartedAt }==true) peers-peer else peers }
     }
 
+    // Incoming probes prove reachability but cannot carry outgoing messages.
+    @Volatile private var lastFocusedExchange:Pair<String,Long>?=null
+
     private fun verifiedPeer(peer:String,now:Long,typing:Boolean?=null) {
         if(!enabled()) return
+        // Keep-alive probes alone must not restart a deliberately idle session.
+        if(focusedPeer==peer && typing!=false) lastFocusedExchange=peer to now
         nextDial.remove(peer)
         dialFailures.remove(peer)
         active.update { peers ->
@@ -178,6 +183,9 @@ internal class YggdrasilTransport(
 
     private fun recentFocusedChatActivity(state:VaultState,peer:String,now:Long):Boolean {
         if(focusedPeer!=peer || !BackgroundConnection.visible) return false
+        lastFocusedExchange?.let { (id,at) ->
+            if(id==peer && SystemClock.elapsedRealtime()-at in 0..YGG_FOCUSED_RECOVERY_WINDOW) return true
+        }
         val events=state.events
         val latest=if(events is EventLog) events.maximum(peer) else events.asSequence()
             .filter { it.chatId==peer && it.kind==Kind.MESSAGE }.maxOfOrNull { it.timestamp } ?: 0L
@@ -346,7 +354,7 @@ internal class YggdrasilTransport(
         if(source.proxy!=null && !EmbeddedYggdrasil.connected()) return false
         val now=SystemClock.elapsedRealtime()
         val destination=destination(peer,now) ?: return false
-        if((nextDial[peer.id] ?: 0L)>now) return false
+        if((nextDial[peer.id] ?: 0L)>now && !hasActiveRoute(peer.id)) return false
         if(!sending.add(event.id)) return true
 
         return try {
@@ -519,7 +527,7 @@ internal class YggdrasilTransport(
         try {
             if(connection.idle.expired(SystemClock.elapsedRealtime(),focusedPeer==connection.peer,connection.remoteOpen,
                     repo.state.value.chatIdlePolicy,connection.remotePolicy)) return false
-            socket.soTimeout=if(sealed.size>MAX_YGG_PACKET) 45_000 else 2_500
+            socket.soTimeout=if(sealed.size>MAX_YGG_PACKET) 45_000 else 4_000
             DataOutputStream(socket.outputStream).apply {
                 writeInt(sealed.size)
                 write(sealed)
@@ -632,21 +640,28 @@ internal class YggdrasilTransport(
     }
 
     /** Establish the authenticated channel even when Disk has already acknowledged the latest message. */
+    private fun needsOutgoingSocket(peer:String):Boolean =
+        recentSockets[peer]?.socket?.isClosed!=false && (nextDial[peer] ?: 0L)<=SystemClock.elapsedRealtime()
+
     private suspend fun probeFocusedRoute(peer:Peer) {
-        if(focusedPeer!=peer.id || hasActiveRoute(peer.id) || !canDispatch(peer)) return
+        if(focusedPeer!=peer.id || !needsOutgoingSocket(peer.id) || !canDispatch(peer)) return
         val source=local ?: return
         val startedAt=SystemClock.elapsedRealtime()
         val target=destination(peer,startedAt) ?: return
         val lock=socketLock(peer.id)
         if(!lock.tryLock()) return
         try {
-            if(focusedPeer!=peer.id || hasActiveRoute(peer.id) || local!==source || !canDispatch(peer)) return
+            if(focusedPeer!=peer.id || !needsOutgoingSocket(peer.id) || local!==source || !canDispatch(peer)) return
             connectingPeers.update { it+peer.id }
             android.util.Log.d("SubmarineYgg","Focused direct route probe started")
+            recentSockets[peer.id]?.let { if(it.socket.isClosed) recentSockets.remove(peer.id,it) }
             val connection=recentSockets[peer.id]?.takeIf { it.route===source && it.destination==target }
                 ?: openSocket(peer.id,target,source,waitForRoute=true)?.apply { sharesPolicy=true }
             if(connection!=null) refreshFocus(connection,timeoutMillis=5_000)
-            if(!hasActiveRoute(peer.id)) deferRouteRetry(peer.id,startedAt,waitForRoute=true)
+            if(!recentSockets.containsKey(peer.id)) {
+                if(hasActiveRoute(peer.id)) nextDial[peer.id]=SystemClock.elapsedRealtime()+5_000L
+                else deferRouteRetry(peer.id,startedAt,waitForRoute=true)
+            }
             else {
                 android.util.Log.d("SubmarineYgg","Focused direct route verified in ${SystemClock.elapsedRealtime()-startedAt}ms")
                 if(source.proxy!=null) try { repo.rememberSuccessfulYggRoute(peer.id,target) }
@@ -686,7 +701,7 @@ internal class YggdrasilTransport(
                     peer?.let { it to event }
                 }
                 val focused=focusedPeer?.let(targets::get)
-                val focusNeedsRoute=focused!=null && !hasActiveRoute(focused.id) &&
+                val focusNeedsRoute=focused!=null && needsOutgoingSocket(focused.id) &&
                     recentFocusedChatActivity(state,focused.id,now)
                 val focusedCandidate=focused?.let { peer -> queued.firstOrNull { it.first.id==peer.id } }
                     ?.takeIf { it.first.id !in workers && canDispatch(it.first) }
@@ -705,7 +720,7 @@ internal class YggdrasilTransport(
                         val limit=if(hasActiveRoute(peer.id)) 8 else 1
                         for((_,event) in queued.filter { it.first.id==peer.id }.take(limit)) {
                             if(event.isDirectGroupTraffic() && !allowGroupTraffic()) break
-                            if(!send(peer,event,waitForRoute=peer.diskUrl.isEmpty() || focusedPeer==peer.id && !hasActiveRoute(peer.id))) break
+                            if(!send(peer,event,waitForRoute=peer.diskUrl.isEmpty() || focusedPeer==peer.id)) break
                         }
                     }
                 }

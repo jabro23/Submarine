@@ -376,6 +376,8 @@ struct PublicContactManagementView: View {
     @State private var duration = GroupJoinDuration.week
     @State private var hosting: GroupJoinHostingRecord?
     @State private var setup = false
+    @State private var serverStatus = "Проверка…"
+    private var colors = OceanColors()
     @State private var busy = false
     @State private var issue = ""
     @State private var revoke: PublicGroupLink?
@@ -393,7 +395,13 @@ struct PublicContactManagementView: View {
         NavigationStack {
             OceanSettingsForm(standalone: true) {
                 Section("Сервер личных контактов") {
-                    if let hosting { LabeledContent("Адрес", value: hosting.origin) }
+                    if let hosting {
+                        LabeledContent("Адрес", value: hosting.origin)
+                        LabeledContent("Доступность", value: serverStatus)
+                        if hosting.user != nil, hosting.token != nil {
+                            renewalControls(hosting)
+                        }
+                    }
                     Button("Настройки PythonAnywhere", systemImage: "server.rack") { setup = true }
                     if !cloud.diskSignedIn { NavigationLink("Подключить Яндекс Диск") { DiskSettings(cloud: cloud) } }
                 }
@@ -420,9 +428,38 @@ struct PublicContactManagementView: View {
                     Text(cloud.contactInvitationIssue).foregroundStyle(.secondary)
                 }
             }
+            .mask {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 12)
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 18)
+                }
+            }
+            .task(id: hosting?.origin) {
+                guard let current = hosting else { return }
+                serverStatus = "Проверка…"
+                do {
+                    try await PythonAnywhereHosting.check(current.origin, contact: true)
+                    guard !Task.isCancelled else { return }
+                    serverStatus = "Доступен"
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    serverStatus = "Ошибка проверки"
+                }
+                if current.token != nil, let updated = try? await cloud.refreshContactHostingExpiry(force: false),
+                   !Task.isCancelled { hosting = updated }
+            }
             .navigationTitle("Облачное приглашение")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: {
+                        Text("Закрыть").font(.subheadline.bold()).foregroundStyle(colors.accentForeground)
+                            .padding(.horizontal, 12).padding(.vertical, 9)
+                            .background(colors.accent, in: Capsule())
+                    }.buttonStyle(.plain)
+                }
+            }
             .sheet(isPresented: $setup, onDismiss: { hosting = cloud.contactHosting }) {
                 GroupJoinHostingSettings(group: cloud.contactHostingKey, initial: cloud.prepareSharedHosting(), contact: true, shared: true)
             }
@@ -446,6 +483,38 @@ struct PublicContactManagementView: View {
                 await cloud.refreshContactInvitations()
             }
         }
+    }
+
+    @ViewBuilder private func renewalControls(_ record: GroupJoinHostingRecord) -> some View {
+        LabeledContent("Срок действия", value: record.expiry?.formatted(date: .abbreviated, time: .omitted) ?? "Уточняется")
+        Button("Проверить срок действия сервера") {
+            run { hosting = try await cloud.refreshContactHostingExpiry() }
+        }.buttonStyle(OceanProminentActionStyle()).disabled(busy)
+        Toggle("Автоматическое продление", isOn: Binding(
+            get: { hosting?.automaticRenewalDays != nil },
+            set: { changeInterval($0 ? 20 : nil) }))
+        if let days = record.automaticRenewalDays {
+            Stepper("Каждые \(days) дн.", value: Binding(
+                get: { hosting?.automaticRenewalDays ?? 20 },
+                set: { changeInterval($0) }), in: 1...30)
+            if record.webSessionConfirmedAt == nil {
+                Button("Войти для автопродления") { setup = true }
+            }
+        }
+        if let issue = record.renewalIssue { Text(issue).foregroundStyle(.orange) }
+    }
+
+    private func changeInterval(_ days: Int?) {
+        guard var current = cloud.contactHosting, current.origin == hosting?.origin else { return }
+        current.automaticRenewalDays = days
+        current.nextRenewal = days.map { Date.now.addingTimeInterval(Double($0) * 86400) }
+        current.lastRenewalAttempt = nil
+        current.renewalIssue = nil
+        do {
+            try current.save(group: cloud.contactHostingKey)
+            hosting = current
+            PushNotifications.shared.scheduleRefresh()
+        } catch { issue = error.localizedDescription }
     }
 
     @ViewBuilder private var linkSection: some View {

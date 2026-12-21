@@ -317,6 +317,7 @@ struct ChatView: View {
     @State private var messageMenu: ChatLine?
     @State private var afterMessageMenu: (() -> Void)?
     @State private var showContact = false
+    @State private var invitationVersion: Int?
     @State private var renameContact = false
     @State private var transportNotice = false
     @State private var diskIssueNotice: String?
@@ -586,9 +587,7 @@ struct ChatView: View {
         .sheet(item: $deliveryDetails) { line in
             NavigationStack {
                 OceanSettingsForm {
-                    let staged = delivery(line)
-                    LabeledContent("Транспорт", value: line.deliveryRoute == "yggdrasil" || ygg.sending.contains(line.id)
-                                   ? "Yggdrasil" : line.directRoute || staged == .directSending ? "WebRTC" : "Яндекс Диск")
+                    LabeledContent("Транспорт", value: messageTransport(line)?.title ?? "Ожидает отправки")
                     LabeledContent("Статус", value: line.outgoing ? delivery(line).label : "Получено")
                     LabeledContent("Время", value: Date(timeIntervalSince1970: Double(line.event.timestamp) / 1000).formatted())
                 }
@@ -1354,9 +1353,9 @@ struct ChatView: View {
     }
 
     private func messageTransport(_ line: ChatLine) -> MessageTransportIndicator? {
-        if line.deliveryRoute == "yggdrasil" || ygg.sending.contains(line.id) { return .yggdrasil }
+        if line.deliveryRoute == "yggdrasil" { return .yggdrasil }
         if line.directRoute { return .direct }
-        if line.outgoing && (line.uploaded || cloud.diskSending.contains(line.id)) { return .disk }
+        if line.deliveryRoute == "disk" || line.uploaded || !line.outgoing || line.delivered { return .disk }
         return nil
     }
 
@@ -1832,11 +1831,10 @@ struct ChatView: View {
                     ContactPresenceMark(lastSeen: contact.lastPresence, showsLabel: true, route: establishedRoute)
                 }
                 Section("Соединение") {
-                    if contact.mutualInvitationConfirmed != true, establishedRoute == nil,
-                       let peer = try? Invitation.parse(contact.invitation, own: cloud.identityID ?? ""), peer.isCloud {
+                    if let invitationVersion, contact.mutualInvitationConfirmed != true, establishedRoute == nil {
                         Text("Ожидаем ответного приглашения").foregroundStyle(colors.secondary)
                         NavigationLink("Показать ответное приглашение") {
-                            ContactReplyInvitationView(cloud: cloud, version: peer.version)
+                            ContactReplyInvitationView(cloud: cloud, version: invitationVersion)
                         }
                     }
                     if let transportLabel { Text(transportLabel) }
@@ -1876,6 +1874,17 @@ struct ChatView: View {
                         showContact = false
                     }
                 }
+            }
+            .task(id: contact.invitation) {
+                guard contact.mutualInvitationConfirmed != true else { return }
+                let raw = contact.invitation
+                let own = cloud.identityID ?? ""
+                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                let available = await Task.detached(priority: .utility) { () -> Int? in
+                    guard let invite = try? Invitation.parse(raw, own: own), invite.isCloud else { return nil }
+                    return invite.version
+                }.value
+                if !Task.isCancelled { invitationVersion = available }
             }
             .navigationTitle("Контакт")
             .toolbar { ToolbarItem(placement: .confirmationAction) {
@@ -2042,7 +2051,7 @@ struct ChatView: View {
         perform {
             var newest = try store.page(peer: contact.fingerprint, before: historyBefore, count: pageLimit + 1)
             if keepingPosition, let current = previous, let incoming = newest.first, historyBefore == .max,
-               !followsIncoming, !incoming.outgoing, incoming.ordinal > current.ordinal {
+               !followsIncoming, !incoming.outgoing, incoming.id != current.id, incoming.ordinal > current.ordinal {
                 historyBefore = current.ordinal + 1
                 waitingForLatest = true
                 newest = try store.page(peer: contact.fingerprint, before: historyBefore, count: pageLimit + 1)
@@ -2053,11 +2062,11 @@ struct ChatView: View {
             hasOlder = newest.count > pageLimit
             let updated = Array(newest.prefix(pageLimit))
             if lines != updated {
-                let animateNewest = didLoadHistory && lines.first?.id != updated.first?.id
+                let animateNewest = didLoadHistory && lines.map(\.id) != updated.map(\.id)
                 withAnimation(animateNewest ? .easeOut(duration: 0.20) : nil) { lines = updated }
             }
             if keepingPosition, pendingBookmark == nil, revealedSearchHit == nil, historyBefore == .max,
-               let latest = updated.first, previous.map({ latest.ordinal > $0.ordinal }) ?? true,
+               let latest = updated.first, previous.map({ latest.id != $0.id && latest.ordinal > $0.ordinal }) ?? true,
                latest.outgoing || followsIncoming {
                 followEnd(animated: previous != nil)
             }

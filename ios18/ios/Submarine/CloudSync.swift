@@ -108,7 +108,17 @@ final class CloudSync {
     private let now: () -> Date
     private var knownRoots = Set<String>()
     private var olderOffsets: [String: Int] = [:]
-    private var fetchBackoff: [String: Date] = [:]
+    private struct Retry {
+        let revision: String
+        let failures: Int
+        let due: Date
+    }
+    private var fetchBackoff: [String: Retry] = [:]
+
+    var nextFreshRetry: Date? {
+        let current = now()
+        return fetchBackoff.values.filter { $0.failures <= 5 && $0.due > current }.map(\.due).min()
+    }
     private var nextPresencePoll: [String: Date] = [:]
     private var nextPresencePublish: [String: Date] = [:]
     private var remoteControls: [String: Set<String>] = [:]
@@ -372,8 +382,8 @@ final class CloudSync {
         }
 
         let now = now()
-        fetchBackoff = fetchBackoff.filter { $0.value > now }
-        var pending: [(name: String, marker: String, size: Int?)] = []
+        fetchBackoff = fetchBackoff.filter { $0.value.due > now.addingTimeInterval(-3600) }
+        var pending: [(name: String, marker: String, size: Int?, revision: String, modified: String?)] = []
         var visited = Set<String>()
         for names in pages {
             for entry in names.reversed() {
@@ -381,8 +391,11 @@ final class CloudSync {
                 guard !name.isEmpty, !name.hasPrefix("00000000-"), !CloudPayload.directFiles.contains(name),
                       groupScope == nil || !name.hasPrefix("call-"), visited.insert(name).inserted else { continue }
                 let marker = scope + ":" + name
-                if fetchBackoff[marker] == nil, try !store.hasReceipt(marker) {
-                    pending.append((name, marker, entry.size))
+                let revision = "\(entry.revision ?? 0):\(entry.modified ?? ""):\(entry.size ?? 0)"
+                if fetchBackoff[marker]?.revision != revision { fetchBackoff[marker] = nil }
+                if let retry = fetchBackoff[marker], retry.due > now { continue }
+                if try !store.hasReceipt(marker) {
+                    pending.append((name, marker, entry.size, revision, entry.modified))
                 }
             }
         }
@@ -429,6 +442,7 @@ final class CloudSync {
                         onCall(call)
                     }
                 }
+                fetchBackoff[item.marker] = nil
                 if !payload.events.isEmpty || !payload.acknowledgements.isEmpty { onChange() }
                 if personalNotice { transfers.end(chat: peer.id, token: item.name) }
                 if let groupNotice { transfers.end(chat: groupNotice.chat, token: groupNotice.event) }
@@ -437,8 +451,15 @@ final class CloudSync {
                 if let groupNotice { transfers.retry(chat: groupNotice.chat, token: groupNotice.event) }
                 if error is CancellationError { throw CancellationError() }
                 if let diskError = error as? DiskError, [429, 401, 403].contains(diskError.status) { throw diskError }
-                fetchBackoff[item.marker] = now.addingTimeInterval(10)
-                if (error as? DiskError)?.status != 404 { failure = error }
+                let incomplete = (error as? SmallPacketIssue) == .incomplete || (error as? DiskError)?.status == 404
+                let modified = item.modified.flatMap { ISO8601DateFormatter().date(from: $0) }
+                let fresh = incomplete && now.timeIntervalSince(modified ?? now) < 300
+                let failures = max(fresh ? 1 : 6, (fetchBackoff[item.marker]?.failures ?? 0) + 1)
+                let delays: [TimeInterval] = [1, 2, 4, 8, 15, 60, 120, 300]
+                let delay = delays[min(failures, delays.count) - 1] + Double.random(in: 0...0.2)
+                fetchBackoff[item.marker] = Retry(revision: item.revision, failures: failures,
+                                                   due: self.now().addingTimeInterval(delay))
+                if !incomplete { failure = error }
             }
         }
         if let failure { throw failure }
@@ -715,6 +736,8 @@ final class CloudSession: ObservableObject {
     func markVisibleGroupHistory(_ group: String, messages: [String]) throws {
         if try store?.seeGroupMessages(group, messages: messages) == true { version += 1 }
     }
+
+    var nextFreshRetry: Date? { sync?.nextFreshRetry }
 
     func tick(contacts: [String], name: String, status: String = "", focusedPeer: String? = nil,
               onProfile: @escaping (String, CloudPacket, Date?) -> Void = { _, _, _ in }) async {

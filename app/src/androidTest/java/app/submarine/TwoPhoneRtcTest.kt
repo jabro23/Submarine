@@ -36,7 +36,7 @@ class TwoPhoneRtcTest {
         val role=InstrumentationRegistry.getArguments().getString("rtcRole")
         assumeTrue(role=="offer" || role=="answer")
         val ctx=InstrumentationRegistry.getInstrumentation().targetContext
-        check(ctx.packageName.endsWith(".audit3101"))
+        check(ctx.packageName.endsWith(".audit3101") || ctx.packageName.endsWith(".conversationtest"))
         val alias="rtc-"+newId()
         val dir=File(ctx.cacheDir,alias).apply { mkdirs() }
         val context=object:ContextWrapper(ctx) {

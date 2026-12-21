@@ -53,6 +53,7 @@ import app.submarine.core.*
 import app.submarine.net.GroupJoinPreview
 import app.submarine.net.GroupJoinHealthError
 import app.submarine.net.PublicGroupJoinClient
+import app.submarine.net.PythonAnywhereAccount
 import app.submarine.net.PythonAnywhereGroupInstaller
 import app.submarine.net.pythonAnywherePanel
 import kotlinx.coroutines.CancellationException
@@ -658,7 +659,7 @@ private const val GROUP_LINK_NETWORK_HINT="Подача и рассмотрен�
     var showHosting by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var checked by remember(origin) { mutableStateOf(false) }
+    var checked by remember(origin) { mutableStateOf<Boolean?>(null) }
     var duration by remember { mutableStateOf(GroupLinkDuration.WEEK) }
     var autoApprove by remember { mutableStateOf(false) }
     val scroll=rememberScrollState()
@@ -673,7 +674,7 @@ private const val GROUP_LINK_NETWORK_HINT="Подача и рассмотрен�
         }
     }
     LaunchedEffect(origin,hosting?.contactsEnabled) {
-        checked=false
+        checked=null
         if(origin.isNotBlank() && hosting?.contactsEnabled==true) {
             checked=try { client.checkContactReceiver(origin);true }
             catch(e:CancellationException) { throw e }
@@ -693,6 +694,18 @@ private const val GROUP_LINK_NETWORK_HINT="Подача и рассмотрен�
             Column(Modifier.fillMaxWidth().heightIn(max=530.dp).verticalEdgeFade(scroll).verticalScroll(scroll),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 CompositionLocalProvider(LocalCardBackdrop provides null,LocalScrolledBackdrop provides null) {
                     InvitationHostingMenuOption(state,enabled=!busy) { showHosting=true }
+                    SettingsHint(when {
+                        origin.isBlank() -> "Сервер не настроен"
+                        hosting?.contactsEnabled!=true -> "Сервер для контактов отключён"
+                        checked==true -> "Сервер для контактов доступен"
+                        checked==false -> "Не удалось связаться с сервером"
+                        else -> "Проверяем доступность сервера…"
+                    })
+                    if(hosting!=null && hosting.token.isNotBlank() && PythonAnywhereAccount.from(origin)!=null) {
+                        HostingRenewalControls(repo,hosting,state.publicGroupReceiverRenewalDays[origin],busy,::perform)
+                        if(hosting.renewalIntervalDays!=null && !hosting.webVerified)
+                            SettingsHint("Для автопродления войдите в PythonAnywhere.")
+                    }
                 }
                 if(reviews.isNotEmpty()) SettingsHeading("Заявки в контакты")
                 for(request in reviews) key(request.url,request.request) {
@@ -735,7 +748,7 @@ private const val GROUP_LINK_NETWORK_HINT="Подача и рассмотрен�
                         }
                     }
                     InvitationButton("Отозвать ссылку",Modifier.fillMaxWidth(),enabled=!busy,action=InvitationAction.DESTRUCTIVE) { perform { client.revoke(active) } }
-                } else if(hosting?.contactsEnabled==true && checked && provision.isNotBlank() && state.diskUrl.isNotBlank()) {
+                } else if(hosting?.contactsEnabled==true && provision.isNotBlank() && state.diskUrl.isNotBlank()) {
                     InvitationOptionsRow {
                         GroupLinkDuration.entries.forEach { option ->
                             FilterChip(duration==option,{duration=option},label={Text(when(option) {
@@ -747,11 +760,17 @@ private const val GROUP_LINK_NETWORK_HINT="Подача и рассмотрен�
                     if(duration!=GroupLinkDuration.UNLIMITED) {
                         Toggle("Автоматически принимать по этой ссылке (до 8 заявок)",autoApprove,enabled=!busy) { autoApprove=it }
                     }
-                    InvitationButton("Создать двустороннюю ссылку",Modifier.fillMaxWidth(),enabled=!busy,action=InvitationAction.PRIMARY) {
+                    InvitationButton("Создать двустороннюю ссылку",Modifier.fillMaxWidth(),enabled=!busy && checked==true,action=InvitationAction.PRIMARY) {
                         perform { client.createContactLink(origin,duration,provision,autoApprove && duration!=GroupLinkDuration.UNLIMITED) }
                     }
                 } else SettingsHint("Для создания двусторонней ссылки подключите совместимый сервер для личных контактов и Яндекс Диск.")
-                InvitationButton("Обновить заявки",Modifier.fillMaxWidth(),enabled=!busy) { perform { client.refreshContacts(true);client.refresh() } }
+                InvitationButton("Обновить заявки",Modifier.fillMaxWidth(),enabled=!busy) { perform {
+                    if(origin.isNotBlank() && hosting?.contactsEnabled==true) {
+                        checked=null
+                        checked=try { client.checkContactReceiver(origin);true } catch(e:CancellationException) { throw e } catch(_:Exception) { false }
+                    }
+                    client.refreshContacts(true);client.refresh()
+                } }
                 GroupJoinFeedback(busy,error)
             }
         },confirmButton={InvitationButton("Закрыть",enabled=!busy,onClick=close)})

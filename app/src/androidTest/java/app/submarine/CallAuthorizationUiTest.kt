@@ -25,7 +25,6 @@ import app.submarine.ui.CallScreen
 import app.submarine.ui.LocalBlurRadius
 import app.submarine.ui.SubmarineTheme
 import app.submarine.ui.VkWebSession
-import app.submarine.ui.vpnClients
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -426,72 +425,12 @@ class CallAuthorizationUiTest {
                     ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)==true }
                 assertTrue("The VPN must be visible to the test app",visibleVpn)
                 val title=context.getString(R.string.call_vpn_title)
-                val clients=vpnClients(context.packageManager)
-                val clientPackage=arguments.getString("openVpnClient")
-                val clientToOpen=clients.firstOrNull { it.packageName==clientPackage }
-                if(clientPackage!=null) assertNotNull("The installed VPN client should be discoverable",clientToOpen)
-                val vpnAction=when {
-                    clients.isEmpty() -> context.getString(R.string.call_vpn_settings)
-                    else -> context.getString(R.string.call_vpn_open_app)
-                }
-                fun saveScreenshot(name:String) {
-                    val screenshot=checkNotNull(instrumentation.uiAutomation.takeScreenshot())
-                    File(context.cacheDir,name).outputStream().use {
-                        assertTrue(screenshot.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))
-                    }
-                }
-                if(landscape) {
-                    val noticeDeadline=SystemClock.elapsedRealtime()+5_000
-                    while(findText(instrumentation.uiAutomation.rootInActiveWindow,title)==null &&
-                        SystemClock.elapsedRealtime()<noticeDeadline) SystemClock.sleep(80)
-                    assertNotNull(findText(instrumentation.uiAutomation.rootInActiveWindow,title))
-                    while(findText(instrumentation.uiAutomation.rootInActiveWindow,vpnAction)?.isVisibleToUser!=true &&
-                        SystemClock.elapsedRealtime()<noticeDeadline) SystemClock.sleep(80)
-                    val root=instrumentation.uiAutomation.rootInActiveWindow
-                    assertTrue("VPN and call actions should fit on screen",
-                        (actions+vpnAction).all { findText(root,it)?.isVisibleToUser==true })
-                    if(incoming && !tallLandscape) {
-                        saveScreenshot("call-vpn-landscape.png")
-                    }
-                }
-                click(vpnAction)
-                if(landscape && incoming && !tallLandscape && clients.isNotEmpty()) {
-                    val chooserTitle=context.getString(R.string.call_vpn_choose_app)
-                    val chooserDeadline=SystemClock.elapsedRealtime()+5_000
-                    while(findText(instrumentation.uiAutomation.rootInActiveWindow,chooserTitle)==null &&
-                        SystemClock.elapsedRealtime()<chooserDeadline) SystemClock.sleep(80)
-                    assertNotNull(findText(instrumentation.uiAutomation.rootInActiveWindow,chooserTitle))
-                    SystemClock.sleep(350)
-                    saveScreenshot("call-vpn-picker-landscape.png")
-                }
-                val expectedPackage=when {
-                    clientToOpen!=null -> {
-                        click(clientToOpen.name,scrollToFind=true)
-                        clientPackage
-                    }
-                    clients.isNotEmpty() -> {
-                        click(context.getString(R.string.call_vpn_settings))
-                        "com.android.settings"
-                    }
-                    else -> "com.android.settings"
-                }
-                val settingsDeadline=SystemClock.elapsedRealtime()+5_000
-                while(instrumentation.uiAutomation.rootInActiveWindow?.packageName!=expectedPackage &&
-                    SystemClock.elapsedRealtime()<settingsDeadline) SystemClock.sleep(80)
-                assertEquals("VPN control should open",expectedPackage,
-                    instrumentation.uiAutomation.rootInActiveWindow?.packageName?.toString())
-                val returnDeadline=SystemClock.elapsedRealtime()+5_000
-                while(instrumentation.uiAutomation.rootInActiveWindow?.packageName?.toString()!=context.packageName &&
-                    SystemClock.elapsedRealtime()<returnDeadline) {
-                    if(instrumentation.uiAutomation.rootInActiveWindow?.packageName?.toString()==expectedPackage) {
-                        assertTrue(instrumentation.uiAutomation.performGlobalAction(
-                            android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
-                        SystemClock.sleep(500)
-                    } else SystemClock.sleep(80)
-                }
-                assertEquals(context.packageName,instrumentation.uiAutomation.rootInActiveWindow?.packageName?.toString())
-                click(context.getString(R.string.ui_close))
-                val dismissalDeadline=SystemClock.elapsedRealtime()+5_000
+                val end=SystemClock.elapsedRealtime()+3000
+                while(findText(instrumentation.uiAutomation.rootInActiveWindow,title)==null &&
+                    SystemClock.elapsedRealtime()<end) SystemClock.sleep(80)
+                assertNotNull(findText(instrumentation.uiAutomation.rootInActiveWindow,title))
+                if(incoming) click(context.getString(R.string.ui_close))
+                val dismissalDeadline=SystemClock.elapsedRealtime()+6_000
                 while(findText(instrumentation.uiAutomation.rootInActiveWindow,title)!=null &&
                     SystemClock.elapsedRealtime()<dismissalDeadline) SystemClock.sleep(80)
                 val root=instrumentation.uiAutomation.rootInActiveWindow
@@ -501,8 +440,8 @@ class CallAuthorizationUiTest {
         }
     }
 
-    private fun click(text:String,scrollToFind:Boolean=false) {
-        val deadline=SystemClock.elapsedRealtime()+if(scrollToFind) 15_000 else 8_000
+    private fun click(text:String) {
+        val deadline=SystemClock.elapsedRealtime()+8_000
         while(SystemClock.elapsedRealtime()<deadline) {
             if(android.os.Build.VERSION.SDK_INT>=33) instrumentation.uiAutomation.clearCache()
             val root=instrumentation.uiAutomation.rootInActiveWindow
@@ -511,30 +450,13 @@ class CallAuthorizationUiTest {
                 if(node.isVisibleToUser && node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
                 node=node.parent
             }
-            if(scrollToFind) swipeVpnPicker(root)
-            SystemClock.sleep(if(scrollToFind) 240 else 80)
+            SystemClock.sleep(80)
         }
         fun visibleLabels(node:AccessibilityNodeInfo?):List<String> = if(node==null) emptyList() else
             listOfNotNull(node.text?.toString()?.take(100),node.contentDescription?.toString()?.take(100))+
                 (0 until node.childCount).flatMap { visibleLabels(node.getChild(it)) }
         fail("Кнопка не появилась: $text. Видимые подписи: "+
             visibleLabels(instrumentation.uiAutomation.rootInActiveWindow).distinct().take(20))
-    }
-
-    private fun swipeVpnPicker(root:AccessibilityNodeInfo?) {
-        val context=instrumentation.targetContext
-        val heading=findText(root,context.getString(R.string.call_vpn_choose_app)) ?: return
-        val settings=findText(root,context.getString(R.string.call_vpn_settings)) ?: return
-        val bounds=android.graphics.Rect().also(heading::getBoundsInScreen)
-        val footer=android.graphics.Rect().also(settings::getBoundsInScreen)
-        val x=bounds.centerX()
-        val distance=footer.top-bounds.bottom
-        if(distance<=0) return
-        val from=bounds.bottom+distance*3/4
-        val to=bounds.bottom+distance*2/5
-        val swipe="input swipe $x $from $x $to 400"
-        android.os.ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(swipe))
-            .use { it.readBytes() }
     }
 
     @Test fun openAndCloseVerificationWithoutLeavingOutgoingCall(): Unit = runBlocking {

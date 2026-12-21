@@ -81,7 +81,7 @@ struct OceanSettings: View {
             case .macros: ("Макросы", "Погода, электрички и свои шаблоны", "curlybraces")
             case .storage: ("Хранилище", "Кэш вложений и библиотека GIF", "externaldrive")
             case .privacy: ("Безопасность и приватность", "Защита входа, видимость и уведомления", "lock")
-            case .notifications: ("Уведомления", "Сообщения, звонки и фоновая доставка", "bell")
+            case .notifications: ("Уведомления и связь", "Сообщения, звонки и фоновая доставка", "bell")
             case .connection: ("Подключение", "Яндекс Диск и очередь отправки", "antenna.radiowaves.left.and.right")
             case .network: ("Проверка сети", "Доступность Google и Яндекс Диска", "network")
             case .calls: ("Звонки", "Видеосвязь, запись и входящие вызовы", "phone")
@@ -630,6 +630,7 @@ struct OceanSettingsForm<Content: View>: View {
         }
         .formStyle(.grouped)
         .defaultScrollAnchor(.top, for: .initialOffset)
+        .defaultScrollAnchor(.top, for: .sizeChanges)
         .toggleStyle(OceanSettingsSwitchStyle())
         .scrollContentBackground(.hidden)
         .contentMargins(.top, scrollInsets == nil ? 24 : 0, for: .scrollContent)

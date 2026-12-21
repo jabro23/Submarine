@@ -73,7 +73,7 @@ class ChatTimelineTest {
         val stored=codec.decodeFromString(VaultState.serializer(),codec.encodeToString(VaultState.serializer(),state.copy(events=state.events+reply)))
         assertEquals(listOf(incoming.id,reply.id),chatTimeline(messages(stored,"peer","self"),emptyList(),"peer").map { it.key })
     }
-    @Test fun delayedIncomingUsesLocalArrivalOrderWithoutReadingOrMovingPendingMessages() {
+    @Test fun delayedIncomingUsesSentTimeWithoutMarkingRead() {
         val sent = Event(chatId="peer",origin="self",text="queued",timestamp=5_000)
         val delayed = Event(chatId="peer",origin="peer",text="sent earlier",timestamp=1_000)
         val initial = VaultState(events=listOf(sent),outbox=listOf(sent.id))
@@ -83,21 +83,21 @@ class ChatTimelineTest {
         val arrived=initial.placeIncomingMessage(delayed,6_000).copy(events=legacy.events)
         val saved=codec.decodeFromString(VaultState.serializer(),codec.encodeToString(VaultState.serializer(),arrived))
         val pendingTimeline=chatTimeline(messages(saved,"peer","self"),emptyList(),"peer")
-        assertEquals(listOf(sent.id,delayed.id),pendingTimeline.map { it.key })
-        assertEquals(1_000L,pendingTimeline.last().timestamp)
+        assertEquals(listOf(delayed.id,sent.id),pendingTimeline.map { it.key })
+        assertEquals(1_000L,pendingTimeline.first().timestamp)
         assertEquals(listOf(delayed.id),unreadMessages(saved,"peer","self").map { it.base.id })
         val acknowledged=saved.copy(outbox=emptyList(),delivered=setOf(sent.id))
         assertEquals(pendingTimeline.map { it.key },chatTimeline(messages(acknowledged,"peer","self"),emptyList(),"peer").map { it.key })
         val next=Event(chatId="peer",origin="self",timestamp=acknowledged.nextMessageTime("peer",6_000))
         val withReply=acknowledged.copy(events=acknowledged.events+next)
-        assertEquals(listOf(sent.id,delayed.id,next.id),messages(withReply,"peer","self").map { it.base.id })
-        val ordinary=pendingTimeline.first().messages.single()
+        assertEquals(listOf(delayed.id,sent.id,next.id),messages(withReply,"peer","self").map { it.base.id })
+        val ordinary=pendingTimeline.last().messages.single()
         assertEquals(7_000L,ordinary.copy(base=ordinary.base.copy(timestamp=7_000)).timelineTime)
-        val reordered=pendingTimeline.last().messages.single()
-        assertEquals(6_000L,reordered.copy(delivered=true).timelineTime)
+        val reordered=pendingTimeline.first().messages.single()
+        assertEquals(1_000L,reordered.copy(delivered=true).timelineTime)
     }
 
-    @Test fun delayedBurstUsesSenderOrderAndKeepsLocalReplyAndCallBoundaries() {
+    @Test fun delayedBurstCrossesRepliesAndCallsChronologically() {
         fun message(sender:String,time:Long)=Event(chatId="peer",origin=sender,timestamp=time)
         val own=message("self",10_000)
         val first=message("peer",1_000)
@@ -111,9 +111,20 @@ class ChatTimelineTest {
             state=state.placeIncomingMessage(event,arrival).copy(events=state.events+event)
         }
         val timeline=chatTimeline(messages(state,"peer","self"),state.callHistory,"peer")
-        assertEquals(listOf(own.id,first.id,second.id,third.id,"call-${call.id}",delayedAfterCall.id),timeline.map { it.key })
-        assertEquals(listOf(20_000L,20_001L,20_002L),timeline.subList(1,4).map { it.orderTime })
-        assertEquals(listOf(1_000L,2_000L,3_000L),timeline.subList(1,4).map { it.timestamp })
+        val expected=listOf(delayedAfterCall.id,first.id,second.id,third.id,own.id,"call-${call.id}")
+        assertEquals(expected,timeline.map { it.key })
+        val legacy=state.copy(localTimelineTimes=mapOf(first.id to 20_001L,second.id to 20_002L,third.id to 20_000L))
+        assertEquals(expected,chatTimeline(messages(legacy,"peer","self"),state.callHistory,"peer").map { it.key })
+    }
+
+    @Test fun equalTimesUseStableIdsAndFutureClocksStayBounded() {
+        val a=Event(chatId="peer",origin="peer",timestamp=1000)
+        val b=a.copy(id=newId(),messageId=newId())
+        val future=Event(chatId="peer",origin="peer",timestamp=9999999)
+        val state=VaultState(events=listOf(b,a,future)).placeIncomingMessage(future,2000)
+        val rows=messages(state,"peer","self")
+        assertEquals(listOf(a.id,b.id).sorted()+future.id,rows.map { it.base.id })
+        assertEquals(2000L,rows.last().timelineTime)
     }
 
     @Test fun mixedRoutesKeepSenderOrderEvenAfterLongDeliveryDelay() {

@@ -407,6 +407,8 @@ struct ChatRecovery {
         let commit = "done_2_" + sha
         let secondBlock = String(encoded.dropFirst(220))
         let firstPart = generation + "p000_" + encoded.prefix(220)
+        precondition(DiskAPI.smallPacketIssue([commit, firstPart]) == .incomplete)
+        precondition(DiskAPI.smallPacketIssue([commit, firstPart, generation + "p001_invalid"]) == .damaged)
         precondition(DiskAPI.completeSmallPacket([commit, firstPart]) == nil)
         precondition(DiskAPI.completeSmallPacket([commit, firstPart, generation + "p001_" + secondBlock]) == smallPacket)
         precondition(DiskAPI.completeSmallPacket([commit, firstPart, generation + "p001_" + secondBlock + "a"]) == nil)
@@ -443,7 +445,7 @@ struct ChatRecovery {
         print("PASS: signed readiness, signal expiration, direct receipts and profile pulse.")
         do {
             let database = try store("arrival-order")
-            let created = Date()
+            let created = Date().addingTimeInterval(-10)
             func incoming(_ text: String, seconds: TimeInterval) -> ChatEvent {
                 ChatEvent(peer: alice.id, own: bob.id, text: text, messageId: ChatEvent.identifier(),
                           kind: "MESSAGE", revision: 0, date: created.addingTimeInterval(seconds))
@@ -458,11 +460,14 @@ struct ChatRecovery {
             let oldest = incoming("До ответа", seconds: 0)
             try database.importPacket(.init(packet: CloudPacket(name: "bob", event: oldest)), peer: bob.id, own: alice.id, marker: "late")
             let ordered = try database.page(peer: bob.id)
-            precondition(ordered.map(\.id) == [oldest.id, reply.id, later.id, earlier.id])
-            try database.importPacket(.init(ack: reply.id), peer: bob.id, own: alice.id, marker: "disk-ack")
+            precondition(ordered.map(\.id) == [reply.id, later.id, earlier.id, oldest.id])
+            let reopened = try store("arrival-order").page(peer: bob.id)
+            precondition(reopened.map(\.id) == ordered.map(\.id))
+            let published = try database.directOutbox(peer: bob.id).first!
+            try database.uploaded(published, at: .now)
             try database.importPacket(.init(ack: reply.id), peer: bob.id, own: alice.id, marker: nil, route: "yggdrasil")
             let acknowledged = try database.page(peer: bob.id).first { $0.id == reply.id }
-            precondition(acknowledged?.delivered == true && acknowledged?.directRoute == false)
+            precondition(acknowledged?.delivered == true && acknowledged?.directRoute == false && acknowledged?.deliveryRoute == "disk")
             print("PASS: delayed incoming messages preserve sender order and local reply boundary; late direct ACK preserves original route.")
             let diskOnly = ChatEvent(peer: bob.id, own: alice.id, text: "Квитанция Диска")
             try database.queue(diskOnly)
@@ -773,6 +778,27 @@ struct ChatRecovery {
         let meshSent = try groupGuest.groupMessages(groupID).first { $0.id == meshLine }
         precondition(meshReceived?.line.text == "Прямой обмен группы" && meshReceived?.deliveryRoutes == ["yggdrasil"])
         precondition(meshSent?.pending == false && meshSent?.deliveryRoutes == ["yggdrasil"])
+        try groupOwner.importPacket(meshPacket, peer: bob.id, own: alice.id, marker: "disk-after-mesh")
+        let afterMeshReplay = try groupStore("group-alice").groupMessages(groupID).filter { $0.id == meshLine }
+        precondition(afterMeshReplay.count == 1 && afterMeshReplay[0].deliveryRoutes == ["yggdrasil"])
+        do {
+            let scratch = try groupContext("damaged-history")
+            let original = try groupOwnerContext.fetch(FetchDescriptor<LocalGroupMessageRecord>()).first { $0.storageID == groupID + "/" + meshLine }!
+            let damaged = LocalGroupMessageRecord(storageID: original.storageID, groupID: groupID,
+                                                   time: original.time, payload: Data(original.payload.dropLast()))
+            scratch.insert(damaged)
+            try scratch.save()
+            let reader = try groupStore("damaged-history")
+            do {
+                _ = try reader.groupMessages(groupID)
+                preconditionFailure("Damaged group ciphertext was accepted")
+            } catch {
+                precondition(error.localizedDescription.contains("group-line"))
+            }
+            let retained = try groupContext("damaged-history").fetch(FetchDescriptor<LocalGroupMessageRecord>())
+            precondition(retained.count == 1 && retained[0].payload == damaged.payload)
+        }
+        print("PASS: mesh replay after disk, reopen, damaged group ciphertext retained.")
         print("PASS: negotiated progressive group delivery uses independent authenticated packets and records the actual route.")
 
         let groupFile = OutgoingFile(name: "group-photo.jpg", mime: "image/jpeg", bytes: Data(repeating: 19, count: 40_000))

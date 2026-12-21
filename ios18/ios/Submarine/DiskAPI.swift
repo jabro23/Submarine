@@ -69,9 +69,22 @@ struct DiskFolderSize {
     let partial: Bool
 }
 
+enum SmallPacketIssue: LocalizedError {
+    case incomplete, damaged
+
+    var errorDescription: String? {
+        switch self {
+        case .incomplete: "Пакет ещё загружается на Диск."
+        case .damaged: "Проверка целостности пакета Диска не пройдена."
+        }
+    }
+}
+
 struct CloudMailboxEntry {
     let name: String
     let size: Int?
+    var modified: String?
+    var revision: Int64?
 }
 
 protocol CloudMailbox {
@@ -108,6 +121,8 @@ actor DiskAPI: CloudMailbox, AttachmentArchiveStorage {
             let name: String
             let type: String?
             let size: Int?
+            let modified: String?
+            let revision: Int64?
         }
     }
 
@@ -410,7 +425,7 @@ actor DiskAPI: CloudMailbox, AttachmentArchiveStorage {
                   item.name != CloudPayload.liveProfileName,
                   (item.type == "file" && item.name.hasSuffix(".bin"))
                     || (item.type == "dir" && item.name.hasSuffix(".meta")) else { return .init(name: "", size: nil) }
-            return .init(name: item.name, size: item.size)
+            return .init(name: item.name, size: item.size, modified: item.modified, revision: item.revision)
         }
     }
 
@@ -424,7 +439,7 @@ actor DiskAPI: CloudMailbox, AttachmentArchiveStorage {
                 if let packet = Self.completeSmallPacket(names) { return packet }
                 if items.count < Self.pageSize { break }
             }
-            throw DiskError(status: 404)
+            throw Self.smallPacketIssue(names)
         }
         let link = try await request("GET", "/public/resources/download",
                                      ["public_key": publicURL, "path": path], authorized: false)
@@ -474,6 +489,24 @@ actor DiskAPI: CloudMailbox, AttachmentArchiveStorage {
             count += 1
         }
         _ = try await request("PUT", "/resources", ["path": path + "/done_\(count)_\(checksum)"], allowConflict: true)
+    }
+
+    static func smallPacketIssue(_ names: Set<String>) -> SmallPacketIssue {
+        let markers = names.filter { $0.hasPrefix("done_") }
+        guard !markers.isEmpty else { return .incomplete }
+        for marker in markers {
+            let fields = marker.split(separator: "_")
+            guard fields.count == 3, let count = Int(fields[1]), (1...100).contains(count),
+                  fields[2].count == 64 else { continue }
+            let generation = "g" + fields[2].prefix(12) + "_"
+            for index in 0..<count {
+                let part = String(format: "p%03d_", index)
+                if !names.contains(where: { $0.hasPrefix(generation + part) || $0.hasPrefix(part) }) {
+                    return .incomplete
+                }
+            }
+        }
+        return .damaged
     }
 
     static func completeSmallPacket(_ names: Set<String>) -> Data? {

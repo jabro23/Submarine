@@ -214,7 +214,10 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
         state.peers.filter { it.id in storedGroup?.members.orEmpty() }.map { it.id to it.diskUrl }
     }
     LaunchedEffect(id,storedGroup?.members,groupRoutes,state.diskUrl) {
-        if(id!=null && storedGroup?.invited==false && !storedGroup.closed) repo.prepareGroupDelivery(id)
+        if(id!=null && storedGroup?.invited==false && !storedGroup.closed) {
+            withFrameNanos { }
+            repo.prepareGroupDelivery(id)
+        }
     }
     val group=remember(storedGroup) { storedGroup?.let { g->if(g.hiddenLines.isEmpty()) g else g.copy(lines=g.lines.filterNot {it.id in g.hiddenLines}) } }
     val contactApplicants=remember(group?.contactRequests,group?.members,group?.closed,group?.invited) {
@@ -1180,6 +1183,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                              EmptyHistoryNotice(timeline.isEmpty() && waitingRows.isEmpty() && applications.isEmpty(),stringResource(LocalizedStrings.ui_start_a_conversation_in_a_group),
                                 Modifier.align(Alignment.Center))
                             CompositionLocalProvider(LocalScrolledBackdrop provides scrolledBackdrop) {
+                            VpnNotice(group.id,active && groupEntered && !leaving,scrolledBackdrop)
                             val lastAuthor=group.lines.lastOrNull()?.author
                             Box(Modifier.fillMaxSize()) {
                 ChatAudioMiniPlayer(lastAuthor!=null && lastAuthor!=repo.identity.id && !scroll.canScrollForward,

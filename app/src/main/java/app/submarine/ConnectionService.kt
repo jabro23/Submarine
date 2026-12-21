@@ -28,6 +28,7 @@ object BackgroundConnection {
     val active = MutableStateFlow(false)
     val status = MutableStateFlow("Фоновая связь остановлена")
     val visibleState = MutableStateFlow(false)
+    internal val draining=MutableStateFlow(false)
     internal val directServiceActive=MutableStateFlow(false)
     internal val reachability=MutableStateFlow(NetworkStatus())
     private val reachabilityRefresh=MutableSharedFlow<Unit>(extraBufferCapacity=1)
@@ -77,7 +78,7 @@ object BackgroundConnection {
         catch(_: Exception) { active.value = false; status.value = "Android не разрешил фоновую связь. Откройте приложение и разрешите работу без ограничений батареи." }
     }
     fun releaseTransportIfUnused(app: SubmarineApp) {
-        if(!visible && (!(active.value || directServiceActive.value) || directRestrictedNow()) && !callRequiresTransport(app.calls.state.value?.phase)) {
+        if(!visible && !draining.value && (!(active.value || directServiceActive.value) || directRestrictedNow()) && !callRequiresTransport(app.calls.state.value?.phase)) {
             app.transport.stop(preserveDirectResume=true)
         }
     }
@@ -139,9 +140,9 @@ class ConnectionService: Service() {
             val app = application as SubmarineApp
             app.repository.ready.first { it }
             launch {
-                combine(BackgroundConnection.visibleState,BackgroundConnection.directRestricted,
-                    app.calls.state.map { BackgroundConnection.callRequiresTransport(it?.phase) }.distinctUntilChanged()) { visible,restricted,inCall ->
-                    restricted && !visible && !inCall
+                combine(BackgroundConnection.visibleState,BackgroundConnection.directRestricted,BackgroundConnection.draining,
+                    app.calls.state.map { BackgroundConnection.callRequiresTransport(it?.phase) }.distinctUntilChanged()) { visible,restricted,draining,inCall ->
+                    restricted && !visible && !inCall && !draining
                 }.distinctUntilChanged().collectLatest { onlyDisk ->
                     if(!onlyDisk) app.transport.start()
                     else {

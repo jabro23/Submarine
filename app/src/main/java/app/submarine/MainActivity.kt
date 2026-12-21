@@ -179,7 +179,12 @@ class MainActivity : ComponentActivity() {
         }
     }
     override fun onPause() {
-        if(!BuildConfig.GROUP_BOT) { BackgroundConnection.visible = false; BackgroundConnection.releaseTransportIfUnused(application as SubmarineApp) }
+        if(!BuildConfig.GROUP_BOT) {
+            val app=application as SubmarineApp
+            MessageDrainService.retain(app)
+            BackgroundConnection.visible=false
+            BackgroundConnection.releaseTransportIfUnused(app)
+        }
         super.onPause()
     }
     override fun onSaveInstanceState(outState:Bundle) {

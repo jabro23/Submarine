@@ -537,6 +537,9 @@ struct Home: View {
     @Query(sort: \ContactFolder.name) private var folders: [ContactFolder]
     @StateObject private var cloud = CloudSession()
     @StateObject private var network = NetworkDiagnostics()
+    @State private var activeExchange: Task<UIBackgroundFetchResult, Never>?
+    @State private var backgroundGrant = UIBackgroundTaskIdentifier.invalid
+    @State private var finishingExchange: Task<Void, Never>?
     @StateObject private var calls = SubmarineCalls()
     @StateObject private var direct = DirectMessages()
     @ObservedObject private var ygg = YggMessages.shared
@@ -681,19 +684,7 @@ struct Home: View {
                 self.selectedFolder = nil
             }
         }
-        .overlay(alignment: .top) {
-            if let call = floatingIncoming {
-                let display = contacts.first(where: { $0.fingerprint == call.peer.id })?.displayName ?? call.peer.name
-                IncomingCallBanner(name: display, video: call.video) {
-                    acceptedFloatingCall = call.id
-                    calls.accept()
-                } decline: {
-                    calls.end()
-                    calls.close()
-                }
-                .transition(.move(edge: .top).combined(with: .opacity))
-            }
-        }
+        .overlay(alignment: .top) { incomingBanner }
         .animation(.easeInOut(duration: 0.24), value: floatingIncoming?.id)
         .onChange(of: calls.call?.phase) {
             if calls.call?.phase == .ended, !showsCallScreen { calls.close() }
@@ -702,6 +693,7 @@ struct Home: View {
             if !showing { calls.close() }
         })) {
             SubmarineCallScreen(calls: calls)
+                .overlay(alignment: .top) { VPNNotice(network: network, calling: true).padding(.top, 56) }
         }
         .sheet(item: $listSheet, onDismiss: importSubmitted) { sheet in
             listSheetContent(sheet)
@@ -808,8 +800,7 @@ struct Home: View {
         .task(id: SyncState(phase: scenePhase, accountVersion: cloud.settingsVersion)) {
             guard scenePhase == .active else {
                 network.stop()
-                direct.stop()
-                YggMessages.shared.suspendIfIdle()
+                if scenePhase == .background { finishExchangeOnLock() }
                 push.scheduleRefresh()
                 return
             }
@@ -818,8 +809,10 @@ struct Home: View {
             Task.detached(priority: .utility) { try? MediaPreviewCache.pruneIfDue() }
             while !Task.isCancelled {
                 direct.readiness = network.google?.available
-                _ = await synchronizeMessages()
-                do { try await Task.sleep(for: .seconds(calls.call == nil ? 5 : 2)) }
+                await exchangeOnce()
+                let interval: TimeInterval = calls.call == nil ? 5 : 2
+                let delay = min(interval, max(0.5, cloud.nextFreshRetry?.timeIntervalSinceNow ?? interval))
+                do { try await Task.sleep(for: .seconds(delay)) }
                 catch { return }
             }
         }
@@ -885,7 +878,15 @@ struct Home: View {
         direct.onCall = { [weak cloud] peer, signal in cloud?.acceptCall(peer, signal: signal) == true }
         cloud.onMessage = { peer, event in notify(peer: peer, event: event) }
         cloud.store?.onGroupNotification = { note in notifyGroup(note) }
-        push.refresh = { await synchronizeMessages() }
+        push.refresh = {
+            let result = await synchronizeMessages()
+            guard !Task.isCancelled, let retry = cloud.nextFreshRetry, retry.timeIntervalSinceNow <= 2.5,
+                  UIApplication.shared.backgroundTimeRemaining > 6 else { return result }
+            do { try await Task.sleep(for: .seconds(max(0, retry.timeIntervalSinceNow))) }
+            catch { return result }
+            let second = await synchronizeMessages()
+            return result == .newData ? result : second
+        }
         push.hostingMaintenanceNeeded = { [weak cloud] in cloud?.hasHostingRenewals == true }
         push.refreshHosting = { [weak cloud] in await cloud?.tickHostingRenewals() }
         push.scheduleRefresh()
@@ -904,6 +905,71 @@ struct Home: View {
             guard kind == "wake" else { return peers }
             let groupMembers = chatGroups.filter { !$0.invited && !$0.closed && !$0.muted }.flatMap { Array($0.members) }
             return peers + groupMembers
+        }
+    }
+
+    @ViewBuilder private var incomingBanner: some View {
+        if let call = floatingIncoming {
+            let display = contacts.first(where: { $0.fingerprint == call.peer.id })?.displayName ?? call.peer.name
+            IncomingCallBanner(name: display, video: call.video) {
+                acceptedFloatingCall = call.id
+                calls.accept()
+            } decline: {
+                calls.end()
+                calls.close()
+            }
+            .overlay(alignment: .bottom) {
+                VPNNotice(network: network, calling: true).offset(y: 90).id(call.id)
+            }
+            .transition(.move(edge: .top).combined(with: .opacity))
+        }
+    }
+
+    // Keep an in-progress transaction independent of SwiftUI phase changes.
+    private func exchangeOnce() async {
+        if let activeExchange {
+            _ = await activeExchange.value
+            return
+        }
+        let job = Task { await synchronizeMessages() }
+        activeExchange = job
+        _ = await job.value
+        activeExchange = nil
+    }
+
+    private func releaseExchangeGrant() {
+        if backgroundGrant != .invalid {
+            UIApplication.shared.endBackgroundTask(backgroundGrant)
+            backgroundGrant = .invalid
+        }
+        if UIApplication.shared.applicationState == .background {
+            direct.stop()
+            YggMessages.shared.suspendIfIdle()
+        }
+    }
+
+    private func finishExchangeOnLock() {
+        guard finishingExchange == nil else { return }
+        guard activeExchange != nil || (try? cloud.store?.hasWorkOnLock()) == true else {
+            releaseExchangeGrant()
+            return
+        }
+        backgroundGrant = UIApplication.shared.beginBackgroundTask(withName: "Submarine delivery") {
+            finishingExchange?.cancel()
+            if UIApplication.shared.applicationState == .background { activeExchange?.cancel() }
+            releaseExchangeGrant()
+        }
+        guard backgroundGrant != .invalid else { releaseExchangeGrant(); return }
+        finishingExchange = Task {
+            defer {
+                finishingExchange = nil
+                releaseExchangeGrant()
+            }
+            if let activeExchange { _ = await activeExchange.value }
+            guard !Task.isCancelled, UIApplication.shared.applicationState == .background,
+                  UIApplication.shared.backgroundTimeRemaining > 4,
+                  (try? cloud.store?.hasWorkOnLock()) == true else { return }
+            await exchangeOnce()
         }
     }
 
@@ -1136,11 +1202,13 @@ struct Home: View {
             ChatView(cloud: cloud, calls: calls, direct: direct, contact: contact, showsBack: !landscape,
                      initialHistory: historySeed(conversation.id), goBack: closeConversation,
                      openGroup: { select(.group($0)) }) { removing = contact }
+                .overlay(alignment: .top) { VPNNotice(network: network).padding(.top, 70).id(contact.fingerprint) }
         case .group(let id):
             GroupChatView(id: id, showsBack: !landscape, onClose: {
                 selectedConversation = nil
                 compactDetail = nil
             }, cloud: cloud)
+                .overlay(alignment: .top) { VPNNotice(network: network).padding(.top, 70).id(id) }
         case .saved:
             ChatView(cloud: cloud, calls: calls, direct: direct, contact: savedContact, showsBack: !landscape,
                      initialHistory: historySeed(conversation.id), goBack: closeConversation) {}

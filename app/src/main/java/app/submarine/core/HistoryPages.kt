@@ -22,7 +22,6 @@ internal abstract class HistoryPages<T:Any>(final override val size:Int):Abstrac
 internal class MessagePages(
     val bases:List<Event>,
     private val times:Map<String,Long>,
-    val reordered:Boolean,
     private val deleted:Set<Pair<String,String>>,
     private val project:(Event,Long?)->Message
 ):HistoryPages<Message>(bases.size) {
@@ -77,13 +76,12 @@ internal class TimelinePages private constructor(
                 }
                 rows[count++]=index
             }
-            // Base events are sorted by slot and ID, including delayed bursts. Only
-            // calls and ties within reordered bursts can require a second ordering.
+            // Base events already use timestamp and ID. Merge calls with that same order.
             fun time(i:Int)=if(i<0) calls[i.inv()].timestamp else source.time(i)
             fun key(i:Int)=if(i<0) "call-"+calls[i.inv()].id else source.bases[i].id
             for(i in calls.indices) rows[count++]=i.inv()
             val order=compareBy<Int> { time(it) }.thenBy { key(it) }
-            if(calls.isNotEmpty() || source.reordered) {
+            if(calls.isNotEmpty()) {
                 val sorted=Array(count) { rows[it] }
                 sorted.sortWith(order)
                 for(i in sorted.indices) rows[i]=sorted[i]

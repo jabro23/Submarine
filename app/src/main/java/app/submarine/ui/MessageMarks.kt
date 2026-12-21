@@ -49,17 +49,23 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import app.submarine.core.*
 
-/** Only animate messages appended while this conversation is on screen. */
+/** Animate late insertions inside the current window too, but never a history prepend. */
+internal fun addedHistoryKeys(before:List<String>,after:List<String>):Set<String> {
+    if(after.size<=before.size || before.isEmpty()) return emptySet()
+    val anchor=after.indexOf(before.first())
+    if(anchor<0) return emptySet()
+    val old=before.toHashSet()
+    return after.subList(anchor+1,after.size).filterTo(hashSetOf()) { it !in old }
+}
+
 @Composable internal fun <T> rememberAppendedTail(chat:String,rows:List<T>,key:(T)->String):Pair<Set<String>,Long> {
-    val tail=rows.lastOrNull()?.let(key)
-    val previous=remember(chat) { arrayOf(tail) }
-    val initialized=remember(chat) { booleanArrayOf(false) }
-    val batch=remember(chat,tail) {
-        val index=rows.indexOfLast { key(it)==previous[0] }
-        val ids=if(index>=0) rows.subList(index+1,rows.size).map(key).toSet() else if(previous[0]==null && initialized[0]) rows.map(key).toSet() else emptySet()
-        ids to android.os.SystemClock.uptimeMillis()
+    val keys=remember(rows) { rows.map(key) }
+    val previous=remember(chat) { arrayOf(keys) }
+    val batch=remember(chat,keys) {
+        val added=if(previous[0].isEmpty()) keys.toSet() else addedHistoryKeys(previous[0],keys)
+        added to android.os.SystemClock.uptimeMillis()
     }
-    SideEffect { previous[0]=tail; initialized[0]=true }
+    SideEffect { previous[0]=keys }
     return batch
 }
 

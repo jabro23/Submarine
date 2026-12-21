@@ -10,6 +10,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DiskPeerExchangeTest {
+    @Test fun recentIncompletePacketsRetryQuicklyButBackOff() {
+        assertEquals(listOf(1000L,2000L,4000L,8000L,15000L,15000L),
+            (1..6).map { app.submarine.net.recentPacketRetryMs(it) })
+    }
+
+    @Test fun animateFreshInsertionsButNotOpeningOrPrependingHistory() {
+        val before=listOf("a","c")
+        val after=listOf("older","a","b","c","d")
+        assertEquals(setOf("b","d"),app.submarine.ui.addedHistoryKeys(before,after))
+        assertTrue(app.submarine.ui.addedHistoryKeys(before,before).isEmpty())
+        assertTrue(app.submarine.ui.addedHistoryKeys(before,listOf("older")+before).isEmpty())
+    }
+
     @Test fun stalledMailboxDoesNotBlockAnotherDialogInEitherDirection() = runBlocking {
         withTimeout(5_000) {
             val entered = Channel<Pair<String, Int>>(Channel.UNLIMITED)

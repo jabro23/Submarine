@@ -167,7 +167,17 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             mutable.value=migrated
             ready.value=true
         } }
-        catch (_: Exception) { failure.value = "Не удалось открыть защищённую историю. Данные сохранены; автоматический сброс отключён." }
+        catch (error: Exception) {
+            var cause:Throwable?=error
+            repeat(4) {
+                val current=cause ?: return@repeat
+                android.util.Log.e("SubmarineVault","History load failed: ${current.javaClass.name}")
+                for(frame in current.stackTrace.take(24))
+                    android.util.Log.e("SubmarineVault","  at $frame")
+                cause=current.cause
+            }
+            failure.value = "Не удалось открыть защищённую историю. Данные сохранены; автоматический сброс отключён."
+        }
     }
     private suspend fun change(block: (VaultState) -> VaultState) = withContext(Dispatchers.IO) {
         check(ready.value) { "Хранилище ещё не открыто" }
@@ -547,7 +557,14 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         val next=toggleReaction(previous?.reactionSelection(),emoji)
         append(s,Event(chatId=e.chatId,origin=identity.id,kind=Kind.REACTION,targetAuthor=e.origin,messageId=e.messageId,revision=(previous?.revision?:0)+1,text=next.substringAfterLast(' '),quote=if(' ' in next) next else ""))
     }
-    private fun putGroup(s:VaultState,g:SubGroup)=s.copy(groups=s.groups.filterNot { it.id==g.id }+g)
+    private fun putGroup(s:VaultState,g:SubGroup):VaultState {
+        val old=s.groups.firstOrNull { it.id==g.id }
+        val clean=if(old?.lines===g.lines) g else {
+            val unique=g.lines.distinctBy { it.id }
+            if(unique.size==g.lines.size) g else g.copy(lines=unique)
+        }
+        return s.copy(groups=s.groups.filterNot { it.id==g.id }+clean)
+    }
     private fun groupSend(s:VaultState,to:String,w:GroupWire,file:Attachment?=null,
         eventId:String=newId(),addPreview:Boolean=true,sentAt:Long?=null):VaultState {
         val relaysUserContent=w.op=="say" || w.op=="react" || w.op=="editLine"
@@ -1640,7 +1657,14 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             }
         }
     }
-    suspend fun sendGroup(id:String,text:String,attachments:List<Attachment>,replyTo:String?=null,shareReceipt:String?=null,radiogram:Boolean=false,publicFileLink:Boolean=false) {
+    private val composingTransfers=java.util.concurrent.atomic.AtomicInteger()
+    internal val preparingOutgoing:Boolean get()=composingTransfers.get()>0
+    private suspend fun preparingSend(block:suspend ()->Unit) {
+        composingTransfers.incrementAndGet()
+        try { block() } finally { composingTransfers.decrementAndGet() }
+    }
+
+    suspend fun sendGroup(id:String,text:String,attachments:List<Attachment>,replyTo:String?=null,shareReceipt:String?=null,radiogram:Boolean=false,publicFileLink:Boolean=false) = preparingSend {
         require(attachments.size<=10)
         val resolved=state.value.snapshotMessage(text)
         require(!radiogram || attachments.isEmpty() && resolved.isNotBlank())
@@ -1717,10 +1741,12 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                     ?: g.scopedInvitationKeys[actor]?.name ?: g.memberNames[actor] ?: actor.take(8)
                 val now=System.currentTimeMillis()
                 val time=sentAt?.coerceIn(1,now+60_000L) ?: nextGroupLineTime(g,now)
+                val existing=lineId?.let { id -> g.lines.firstOrNull { it.id==id } }
+                if(existing!=null && existing.author!=actor) return s
                 val line=GroupLine(lineId ?: newId(),actor,speaker,w.value,time,file,album=w.albumPart(file))
                 val original=g.lines.find {it.id==w.author && !it.system}
                 val reference=original?.let {ReplyReference(it.id,it.author,radiogramPreview(it.text).take(500),it.attachment?.name.orEmpty())}
-                event=GroupWire("line",g.id,value=reference?.let {codec.encodeToString(it)}.orEmpty(),line=line,version=v,author=w.author); next=g.copy(replies=if(reference==null) g.replies else g.replies+(line.id to reference),lines=(g.lines+line).sortedWith(groupLineOrder),forwardedLines=if(w.author=="forwarded") g.forwardedLines+line.id else g.forwardedLines)
+                event=GroupWire("line",g.id,value=reference?.let {codec.encodeToString(it)}.orEmpty(),line=line,version=v,author=w.author); next=g.copy(replies=if(reference==null) g.replies else g.replies+(line.id to reference),lines=if(existing==null) (g.lines+line).sortedWith(groupLineOrder) else g.lines,forwardedLines=if(w.author=="forwarded") g.forwardedLines+line.id else g.forwardedLines)
                 w.relayRecipients()?.intersect(g.members) ?: g.members
             }
             "pin" -> {
@@ -1909,7 +1935,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             val change=g.lineChanges[row.id]
             if(change!=null && change.text==null) return s
             val local=row.copy(text=change?.text ?: row.text,
-                time=minOf(row.time,historyTime ?: System.currentTimeMillis()),album=w.albumPart(row.attachment))
+                time=minOf(row.time,historyTime ?: (System.currentTimeMillis()+60_000L)),album=w.albumPart(row.attachment))
             return addDirectGroupLine(s,g,local,ref,w.author=="forwarded")
         }
         if(g.admin==identity.id) {
@@ -1937,7 +1963,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             "memberEvent" -> {
                 val line=w.line?.memberEvent(w.value)
                 if(line==null || e.attachment!=null || g.lines.any { it.id==line.id }) s
-                else putGroup(s,g.copy(lines=(g.lines+line).sortedBy { it.time }))
+                else putGroup(s,g.copy(lines=(g.lines+line).sortedWith(groupLineOrder)))
             }
             "avatar" -> if(w.version>g.avatarVersion && (e.attachment==null || e.attachment.mime=="image/jpeg"))
                 putGroup(s,g.copy(avatar=e.attachment,avatarVersion=w.version)) else s
@@ -2446,7 +2472,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             file
         }
     }
-    suspend fun send(chat: String, text: String, quote: String = "", forwarded: Boolean = false, attachment: Attachment? = null, replyTo: ReplyReference? = null,shareReceipt:String?=null,radiogram:Boolean=false) {
+    suspend fun send(chat: String, text: String, quote: String = "", forwarded: Boolean = false, attachment: Attachment? = null, replyTo: ReplyReference? = null,shareReceipt:String?=null,radiogram:Boolean=false) = preparingSend {
         require(!radiogram || attachment==null && text.isNotBlank())
         require(text.isNotBlank() || attachment != null)
         val resolved=if(forwarded) text.trim() else state.value.snapshotMessage(text.trim())
@@ -2460,7 +2486,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         require(message.base.attachment?.isVideoCircle!=true)
         mutate(message,Kind.EDIT,(if(radiogramText(message.text)!=null) RADIOGRAM_PREFIX else "")+state.value.snapshotMessage(radiogramText(text)?.trim() ?: text.trim()),file?.takeIf { it!=message.base.attachment })
     }
-    suspend fun sendAlbum(chat: String, text: String, quote: String, attachments: List<Attachment>, replyTo: ReplyReference? = null,shareReceipt:String?=null) {
+    suspend fun sendAlbum(chat: String, text: String, quote: String, attachments: List<Attachment>, replyTo: ReplyReference? = null,shareReceipt:String?=null) = preparingSend {
         require(attachments.size in 1..10)
         val album = if(attachments.size > 1) newId() else ""
         val committed=changeShared(shareReceipt) { initial ->
@@ -2547,6 +2573,13 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             markRead(state,chat,unread,false)
         }
     }
+    // The marker describes the first successful publication, not the path of a later receipt.
+    internal suspend fun publishedOnDisk(ids:Set<String>) = change { state ->
+        val additions=ids.filter { id -> id !in state.messageRoutes && id in state.outbox &&
+            state.events.eventById(id)?.kind in setOf(Kind.MESSAGE,Kind.GROUP) }
+        if(additions.isEmpty()) state else state.copy(messageRoutes=state.messageRoutes+additions.associateWith { MessageRoute.DISK })
+    }
+
     suspend fun acknowledge(event: Event,route:MessageRoute?=null) = acknowledge(listOf(event),route)
 
     internal suspend fun acknowledge(events:List<Event>,route:MessageRoute?) = change { state ->

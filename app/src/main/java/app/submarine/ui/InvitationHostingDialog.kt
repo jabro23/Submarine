@@ -48,6 +48,32 @@ internal fun hostingSummary(state:VaultState):String {
     MenuOption(Icons.Outlined.CloudQueue,INVITATION_HOSTING_TITLE,hostingSummary(state),open,enabled)
 }
 
+@Composable internal fun HostingRenewalControls(repo:Repository,settings:app.submarine.core.InvitationHosting,
+    expiry:Long?,busy:Boolean,perform:(suspend ()->Unit)->Unit) {
+    Toggle("Автопродление",settings.renewalIntervalDays!=null,enabled=!busy) { enabled ->
+        perform { repo.updateInvitationHosting(settings.origin) { it.copy(renewalIntervalDays=20.takeIf { enabled },
+            nextRenewalDay=(LocalDate.now().toEpochDay()+20).takeIf { enabled }) } }
+    }
+    AnimatedVisibility(settings.renewalIntervalDays!=null) {
+        Column {
+            var expanded by remember { mutableStateOf(false) }
+            Box {
+                FilledTonalButton(onClick={expanded=true},colors=popupButtonColors()) { Text("Каждые ${settings.renewalIntervalDays} дн.") }
+                FrostedDropdownMenu(expanded=expanded,onDismissRequest={expanded=false}) {
+                    (1..30).forEach { day -> DropdownMenuItem(text={Text("$day дн.")},onClick={
+                        expanded=false
+                        perform { repo.updateInvitationHosting(settings.origin) { it.copy(renewalIntervalDays=day,
+                            nextRenewalDay=LocalDate.now().toEpochDay()+day) } }
+                    }) }
+                }
+            }
+            settings.nextRenewalDay?.let { due ->
+                Text("Ближайшая проверка: ${LocalDate.ofEpochDay(minOf(due,expiry?.minus(1) ?: due))}")
+            }
+        }
+    }
+}
+
 @Composable internal fun InvitationHostingDialog(repo:Repository,client:PublicGroupJoinClient,close:()->Unit) {
     val context=LocalContext.current
     val state by repo.state.collectAsState()
@@ -94,7 +120,7 @@ internal fun hostingSummary(state:VaultState):String {
         modifier=Modifier.systemBarsPadding().imePadding(),properties=DialogProperties(decorFitsSystemWindows=false),
         minimumContainerOpacity=.65f,text={
             val scroll=rememberScrollState()
-            Column(Modifier.fillMaxWidth().heightIn(max=550.dp).scrollDecoration(scroll).verticalScroll(scroll),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.fillMaxWidth().heightIn(max=550.dp).verticalEdgeFade(scroll).verticalScroll(scroll),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 if(account!=null && settings.token.isNotBlank()) {
                     Text(account.name,style=MaterialTheme.typography.titleLarge)
                     Text(if(account.europe) "Европейский регион (EU)" else "Международный регион (US)")
@@ -125,28 +151,7 @@ internal fun hostingSummary(state:VaultState):String {
                             Text("Войти для автопродления")
                         }
                     }
-                    Toggle("Автопродление",settings.renewalIntervalDays!=null,enabled=!busy) { enabled ->
-                        perform { repo.updateInvitationHosting(settings.origin) { it.copy(renewalIntervalDays=20.takeIf { enabled },
-                            nextRenewalDay=(LocalDate.now().toEpochDay()+20).takeIf { enabled }) } }
-                    }
-                    AnimatedVisibility(settings.renewalIntervalDays!=null) {
-                        Column {
-                            var expanded by remember { mutableStateOf(false) }
-                            Box {
-                                FilledTonalButton(onClick={expanded=true},colors=popupButtonColors()) { Text("Каждые ${settings.renewalIntervalDays} дн.") }
-                                FrostedDropdownMenu(expanded=expanded,onDismissRequest={expanded=false}) {
-                                    (1..30).forEach { day -> DropdownMenuItem(text={Text("$day дн.")},onClick={
-                                        expanded=false
-                                        perform { repo.updateInvitationHosting(settings.origin) { it.copy(renewalIntervalDays=day,
-                                            nextRenewalDay=LocalDate.now().toEpochDay()+day) } }
-                                    }) }
-                                }
-                            }
-                            settings.nextRenewalDay?.let { due ->
-                                Text("Ближайшая проверка: ${LocalDate.ofEpochDay(minOf(due,expiry?.minus(1) ?: due))}")
-                            }
-                        }
-                    }
+                    HostingRenewalControls(repo,settings,expiry,busy,::perform)
                 } else if(settings.origin.isNotBlank() && account==null) {
                     Text("Свой сервер",style=MaterialTheme.typography.titleLarge)
                     Text(settings.origin)
@@ -210,7 +215,7 @@ internal fun hostingSummary(state:VaultState):String {
         },confirmButton={
             val window=(LocalView.current.parent as? DialogWindowProvider)?.window
             SideEffect { window?.setGravity(android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL) }
-            TextButton(onClick=close,enabled=!busy) { Text("Закрыть") }
+            FilledTonalButton(onClick=close,enabled=!busy,colors=popupButtonColors()) { Text("Закрыть") }
         })
 }
 

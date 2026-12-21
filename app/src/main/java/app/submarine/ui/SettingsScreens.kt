@@ -1202,6 +1202,7 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
     Column(Modifier.fillMaxSize().scrollDecoration(scroll).verticalScroll(scroll).padding(24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
         Text(stringResource(LocalizedStrings.ui_notifications),style=MaterialTheme.typography.headlineLarge)
         AlertPreferences()
+        VpnNoticeSetting()
         SettingsHeading(stringResource(LocalizedStrings.ui_permits_and_background_work))
         BackgroundReceptionSettings(state.backgroundPollSeconds) { seconds -> scope.launch { repo.backgroundPollSeconds(seconds) } }
         EconomyReceptionSettings()

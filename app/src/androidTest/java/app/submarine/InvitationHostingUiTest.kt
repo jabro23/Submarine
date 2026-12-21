@@ -6,6 +6,9 @@ import android.os.ParcelFileDescriptor
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.material3.MaterialTheme
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -17,6 +20,40 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class InvitationHostingUiTest {
+    @Test fun vpnNoticeCountsDownAndLeavesTheContentInPlace() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        fun bounds(label:String):Rect? {
+            fun find(node:AccessibilityNodeInfo?):Rect? {
+                if(node==null) return null
+                if(node.text?.toString()==label && node.refresh() && node.isVisibleToUser && node.text?.toString()==label) return Rect().also(node::getBoundsInScreen)
+                for(index in 0 until node.childCount) find(node.getChild(index))?.let { return it }
+                return null
+            }
+            return find(ins.uiAutomation.rootInActiveWindow)
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { screen ->
+            screen.onActivity { activity ->
+                activity.setContent { MaterialTheme {
+                    androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+                        androidx.compose.material3.Text("Контрольная строка",Modifier.align(Alignment.Center))
+                        app.submarine.ui.VpnNotice("test",true,null,vpnActive={true})
+                    }
+                } }
+            }
+            val title=ins.targetContext.getString(R.string.call_vpn_title)
+            val limit=SystemClock.elapsedRealtime()+5000
+            while(bounds(title)==null && SystemClock.elapsedRealtime()<limit) SystemClock.sleep(80)
+            assertTrue(bounds(title)!=null)
+            val before=checkNotNull(bounds("Контрольная строка"))
+            SystemClock.sleep(3100)
+            assertTrue(bounds(title)!=null)
+            val hideDeadline=SystemClock.elapsedRealtime()+3400
+            while(bounds(title)!=null && SystemClock.elapsedRealtime()<hideDeadline) SystemClock.sleep(100)
+            assertTrue("VPN notice still visible after exit animation",bounds(title)==null)
+            org.junit.Assert.assertEquals(before,bounds("Контрольная строка"))
+        }
+    }
+
     @Test fun loginTokenAndSharedHostingEntryAreVisible() {
         val ins=InstrumentationRegistry.getInstrumentation()
         fun contains(node:AccessibilityNodeInfo?,label:String):Boolean {

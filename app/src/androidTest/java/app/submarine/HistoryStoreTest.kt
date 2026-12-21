@@ -100,6 +100,22 @@ class HistoryStoreTest {
         assertEquals(updated,HistoryStore(context,files).load())
     }
 
+    @Test fun duplicateGroupHistoryIndexRecoversWithoutDiscardingMessageRecords() = inVault { context,files ->
+        val first=GroupLine("one","peer","Peer","one",100)
+        val second=GroupLine("two","peer","Peer","two",200)
+        val group=SubGroup("group","self","Divers",setOf("self","peer"),lines=listOf(first,second,first))
+        val state=VaultState(groups=listOf(group))
+        HistoryStore(context,files).save(state)
+        val restored=state.copy(groups=listOf(group.copy(lines=listOf(first,second))))
+        assertEquals(restored,HistoryStore(context,files).load())
+        assertEquals(restored,HistoryStore(context,files).load())
+        SQLiteDatabase.openDatabase(File(context.filesDir,"history.sqlite").path,null,SQLiteDatabase.OPEN_READONLY).use { db ->
+            db.rawQuery("SELECT 1 FROM history_records WHERE name='meta-repair-backup' LIMIT 1",null).use {
+                assertTrue(it.moveToFirst())
+            }
+        }
+    }
+
     @Test fun damagedLegacyIsNotReplacedByAnEmptyHistory() = inVault { context, files ->
         files.write("history", "invalid JSON".toByteArray())
         assertTrue(runCatching { HistoryStore(context, files).load() }.isFailure)

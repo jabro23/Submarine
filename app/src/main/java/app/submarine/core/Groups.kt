@@ -231,10 +231,20 @@ internal val groupLineOrder=compareBy<GroupLine> { it.time }.thenBy { it.id }
 internal fun nextGroupLineTime(group:SubGroup,now:Long=System.currentTimeMillis()):Long =
     maxOf(now,(group.lines.lastOrNull()?.time ?: 0L).coerceAtMost(now+59_999L)+1)
 
-internal fun groupTimelineRows(lines:List<GroupLine>):List<List<GroupLine>> =
-    lines.sortedWith(groupLineOrder)
-        .groupBy { line -> (line.author to line.album?.id) to line.id.takeIf { line.album==null } }
-        .values.map { row -> if(row.size==1) row else row.sortedBy { it.album?.position } }
+internal fun groupTimelineRows(lines:List<GroupLine>):List<List<GroupLine>> {
+    val ordered=if((1 until lines.size).all { groupLineOrder.compare(lines[it-1],lines[it])<=0 }) lines
+        else lines.sortedWith(groupLineOrder)
+    if(ordered.none { it.album!=null }) return ordered.map { listOf(it) }
+    val albums=HashMap<Pair<String,String>,MutableList<GroupLine>>()
+    val rows=ArrayList<List<GroupLine>>(lines.size)
+    for(line in ordered) {
+        val album=line.album
+        if(album==null) rows.add(listOf(line))
+        else albums.getOrPut(line.author to album.id) { ArrayList<GroupLine>().also { rows.add(it) } }.add(line)
+    }
+    albums.values.forEach { it.sortBy { part -> part.album?.position } }
+    return rows
+}
 
 internal fun groupTimelineKey(row:List<GroupLine>):String {
     val first=row.first()

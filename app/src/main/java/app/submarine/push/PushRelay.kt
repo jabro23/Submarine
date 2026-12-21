@@ -460,7 +460,7 @@ internal class PushRelay(private val app:SubmarineApp) {
     fun acceptsWake():Boolean = supported && !app.profileSession.signedOut.value &&
         prefs.getLong("deadline",0L)>System.currentTimeMillis() && prefs.getString("device",null)!=null
 
-    suspend fun checkMessagesFromPush() { app.disk.syncOnce() }
+    suspend fun checkMessagesFromPush() { app.disk.syncFromPush() }
 
     fun receive(message:RemoteMessage) {
         if(!acceptsWake()) return

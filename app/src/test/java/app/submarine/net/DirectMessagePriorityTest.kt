@@ -9,6 +9,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DirectMessagePriorityTest {
+    @Test fun directGraceIsBoundedEvenWhenTheClockMovesBackwards() {
+        assertTrue(waitForDirectWindow(0,true))
+        assertTrue(waitForDirectWindow(3000,true))
+        assertTrue(!waitForDirectWindow(3001,true))
+        assertTrue(!waitForDirectWindow(-1,true))
+        assertTrue(!waitForDirectWindow(100,false))
+    }
+
     @Test fun autoIsPreferredByDefaultAndSavedWebRtcChoiceIsRespected() {
         assertEquals(DirectMessagePriority.AUTO,codec.decodeFromString(VaultState.serializer(),"{}").directMessagePriority)
         val saved=codec.encodeToString(VaultState.serializer(),VaultState(directMessagePriority=DirectMessagePriority.WEBRTC))

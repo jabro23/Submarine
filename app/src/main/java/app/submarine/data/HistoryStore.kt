@@ -120,6 +120,7 @@ internal class HistoryStore(context: Context, private val files: EncryptedFiles)
         }
         val metadata = codec.decodeFromString<Metadata>(encoded)
         require(metadata.state.events.isEmpty() && metadata.state.groups.all { it.lines.isEmpty() })
+        var repairedOrder=false
         val saved = metadata.state.copy(
             events = if(metadata.eventCount>=8192) loadEventPages(database,metadata.eventCount)
                 else EventLog.indexed(loadList(database, EVENTS, metadata.eventCount, eventBatch)),
@@ -128,13 +129,27 @@ internal class HistoryStore(context: Context, private val files: EncryptedFiles)
                 val order = metadata.groupLineOrder[group.id]
                 group.copy(lines = if(order==null) loadList(database, groupKey(group.id), count, lineBatch)
                     else {
-                        check(order.size==count && order.toSet().size==count)
-                        loadGroupLines(database,groupKey(group.id),order)
+                        // Older clients could store a repeated group line ID in the index.
+                        // Verify every encrypted record and every distinct ID before repairing.
+                        check(order.isNotEmpty() || count==0)
+                        val unique=order.distinct()
+                        val loaded=loadGroupLines(database,groupKey(group.id),unique)
+                        if(unique.size!=count || unique.size!=order.size) repairedOrder=true
+                        loaded
                     })
             }
         )
-        layout=storedLayout
         stableGroups = metadata.groupLineOrder.keys
+        if(repairedOrder) {
+            // Keep the original encrypted metadata, and commit only the corrected index.
+            // No message records, keys or attachment files are rewritten.
+            if(!database.rawQuery("SELECT 1 FROM history_records WHERE name=? LIMIT 1",arrayOf("meta-repair-backup")).use { it.moveToFirst() }) {
+                writeRecord(database,"meta-repair-backup",encoded.toByteArray())
+            }
+            writeRecord(database,META,codec.encodeToString(metadata(saved,stableGroups)).toByteArray())
+            layout=null
+            android.util.Log.i("SubmarineVault","Recovered duplicate group history index")
+        } else layout=storedLayout
         return saved
     }
 
@@ -149,7 +164,6 @@ internal class HistoryStore(context: Context, private val files: EncryptedFiles)
     }
 
     private fun loadGroupLines(database:SQLiteDatabase,prefix:String,order:List<String>):List<GroupLine> {
-        if(order.isEmpty()) return emptyList()
         val lines=HashMap<String,GroupLine>(order.size)
         scanRecords(database,"$prefix-line-*") { name,record ->
             val line=codec.decodeFromString<GroupLine>(record)

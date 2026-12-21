@@ -102,6 +102,7 @@ final class ChatRecord {
     var peer: String
     var messageID: String
     var ordinal: Int64
+    var timelineTime: Int64?
     var visible: Bool
     var outgoing: Bool
     var pending: Bool
@@ -264,6 +265,7 @@ final class ChatStore {
     }
 
     func page(peer: String, before: Int64 = .max, count: Int = 50) throws -> [ChatLine] {
+        try migrateTimeline(peer)
         var query = FetchDescriptor<ChatRecord>(predicate: #Predicate {
             $0.peer == peer && $0.visible && !($0.hidden ?? false) && $0.ordinal < before
         }, sortBy: [SortDescriptor(\.ordinal, order: .reverse)])
@@ -297,6 +299,15 @@ final class ChatStore {
             await Task.yield()
         }
         return Array(results.prefix(limit))
+    }
+
+    func hasWorkOnLock() throws -> Bool {
+        var outgoing = FetchDescriptor<ChatRecord>(predicate: #Predicate { $0.pending })
+        outgoing.fetchLimit = 1
+        if try !context.fetch(outgoing).isEmpty { return true }
+        var receipts = FetchDescriptor<DiskReceipt>(predicate: #Predicate { $0.pending })
+        receipts.fetchLimit = 1
+        return try !context.fetch(receipts).isEmpty
     }
 
     func pendingCount() throws -> Int {
@@ -501,7 +512,12 @@ final class ChatStore {
         let local = try context.fetch(FetchDescriptor<ChatRecord>(predicate: #Predicate { $0.encryptedAttachment != nil }))
         let archived = try context.fetch(FetchDescriptor<ChatRecord>(predicate: #Predicate { $0.archivedAttachmentHash != nil || $0.attachmentUnreferencedSince != nil }))
         let localIDs = Set(local.map(\.eventID))
-        var rowsByID = Dictionary(uniqueKeysWithValues: local.map { ($0.eventID, $0) })
+        var rowsByID = [String: ChatRecord]()
+        for row in local {
+            guard rowsByID.updateValue(row, forKey: row.eventID) == nil else {
+                throw HistoryReadFailure(stage: "local-index", reason: "duplicate-ID")
+            }
+        }
         for row in archived { rowsByID[row.eventID] = row }
         var candidates: [AttachmentVaultCandidate] = []
         var byID: [String: ChatEvent.AttachmentReference] = [:]
@@ -865,7 +881,11 @@ final class ChatStore {
             for id in payload.acknowledgements {
                 guard let row = try record(id), row.peer == peer, row.outgoing, row.pending || row.delivered,
                       groupScope.map({ scope in row.wireGroup.map(scope.contains) ?? false }) ?? true else { continue }
-                if !row.delivered, marker == nil { row.directRoute = true; row.deliveryRoute = route }
+                if !row.delivered, row.deliveryRoute == nil {
+                    let direct = marker == nil && row.attempt == 0
+                    row.directRoute = direct
+                    row.deliveryRoute = direct ? route : "disk"
+                }
                 row.delivered = true
                 row.pending = false
                 try updateMeshDelivery(row)
@@ -897,7 +917,6 @@ final class ChatStore {
                     }
                     let inserted = try insert(event, peer: peer, outgoing: false, file: file, direct: marker == nil, route: route)
                     if event.kind == "MESSAGE" {
-                        try placeIncoming(inserted, event: event)
                         newMessages.append(event)
                         if event.attachment != nil {
                             attachments.append((peer, .init(id: event.id, position: inserted.ordinal, reaction: event.id)))
@@ -910,7 +929,7 @@ final class ChatStore {
                         let existing = try id.flatMap { try groupMessage(wire.group, $0) }
                         let previous = try group(wire.group)
                         try applyGroupPacket(event, sender: peer, own: own, personName: packet.name, file: file)
-                        if wire.op == "meshLine", let id, var message = try groupMessage(wire.group, id) {
+                        if existing == nil, wire.op == "meshLine", let id, var message = try groupMessage(wire.group, id) {
                             message.deliveryRoutes = [marker == nil ? route : "disk"]
                             try saveGroupMessage(message, in: wire.group)
                         }
@@ -1028,7 +1047,7 @@ final class ChatStore {
               var message = try groupMessage(wire.group, id), let packets = message.meshDeliveryPackets else { return }
         let rows = try packets.compactMap { try self.record($0) }
         message.pending = rows.count != packets.count || rows.contains { $0.pending && !$0.delivered }
-        message.deliveryRoutes = Set(rows.filter(\.delivered).map { $0.deliveryRoute ?? ($0.directRoute == true ? "webrtc" : "disk") })
+        message.deliveryRoutes = Set(rows.filter { $0.delivered || $0.deliveryRoute != nil }.map { $0.deliveryRoute ?? ($0.directRoute == true ? "webrtc" : "disk") })
         try saveGroupMessage(message, in: wire.group)
     }
 
@@ -1048,6 +1067,10 @@ final class ChatStore {
 
     func uploaded(_ row: ChatRecord, at now: Date) throws {
         try transaction {
+            if row.deliveryRoute == nil && !row.delivered {
+                row.deliveryRoute = "disk"
+                try updateMeshDelivery(row)
+            }
             row.attempt += 1
             row.retryAt = now.addingTimeInterval(min(900, 120 * pow(2, Double(min(row.attempt - 1, 3)))))
         }
@@ -1201,11 +1224,52 @@ final class ChatStore {
             throw ImportError.invalid
         }
         context.insert(row)
+        if row.visible {
+            row.timelineTime = Self.timelineTime(event.timestamp)
+            try placeIncoming(row, event: event)
+        }
         return row
     }
 
-    // Delayed packets can arrive over different routes. Reuse existing visible ordinal slots
-    // within the trailing incoming run so local replies and calls retain their boundaries.
+    private static func timelineTime(_ timestamp: Int64) -> Int64 {
+        let now = Date().millisecondsSinceEpoch
+        return timestamp > now + 60_000 ? now : timestamp
+    }
+
+    // Older builds stopped sorting at each outgoing reply. Reuse the same slots
+    // after authenticating the whole conversation, leaving encrypted events intact.
+    private var migratedPeers = Set<String>()
+
+    private func migrateTimeline(_ peer: String) throws {
+        guard !migratedPeers.contains(peer) else { return }
+        var missing = FetchDescriptor<ChatRecord>(predicate: #Predicate {
+            $0.peer == peer && $0.visible && $0.timelineTime == nil
+        })
+        missing.fetchLimit = 1
+        guard try !context.fetch(missing).isEmpty else {
+            migratedPeers.insert(peer)
+            return
+        }
+        let query = FetchDescriptor<ChatRecord>(predicate: #Predicate {
+            $0.peer == peer && $0.visible
+        }, sortBy: [SortDescriptor(\.ordinal)])
+        let rows = try context.fetch(query)
+        let slots = rows.map(\.ordinal)
+        guard Set(slots).count == rows.count else { throw HistoryReadFailure(stage: "timeline", reason: "duplicate-position") }
+        let keyed = try rows.map { row -> (ChatRecord, Int64) in
+            let event = try decode(row)
+            guard event.id == row.eventID else { throw ImportError.invalid }
+            return (row, row.timelineTime ?? Self.timelineTime(event.timestamp))
+        }.sorted { ($0.1, $0.0.eventID) < ($1.1, $1.0.eventID) }
+        try transaction {
+            for (slot, entry) in zip(slots, keyed) {
+                if entry.0.ordinal != slot { entry.0.ordinal = slot }
+                if entry.0.timelineTime == nil { entry.0.timelineTime = entry.1 }
+            }
+        }
+        migratedPeers.insert(peer)
+    }
+
     private func placeIncoming(_ inserted: ChatRecord, event: ChatEvent) throws {
         let peer = inserted.peer
         var before = inserted.ordinal
@@ -1219,9 +1283,11 @@ final class ChatStore {
             let rows = try context.fetch(query)
             if rows.isEmpty { break }
             for row in rows {
-                guard !row.outgoing else { finished = true; break }
-                let previous = try decode(row)
-                guard previous.callHistory == nil, previous.timestamp > event.timestamp else { finished = true; break }
+                let previous = try row.timelineTime ?? decode(row).timestamp
+                guard (previous, row.eventID) > (inserted.timelineTime ?? event.timestamp, event.id) else {
+                    finished = true
+                    break
+                }
                 later.append(row)
             }
             before = rows.last!.ordinal
@@ -1744,7 +1810,13 @@ extension ChatStore {
         let id = row.storageID as NSString
         let encrypted = row.payload
         if let cached = groupMessageCache.object(forKey: id), cached.encrypted == encrypted { return cached.value }
-        let message: GroupMessage = try openGroupBlob(encrypted, key: "group-line:" + row.storageID)
+        let message: GroupMessage
+        do {
+            message = try openGroupBlob(encrypted, key: "group-line:" + row.storageID)
+            guard row.storageID == row.groupID + "/" + message.id else { throw ImportError.invalid }
+        } catch {
+            throw HistoryReadFailure(stage: "group-line", reason: String(describing: type(of: error)))
+        }
         groupMessageCache.setObject(CachedChatPayload(encrypted, message), forKey: id, cost: encrypted.count)
         return message
     }
@@ -1766,6 +1838,10 @@ extension ChatStore {
         let id = group + "/" + item.line.id
         let encrypted = try sealGroupBlob(item, key: "group-line:" + id)
         if let row = try groupMessageRecord(group, item.line.id) {
+            let previous = try decodeGroupMessage(row)
+            guard previous.line.author == item.line.author else {
+                throw HistoryReadFailure(stage: "group-line", reason: "author-conflict")
+            }
             row.payload = encrypted
             row.time = item.line.time
             row.unseenReaction = item.unseenReactions?.isEmpty == false && !item.deleted && !item.hidden
@@ -1830,7 +1906,7 @@ extension ChatStore {
 
     @discardableResult
     private func administer(_ action: GroupWire, group: inout GroupSnapshot, actor: String, own: String, name: String,
-                            packet: String?, reference: ChatEvent.AttachmentReference?, file: Data?) throws -> Bool {
+                            packet: String?, reference: ChatEvent.AttachmentReference?, file: Data?, sentAt: Int64? = nil) throws -> Bool {
         guard !group.closed else { return false }
         let ownerActing = actor == own
         let member = group.members.contains(actor)
@@ -1883,13 +1959,20 @@ extension ChatStore {
             guard member, action.value.utf16.count <= 3_000,
                   !action.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || reference != nil else { return false }
             let row = GroupWire.Line(id: packet.map { GroupWire.lineID(sender: actor, packet: $0) } ?? ChatEvent.identifier(),
-                                     author: actor, name: name, text: action.value, time: Date().millisecondsSinceEpoch,
+                                     author: actor, name: name, text: action.value, time: Self.timelineTime(sentAt ?? Date().millisecondsSinceEpoch),
                                      attachment: reference)
+            let previous = try groupMessage(group.id, row.id)
+            if let previous {
+                guard previous.line.author == actor, previous.line.text == row.text,
+                      previous.line.attachment == reference, !previous.deleted else { return false }
+            }
             let reply = try groupReply(group.id, target: action.author)
             let replyText = try reply.map { String(decoding: try encoder.encode($0), as: UTF8.self) } ?? ""
             outgoing = .init(op: "line", group: group.id, value: replyText, line: row, version: rev, author: action.author)
             let copy = try broadcast(outgoing, targets: targets, own: own, reference: reference, file: file)
-            try saveGroupMessage(.init(line: row, packet: packet ?? copy, reply: reply), in: group.id)
+            if previous == nil {
+                try saveGroupMessage(.init(line: row, packet: packet ?? copy, reply: reply), in: group.id)
+            }
             group.sequence = rev
             group.activity = .now
             try saveGroup(group)
@@ -2135,7 +2218,7 @@ extension ChatStore {
         }
         if group.owner == own {
             _ = try administer(wire, group: &group, actor: sender, own: own, name: personName,
-                               packet: event.id, reference: event.attachment, file: file)
+                               packet: event.id, reference: event.attachment, file: file, sentAt: event.timestamp)
             return
         }
         guard sender == group.owner else { return }
@@ -2179,14 +2262,15 @@ extension ChatStore {
             guard let row = wire.line, row.valid, row.attachment == event.attachment,
                   !row.text.isEmpty || row.attachment != nil else { return }
             let existing = try groupMessage(group.id, row.id)
-            if let existing, !existing.pending { return }
+            if let existing, !existing.pending || existing.line.author != row.author { return }
             let reply = (try? JSONDecoder().decode(ChatEvent.ReplyReference.self, from: Data(wire.value.utf8)))
                 .flatMap { item in
                     item.messageId == wire.author && item.excerpt.utf16.count <= 500 && item.attachmentName.utf16.count <= 180
                         ? item : nil
                 }
             var message = existing ?? GroupMessage(line: row)
-            message.line = row
+            message.line = GroupWire.Line(id: row.id, author: row.author, name: row.name, text: row.text,
+                                          time: Self.timelineTime(row.time), attachment: row.attachment)
             message.packet = event.id
             message.reply = reply
             message.pending = false
@@ -2274,3 +2358,11 @@ private actor AttachmentPreviewReader {
     }
 }
 #endif
+
+private struct HistoryReadFailure: LocalizedError {
+    let stage: String
+    let reason: String
+    var errorDescription: String? {
+        "Не удалось прочитать защищённую историю (\(stage), \(reason)). Данные сохранены."
+    }
+}

@@ -134,6 +134,20 @@ class TwoPhoneYggdrasilTest {
                 }
             }
             stage("repeat-message-and-acknowledgment-confirmed")
+            if(InstrumentationRegistry.getArguments().getString("rtcReconnect")=="true") {
+                val field=transport.javaClass.getDeclaredField("recentSockets").apply { isAccessible=true }
+                val sockets=field.get(transport) as Map<*,*>
+                val old=withTimeout(20_000) {
+                    while(sockets[peer]==null) delay(100)
+                    checkNotNull(sockets[peer])
+                }
+                (old.javaClass.getDeclaredField("socket").apply { isAccessible=true }.get(old) as java.net.Socket).close()
+                val start=SystemClock.elapsedRealtime()
+                withTimeout(45_000) {
+                    while(sockets[peer]==null || sockets[peer]===old) delay(100)
+                }
+                stage("outbound-socket-recovered-ms="+(SystemClock.elapsedRealtime()-start))
+            }
             // Pretend the next three entries were published to Disk, but are still unacknowledged.
             allowDispatch.set(false)
             val pending=(1..3).map { index ->

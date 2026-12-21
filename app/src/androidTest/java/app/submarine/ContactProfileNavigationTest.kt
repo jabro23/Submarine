@@ -18,7 +18,7 @@ class ContactProfileNavigationTest {
         val instrumentation=InstrumentationRegistry.getInstrumentation()
         assumeTrue(InstrumentationRegistry.getArguments().getString("contactProfileDeviceTest")=="true")
         val app=instrumentation.targetContext.applicationContext as SubmarineApp
-        check(app.packageName.endsWith(".audit3101"))
+        check(app.packageName.endsWith(".audit3101") || app.packageName.endsWith(".conversationtest"))
         val repo=app.repository
         val id=newId().replace("-","")+newId().replace("-","")
         val name="Profile test contact"

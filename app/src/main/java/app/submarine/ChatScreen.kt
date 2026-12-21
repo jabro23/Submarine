@@ -669,6 +669,7 @@ import java.util.Locale
             }
         }
         FloatingControlVisibility(selected.isEmpty() && editing && (files.isNotEmpty() || preparing),Modifier.align(Alignment.TopCenter).padding(8.dp)) { editBadge(true) }
+        if(peer!=null) VpnNotice(chat,true,scrolledBackdrop)
         val lastAuthor=timeline.lastOrNull()?.messages?.lastOrNull()?.base?.origin
         Box(Modifier.fillMaxSize().zIndex(1f)) {
                 ChatAudioMiniPlayer(lastAuthor!=null && lastAuthor!=repo.identity.id && !list.canScrollForward,

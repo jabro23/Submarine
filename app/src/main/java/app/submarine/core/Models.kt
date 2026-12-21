@@ -371,7 +371,8 @@ fun messages(state:VaultState,chatId:String,self:String):List<Message> =
 internal fun messages(state:VaultState,chatId:String,self:String,events:List<Event>):List<Message> {
     val baseMessages=HashMap<String,MutableMap<String,Event>>()
     val ordered=ArrayList<Event>(events.size)
-    val times=state.localTimelineTimes
+    // Older versions saved later arrival slots. Keep only genuine clock corrections.
+    val times=HashMap<String,Long>()
     var sorted=true
     var lastTime=Long.MIN_VALUE
     var lastId=""
@@ -386,7 +387,9 @@ internal fun messages(state:VaultState,chatId:String,self:String,events:List<Eve
     for(event in events) {
         if(event.kind==Kind.MESSAGE && event.id !in state.hiddenMessages) {
             if(baseMessages.getOrPut(event.origin) { HashMap() }.putIfAbsent(event.messageId,event)!=null) continue
-            val time=if(times.isEmpty()) event.timestamp else times[event.id] ?: event.timestamp
+            val correction=state.localTimelineTimes[event.id]?.takeIf { it<event.timestamp }
+            if(correction!=null) times[event.id]=correction
+            val time=correction ?: event.timestamp
             if(time<lastTime || time==lastTime && event.id<lastId) sorted=false
             lastTime=time
             lastId=event.id
@@ -424,14 +427,8 @@ internal fun messages(state:VaultState,chatId:String,self:String,events:List<Eve
             textEdited=key in textChanges,attachmentEdited=replacement!=null && replacement!=base.attachment)
     }
     if(!sorted) ordered.sortWith(compareBy<Event> { times[it.id] ?: it.timestamp }.thenBy { it.id })
-    if(ordered.size<=3200) return orderDelayedIncoming(ordered.map { project(it,times[it.id]) },chatId,self,state.callHistory)
-    val reassigned=mutableMapOf<String,Long>()
-    val bases=if(times.isEmpty()) ordered else orderIncoming(ordered,chatId,self,state.callHistory,
-        { it },{ times[it.id] ?: it.timestamp }) { event,time ->
-        reassigned[event.id]=time
-        event
-    }
-    return MessagePages(bases,if(reassigned.isEmpty()) times else times+reassigned,reassigned.isNotEmpty(),deleted,::project)
+    if(ordered.size<=3200) return ordered.map { project(it,times[it.id]) }
+    return MessagePages(ordered,times,deleted,::project)
 }
 fun validateEvent(event: Event) {
     event.replyTo?.let { require(validId(it.messageId) && it.author.length <= 128 && it.excerpt.length <= 500 && it.attachmentName.length <= 180 && event.kind == Kind.MESSAGE) }

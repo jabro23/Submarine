@@ -261,7 +261,8 @@ internal class InternetMessages(
     }
 
     suspend fun dispatch(peer:String,event:Event):Boolean = withContext(Dispatchers.Main.immediate) {
-        if(!BackgroundConnection.visible || !configured(peer)) return@withContext false
+        if(!configured(peer) || !BackgroundConnection.visible && sessions[peer]?.canStayInBackground()!=true)
+            return@withContext false
         val recentMessage=event.kind==Kind.MESSAGE && System.currentTimeMillis()-event.timestamp in 0..SIGNAL_LIFETIME
         if(recentMessage && event.canUseInternetMessages()) rememberRecoveryPeer(peer,event.timestamp)
         if(localReadiness()!=true) return@withContext false
@@ -275,7 +276,10 @@ internal class InternetMessages(
         val state=repo.state.value
         for(pending in state.outbox.asSequence().mapNotNull(state.events::eventById).filter { it.chatId==peer && it.kind!=Kind.GROUP && it.canUseInternetMessages() }) {
             if(pending.id==event.id) return@withContext session.sendEvent(event)
-            if(!session.sendEvent(pending)) return@withContext false
+            // The older event already has its own cloud fallback. Do not cascade
+            // that decision to subsequent messages on a healthy channel.
+            if(pending.id !in diskFallback && !session.sendEvent(pending) && pending.id !in diskFallback)
+                return@withContext false
         }
         session.sendEvent(event)
     }
@@ -338,7 +342,8 @@ internal class InternetMessages(
             session.clearFinished(state.outbox,now)
             session.expireAttachment(now)
             when {
-                !enabled(session.peer) || backgroundExpired && !session.canStayInBackground() -> session.close()
+                !configured(session.peer) || backgroundExpired && !session.canStayInBackground() -> session.close()
+                !enabled(session.peer) -> session.close(reconnect=true)
                 session.disconnectedAt?.let { now-it>=ICE_DISCONNECT_GRACE }==true -> session.close(reconnect=true)
                 (if(session.open) session.idleExpired(now) else now-session.activityAt>DIRECT_CONNECT_TIMEOUT) -> {
                     if(!session.open) Diagnostics.info { "direct messages: signaling or ICE timed out" }
@@ -976,7 +981,7 @@ internal class InternetMessages(
                 sessions.remove(peer)
                 online(peer,null)
                 val now=elapsedNow()
-                if(reconnect && open && BackgroundConnection.visible && enabled(peer)) {
+                if(reconnect && open && configured(peer)) {
                     attempts[peer]=now-10_000L
                     if(peer==focus) { reconnectFocused=true; attempts.remove(peer); probeFailures.remove(peer) }
                 } else if(!open && attempts.containsKey(peer) && BackgroundConnection.visible && enabled(peer)) {

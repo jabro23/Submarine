@@ -1,0 +1,18 @@
+:root { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, sans-serif; color: #e0f6f7; background: #061b25; }
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100dvh; background: radial-gradient(ellipse at 50% 0%,#174b54,#061b25 65%); }
+main { max-width: 430px; margin: auto; padding: max(30px, env(safe-area-inset-top)) 22px max(25px, env(safe-area-inset-bottom)); display: grid; gap: 16px; }
+.icon { border-radius: 22px; box-shadow: 0 10px 40px #0006; margin: 8px auto 0; }
+h1 { font-size: 29px; margin: 0; text-align: center; letter-spacing: -.6px; }
+h2 { margin: 0 0 10px; font-size: 19px; }
+p { margin: 0; color: #a9c9ce; line-height: 1.5; }
+#status { text-align: center; }
+section { padding: 19px; border-radius: 22px; background: #163640a8; border: 1px solid #a9d9de20; }
+label { display: block; font-size: 13px; margin-top: 16px; color: #b9d9dd; }
+textarea { width: 100%; margin: 8px 0 14px; border-radius: 13px; border: 1px solid #8bd9cb60; background: #0a222c; color: #e5f8f6; padding: 12px; font: 16px -apple-system, sans-serif; resize: vertical; }
+.action { width: 100%; display: block; border: 1px solid #8bd9cb60; background: #20454d; border-radius: 26px; padding: 15px 16px; color: #d5f3ed; font: 600 16px -apple-system, sans-serif; text-align: center; text-decoration: none; cursor: pointer; }
+.action.primary { color: #052924; background: #9ce5d1; border-color: transparent; }
+#finish, #subscribe { margin-top: 10px; }
+.secondary { color: #9ce5d1; font: 15px -apple-system,sans-serif; background: transparent; border: 0; padding: 14px; }
+#Error, #error { color: #ffb2be; overflow-wrap: anywhere; white-space: pre-line; font-size: 13px; }
+[hidden] { display: none !important; }

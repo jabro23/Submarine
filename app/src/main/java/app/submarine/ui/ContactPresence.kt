@@ -1,6 +1,11 @@
 package app.submarine.ui
 
 import android.os.SystemClock
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.layout
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -9,6 +14,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.constrainHeight
 import app.submarine.R
 import app.submarine.net.LinkState
 import java.time.Instant
@@ -49,17 +55,26 @@ import kotlinx.coroutines.delay
     if(expanded) SideEffect { displayed=link }
     val currentRefresh by rememberUpdatedState(refresh)
     LaunchedEffect(expanded) {
+        if(expanded) delay(260) // Start statistics collection after the opening transition.
         while(expanded) {
             currentRefresh()
             delay(3_000)
         }
     }
-    ExpandableSetting(expanded,spacing=14.dp,header={
+    val reveal=animateFloatAsState(if(expanded) 1f else 0f,tween(230),label="connection details")
+    Column(Modifier.fillMaxWidth()) {
         FilledTonalButton(onClick=onToggle,modifier=Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.contact_connection_details))
         }
-    }) {
-        Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
+        // Measure the text before the first tap. Only placement and clipping
+        // follow the transition, without rebuilding the profile each frame.
+        Column(Modifier.fillMaxWidth().clipToBounds().layout { measurable,constraints ->
+            val child=measurable.measure(constraints.copy(minHeight=0))
+            val fraction=reveal.value
+            layout(child.width,constraints.constrainHeight((child.height*fraction).roundToInt())) {
+                if(fraction>0f) child.placeWithLayer(0,0) { alpha=fraction }
+            }
+        }.padding(top=14.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
             val current=if(expanded) link else displayed
             val details=current.internetDetails
             Text(stringResource(when {
@@ -73,13 +88,13 @@ import kotlinx.coroutines.delay
                 style=MaterialTheme.typography.bodySmall) }
             details?.rttMs?.let { Text(stringResource(R.string.contact_connection_rtt,it),style=MaterialTheme.typography.bodySmall) }
             if(current.connectedSince>0) {
-                val elapsed by produceState(0L,current.connectedSince,expanded) {
+                val elapsed by produceState((SystemClock.elapsedRealtime()-current.connectedSince).coerceAtLeast(0L)/1000L,current.connectedSince,expanded) {
                     while(expanded) {
                         value=(SystemClock.elapsedRealtime()-current.connectedSince).coerceAtLeast(0L)/1000L
                         delay(1_000L)
                     }
                 }
-                val duration=android.text.format.DateUtils.formatElapsedTime(elapsed)
+                val duration=remember(elapsed) { app.submarine.core.callDuration(elapsed) }
                 Text(stringResource(R.string.contact_connection_duration,duration),style=MaterialTheme.typography.bodySmall)
             }
         }

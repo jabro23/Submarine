@@ -84,57 +84,15 @@ internal fun VaultState.nextMessageTime(chat: String, now: Long = System.current
         if(max<=now+300_000) return maxOf(now,max+1)
     }
     val latest = events.asSequence().filter { it.chatId == chat && it.kind == Kind.MESSAGE }
-        .map { localTimelineTimes[it.id] ?: it.timestamp }
+        .map { minOf(localTimelineTimes[it.id] ?: it.timestamp,it.timestamp) }
         .filter { it <= now + 300_000 }.maxOrNull() ?: 0L
     return maxOf(now, latest + 1)
 }
 
 internal fun VaultState.placeIncomingMessage(event:Event,receivedAt:Long):VaultState {
-    val orderTime=nextMessageTime(event.chatId,receivedAt)
-    if(event.timestamp in orderTime..(receivedAt+300_000)) return this
-    return copy(localTimelineTimes=localTimelineTimes+(event.id to orderTime))
-}
-
-/** Restore sender order across delivery routes while keeping local reply and call boundaries. */
-internal fun orderDelayedIncoming(messages:List<Message>,chat:String,self:String,calls:List<CallLog>):List<Message> =
-    orderIncoming(messages,chat,self,calls,{ it.base },{ it.timelineTime }) { message,time -> message.copy(localTimelineTime=time) }
-
-internal fun <T> orderIncoming(messages:List<T>,chat:String,self:String,calls:List<CallLog>,
-    base:(T)->Event, time:(T)->Long, place:(T,Long)->T):List<T> {
-    if(chat==self || messages.size<2) return messages
-    val callTimes=calls.asSequence().filter { it.peer==chat }.map { it.timestamp }.sorted().toList()
-    fun incoming(message:T)=base(message).origin==chat
-    var changed:MutableList<T>?=null
-    var callIndex=0
-    var start=0
-    while(start<messages.lastIndex) {
-        val first=messages[start]
-        if(!incoming(first)) {
-            start++
-            continue
-        }
-        while(callIndex<callTimes.size && callTimes[callIndex]<=time(first)) callIndex++
-        val nextCall=callTimes.getOrElse(callIndex) { Long.MAX_VALUE }
-        var end=start+1
-        var needsReorder=false
-        while(end<messages.size) {
-            val previous=messages[end-1]
-            val next=messages[end]
-            if(!incoming(next) || time(next)>=nextCall) break
-            if(base(next).timestamp<base(previous).timestamp) needsReorder=true
-            end++
-        }
-        if(needsReorder) {
-            val result=changed ?: messages.toMutableList().also { changed=it }
-            val sorted=messages.subList(start,end).sortedBy { base(it).timestamp }
-            sorted.forEachIndexed { index,message ->
-                val slot=start+index
-                result[slot]=place(message,time(messages[slot]))
-            }
-        }
-        start=end
-    }
-    return changed ?: messages
+    // Never use network arrival as the message time. Only clamp implausible future clocks.
+    if(event.timestamp<=receivedAt+300_000L) return this
+    return copy(localTimelineTimes=localTimelineTimes+(event.id to receivedAt))
 }
 
 fun callDuration(seconds: Long): String {

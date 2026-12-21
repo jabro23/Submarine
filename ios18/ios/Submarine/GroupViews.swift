@@ -339,7 +339,12 @@ struct GroupChatView: View {
         }
         .modifier(OceanScene(wallpaper: wallpaper, brightness: brightness))
         .toolbar(.hidden, for: .navigationBar)
-        .onChange(of: cloud.version, initial: true) { load() }
+        .task(id: cloud.version) {
+            if group != nil {
+                do { try await Task.sleep(for: .milliseconds(65)) } catch { return }
+            }
+            load()
+        }
     }
 
     private func mediaPresentation<Content: View>(_ content: Content) -> some View {
@@ -1285,7 +1290,10 @@ struct GroupChatView: View {
             if group != updated { group = updated }
             hasOlder = rows.count > limit
             let loaded = Array(rows.suffix(limit))
-            if messages != loaded { messages = loaded }
+            if messages != loaded {
+                let animate = !messages.isEmpty && messages.map(\.id) != loaded.map(\.id)
+                withAnimation(animate ? .easeOut(duration: 0.2) : nil) { messages = loaded }
+            }
             if keepingPosition, pendingBookmark == nil, revealedSearchHit == nil, historyThrough == .max,
                let latest = loaded.last,
                previous.map({ (latest.line.time, latest.id) > ($0.line.time, $0.id) }) ?? true,

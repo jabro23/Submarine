@@ -2,6 +2,8 @@ package app.submarine.net
 
 import app.submarine.core.DirectMessagePriority
 
+internal fun waitForDirectWindow(ageMs:Long,active:Boolean):Boolean = active && ageMs in 0L..3_000L
+
 internal fun DirectMessagePriority.prefersYggdrasil(directWebRtc:Boolean):Boolean =
     this==DirectMessagePriority.YGGDRASIL || this==DirectMessagePriority.AUTO && !directWebRtc
 

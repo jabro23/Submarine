@@ -192,6 +192,13 @@ class DiskTransport internal constructor(
         .stateIn(scope,SharingStarted.Eagerly,emptySet())
     internal val yggAttachmentsSent=direct.yggdrasil.attachmentsSent
     internal val directProbing=internet?.probingPeers ?: flowOf(emptySet())
+    @Volatile private var freshPacketUntil=0L
+    private val readingPackets=java.util.concurrent.atomic.AtomicInteger()
+    internal fun needsDrain():Boolean {
+        val state=repo.state.value
+        return repo.preparingOutgoing || freshPacketUntil>android.os.SystemClock.elapsedRealtime() || readingPackets.get()>0 || diskInTransit.value.isNotEmpty() || directInTransit.value.isNotEmpty() ||
+            (progress?.pendingAcks?.isNotEmpty()==true) || state.outbox.any { it !in uploaded.value }
+    }
     private val sendingToDisk=MutableStateFlow<Set<String>>(emptySet())
     internal val diskInTransit=sendingToDisk.asStateFlow()
     private val transferProgress=MutableStateFlow<Map<String,Float>>(emptyMap())
@@ -600,7 +607,7 @@ class DiskTransport internal constructor(
                             launch {
                                 app.submarine.BackgroundConnection.visibleState.collect { visible ->
                                     internet?.visibilityChanged(visible)
-                                    if(visible) wake.trySend(Unit)
+                                    if(visible) { wake.trySend(Unit); receiveWake.trySend(Unit) }
                                 }
                             }
                             while(isActive) {
@@ -620,15 +627,14 @@ class DiskTransport internal constructor(
                         call?.takeIf { it.phase==CallPhase.OUTGOING || it.phase==CallPhase.INCOMING ||
                             it.phase==CallPhase.CONNECTING }?.peer
                     } ?: flowOf(null)
-                    combine(app.submarine.BackgroundConnection.visibleState,repo.state.map { it.backgroundPollSeconds }.distinctUntilChanged(),
-                        handshakePeer) { visible,seconds,peer ->
-                        peer to diskIdlePollLimit(visible || peer!=null,seconds)
-                    }.distinctUntilChanged().collectLatest { (peer,limit) ->
+                    // A visibility change must not cancel a partially read packet. Calls still preempt polling.
+                    handshakePeer.distinctUntilChanged().collectLatest { peer ->
                         var interval=ACTIVE_DISK_POLL_MS
                         while(isActive) {
+                            val limit=diskIdlePollLimit(app.submarine.BackgroundConnection.visible || peer!=null,repo.state.value.backgroundPollSeconds)
                             val before=receipts.revision
                             if(peer==null) receiveOnce() else pollRecentCalls(peer)
-                            if(receipts.revision != before) interval=ACTIVE_DISK_POLL_MS
+                            if(receipts.revision != before || freshPacketUntil>android.os.SystemClock.elapsedRealtime()) interval=ACTIVE_DISK_POLL_MS
                             val rateLimit=api.rateLimitRemainingMillis()
                             val interrupted=if(rateLimit>0) {
                                 delay(maxOf(interval,rateLimit))
@@ -725,6 +731,18 @@ class DiskTransport internal constructor(
         if(next==progress) return@synchronized
         persistProgress(next); progress = next; uploaded.value = next.uploaded
     }
+    internal suspend fun syncFromPush() {
+        syncOnce()
+        // The public folder listing can precede its last packet part. Retry within the existing wake job.
+        if(freshPacketUntil>android.os.SystemClock.elapsedRealtime() && job?.isActive!=true) {
+            delay(2_500)
+            receiveOnce()
+        }
+        if(progress?.pendingAcks?.isNotEmpty()==true) {
+            if(job?.isActive==true) wake.trySend(Unit) else sendOnce()
+        }
+    }
+
     suspend fun syncOnce() = coroutineScope {
         pushRelay?.scheduleMaintenance()
         launch { sendOnce() }
@@ -1138,6 +1156,7 @@ class DiskTransport internal constructor(
             files.delete(cacheKey)
             val packets=payload.packets.ifEmpty { listOfNotNull(payload.packet) }
             val publishedIds=packets.mapNotNull { it.event?.id }.toSet().intersect(repo.state.value.outbox)
+            if(publishedIds.isNotEmpty()) repo.publishedOnDisk(publishedIds)
             if(publishedIds.isNotEmpty()) updateProgress { saved ->
                 if(smallFilePublished) saved.copy(binarySmallPublished=saved.binarySmallPublished+publishedIds)
                 else saved.copy(fallbackPublished=saved.fallbackPublished+publishedIds,binarySmallPublished=saved.binarySmallPublished-publishedIds)
@@ -1310,6 +1329,7 @@ class DiskTransport internal constructor(
                     !current.canPublishSharedFeedPost(self,wire.group,saved.events)) retirePreparedPost(current)
                 return@withLock false
             }
+            repo.publishedOnDisk(saved.events.toSet())
             val pendingLineEvents=pendingCopies(latest)
             updateProgress { previous ->
                 // A late direct fallback must never replace a post that offline members still need.
@@ -1603,6 +1623,7 @@ class DiskTransport internal constructor(
         val batch=if(historyOnly) historicalBatch else pendingNames+if(fastFocus) historicalBatch.take(1) else historicalBatch
         val prefetched=if(historyOnly && batch.isNotEmpty()) prefetchHistory(peer,remote,batch) else emptyMap()
         for(name in batch) {
+            readingPackets.incrementAndGet()
             try {
                 val marker = peer.id+":"+name
                 val profile = name.startsWith("00000000-")
@@ -1777,12 +1798,15 @@ class DiskTransport internal constructor(
                     e !is IncompleteDiskPacket -> 0L
                     !recentDiskPublication(timestamps[name].orEmpty(),System.currentTimeMillis()-600_000L) ->
                         maxOf(600_000L,60_000L shl attempt).coerceAtMost(1_800_000L)
-                    attempt>=3 -> (30_000L shl (attempt-3)).coerceAtMost(600_000L)
                     else -> 0L
                 }
-                packetRetryAfter[key]=android.os.SystemClock.elapsedRealtime()+maxOf(1000L shl attempt,incompleteDelay)+Random.nextLong(0L,1000L)
+                if(e is IncompleteDiskPacket && incompleteDelay==0L && attempt<=2 && !historyOnly)
+                    freshPacketUntil=android.os.SystemClock.elapsedRealtime()+5_000L
+                val delayMs=if(e is IncompleteDiskPacket && incompleteDelay==0L) recentPacketRetryMs(attempt)
+                    else maxOf(1000L shl attempt,incompleteDelay)
+                packetRetryAfter[key]=android.os.SystemClock.elapsedRealtime()+delayMs+Random.nextLong(0L,250L)
                 status.value="Один из пакетов ещё не подтверждён; остальные сообщения продолжают обрабатываться"
-            }
+            } finally { readingPackets.decrementAndGet() }
         }
     }
     private suspend fun ensurePeerMailbox(peer:Peer,own:VaultState):String {
@@ -1825,10 +1849,17 @@ class DiskTransport internal constructor(
         }
     }
 
-    private suspend fun sendDirectText(peer:Peer,event:Event,webRtc:Boolean):Boolean =
-        sendPreferredDirectMessage(repo.state.value.directMessagePriority,
+    private suspend fun sendDirectText(peer:Peer,event:Event,webRtc:Boolean):Boolean {
+        if(sendPreferredDirectMessage(repo.state.value.directMessagePriority,
             webRtc={ webRtc && internet?.dispatch(peer.id,event)==true },
-            yggdrasil={ direct.yggdrasil.sendPendingText(peer,event) },directWebRtc=webRtc && direct.hasDirectWebRtc(peer.id))
+            yggdrasil={ direct.yggdrasil.sendPendingText(peer,event) },directWebRtc=webRtc && direct.hasDirectWebRtc(peer.id))) return true
+        // Allow the ordered direct workers one bounded window to free an ACK slot.
+        val state=repo.state.value
+        return event.id !in state.outbox || event.id in state.delivered ||
+            (event.kind==Kind.MESSAGE && event.canUseInternetMessages() &&
+                waitForDirectWindow(System.currentTimeMillis()-event.timestamp,
+                    direct.yggdrasil.hasActiveRoute(peer.id) || webRtc && direct.hasDirectWebRtc(peer.id)))
+    }
 
     private suspend fun publishYggAddress(peer:Peer,now:Long) {
         val address=direct.yggdrasil.localAddress() ?: return
@@ -2273,6 +2304,14 @@ private fun diskBatchId(kind:String,ids:List<String>):String =
 
 private fun Event.canBatchDiskText():Boolean =
     kind==Kind.MESSAGE || isGroupWire("say") || isGroupWire("line") || isGroupWire("meshLine")
+
+internal fun recentPacketRetryMs(attempt:Int):Long = when(attempt) {
+    1 -> 1_000L
+    2 -> 2_000L
+    3 -> 4_000L
+    4 -> 8_000L
+    else -> 15_000L
+}
 
 internal fun urgentDiskText(events:List<Event>,now:Long):Event? {
     val oldest=events.firstOrNull() ?: return null

@@ -73,6 +73,7 @@ final class NetworkDiagnostics: ObservableObject {
 
     private var monitor: NWPathMonitor?
     private var path: NWPath?
+    @Published private(set) var vpnDetected = false
     private var task: Task<Void, Never>?
 
     func start() {
@@ -90,6 +91,7 @@ final class NetworkDiagnostics: ObservableObject {
         monitor?.cancel()
         monitor = nil
         path = nil
+        vpnDetected = false
         task?.cancel()
         task = nil
     }
@@ -100,6 +102,11 @@ final class NetworkDiagnostics: ObservableObject {
         guard monitor != nil, next != path else { return }
         let changed = path != nil
         path = next
+        // An idle utun interface alone is common on iOS, including Apple services.
+        vpnDetected = next.status == .satisfied && next.usesInterfaceType(.other)
+            && next.availableInterfaces.contains { interface in
+                interface.type == .other && ["ipsec", "ppp"].contains { interface.name.hasPrefix($0) }
+            }
         restart(resetConnection: changed)
     }
 
@@ -520,6 +527,55 @@ struct DirectRouteDiagnostics: View {
                 .min(by: { (results[$0] ?? .max) < (results[$1] ?? .max) }) { lastPublic = best }
             checking = false
             task = nil
+        }
+    }
+}
+
+struct VPNNotice: View {
+    @ObservedObject var network: NetworkDiagnostics
+    var calling = false
+    @AppStorage("warnActiveVPN") private var enabled = true
+    @State private var shown = false
+    @State private var seconds = 0
+    private var colors = OceanColors()
+
+    init(network: NetworkDiagnostics, calling: Bool = false) {
+        self.network = network
+        self.calling = calling
+    }
+
+    var body: some View {
+        VStack {
+            if seconds > 0 && enabled && network.vpnDetected {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Включён VPN").font(.subheadline.bold())
+                        Text(calling ? "Возможны проблемы с соединением" : "Доставка сообщений может работать нестабильно")
+                            .font(.footnote).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                    Text("\(seconds)").monospacedDigit()
+                    Button { seconds = 0 } label: {
+                        Image(systemName: "xmark").font(.body.bold()).frame(width: 36, height: 36)
+                            .background(colors.accent.opacity(0.25), in: Circle()).frame(width: 44, height: 44)
+                    }.accessibilityLabel("Закрыть")
+                }
+                .padding(12).foregroundStyle(colors.foreground)
+                .background(colors.surface.opacity(0.92))
+                .background(.regularMaterial).clipShape(RoundedRectangle(cornerRadius: 20))
+                .padding(.horizontal, 12).frame(maxWidth: 480)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: seconds > 0)
+        .task(id: enabled && network.vpnDetected) {
+            guard enabled && network.vpnDetected, !shown else { seconds = 0; return }
+            shown = true
+            seconds = 5
+            while seconds > 0 {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                seconds = max(0, seconds - 1)
+            }
         }
     }
 }
