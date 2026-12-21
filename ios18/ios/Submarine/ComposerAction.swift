@@ -163,6 +163,8 @@ private struct ComposerFaceStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         ComposerActionFace(icon: icon, accent: accent, ink: ink, pressed: configuration.isPressed)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
     }
 }
 
@@ -179,8 +181,12 @@ struct ComposerSendButton: View {
     }
 
     var body: some View {
-        Button(action: action) { Text(title) }
+        Button(action: action) {
+            Color.clear.frame(width: 44, height: 44).contentShape(Rectangle())
+        }
             .buttonStyle(ComposerFaceStyle(icon: icon, accent: colors.accent, ink: colors.accentForeground))
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
             .accessibilityLabel(title)
     }
 }

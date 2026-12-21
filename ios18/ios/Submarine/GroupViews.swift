@@ -210,32 +210,12 @@ struct GroupChatView: View {
             }
         }
         .oceanScrollTopShade(depth: max(72, chatHeaderHeight + 14), extendsToScreenTop: true)
-        .overlay(alignment: .bottom) {
-            if selected.isEmpty, group?.invited == false, group?.closed == false {
-                composer
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { updateComposerHeight($0) }
-                .offset(y: composerDrop)
-            }
-        }
         .overlay(alignment: .bottomTrailing) {
             if selected.isEmpty {
                 ConversationJumpButtons(showLatest: showsLatestJump,
                                         unread: unreadJumpCount,
                                         reactions: unseenOffscreen.count, jumpToLatest: jumpToLatest, jumpToReaction: revealReaction, attachments: receivedAttachments.count, jumpToAttachment: revealAttachment)
                     .padding(.trailing, 14).padding(.bottom, composerHeight + 10)
-            }
-        }
-        .overlay(alignment: .bottom) {
-            if emoji, selected.isEmpty, group?.invited == false, group?.closed == false {
-                EmojiPanel { draft += $0 } chooseGIF: { bytes in
-                    file = .init(name: "Анимация.gif", mime: "image/gif", bytes: bytes)
-                    composerMode = ComposerMode.voice.rawValue
-                    emoji = false
-                } close: { emoji = false }
-                .frame(height: verticalSize == .compact ? 175 : 238)
-                .padding(.horizontal, 10)
-                .padding(.bottom, composerHeight + 8)
-                .transition(reduceMotion ? .opacity : .emojiPanel)
             }
         }
         .overlay(alignment: .top) {
@@ -265,6 +245,25 @@ struct GroupChatView: View {
             if group?.invited == false, selected.isEmpty, video == nil, circle == nil {
                 FloatingVoicePlayer().frame(maxWidth: 268)
                     .padding(.leading, 12).padding(.bottom, composerHeight + 8)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if selected.isEmpty, group?.invited == false, group?.closed == false {
+                VStack(spacing: 8) {
+                    if emoji {
+                        EmojiPanel { draft += $0 } chooseGIF: { bytes in
+                            file = .init(name: "Анимация.gif", mime: "image/gif", bytes: bytes)
+                            composerMode = ComposerMode.voice.rawValue
+                            emoji = false
+                        } close: { emoji = false }
+                        .frame(height: verticalSize == .compact ? 175 : 238)
+                        .padding(.horizontal, 10)
+                        .transition(reduceMotion ? .opacity : .emojiPanel)
+                    }
+                    composer
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { updateComposerHeight($0) }
+                }
+                .offset(y: composerDrop)
             }
         }
         .overlayPreferenceValue(ChatVideoBounds.self) { sources in
@@ -1136,6 +1135,7 @@ struct GroupChatView: View {
             }
         }
         .padding(7).foregroundStyle(colors.foreground)
+        .background { Rectangle().fill(.clear).contentShape(Rectangle()).onTapGesture {} }
         .oceanGlass(in: RoundedRectangle(cornerRadius: max(28, min(40, composerInput.height / 2 + 7)), style: .continuous), tint: colors.surface, role: .panel)
         .padding(.horizontal, 10).padding(.bottom, 4)
 
@@ -1239,6 +1239,7 @@ struct GroupChatView: View {
             editing = nil
             reply = nil
             emoji = false
+            choosingMacros = false
             if edit == nil { jumpToLatest() }
         }
     }

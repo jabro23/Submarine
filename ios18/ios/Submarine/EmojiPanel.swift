@@ -102,6 +102,7 @@ struct EmojiPanel: View {
                 .mask(edgeFade(horizontal: false))
             }
         }
+        .background { Rectangle().fill(.clear).contentShape(Rectangle()).onTapGesture {} }
         .oceanGlass(in: RoundedRectangle(cornerRadius: 16),
                     tint: colors.surface.mix(with: colors.accent, by: 0.14), role: .panel, minimumTintOpacity: 0.86)
         .onAppear { if recent.isEmpty { category = "Smileys & Emotion" } }

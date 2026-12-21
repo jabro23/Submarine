@@ -116,11 +116,8 @@ struct PublicGroupManagementView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(review.guest.name).font(.headline)
                             Text(review.guest.id.prefix(12)).font(.caption.monospaced()).foregroundStyle(.secondary)
-                            HStack {
-                                Button("Одобрить") { decide(review, approve: true) }
-                                Button("Отклонить", role: .destructive) { decide(review, approve: false) }
-                            }
-                            .buttonStyle(.borderless)
+                            InvitationReviewActions(approve: { decide(review, approve: true) },
+                                                    decline: { decide(review, approve: false) })
                             .disabled(busy || group?.publicDecisions?.contains(where: { $0.id == review.id }) == true)
                         }
                     }
@@ -556,12 +553,10 @@ struct PublicContactManagementView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(review.guest.name).font(.headline)
                     Text(review.guest.id).font(.caption.monospaced()).foregroundStyle(.secondary)
-                    HStack {
-                        Button("Одобрить") { run { try await cloud.decideContactApplication(review, approve: true) } }
-                            .buttonStyle(.borderedProminent).disabled(!cloud.diskSignedIn)
-                        Button("Отклонить", role: .destructive) { run { try await cloud.decideContactApplication(review, approve: false) } }
-                            .buttonStyle(.bordered)
-                    }.disabled(busy)
+                    InvitationReviewActions(approvalEnabled: cloud.diskSignedIn,
+                                            approve: { run { try await cloud.decideContactApplication(review, approve: true) } },
+                                            decline: { run { try await cloud.decideContactApplication(review, approve: false) } })
+                        .disabled(busy)
                 }
             }
             ForEach(cloud.contactInvitations.decisions) { decision in
@@ -605,7 +600,6 @@ struct IncomingInvitationRequestsView: View {
     @State private var busy = Set<String>()
     @State private var refreshing = false
     @State private var issue = ""
-    private var colors = OceanColors()
 
     init(cloud: CloudSession, groups: [GroupSnapshot]) {
         self.cloud = cloud
@@ -655,38 +649,11 @@ struct IncomingInvitationRequestsView: View {
 
     private func requestCard(_ review: PublicGroupReview, group: String?) -> some View {
         let id = (group ?? "contacts") + "/" + review.id
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: "person.fill")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(colors.accent)
-                    .frame(width: 40, height: 40)
-                    .background(colors.avatarSurface, in: Circle())
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(review.guest.name).font(colors.font(.headline, weight: .semibold))
-                    Text(group == nil ? "Просит добавить в контакты" : "Просит вступить в группу")
-                        .font(colors.font(.footnote)).foregroundStyle(colors.secondary)
-                }
-            }
-            if busy.contains(id) {
-                ProgressView("Отправляем ответ…").frame(maxWidth: .infinity, minHeight: 44)
-            } else {
-                HStack(spacing: 10) {
-                    Button("Одобрить", systemImage: "checkmark") { decide(review, group: group, approve: true) }
-                        .buttonStyle(OceanProminentActionStyle(green: true)).disabled(!cloud.diskSignedIn)
-                    Button { decide(review, group: group, approve: false) } label: {
-                        Label("Отклонить", systemImage: "xmark")
-                            .font(colors.font(.subheadline, weight: .semibold))
-                            .foregroundStyle(colors.foreground)
-                            .padding(.horizontal, 10)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .oceanGlass(in: RoundedRectangle(cornerRadius: 12), tint: colors.raised.mix(with: .red, by: 0.22), role: .control)
-                    }.buttonStyle(.borderless)
-                }
-            }
-        }
-        .padding(.vertical, 6)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: busy.contains(id))
+        return InvitationRequestCard(name: review.guest.name,
+                                     subtitle: group == nil ? "Просит добавить в контакты" : "Просит вступить в группу",
+                                     pending: busy.contains(id), approvalEnabled: cloud.diskSignedIn,
+                                     approve: { decide(review, group: group, approve: true) },
+                                     decline: { decide(review, group: group, approve: false) })
     }
 
     private func refresh() async {
@@ -714,5 +681,107 @@ struct IncomingInvitationRequestsView: View {
                 } else { try await cloud.decideContactApplication(review, approve: approve) }
             } catch { issue = error.localizedDescription }
         }
+    }
+}
+
+// Keep the full action titles on one line, including in narrow split-screen forms.
+struct InvitationReviewActions: View {
+    var approvalEnabled = true
+    let approve: () -> Void
+    let decline: () -> Void
+    private var colors = OceanColors()
+
+    init(approvalEnabled: Bool = true, approve: @escaping () -> Void, decline: @escaping () -> Void) {
+        self.approvalEnabled = approvalEnabled
+        self.approve = approve
+        self.decline = decline
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                approval(fixedWidth: true)
+                rejection(fixedWidth: true)
+            }
+            VStack(spacing: 8) {
+                approval(fixedWidth: false)
+                rejection(fixedWidth: false)
+            }
+        }
+    }
+
+    private func approval(fixedWidth: Bool) -> some View {
+        Button(action: approve) {
+            actionLabel("Одобрить", icon: "checkmark", fixedWidth: fixedWidth)
+                .background(colors.raised.mix(with: .green, by: 0.30), in: RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.borderless)
+        .disabled(!approvalEnabled)
+        .opacity(approvalEnabled ? 1 : 0.5)
+    }
+
+    private func rejection(fixedWidth: Bool) -> some View {
+        Button(role: .destructive, action: decline) {
+            actionLabel("Отклонить", icon: "xmark", fixedWidth: fixedWidth)
+                .oceanGlass(in: RoundedRectangle(cornerRadius: 12), tint: colors.raised.mix(with: .red, by: 0.22), role: .control)
+        }
+        .buttonStyle(.borderless)
+    }
+
+    private func actionLabel(_ title: String, icon: String, fixedWidth: Bool) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+            Text(title).lineLimit(1).minimumScaleFactor(0.75)
+        }
+        .font(colors.font(.subheadline, weight: .semibold))
+        .foregroundStyle(colors.foreground)
+        .fixedSize(horizontal: fixedWidth, vertical: false)
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .contentShape(RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+struct InvitationRequestCard: View {
+    let name: String
+    let subtitle: String
+    let pending: Bool
+    let approvalEnabled: Bool
+    let approve: () -> Void
+    let decline: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var colors = OceanColors()
+
+    init(name: String, subtitle: String, pending: Bool, approvalEnabled: Bool,
+         approve: @escaping () -> Void, decline: @escaping () -> Void) {
+        self.name = name
+        self.subtitle = subtitle
+        self.pending = pending
+        self.approvalEnabled = approvalEnabled
+        self.approve = approve
+        self.decline = decline
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: "person.fill")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(colors.accent)
+                    .frame(width: 40, height: 40)
+                    .background(colors.avatarSurface, in: Circle())
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(name).font(colors.font(.headline, weight: .semibold))
+                    Text(subtitle).font(colors.font(.footnote)).foregroundStyle(colors.secondary)
+                }
+            }
+            if pending {
+                ProgressView("Отправляем ответ…").frame(maxWidth: .infinity, minHeight: 44)
+            } else {
+                InvitationReviewActions(approvalEnabled: approvalEnabled, approve: approve, decline: decline)
+            }
+        }
+        .padding(.vertical, 6)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: pending)
     }
 }

@@ -852,12 +852,6 @@ struct ChatView: View {
                                                                   composerHeight: composerHeight))
         }
             .oceanScrollTopShade(depth: max(72, chatHeaderHeight + 14), extendsToScreenTop: true)
-            .overlay(alignment: .bottom) {
-                composer(peer)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { updateComposerHeight($0) }
-                    .offset(y: composerDrop)
-            }
-            .animation(composerAnimation, value: composerDrop)
             .overlayPreferenceValue(PlayerObstacleBounds.self) { anchors in
                 if showsConversationPlayer {
                     GeometryReader { geometry in
@@ -900,22 +894,27 @@ struct ChatView: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                if emojiPicker, selectedMessages.isEmpty {
-                    EmojiPanel { emoji in
-                        draft += emoji
-                    } chooseGIF: { data in
-                        file = OutgoingFile(name: "Анимация.gif", mime: "image/gif", bytes: data)
-                        radiogram = false
-                        emojiPicker = false
-                    } close: {
-                        emojiPicker = false
+                VStack(spacing: 8) {
+                    if emojiPicker, selectedMessages.isEmpty {
+                        EmojiPanel { emoji in
+                            draft += emoji
+                        } chooseGIF: { data in
+                            file = OutgoingFile(name: "Анимация.gif", mime: "image/gif", bytes: data)
+                            radiogram = false
+                            emojiPicker = false
+                        } close: {
+                            emojiPicker = false
+                        }
+                        .frame(height: verticalSize == .compact ? 175 : 238)
+                        .padding(.horizontal, 10)
+                        .transition(reduceMotion ? .opacity : .emojiPanel)
                     }
-                    .frame(height: verticalSize == .compact ? 175 : 238)
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, composerHeight + 8)
-                    .transition(reduceMotion ? .opacity : .emojiPanel)
+                    composer(peer)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { updateComposerHeight($0) }
                 }
+                .offset(y: composerDrop)
             }
+            .animation(composerAnimation, value: composerDrop)
             .animation(composerAnimation, value: emojiPicker)
             .overlay(alignment: .top) {
                 Group {
@@ -1680,6 +1679,7 @@ struct ChatView: View {
             }
         }
         .padding(.horizontal, 7).padding(.vertical, 7)
+        .background { Rectangle().fill(.clear).contentShape(Rectangle()).onTapGesture {} }
         .oceanGlass(in: RoundedRectangle(cornerRadius: max(28, min(40, composerInput.height / 2 + 7)), style: .continuous), tint: colors.surface, role: .panel)
         .padding(.horizontal, 10).padding(.bottom, 4)
         .animation(composerAnimation, value: radiogram)
@@ -1833,6 +1833,8 @@ struct ChatView: View {
             if let editing {
                 try cloud.mutate(editing, kind: "EDIT", text: text, file: file)
                 finishEditing()
+                emojiPicker = false
+                choosingMacros = false
                 return
             } else if saved {
                 try cloud.saveLocally(text: text, reply: reply?.replyReference, file: file)
@@ -1847,6 +1849,8 @@ struct ChatView: View {
             file = nil
             photo = nil
             radiogram = mode == .radio
+            emojiPicker = false
+            choosingMacros = false
             restoreLatestPage()
         }
     }
