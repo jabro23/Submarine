@@ -37,14 +37,21 @@ private fun Context.vpnPrefs()=getSharedPreferences("connection-notices",Context
 @Composable
 internal fun CallVpnNoticePane(callId:String,enabled:Boolean,modifier:Modifier=Modifier,
     content:@Composable (Modifier)->Unit) {
-    Box(modifier,contentAlignment=Alignment.TopCenter) {
-        content(Modifier)
-        VpnNotice(callId,enabled,null,call=true)
+    VpnNoticePane(callId,enabled,modifier,call=true) { content(Modifier) }
+}
+
+@Composable internal fun VpnNoticePane(id:String,enabled:Boolean,modifier:Modifier=Modifier,call:Boolean=false,
+    content:@Composable BoxScope.()->Unit) {
+    val backdrop=rememberScrolledBackdrop(enabled=true)
+    var capturing by remember(id) { mutableStateOf(false) }
+    Box(modifier) {
+        Box(Modifier.fillMaxSize().captureScrolledBackdrop(backdrop.takeIf { capturing }),content=content)
+        VpnNotice(id,enabled,backdrop,call=call,onCapture={capturing=it})
     }
 }
 
 @Composable internal fun VpnNotice(id:String,enabled:Boolean,backdrop:ScrolledBackdrop?,call:Boolean=false,
-    vpnActive:(ConnectivityManager)->Boolean={ it.hasVisibleVpn() }) {
+    onCapture:(Boolean)->Unit={},vpnActive:(ConnectivityManager)->Boolean={ it.hasVisibleVpn() }) {
     val context=LocalContext.current
     var deadline by rememberSaveable(id) { mutableLongStateOf(0L) }
     var remaining by remember(id) { mutableIntStateOf(0) }
@@ -63,7 +70,13 @@ internal fun CallVpnNoticePane(callId:String,enabled:Boolean,modifier:Modifier=M
         remaining=0
         deadline=-1L
     }
-    AnimatedVisibility(enabled && remaining>0 && deadline>0,
+    val visible=enabled && remaining>0 && deadline>0
+    val currentCapture by rememberUpdatedState(onCapture)
+    LaunchedEffect(visible) {
+        if(visible) currentCapture(true)
+        else { delay(240); currentCapture(false) }
+    }
+    AnimatedVisibility(visible,
         Modifier.zIndex(20f).fillMaxWidth().padding(horizontal=12.dp,vertical=6.dp),
         enter=fadeIn(tween(190))+slideInVertically(tween(240)) { -it/2 },
         exit=fadeOut(tween(200))+slideOutVertically(tween(220)) { -it/3 }) {

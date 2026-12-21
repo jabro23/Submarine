@@ -48,7 +48,8 @@ private val weatherRefreshIntervals=listOf(0,5,10,15,30,60)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun WeatherMacroDialog(profile:String,close:()->Unit,initialCity:WeatherCity?=null,
-    screenBackdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current,promptForSetup:Boolean=true) = MacroPopupBackdrop(screenBackdrop) {
+    screenBackdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current,promptForSetup:Boolean=true,
+    onWidgetCity:((WeatherCity)->Unit)?=null) = MacroPopupBackdrop(screenBackdrop) {
     val context=LocalContext.current
     val handler=LocalUriHandler.current
     val lifecycle=LocalLifecycleOwner.current.lifecycle
@@ -220,8 +221,11 @@ private val weatherRefreshIntervals=listOf(0,5,10,15,30,60)
     if(choosing) WeatherCityDialog(api,selected?.name.orEmpty(),
         fromDisk={ query -> parseDiskWeatherCities(disk.weatherBackup("cities.json"),query) },close={choosing=false}) { place ->
         city=place
-        settings.edit().putString(profile,Json.encodeToString(WeatherCity.serializer(),place)).apply()
-        app.submarine.widget.MacroWidgetState.weatherCityChanged(context)
+        if(onWidgetCity!=null) onWidgetCity(place)
+        else {
+            settings.edit().putString(profile,Json.encodeToString(WeatherCity.serializer(),place)).apply()
+            app.submarine.widget.MacroWidgetState.weatherCityChanged(context)
+        }
         choosing=false
     }
     if(backupSettings) WeatherBackupDialog(autoMinutes,close={backupSettings=false},onSaved={ minutes ->

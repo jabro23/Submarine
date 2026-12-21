@@ -126,6 +126,18 @@ class RepositoryFeatureTest {
             assertEquals(2001,reloaded.state.value.groups.single().lines.size)
             assertTrue(late.id in reloaded.state.value.groupUnread[groupId].orEmpty())
             assertEquals(IncomingEventResult.Duplicate(event.id),reloaded.receive(admin,packet))
+            reloaded.seeGroupMessages(groupId,setOf(late.id))
+            // A repair may temporarily remove an indexed line. Its next authenticated
+            // copy has a different envelope ID but the same logical message identity.
+            val seenState=reloaded.state.value
+            val repairStore=HistoryStore(context,EncryptedFiles(context))
+            checkNotNull(repairStore.load())
+            repairStore.save(seenState.copy(groups=seenState.groups.map { it.copy(lines=it.lines.filterNot { it.id==late.id }) }))
+            val restored=Repository(context).also { it.load() }
+            val replay=event.copy(id=newId())
+            assertEquals(IncomingEventResult.Applied(replay.id),restored.receive(admin,packet.copy(event=replay)))
+            assertTrue(restored.state.value.groups.single().lines.any { it.id==late.id })
+            assertFalse(late.id in restored.state.value.groupUnread[groupId].orEmpty())
         } finally {
             directory.deleteRecursively()
         }

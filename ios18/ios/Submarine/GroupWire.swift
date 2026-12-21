@@ -182,3 +182,15 @@ final class LocalGroupMessageRecord {
         self.payload = payload
     }
 }
+
+// Independent from the message row, allowing restoration without replaying notifications.
+@Model
+final class LocalGroupReadReceipt {
+    @Attribute(.unique) var storageID: String
+    var sealed: Data
+
+    init(storageID: String, sealed: Data) {
+        self.storageID = storageID
+        self.sealed = sealed
+    }
+}

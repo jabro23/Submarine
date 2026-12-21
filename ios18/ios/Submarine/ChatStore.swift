@@ -904,6 +904,16 @@ final class ChatStore {
                     guard previous.peer == peer, !previous.outgoing, try plaintext(previous) == bytes else {
                         continue
                     }
+                    if let wire = event.meshWire, wire.op == "meshLine", let line = wire.line,
+                       try groupMessage(wire.group, line.id) == nil {
+                        try applyGroupPacket(event, sender: peer, own: own, personName: packet.name, file: nil)
+                        if var restored = try groupMessage(wire.group, line.id) {
+                            let read = try groupReadState(wire.group, message: restored)
+                            restored.deliveryRoutes = read?.routes ?? [previous.deliveryRoute ?? (previous.directRoute == true ? "webrtc" : "disk")]
+                            try saveGroupMessage(restored, in: wire.group)
+                            try groupMessageRecord(wire.group, line.id)?.unread = read == nil
+                        }
+                    }
                 } else {
                     let file: Data?
                     if let ref = event.attachment {
@@ -930,7 +940,7 @@ final class ChatStore {
                         let previous = try group(wire.group)
                         try applyGroupPacket(event, sender: peer, own: own, personName: packet.name, file: file)
                         if existing == nil, wire.op == "meshLine", let id, var message = try groupMessage(wire.group, id) {
-                            message.deliveryRoutes = [marker == nil ? route : "disk"]
+                            message.deliveryRoutes = try groupReadState(wire.group, message: message)?.routes ?? [marker == nil ? route : "disk"]
                             try saveGroupMessage(message, in: wire.group)
                         }
                         if let current = try group(wire.group), !current.closed {
@@ -938,7 +948,7 @@ final class ChatStore {
                                 groupNotifications.append(.init(group: current, eventID: event.id, line: nil))
                             } else if ["line", "say", "meshLine"].contains(wire.op), existing == nil, !current.invited, let id,
                                       let inserted = try groupMessage(wire.group, id), inserted.line.author != own,
-                                      inserted.line.system != true {
+                                      inserted.line.system != true, try groupReadState(wire.group, message: inserted) == nil {
                                 try groupMessageRecord(wire.group, id)?.unread = true
                                 if inserted.line.attachment != nil {
                                     attachments.append((wire.group, .init(id: inserted.id, position: inserted.line.time, reaction: event.id)))
@@ -1410,6 +1420,32 @@ extension ChatStore {
         }
     }
 
+    private func groupReadReceiptKey(_ group: String, message: GroupMessage) -> String {
+        Invitation.digest(Data("\(group)/\(message.line.author)/\(message.id)".utf8))
+    }
+
+    private struct GroupReadState: Codable {
+        let identity: String
+        let routes: Set<String>?
+    }
+
+    private func groupReadState(_ group: String, message: GroupMessage) throws -> GroupReadState? {
+        let key = groupReadReceiptKey(group, message: message)
+        var query = FetchDescriptor<LocalGroupReadReceipt>(predicate: #Predicate { $0.storageID == key })
+        query.fetchLimit = 1
+        guard let receipt = try context.fetch(query).first else { return nil }
+        let value: GroupReadState = try openGroupBlob(receipt.sealed, key: "group-read:" + key)
+        guard value.identity == key else { throw ImportError.invalid }
+        return value
+    }
+
+    private func rememberGroupRead(_ group: String, message: GroupMessage) throws {
+        guard try groupReadState(group, message: message) == nil else { return }
+        let key = groupReadReceiptKey(group, message: message)
+        let state = GroupReadState(identity: key, routes: message.deliveryRoutes)
+        context.insert(LocalGroupReadReceipt(storageID: key, sealed: try sealGroupBlob(state, key: "group-read:" + key)))
+    }
+
     func seeGroupMessage(_ group: String, message: String) throws -> Bool {
         try seeGroupMessages(group, messages: [message])
     }
@@ -1417,12 +1453,15 @@ extension ChatStore {
     func seeGroupMessages(_ group: String, messages: [String]) throws -> Bool {
         let ids = messages.map { group + "/" + $0 }
         let query = FetchDescriptor<LocalGroupMessageRecord>(predicate: #Predicate {
-            $0.groupID == group && ($0.unread == true || $0.unseenReaction == true) && ids.contains($0.storageID)
+            $0.groupID == group && ids.contains($0.storageID)
         })
         let records = try context.fetch(query)
         guard !records.isEmpty else { return false }
+        let changed = records.contains { $0.unread == true || $0.unseenReaction == true }
         try transaction {
             for record in records {
+                let message = try decodeGroupMessage(record)
+                try rememberGroupRead(group, message: message)
                 record.unread = false
                 if record.unseenReaction == true {
                     var row = try decodeGroupMessage(record)
@@ -1431,7 +1470,7 @@ extension ChatStore {
                 }
             }
         }
-        return true
+        return changed
     }
 
     func createGroup(title: String, invitees: [String: String], own: String, name: String) throws -> String {

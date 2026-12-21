@@ -3,6 +3,7 @@ package app.submarine.widget
 import android.content.Context
 import app.submarine.SubmarineApp
 import app.submarine.core.VaultState
+import app.submarine.core.TrainMacroOptions
 import app.submarine.data.TrainScheduleCache
 import app.submarine.data.TRAIN_RECENT_SCHEDULE_MS
 import app.submarine.data.TrainStore
@@ -28,6 +29,38 @@ internal enum class MacroWidgetKind(val title:String) { TRAINS("Электрич
 @Serializable internal enum class MacroWidgetTheme { SYSTEM, DARK, LIGHT }
 @Serializable internal enum class WeatherWidgetMode { NOW, HOURS, TODAY, DAYS }
 @Serializable internal enum class MacroWidgetTextSize(val extraSp:Int) { COMPACT(0), LARGE(2), EXTRA_LARGE(4) }
+@Serializable internal enum class WeatherDayPart { DAWN, DAY, DUSK, NIGHT }
+
+internal fun weatherDayPart(time:LocalDateTime,hours:List<app.submarine.net.WeatherHour>,daylight:Boolean?=null):WeatherDayPart {
+    val day=hours.filter { it.time.toLocalDate()==time.toLocalDate() }
+    val first=day.firstOrNull { it.daylight }?.time
+    val last=day.lastOrNull { it.daylight }?.time
+    if(first!=null && last!=null && day.any { !it.daylight } && first!=last) {
+        return when {
+            time>=first.minusHours(1) && time<first.plusHours(2) -> WeatherDayPart.DAWN
+            time>=last.minusHours(1) && time<last.plusHours(2) -> WeatherDayPart.DUSK
+            time>=first && time<last.plusHours(1) -> WeatherDayPart.DAY
+            else -> WeatherDayPart.NIGHT
+        }
+    }
+    val hour=time.hour
+    val light=day.firstOrNull { it.time.hour==hour }?.daylight ?: daylight
+    return when {
+        hour in 5..8 -> if(light==false && day.isNotEmpty()) WeatherDayPart.NIGHT else WeatherDayPart.DAWN
+        hour in 17..20 -> if(light==false && day.isNotEmpty()) WeatherDayPart.NIGHT else WeatherDayPart.DUSK
+        light==true || light==null && hour in 9..16 -> WeatherDayPart.DAY
+        else -> WeatherDayPart.NIGHT
+    }
+}
+@Serializable internal enum class WidgetArtwork { NONE, WEATHER, OCEAN }
+@Serializable internal enum class WidgetAccent(val dark:Int,val light:Int) {
+    AQUA(0xff8fe6e2.toInt(),0xff126470.toInt()),
+    BLUE(0xffa4caff.toInt(),0xff2356a5.toInt()),
+    AMBER(0xffffd18a.toInt(),0xff875000.toInt()),
+    VIOLET(0xffd9b8ff.toInt(),0xff694096.toInt()),
+    ROSE(0xffffb9ce.toInt(),0xff9d375b.toInt()),
+    GREEN(0xffb7e5a1.toInt(),0xff316e26.toInt())
+}
 internal val macroWidgetIntervals=listOf(0,15,30,60,120)
 
 @Serializable internal data class MacroWidgetOptions(
@@ -36,14 +69,18 @@ internal val macroWidgetIntervals=listOf(0,15,30,60,120)
     val weatherMode:WeatherWidgetMode=WeatherWidgetMode.NOW,val fahrenheit:Boolean=false,
     val feelsLike:Boolean=true,val wind:Boolean=true,val precipitation:Boolean=true,
     val showSettings:Boolean=true,val glassButtons:Boolean=true,val textSize:MacroWidgetTextSize=MacroWidgetTextSize.LARGE,
-    val buttonsAtBottom:Boolean=false
+    val buttonsAtBottom:Boolean=false,
+    val train:TrainMacroOptions?=null,val humidity:Boolean=false,val dayRange:Boolean=false,val rainAmount:Boolean=false,
+    val trainDirection:Boolean=false,val trainPlatform:Boolean=false,val trainDuration:Boolean=false,
+    val artwork:WidgetArtwork=WidgetArtwork.NONE,val accent:WidgetAccent=WidgetAccent.AQUA,val liveWeather:Boolean=false
 )
 
 @Serializable internal data class MacroWidgetRow(val left:String,val right:String,val departure:Long=0,
     val leftTemperature:String?=null,val rightTemperature:String?=null,
-    val leftWeather:WidgetWeatherIcon?=null,val rightWeather:WidgetWeatherIcon?=null)
+    val leftWeather:WidgetWeatherIcon?=null,val rightWeather:WidgetWeatherIcon?=null,val detail:String?=null)
 @Serializable internal data class MacroWidgetCard(val place:String,val rows:List<MacroWidgetRow>,val updated:Long,
-    val fromDisk:Boolean=false,val failed:Boolean=false)
+    val fromDisk:Boolean=false,val failed:Boolean=false,val weather:WidgetWeatherIcon?=null,
+    val dayPart:WeatherDayPart=WeatherDayPart.DAY,val nextArtworkAt:Long=0)
 
 internal fun MacroWidgetKind.enabled(state:VaultState)=when(this) {
     MacroWidgetKind.TRAINS -> state.trainMacro.enabled
@@ -56,16 +93,16 @@ internal fun macroWeatherCity(context:Context,profile:String):WeatherCity? = con
 
 internal fun macroWidgetIdentity(context:Context,kind:MacroWidgetKind,profile:String,state:VaultState,options:MacroWidgetOptions):String {
     return when(kind) {
-        MacroWidgetKind.TRAINS -> state.trainMacro.let { "$profile/${it.from?.code}/${it.to?.code}/${it.stationMode}/${it.transfers}" }
+        MacroWidgetKind.TRAINS -> (options.train ?: state.trainMacro).let { "$profile/${it.from?.code}/${it.to?.code}/${it.stationMode}/${it.transfers}/${options.trainDirection}/${options.trainPlatform}/${options.trainDuration}" }
         MacroWidgetKind.WEATHER -> {
-            val format=if(options.weatherMode==WeatherWidgetMode.DAYS) "weather-4" else "weather-3"
+            val format="weather-8/${options.humidity}/${options.dayRange}/${options.rainAmount}"
             "$format/$profile/${(options.city ?: macroWeatherCity(context,profile))?.id}/${options.weatherMode}/${options.fahrenheit}/${options.feelsLike}/${options.wind}/${options.precipitation}"
         }
     }
 }
 
-internal suspend fun trainWidgetCard(context:Context,state:VaultState,profile:String,network:Boolean,force:Boolean):MacroWidgetCard {
-    val options=state.trainMacro
+internal suspend fun trainWidgetCard(context:Context,state:VaultState,profile:String,network:Boolean,force:Boolean,widget:MacroWidgetOptions=MacroWidgetOptions()):MacroWidgetCard {
+    val options=widget.train ?: state.trainMacro
     val from=options.from
     val to=options.to.takeUnless { options.stationMode }
     if(from==null || !options.stationMode && (to==null || to.code==from.code))
@@ -93,7 +130,13 @@ internal suspend fun trainWidgetCard(context:Context,state:VaultState,profile:St
         val rows=departures.map { trip ->
             val time=trip.departureLabel.orEmpty()
             val arrival=trip.arrivalLabel?.let { "$time → $it" } ?: time
-            MacroWidgetRow(arrival,trip.number?.let { "№ $it" } ?: trip.title,trip.departureInstant?.toEpochMilli() ?: 0L)
+            val detail=buildList {
+                if(widget.trainDirection && trip.title.isNotBlank()) add(trip.title)
+                if(widget.trainPlatform) trip.departurePlatform?.takeIf { it.isNotBlank() }?.let { add("Платф. $it") }
+                if(widget.trainDuration) trip.duration?.let { add("${it/60} мин") }
+            }.joinToString(" · ").ifBlank { null }
+            MacroWidgetRow(arrival,trip.number?.let { "№ $it" } ?: trip.title,
+                trip.departureInstant?.toEpochMilli() ?: 0L,detail=detail)
         }
         MacroWidgetCard(place,rows,first?.updated ?: tomorrow?.updated ?: 0L,failed=failed)
     }
@@ -121,10 +164,12 @@ internal suspend fun weatherWidgetCard(app:SubmarineApp,profile:String,options:M
         WeatherWidgetMode.NOW -> buildList {
             data.current?.let { current ->
                 val temperature=degrees(current.temperature)
-                add(MacroWidgetRow(temperature,weatherWidgetCondition(current.code),leftTemperature=temperature,
-                    leftWeather=widgetWeatherIcon(current.code,current.daylight)))
+                add(weatherWidgetSummaryRow(temperature,widgetWeatherIcon(current.code,current.daylight)))
                 if(options.feelsLike && current.feelsLike!=null) add(MacroWidgetRow("Ощущается",degrees(current.feelsLike)))
                 if(options.wind && current.wind!=null) add(MacroWidgetRow("Ветер","${current.wind.roundToInt()} км/ч"))
+                if(options.humidity && current.humidity!=null) add(MacroWidgetRow("Влажность","${current.humidity}%"))
+                if(options.dayRange && today!=null) add(MacroWidgetRow("Мин. / макс.","${degrees(today.low,"°")} / ${degrees(today.high)}"))
+                if(options.rainAmount && today?.rain!=null) add(MacroWidgetRow("Осадки за день","${today.rain} мм"))
             }
             falls(today?.chance)?.let { add(MacroWidgetRow(it,"")) }
         }
@@ -137,15 +182,20 @@ internal suspend fun weatherWidgetCard(app:SubmarineApp,profile:String,options:M
         WeatherWidgetMode.TODAY -> today?.let { day ->
             val temperature="${degrees(day.high,"°")} / ${degrees(day.low)}"
             buildList {
-                add(MacroWidgetRow(temperature,weatherWidgetCondition(day.code),leftTemperature=temperature,
-                    leftWeather=widgetWeatherIcon(day.code)))
-                falls(day.chance)?.let { add(MacroWidgetRow(it,"")) }
+                add(weatherWidgetSummaryRow(temperature,widgetWeatherIcon(day.code),day.chance.takeIf { options.precipitation },
+                    day.rain.takeIf { options.rainAmount }))
             }
         }.orEmpty()
         WeatherWidgetMode.DAYS -> weatherWidgetWeek(data.days,local.toLocalDate()) { degrees(it,"°") }
     }
-    val title=if(options.weatherMode==WeatherWidgetMode.DAYS) "${city.name} · $units" else city.name
-    return MacroWidgetCard(title,rows,entry.forecast.updatedAt.toEpochMilli(),entry.fromDisk,loaded.failed)
+    val title=if(options.weatherMode in listOf(WeatherWidgetMode.DAYS,WeatherWidgetMode.HOURS)) "${city.name} · $units" else city.name
+    val period=weatherDayPart(local,data.hours,data.current?.daylight)
+    val nextChange=(1..30).asSequence().map { local.withMinute(0).withSecond(0).withNano(0).plusHours(it.toLong()) }
+        .firstOrNull { weatherDayPart(it,data.hours)!=period }
+        ?.atZone(zone)?.toInstant()?.toEpochMilli() ?: System.currentTimeMillis()+6*60*60_000L
+    val condition=if(options.weatherMode==WeatherWidgetMode.TODAY) today?.code ?: data.current?.code else data.current?.code
+    val weather=widgetWeatherIcon(condition,period!=WeatherDayPart.NIGHT)
+    return MacroWidgetCard(title,rows,entry.forecast.updatedAt.toEpochMilli(),entry.fromDisk,loaded.failed,weather,period,nextChange)
 }
 
 internal fun weatherWidgetWeek(days:List<app.submarine.net.WeatherDay>,today:LocalDate,degrees:(Double?)->String):List<MacroWidgetRow> {
@@ -156,12 +206,17 @@ internal fun weatherWidgetWeek(days:List<app.submarine.net.WeatherDay>,today:Loc
     }
 }
 
-private fun weatherWidgetCondition(code:Int?)=when(code ?: -1) {
-    0 -> "Ясно"
-    in 1..3 -> "Облачно"
-    45,48 -> "Туман"
-    in 51..67,in 80..82 -> "Дождь"
-    in 71..77,85,86 -> "Снег"
-    95,96,99 -> "Гроза"
-    else -> "Сейчас"
+internal fun weatherWidgetSummaryRow(temperature:String,weather:WidgetWeatherIcon?,precipitation:Int?=null,
+    rainAmount:Double?=null):MacroWidgetRow {
+    val condition=when(weather) {
+        WidgetWeatherIcon.SUN,WidgetWeatherIcon.MOON -> "Ясно"
+        null -> "Прогноз"
+        else -> weather.description
+    }
+    val subtitle=if(precipitation!=null) "Осадки $precipitation% (${condition.lowercase()})" else condition
+    val detail=rainAmount?.let { amount ->
+        val number=java.text.NumberFormat.getNumberInstance().apply { maximumFractionDigits=1 }.format(amount)
+        "За день · $number мм"
+    }
+    return MacroWidgetRow(temperature,subtitle,leftTemperature=temperature,leftWeather=weather,detail=detail)
 }

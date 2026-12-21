@@ -67,6 +67,7 @@ private const val YGG_FOCUSED_RECOVERY_WINDOW=120_000L
 private const val YGG_FOCUS_TIMEOUT=75_000
 private const val YGG_FOCUS_ONLY=2
 private const val YGG_SHARED_IDLE_POLICY=3
+private const val YGG_FOCUS_ENDPOINT=0x80
 private const val YGG_CACHED_CONNECTIONS=4
 private val LOOPBACK=InetAddress.getByAddress(byteArrayOf(127,0,0,1))
 private val NODE_KEY=Regex("[0-9a-f]{64}")
@@ -99,6 +100,7 @@ internal class YggdrasilTransport(
         var remoteOpen=false
         var remotePolicy:ChatIdlePolicy?=null
         var sharesPolicy=false
+        var endpointSupported:Boolean?=null
         var remoteTyping=false
         @Volatile var probeAt=now
         var lastDeliveryAt=now
@@ -338,7 +340,12 @@ internal class YggdrasilTransport(
     }
 
     internal suspend fun sendPendingText(peer:Peer,event:Event):Boolean {
-        if(!hasActiveRoute(peer.id) || !event.canUseInternetMessages()) return false
+        if(!event.canUseInternetMessages()) return false
+        if(event.id in sending) return true
+        if(!hasActiveRoute(peer.id)) return false
+        // Focused route discovery owns the first outgoing socket. Mailbox work
+        // must not contend with its TLS handshake.
+        if(focusedPeer==peer.id && recentSockets[peer.id]?.socket?.isClosed!=false) return false
         val state=repo.state.value
         val pending=state.outbox.asSequence().mapNotNull(state.events::eventById)
             .filter { it.chatId==peer.id && it.kind!=Kind.GROUP && it.canUseInternetMessages() && it.id !in state.delivered }
@@ -360,7 +367,7 @@ internal class YggdrasilTransport(
         return try {
             val state=repo.state.value
             if(event.id !in state.outbox || event.id in state.delivered) return true
-            val packet=Packet(name=state.name,status=state.publishedStatus(),typing=typingFor(peer.id,now),event=event)
+            val packet=Packet(name=state.name,status=state.publishedStatus(),typing=typingFor(peer.id,now),event=event,yggEndpoint=source.destination)
             val sealed=repo.cloudCrypto.encrypt(peer,codec.encodeToString(Packet.serializer(),packet).encodeToByteArray())
             if(sealed.size>MAX_YGG_PACKET) return false
             connectingPeers.update { it+peer.id }
@@ -581,6 +588,16 @@ internal class YggdrasilTransport(
         else { recentSockets.remove(connection.peer,connection); false }
     }
 
+    // The returned endpoint is bound to the identity authenticated by mutual TLS.
+    // It is a routing hint only; the reverse connection still verifies that identity.
+    private fun learnAuthenticatedEndpoint(peer:String,value:String) {
+        if(!isYggNode(value) && parseYggdrasilAddress(value)==null) return
+        val now=SystemClock.elapsedRealtime()
+        val previous=peers[peer]
+        peers[peer]=Endpoint(value,now+YGG_ADDRESS_TTL,previous?.attachments==true)
+        if(previous?.destination!=value) { nextDial.remove(peer); dialFailures.remove(peer) }
+    }
+
     private fun refreshFocus(connection:OpenSocket,timeoutMillis:Int=2_500) {
         recentSockets.remove(connection.peer,connection)
         val startedAt=SystemClock.elapsedRealtime()
@@ -589,15 +606,26 @@ internal class YggdrasilTransport(
             if(!enabled() || local!==connection.route) return
             connection.socket.soTimeout=timeoutMillis
             val localPolicy=repo.state.value.chatIdlePolicy
-            DataOutputStream(connection.socket.outputStream).apply {
+            val output=DataOutputStream(connection.socket.outputStream)
+            val advertise=connection.sharesPolicy && focusedPeer==connection.peer && connection.endpointSupported!=false
+            output.apply {
                 writeInt(if(connection.sharesPolicy) -1 else 0)
-                writeFocus(connection.peer)
+                writeFocus(connection.peer,advertise)
                 if(connection.sharesPolicy) writeIdlePolicy(localPolicy)
                 flush()
             }
             val input=DataInputStream(connection.socket.inputStream)
-            input.readFocus().let { connection.remoteOpen=it!=0; connection.remoteTyping=it==2 }
+            val flags=input.readFocus()
+            val focus=flags and 0x7f
+            connection.remoteOpen=focus!=0
+            connection.remoteTyping=focus==2
             if(connection.sharesPolicy) connection.remotePolicy=input.readIdlePolicy()
+            if(advertise) connection.endpointSupported=flags and YGG_FOCUS_ENDPOINT!=0
+            if(advertise && connection.endpointSupported==true) {
+                learnAuthenticatedEndpoint(connection.peer,input.readUTF())
+                output.writeUTF(connection.route.destination)
+                output.flush()
+            }
             val refreshedAt=SystemClock.elapsedRealtime()
             connection.probeAt=refreshedAt+probeInterval(connection.peer,connection.remoteOpen)
             if(!connection.idle.expired(refreshedAt,focusedPeer==connection.peer,connection.remoteOpen,
@@ -702,10 +730,10 @@ internal class YggdrasilTransport(
                 }
                 val focused=focusedPeer?.let(targets::get)
                 val focusNeedsRoute=focused!=null && needsOutgoingSocket(focused.id) &&
-                    recentFocusedChatActivity(state,focused.id,now)
+                    (hasActiveRoute(focused.id) || recentFocusedChatActivity(state,focused.id,now))
                 val focusedCandidate=focused?.let { peer -> queued.firstOrNull { it.first.id==peer.id } }
                     ?.takeIf { it.first.id !in workers && canDispatch(it.first) }
-                if(focused!=null && focusedCandidate==null && focusNeedsRoute && focused.id !in workers &&
+                if(focused!=null && focusNeedsRoute && focused.id !in workers &&
                     workers.size<4 && allowGroupTraffic() && canDispatch(focused)) {
                     workers[focused.id]=launch { probeFocusedRoute(focused) }
                 }
@@ -748,17 +776,22 @@ internal class YggdrasilTransport(
                 catch(_:SocketTimeoutException) { return }
             val sharedPolicy=size==-1
             val focusFrame=size==0 || sharedPolicy
-            val focus=if(focusFrame) input.readFocus() else 0
+            val focusFlags=if(focusFrame) input.readFocus() else 0
+            val focus=focusFlags and 0x7f
             if(focusFrame) remoteOpen=focus!=0
             if(sharedPolicy) remotePolicy=input.readIdlePolicy()
             val localPolicy=repo.state.value.chatIdlePolicy
             if(idle.expired(SystemClock.elapsedRealtime(),focusedPeer==identity,remoteOpen,localPolicy,remotePolicy)) return
             if(focusFrame) {
+                val endpoint=localAddress()
+                val exchangeEndpoint=sharedPolicy && focusFlags and YGG_FOCUS_ENDPOINT!=0 && endpoint!=null
                 DataOutputStream(socket.outputStream).apply {
-                    writeFocus(identity)
+                    writeFocus(identity,exchangeEndpoint)
                     if(sharedPolicy) writeIdlePolicy(localPolicy)
+                    if(exchangeEndpoint) writeUTF(checkNotNull(endpoint))
                     flush()
                 }
+                if(exchangeEndpoint) learnAuthenticatedEndpoint(identity,input.readUTF())
                 verifiedPeer(identity,SystemClock.elapsedRealtime(),focus==2)
                 continue
             }
@@ -772,6 +805,7 @@ internal class YggdrasilTransport(
             val sealed=ByteArray(size).also { input.readFully(it) }
             val packet=codec.decodeFromString(Packet.serializer(),repo.cloudCrypto.decrypt(peer,sealed).decodeToString())
             if(!enabled() || packet.macros!=null) return
+            packet.yggEndpoint?.let { learnAuthenticatedEndpoint(identity,it) }
             val acknowledged=if(packet.call!=null) {
                 if(packet.event!=null || !personal) return
                 val signal=packet.callWithInvitation()?.takeIf { validCallSignal(it) } ?: return
@@ -818,8 +852,9 @@ internal class YggdrasilTransport(
     }
 
     // Old clients read this byte as a boolean, so 2 still means the chat is open.
-    private fun DataOutputStream.writeFocus(peer:String) {
-        writeByte(if(focusedPeer!=peer) 0 else if(typingFor(peer,SystemClock.elapsedRealtime())) 2 else 1)
+    private fun DataOutputStream.writeFocus(peer:String,endpoint:Boolean=false) {
+        val focus=if(focusedPeer!=peer) 0 else if(typingFor(peer,SystemClock.elapsedRealtime())) 2 else 1
+        writeByte(focus or if(endpoint) YGG_FOCUS_ENDPOINT else 0)
     }
 
     private fun DataInputStream.readFocus()=readUnsignedByte()

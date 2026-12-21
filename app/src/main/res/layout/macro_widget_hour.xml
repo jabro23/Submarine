@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/macro_widget_hour" android:layout_width="0dp" android:layout_weight="1"
+    android:layout_height="match_parent" android:orientation="vertical" android:gravity="center"
+    android:paddingTop="2dp" android:paddingBottom="2dp">
+    <TextView android:id="@+id/macro_widget_hour_time" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:gravity="center" android:maxLines="1"
+        android:textSize="11sp" android:includeFontPadding="false" />
+    <TextView android:id="@+id/macro_widget_hour_temperature" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:gravity="center" android:textStyle="bold"
+        android:maxLines="1" android:textSize="16sp" android:includeFontPadding="false" />
+    <ImageView android:id="@+id/macro_widget_hour_icon" android:layout_width="20dp"
+        android:layout_height="20dp" android:scaleType="fitCenter" android:layout_marginTop="2dp" />
+    <TextView android:id="@+id/macro_widget_hour_precipitation" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:gravity="center" android:maxLines="1"
+        android:textSize="10sp" android:includeFontPadding="false" android:visibility="gone" />
+</LinearLayout>

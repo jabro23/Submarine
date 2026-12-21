@@ -36,7 +36,11 @@ final class YggMessages: ObservableObject {
     private var runningIdentity: String?
     private var retainedMediaCall: String?
     private var focusedPeer: String?
-    private var focusedProbeAttempted = false
+    private var probing = Set<String>()
+    private var probeRetry: [String: Date] = [:]
+    private var probeFailures: [String: Int] = [:]
+    private var desiredUntil: [String: Date] = [:]
+    @Published private(set) var outboundPeers = Set<String>()
     private var contacts: [String: Invitation] = [:]
     private var groupScopes: [String: Set<String>] = [:]
     private var crypto: CloudCrypto?
@@ -47,6 +51,8 @@ final class YggMessages: ObservableObject {
     private var advertised: [String: Date] = [:]
     private var readAt: [String: Date] = [:]
     private var lastActivity: [String: Date] = [:]
+    private var localTyping: [String: Date] = [:]
+    private var remoteTyping: [String: Date] = [:]
     private var transfers: [String: Transfer] = [:]
     var onChange: () -> Void = {}
     var onMessage: (String, ChatEvent) -> Void = { _, _ in }
@@ -59,11 +65,13 @@ final class YggMessages: ObservableObject {
     }
     private struct Transfer {
         let started: Date
+        let peer: String
         let task: Task<Void, Never>
     }
 
     func configure(crypto: CloudCrypto, store: ChatStore, contacts peers: [Invitation], groupScopes: [String: Set<String>] = [:]) {
-        guard Self.enabled, UIApplication.shared.applicationState == .active else { suspendIfIdle(); return }
+        guard Self.enabled else { suspendIfIdle(); return }
+        guard UIApplication.shared.applicationState == .active || nodeAddress != nil else { return }
         guard !stopping else { return }
         let bootstrap = YggPeerProbe.orderedPeers.joined(separator: "\n")
         if nodeAddress != nil, runningPeers != bootstrap || runningIdentity != crypto.id {
@@ -118,12 +126,65 @@ final class YggMessages: ObservableObject {
             return fingerprint.withUnsafeBytes { submarine_ygg_peer_active($0.bindMemory(to: UInt8.self).baseAddress) }
         }) : []
         if routes != activePeers { activePeers = routes }
+        var outbound = Set<String>()
+        for peer in contacts.keys {
+            guard let fingerprint = Self.hex(peer) else { continue }
+            var target = Data(count: 32)
+            let learned = fingerprint.withUnsafeBytes { source in
+                target.withUnsafeMutableBytes { destination in
+                    submarine_ygg_peer_target(source.bindMemory(to: UInt8.self).baseAddress,
+                                              destination.bindMemory(to: UInt8.self).baseAddress)
+                }
+            }
+            if learned {
+                let changed = endpoints[peer]?.key != target
+                endpoints[peer] = Endpoint(key: target, until: .now.addingTimeInterval(900),
+                                           attachments: endpoints[peer]?.attachments ?? false)
+                if changed {
+                    retryAt[peer] = nil
+                    probeRetry[peer] = nil
+                }
+                if routes.contains(peer), desiredUntil[peer] == nil {
+                    desiredUntil[peer] = .now.addingTimeInterval(Double(DirectChatIdlePolicy.local.closedMinutes) * 60)
+                }
+            }
+            if fingerprint.withUnsafeBytes({ submarine_ygg_peer_outbound_ready($0.bindMemory(to: UInt8.self).baseAddress) }) || (outboundPeers.contains(peer) && transfers.values.contains { $0.peer == peer }) {
+                outbound.insert(peer)
+            }
+        }
+        if outbound != outboundPeers { outboundPeers = outbound }
         maybeConnectFocused()
 #endif
     }
 
+    func setTyping(_ peer: String, active: Bool) {
+        localTyping[peer] = active ? .now.addingTimeInterval(5) : nil
+#if canImport(SubmarineYgg)
+        guard let fingerprint = Self.hex(peer) else { return }
+        fingerprint.withUnsafeBytes { submarine_ygg_set_typing($0.bindMemory(to: UInt8.self).baseAddress, active) }
+#endif
+    }
+
+    func isTyping(_ peer: String) -> Bool {
+#if canImport(SubmarineYgg)
+        guard let fingerprint = Self.hex(peer) else { return false }
+        return remoteTyping[peer, default: .distantPast] > .now || fingerprint.withUnsafeBytes { submarine_ygg_peer_typing($0.bindMemory(to: UInt8.self).baseAddress) }
+#else
+        return false
+#endif
+    }
+
     func setFocus(_ peer: String?) {
-        if focusedPeer != peer { focusedPeer = peer; focusedProbeAttempted = false }
+        if focusedPeer != peer {
+            if let previous = focusedPeer {
+                desiredUntil[previous] = min(desiredUntil[previous] ?? .now,
+                                             .now.addingTimeInterval(Double(DirectChatIdlePolicy.local.closedMinutes) * 60))
+            }
+            focusedPeer = peer
+            if let peer, UserDefaults.standard.bool(forKey: "directProbeOnOpen") {
+                wantRoute(peer)
+            }
+        }
         updateNativeFocus()
         maybeConnectFocused()
     }
@@ -135,12 +196,21 @@ final class YggMessages: ObservableObject {
 #endif
     }
 
+    private func wantRoute(_ peer: String) {
+        desiredUntil[peer] = .now.addingTimeInterval(Double(DirectChatIdlePolicy.local.openMinutes) * 60)
+    }
+
     private func maybeConnectFocused() {
 #if canImport(SubmarineYgg)
-        guard Self.enabled, nodeReady, UserDefaults.standard.bool(forKey: "directProbeOnOpen"), !focusedProbeAttempted,
-              let peer = focusedPeer, let endpoint = endpoints[peer], endpoint.until > .now,
-              let recipient = Self.hex(peer) else { return }
-        focusedProbeAttempted = true
+        guard Self.enabled, nodeReady, probing.count < 2 else { return }
+        let now = Date.now
+        let eligible = desiredUntil.keys.filter { peer in
+            desiredUntil[peer, default: .distantPast] > now && !outboundPeers.contains(peer)
+                && !probing.contains(peer) && probeRetry[peer, default: .distantPast] <= now
+                && (endpoints[peer]?.until ?? .distantPast) > now
+        }.sorted { ($0 == focusedPeer ? 0 : 1, $0) < ($1 == focusedPeer ? 0 : 1, $1) }
+        guard let peer = eligible.first, let endpoint = endpoints[peer], let recipient = Self.hex(peer) else { return }
+        probing.insert(peer)
         let generation = self.generation
         Task { [weak self] in
             let result = await Task.detached(priority: .utility) {
@@ -151,7 +221,18 @@ final class YggMessages: ObservableObject {
                     }
                 }
             }.value
-            if result, let self, self.generation == generation { self.markActive(peer) }
+            guard let self, self.generation == generation else { return }
+            self.probing.remove(peer)
+            if result {
+                self.outboundPeers.insert(peer)
+                self.probeFailures[peer] = nil
+                self.probeRetry[peer] = nil
+                self.markActive(peer)
+            } else {
+                let failures = min(5, self.probeFailures[peer, default: 0] + 1)
+                self.probeFailures[peer] = failures
+                self.probeRetry[peer] = .now.addingTimeInterval(min(20, pow(2, Double(failures - 1))))
+            }
         }
 #endif
     }
@@ -174,7 +255,11 @@ final class YggMessages: ObservableObject {
 
     func stop() {
         retainedMediaCall = nil
-        focusedProbeAttempted = false
+        probing.removeAll()
+        probeRetry.removeAll()
+        probeFailures.removeAll()
+        desiredUntil.removeAll()
+        outboundPeers.removeAll()
         guard nodeAddress != nil || !transfers.isEmpty || !contacts.isEmpty else { return }
         generation = UUID()
         for transfer in transfers.values { transfer.task.cancel() }
@@ -187,6 +272,8 @@ final class YggMessages: ObservableObject {
         advertised.removeAll()
         readAt.removeAll()
         lastActivity.removeAll()
+        localTyping.removeAll()
+        remoteTyping.removeAll()
         activePeers.removeAll()
         nodeAddress = nil
         nodeReady = false
@@ -227,7 +314,7 @@ final class YggMessages: ObservableObject {
               let key = Self.hex(String(parts[0].dropFirst(4))), key.count == 32 else { return }
         let age = Date.now.timeIntervalSince1970 - Double(published) / 1000
         guard age >= -60, age < 900 else { return }
-        if endpoints[peer]?.key != key { retryAt[peer] = nil }
+        if endpoints[peer]?.key != key { retryAt[peer] = nil; probeRetry[peer] = nil }
         endpoints[peer] = Endpoint(key: key, until: .now.addingTimeInterval(900 - max(age, 0)), attachments: attachments)
         maybeConnectFocused()
     }
@@ -248,8 +335,9 @@ final class YggMessages: ObservableObject {
         guard Self.enabled, nodeReady, let endpoint = endpoints[peer.id], endpoint.until > .now,
               contacts[peer.id] != nil, let crypto, let store, event.origin == crypto.id, event.chatId == peer.id,
               eligible(event, endpoint: endpoint, peer: peer.id), let fingerprint = Self.hex(peer.id) else { return false }
+        wantRoute(peer.id)
         if let transfer = transfers[event.id] { return Date.now.timeIntervalSince(transfer.started) < (event.attachment == nil ? 3 : 45) }
-        guard transfers.count < 2, Date.now >= (retryAt[peer.id] ?? .distantPast) else { return false }
+        guard transfers.count < 2, !transfers.values.contains(where: { $0.peer == peer.id }), !probing.contains(peer.id), Date.now >= (retryAt[peer.id] ?? .distantPast) else { return false }
         let generation = self.generation
         let task = Task { [weak self, weak store] in
             guard let self, let store else { return }
@@ -263,8 +351,10 @@ final class YggMessages: ObservableObject {
                 guard try store.pendingOutgoing(event.id, peer: peer.id) else { return }
                 let attachment = event.attachment == nil ? nil : try await store.attachmentForPreview(eventID: event.id)
                 guard event.attachment == nil || attachment != nil else { return }
-                let packet = CloudPacket(name: UserDefaults.standard.string(forKey: "profileName") ?? "Submarine",
+                var packet = CloudPacket(name: UserDefaults.standard.string(forKey: "profileName") ?? "Submarine",
                                          event: event, attachment: attachment)
+                packet.yggEndpoint = self.nodeAddress
+                packet.typing = self.localTyping[peer.id, default: .distantPast] > .now
                 let envelope = try await Task.detached(priority: .utility) { try crypto.seal(JSONEncoder().encode(packet), to: peer) }.value
                 guard !Task.isCancelled, generation == self.generation, try store.pendingOutgoing(event.id, peer: peer.id) else { return }
                 let result = await withCheckedContinuation { continuation in
@@ -287,11 +377,12 @@ final class YggMessages: ObservableObject {
                 if result {
                     try store.importPacket(.init(ack: event.id), peer: peer.id, own: crypto.id, marker: nil, route: "yggdrasil")
                     self.markActive(peer.id)
+                    self.wantRoute(peer.id)
                     self.onChange()
-                } else { self.retryAt[peer.id] = .now.addingTimeInterval(15) }
-            } catch { self.retryAt[peer.id] = .now.addingTimeInterval(15) }
+                } else { self.retryAt[peer.id] = .now.addingTimeInterval(3) }
+            } catch { self.retryAt[peer.id] = .now.addingTimeInterval(3) }
         }
-        transfers[event.id] = Transfer(started: .now, task: task)
+        transfers[event.id] = Transfer(started: .now, peer: peer.id, task: task)
         sending.insert(event.id)
         return true
 #else
@@ -321,6 +412,8 @@ final class YggMessages: ObservableObject {
         guard Self.enabled, nodeReady, groupScopes[peer.id] == nil, contacts[peer.id] != nil,
               let endpoint = endpoints[peer.id], endpoint.until > .now, let fingerprint = Self.hex(peer.id), let crypto else { return false }
         let generation = self.generation
+        var packet = packet
+        packet.yggEndpoint = nodeAddress
         let result = await Task.detached(priority: .userInitiated) {
             guard let envelope = try? crypto.seal(JSONEncoder().encode(packet), to: peer), envelope.count <= 65_536 else { return false }
             return endpoint.key.withUnsafeBytes { target in
@@ -394,6 +487,11 @@ final class YggMessages: ObservableObject {
             }.value
             guard generation == self.generation, Self.enabled, contacts[peerID] != nil,
                   packet.version == 1, (1...32).contains(packet.name.utf16.count), packet.status.utf16.count <= 80 else { return }
+            if let typing = packet.typing { remoteTyping[peerID] = typing ? .now.addingTimeInterval(6) : nil }
+            if let address = packet.yggEndpoint, address.hasPrefix("key:"), Self.hex(String(address.dropFirst(4))) != nil {
+                observe("\(address)|\(Int64(Date.now.timeIntervalSince1970 * 1000))", attachments: endpoints[peerID]?.attachments ?? false, peer: peerID)
+                wantRoute(peerID)
+            }
             if let signal = packet.call, packet.event == nil, groupScopes[peerID] == nil, signal.isValid(at: .now), onCall(peer, signal) {
                 signal.id.withCString { submarine_ygg_ack(request, $0) }
                 markActive(peerID)
@@ -420,6 +518,7 @@ final class YggMessages: ObservableObject {
             guard accepted.contains(event.id) else { return }
             event.id.withCString { submarine_ygg_ack(request, $0) }
             markActive(peerID)
+            wantRoute(peerID)
             onChange()
         } catch { }
     }

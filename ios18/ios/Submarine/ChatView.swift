@@ -271,6 +271,9 @@ struct ChatView: View {
     @State private var pageLimit = 50
     @State private var hasOlder = false
     @State private var draft = ""
+    @State private var peerTyping = false
+    @State private var typingStop: Task<Void, Never>?
+    @AppStorage("sendTypingStatus") private var sendTypingStatus = true
     @State private var pendingBookmark: ConversationResume.Bookmark?
     @State private var positionBookmark: ConversationResume.Bookmark?
     @State private var atChatEnd = true
@@ -448,7 +451,32 @@ struct ChatView: View {
             radiogram = mode == .radio
             if probeOnOpen && !saved && peer?.isPostQuantum != true { direct.request(contact.fingerprint) }
         }
+        .onChange(of: draft) { _, value in
+            guard !saved, sendTypingStatus else { return }
+            typingStop?.cancel()
+            let active = !value.isEmpty
+            ygg.setTyping(contact.fingerprint, active: active)
+            direct.setTyping(contact.fingerprint, active: active)
+            if active {
+                typingStop = Task {
+                    do { try await Task.sleep(for: .seconds(4)) } catch { return }
+                    ygg.setTyping(contact.fingerprint, active: false)
+                    direct.setTyping(contact.fingerprint, active: false)
+                }
+            }
+        }
+        .task(id: contact.fingerprint + "/typing") {
+            guard !saved else { return }
+            while !Task.isCancelled {
+                let active = ygg.isTyping(contact.fingerprint) || direct.isTyping(contact.fingerprint)
+                if peerTyping != active { peerTyping = active }
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            }
+        }
         .onDisappear {
+            typingStop?.cancel()
+            ygg.setTyping(contact.fingerprint, active: false)
+            direct.setTyping(contact.fingerprint, active: false)
             ConversationResume(draft: draftBeforeEdit?.text ?? draft, bookmark: positionBookmark).write(resumeKey)
             video?.player.pause()
             video = nil
@@ -1094,6 +1122,8 @@ struct ChatView: View {
                         }
                         if saved {
                             Text("На этом устройстве").font(.caption2).foregroundStyle(colors.secondary)
+                        } else if peerTyping {
+                            Text("Печатает…").font(.caption2).foregroundStyle(colors.accent)
                         } else {
                             ContactPresenceMark(lastSeen: contact.lastPresence, showsLabel: true, route: establishedRoute)
                         }

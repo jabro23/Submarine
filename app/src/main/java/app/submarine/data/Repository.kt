@@ -161,7 +161,11 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             val migrated=current.copy(alignMessageTextRight=false,
                 contactVkInvites=if(current.acceptVkInvites) current.contactVkInvites else emptyMap(),
                 contactSubmarineTimer=current.contactSubmarineTimer && !current.contactSubmarineRim,
-                diskHistoryCutoff=cutoff).migrateConversationChrome().migrateInvitationHosting()
+                diskHistoryCutoff=cutoff,
+                groupReadIds=current.groupReadIds ?: current.groups.associate { group ->
+                    group.id to group.lines.asSequence().filter { !it.system && it.author!=identity.id &&
+                        it.id !in current.groupUnread[group.id].orEmpty() }.map { it.id }.toSet()
+                }).migrateConversationChrome().migrateInvitationHosting()
             if(migrated!=current) history.save(migrated)
             runCatching { attachmentCache.warmPreviewDimensions() }
             mutable.value=migrated
@@ -322,7 +326,11 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     suspend fun seeGroupMessages(id:String,ids:Set<String>)=change { state ->
         val previous=state.groupUnread[id] ?: return@change state
         val remaining=previous-ids
-        if(previous==remaining) state else state.copy(groupUnread=if(remaining.isEmpty()) state.groupUnread-id else state.groupUnread+(id to remaining))
+        if(previous==remaining) state else {
+            val read=state.groupReadIds.orEmpty()
+            state.copy(groupUnread=if(remaining.isEmpty()) state.groupUnread-id else state.groupUnread+(id to remaining),
+                groupReadIds=read+(id to (read[id].orEmpty()+(previous-remaining))))
+        }
     }
     internal suspend fun seeReactions(chat:String,seen:Set<UnreadReaction>)=change { state ->
         val previous=state.unreadReactions[chat] ?: return@change state
@@ -2797,7 +2805,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                 val joined=appliedGroup.groups.find { it.id==wire.group && !it.invited && !it.closed }
                 val lineId=if(wire.op=="say") groupLineId(incoming) else wire.line?.id
                 val newLine=joined?.lines?.any { it.id==lineId && !it.system && it.author!=identity.id }==true &&
-                    group?.lines?.none { it.id==lineId }==true
+                    group?.lines?.none { it.id==lineId }==true && lineId!=null && lineId !in state.groupReadIds.orEmpty()[wire.group].orEmpty()
                 if(newLine && joined!=null && lineId!=null) {
                     val retained=joined.lines.mapTo(hashSetOf()) { it.id }
                     appliedGroup.copy(groupUnread=appliedGroup.groupUnread+

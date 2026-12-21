@@ -4,12 +4,159 @@ import android.graphics.*
 import android.util.LruCache
 import android.util.SizeF
 
+internal fun widgetArtworkResource(artwork:WidgetArtwork,weather:WidgetWeatherIcon?,period:WeatherDayPart=WeatherDayPart.DAY):Int=when(artwork) {
+    WidgetArtwork.NONE -> 0
+    WidgetArtwork.OCEAN -> app.submarine.R.drawable.ocean_wallpaper_landscape
+    WidgetArtwork.WEATHER -> when(period) {
+        WeatherDayPart.DAWN -> when(weather) {
+            WidgetWeatherIcon.SUN,WidgetWeatherIcon.MOON -> app.submarine.R.drawable.widget_scene_dawn_sun
+            WidgetWeatherIcon.PARTLY,WidgetWeatherIcon.PARTLY_NIGHT -> app.submarine.R.drawable.widget_scene_dawn_partly
+            WidgetWeatherIcon.CLOUD,null -> app.submarine.R.drawable.widget_scene_dawn_cloud
+            WidgetWeatherIcon.RAIN -> app.submarine.R.drawable.widget_scene_dawn_rain
+            WidgetWeatherIcon.SNOW -> app.submarine.R.drawable.widget_scene_dawn_snow
+            WidgetWeatherIcon.FOG -> app.submarine.R.drawable.widget_scene_dawn_fog
+            WidgetWeatherIcon.STORM -> app.submarine.R.drawable.widget_scene_dawn_storm
+        }
+        WeatherDayPart.DAY -> when(weather) {
+            WidgetWeatherIcon.SUN -> app.submarine.R.drawable.widget_scene_sun
+            WidgetWeatherIcon.PARTLY,WidgetWeatherIcon.PARTLY_NIGHT -> app.submarine.R.drawable.widget_scene_partly
+            WidgetWeatherIcon.CLOUD,null -> app.submarine.R.drawable.widget_scene_cloud
+            WidgetWeatherIcon.RAIN -> app.submarine.R.drawable.widget_scene_rain
+            WidgetWeatherIcon.SNOW -> app.submarine.R.drawable.widget_scene_snow
+            WidgetWeatherIcon.FOG -> app.submarine.R.drawable.widget_scene_fog
+            WidgetWeatherIcon.STORM -> app.submarine.R.drawable.widget_scene_storm
+            WidgetWeatherIcon.MOON -> app.submarine.R.drawable.widget_scene_moon
+        }
+        WeatherDayPart.DUSK -> when(weather) {
+            WidgetWeatherIcon.SUN,WidgetWeatherIcon.MOON -> app.submarine.R.drawable.widget_scene_dusk_sun
+            WidgetWeatherIcon.PARTLY,WidgetWeatherIcon.PARTLY_NIGHT -> app.submarine.R.drawable.widget_scene_dusk_partly
+            WidgetWeatherIcon.CLOUD,null -> app.submarine.R.drawable.widget_scene_dusk_cloud
+            WidgetWeatherIcon.RAIN -> app.submarine.R.drawable.widget_scene_dusk_rain
+            WidgetWeatherIcon.SNOW -> app.submarine.R.drawable.widget_scene_dusk_snow
+            WidgetWeatherIcon.FOG -> app.submarine.R.drawable.widget_scene_dusk_fog
+            WidgetWeatherIcon.STORM -> app.submarine.R.drawable.widget_scene_dusk_storm
+        }
+        WeatherDayPart.NIGHT -> when(weather) {
+            WidgetWeatherIcon.SUN,WidgetWeatherIcon.MOON -> app.submarine.R.drawable.widget_scene_night_sun
+            WidgetWeatherIcon.PARTLY,WidgetWeatherIcon.PARTLY_NIGHT -> app.submarine.R.drawable.widget_scene_night_partly
+            WidgetWeatherIcon.CLOUD,null -> app.submarine.R.drawable.widget_scene_night_cloud
+            WidgetWeatherIcon.RAIN -> app.submarine.R.drawable.widget_scene_night_rain
+            WidgetWeatherIcon.SNOW -> app.submarine.R.drawable.widget_scene_night_snow
+            WidgetWeatherIcon.FOG -> app.submarine.R.drawable.widget_scene_night_fog
+            WidgetWeatherIcon.STORM -> app.submarine.R.drawable.widget_scene_night_storm
+        }
+    }
+}
+
 internal object WidgetGlass {
+    const val WEATHER_FRAME_COUNT=48
+    private val weatherFrames=object:LruCache<String,Bitmap>(6*1024*1024) {
+        override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount
+    }
+
+    fun hasWeatherEffect(weather:WidgetWeatherIcon?)=weather!=null
+
+    @Synchronized fun weatherEffect(weather:WidgetWeatherIcon,frame:Int,width:Int,height:Int,light:Boolean,maxSide:Int=144):Bitmap {
+        val key="$weather/$frame/$width/$height/$light/$maxSide"
+        weatherFrames.get(key)?.let { return it }
+        // Keep the entire animation within the launcher's RemoteViews bitmap budget.
+        val scale=maxSide.toFloat()/maxOf(width,height).coerceAtLeast(1)
+        val w=(width*scale).toInt().coerceAtLeast(2)
+        val h=(height*scale).toInt().coerceAtLeast(2)
+        val image=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
+        val canvas=Canvas(image)
+        val r=(20f*scale).coerceAtMost(minOf(w,h)/2f)
+        canvas.clipPath(Path().apply { addRoundRect(RectF(1f,1f,w-1f,h-1f),r,r,Path.Direction.CW) })
+        val paint=Paint(Paint.ANTI_ALIAS_FLAG)
+        val phase=frame.mod(WEATHER_FRAME_COUNT).toFloat()/WEATHER_FRAME_COUNT
+        val random=kotlin.random.Random(91)
+        fun wrap(value:Float,period:Float)=(value%period+period)%period
+        when(weather) {
+            WidgetWeatherIcon.RAIN,WidgetWeatherIcon.STORM,WidgetWeatherIcon.SNOW -> {
+                val snow=weather==WidgetWeatherIcon.SNOW
+                repeat(if(snow) 46 else 54) {
+                    val depth=random.nextFloat()
+                    val originalX=random.nextFloat()*w
+                    val originalY=random.nextFloat()*(h+28)
+                    val phaseOffset=random.nextFloat()*2*Math.PI
+                    val cycle=if(snow) { if(depth>.72f) 2 else 1 } else 3+(depth*3).toInt()
+                    val y=wrap(originalY+phase*(h+28)*cycle,h+28f)-14f
+                    val drift=if(snow) {
+                        val wind=kotlin.math.sin(phase*2*Math.PI+phaseOffset).toFloat()*(2f+depth*4f)
+                        val flutter=kotlin.math.sin(phase*4*Math.PI+phaseOffset*2).toFloat()*1.4f
+                        -(y+14f)*.10f+wind+flutter
+                    } else -(y+14f)*.27f
+                    val x=wrap(originalX+drift,w.toFloat())
+                    val alpha=(if(snow) 95+depth*115 else 65+depth*105).toInt()
+                    val color=if(light) Color.argb(alpha,80,113,139) else Color.argb(alpha,222,239,252)
+                    if(snow) {
+                        val radius=.55f+depth*1.5f
+                        paint.shader=RadialGradient(x,y,radius*1.45f,
+                            intArrayOf(color,color,Color.TRANSPARENT),floatArrayOf(0f,.45f,1f),Shader.TileMode.CLAMP)
+                        canvas.drawCircle(x,y,radius*1.45f,paint)
+                    } else {
+                        val length=5f+depth*13f
+                        val tailX=x+length*.27f
+                        val tailY=y-length
+                        paint.strokeWidth=.45f+depth*.55f
+                        paint.shader=LinearGradient(tailX,tailY,x,y,
+                            Color.TRANSPARENT,color,Shader.TileMode.CLAMP)
+                        canvas.drawLine(tailX,tailY,x,y,paint)
+                    }
+                }
+                paint.shader=null
+            }
+            WidgetWeatherIcon.FOG,WidgetWeatherIcon.CLOUD,WidgetWeatherIcon.PARTLY,WidgetWeatherIcon.PARTLY_NIGHT -> {
+                val fog=weather==WidgetWeatherIcon.FOG
+                // Several long, overlapping banks with constant density, drifting
+                // at different rates. Nothing fades the whole widget in or out.
+                repeat(if(fog) 6 else 4) { index ->
+                    val depth=random.nextFloat()
+                    val seed=random.nextFloat()*2*Math.PI
+                    val motion=kotlin.math.sin(phase*2*Math.PI+seed).toFloat()
+                    val x=wrap(w*(index*.37f+motion*(.08f+depth*.15f)),w.toFloat())
+                    val y=h*(if(fog) .24f+index*.13f else .10f+index*.15f)
+                    val radius=w*(if(fog) .55f+depth*.50f else .30f+depth*.28f)
+                    val alpha=(if(fog) 55+depth*72 else 16+depth*32).toInt()
+                    val color=if(light) Color.argb(alpha,133,158,174)
+                        else Color.argb(alpha,207,227,239)
+                    for(offset in listOf(-w,0,w)) {
+                        canvas.save()
+                        canvas.translate(x+offset,y+motion*h*.018f)
+                        canvas.scale(1f,(h.toFloat()/w)*(if(fog) .19f+depth*.13f else .27f))
+                        paint.shader=RadialGradient(0f,0f,radius.coerceAtLeast(1f),
+                            intArrayOf(color,color,Color.TRANSPARENT),floatArrayOf(0f,.25f,1f),Shader.TileMode.CLAMP)
+                        canvas.drawCircle(0f,0f,radius,paint)
+                        canvas.restore()
+                    }
+                }
+                paint.shader=null
+            }
+            WidgetWeatherIcon.SUN,WidgetWeatherIcon.MOON -> {
+                // Reflected light shimmers gently on the water. Keep the sky and
+                // the base illustration completely steady throughout the loop.
+                paint.strokeWidth=.65f
+                repeat(13) {
+                    val seed=random.nextFloat()
+                    val sw=2f+random.nextFloat()*4f
+                    val wave=kotlin.math.sin(phase*2*Math.PI+seed*6.28).toFloat()
+                    val x=w*(.24f+.66f*random.nextFloat())+wave*3f
+                    val y=h*(.68f+.29f*seed)
+                    val alpha=(65+(wave+1f)*22f).toInt()
+                    paint.color=if(light) Color.argb(alpha,255,255,255) else
+                        if(weather==WidgetWeatherIcon.SUN) Color.argb(alpha,255,232,174) else Color.argb(alpha,185,217,255)
+                    canvas.drawLine(x-sw/2,y,x+sw/2,y,paint)
+                }
+            }
+        }
+        weatherFrames.put(key,image)
+        return image
+    }
     private val backgrounds=LruCache<String,Bitmap>(8)
 
     @Synchronized fun background(light:Boolean,glass:Boolean,transparency:Int,softness:Int,aspect:Float?=null,
-        cardSize:SizeF?=null):Bitmap {
-        val key="$light/$glass/$transparency/$softness/$aspect/$cardSize"
+        cardSize:SizeF?=null,context:android.content.Context?=null,artwork:Int=0,accent:Int?=null):Bitmap {
+        val key="$light/$glass/$transparency/$softness/$aspect/$cardSize/$artwork/$accent"
         backgrounds.get(key)?.let { return it }
         val width=cardSize?.width ?: 480f
         val height=cardSize?.height ?: 240f
@@ -29,12 +176,39 @@ internal object WidgetGlass {
         val alpha=255*(100-transparency.coerceIn(0,100))/100
         paint.color=if(light) Color.argb(alpha,232,248,247) else Color.argb(alpha,18,40,52)
         canvas.drawRect(bounds,paint)
+        if(artwork!=0 && context!=null) {
+            BitmapFactory.decodeResource(context.resources,artwork)?.let { scene ->
+                val zoom=maxOf(bounds.width()/scene.width,bounds.height()/scene.height)
+                val w=scene.width*zoom
+                val h=scene.height*zoom
+                paint.alpha=alpha
+                paint.isFilterBitmap=true
+                val clearScene=artwork in setOf(app.submarine.R.drawable.widget_scene_sun,
+                    app.submarine.R.drawable.widget_scene_partly,app.submarine.R.drawable.widget_scene_moon,
+                    app.submarine.R.drawable.widget_scene_dawn_sun,app.submarine.R.drawable.widget_scene_dawn_partly,
+                    app.submarine.R.drawable.widget_scene_dusk_sun,app.submarine.R.drawable.widget_scene_dusk_partly,
+                    app.submarine.R.drawable.widget_scene_night_sun,app.submarine.R.drawable.widget_scene_night_partly)
+                val twilight=artwork in setOf(app.submarine.R.drawable.widget_scene_dawn_sun,app.submarine.R.drawable.widget_scene_dawn_partly,
+                    app.submarine.R.drawable.widget_scene_dusk_sun,app.submarine.R.drawable.widget_scene_dusk_partly)
+                val top=if(clearScene && h>bounds.height()) bounds.top-(h-bounds.height())*(if(twilight) .66f else .12f)
+                    else bounds.centerY()-h/2
+                canvas.drawBitmap(scene,null,RectF(bounds.centerX()-w/2,top,bounds.centerX()+w/2,top+h),paint)
+                scene.recycle()
+                paint.color=if(light) Color.argb(if(clearScene) 160 else 196,240,248,251)
+                    else Color.argb(if(clearScene) 138 else 155,8,18,29)
+                canvas.drawRect(bounds,paint)
+                if(accent!=null) {
+                    paint.color=(accent and 0x00ffffff) or 0x18000000
+                    canvas.drawRect(bounds,paint)
+                }
+            }
+        }
         if(glass && alpha>0) {
             val shine=(alpha/90f).coerceAtMost(1f)
             val radius=if(cardSize==null) 95f+softness.coerceIn(0,100)*2.8f
                 else 42f+softness.coerceIn(0,100)*1.25f
             paint.shader=RadialGradient(if(cardSize==null) 35f else 16f,if(cardSize==null) -12f else -5f,radius,
-                if(light) 0xcaffffff.toInt() else 0x8065bdc8.toInt(),Color.TRANSPARENT,Shader.TileMode.CLAMP)
+                if(light) 0xcaffffff.toInt() else accent?.let { (it and 0x00ffffff) or 0x65000000 } ?: 0x8065bdc8.toInt(),Color.TRANSPARENT,Shader.TileMode.CLAMP)
             paint.alpha=(255*shine).toInt()
             canvas.drawRect(bounds,paint)
             paint.shader=RadialGradient(width-(if(cardSize==null) 20f else 9f),height+1f,radius*.7f,

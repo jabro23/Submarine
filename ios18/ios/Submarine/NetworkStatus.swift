@@ -561,8 +561,11 @@ struct VPNNotice: View {
                     }.accessibilityLabel("Закрыть")
                 }
                 .padding(12).foregroundStyle(colors.foreground)
-                .background(colors.surface.opacity(0.92))
-                .background(.regularMaterial).clipShape(RoundedRectangle(cornerRadius: 20))
+                .background {
+                    RoundedRectangle(cornerRadius: 20).fill(.regularMaterial)
+                        .overlay(colors.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 20))
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 20))
                 .padding(.horizontal, 12).frame(maxWidth: 480)
                 .transition(.move(edge: .top).combined(with: .opacity))
             }

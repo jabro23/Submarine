@@ -314,6 +314,7 @@ internal fun parseNickTint(data:String?):NickTint? {
     val redUnreadBadges:Boolean=false,
     val conversationAlerts:Map<String,ConversationAlert> = emptyMap(),
     val groupUnread:Map<String,Set<String>> = emptyMap(),
+    val groupReadIds:Map<String,Set<String>>? = null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val unreadReactions:Map<String,List<UnreadReaction>> = emptyMap(),
     val messageRoutes:Map<String,MessageRoute> = emptyMap(),
     val bubbleStyle:BubbleStyle = BubbleStyle.GROUPED,
@@ -354,7 +355,8 @@ internal val VaultState.conversationPanelOpacity:Float
 @Serializable data class Invitation(val version: Int = 1, val fingerprint: String, val name: String, val hosts: List<String>, val port: Int = DEFAULT_PORT, val diskUrl: String = "", val signingKey: String = "", val encryptionKey: String = "", val signature: String = "")
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable data class Packet(val version: Int = 1, val name: String, val status: String, val typing: Boolean = false, val event: Event? = null, val data: String? = null, @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val avatar: String? = null, @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val call: CallSignal? = null,
-    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val macros:MacroPublication?=null)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val macros:MacroPublication?=null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val yggEndpoint:String?=null)
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable data class Reply(val version: Int = 1, val ack: String? = null, val name: String, val status: String, val typing: Boolean = false, @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val avatar: String = "", @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val callAck: String? = null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val macros:MacroPublication?=null)

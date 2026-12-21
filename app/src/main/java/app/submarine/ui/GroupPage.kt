@@ -1004,7 +1004,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                             LaunchedEffect(scroll,tailIndex,openApplications) {
                                 scroll.followGrowingTail(tailIndex) { !openApplications && !autoScrolling && follow && pins.selected==null && !pins.listing }
                             }
-                            Box(Modifier.weight(1f).fillMaxWidth()) {
+                            VpnNoticePane(group.id,active && groupEntered && !leaving,Modifier.weight(1f).fillMaxWidth()) {
                             val historyOverscroll=rememberBackdropOverscroll(scrolledBackdrop)
                             val joinedBackdrop=rememberJoinedMessageBackdrop(ranges!=null)
                             CompositionLocalProvider(LocalPauseAttachmentAnimations provides recordingCircle,LocalHistoryMediaWork provides mediaWork,
@@ -1183,7 +1183,6 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                              EmptyHistoryNotice(timeline.isEmpty() && waitingRows.isEmpty() && applications.isEmpty(),stringResource(LocalizedStrings.ui_start_a_conversation_in_a_group),
                                 Modifier.align(Alignment.Center))
                             CompositionLocalProvider(LocalScrolledBackdrop provides scrolledBackdrop) {
-                            VpnNotice(group.id,active && groupEntered && !leaving,scrolledBackdrop)
                             val lastAuthor=group.lines.lastOrNull()?.author
                             Box(Modifier.fillMaxSize()) {
                 ChatAudioMiniPlayer(lastAuthor!=null && lastAuthor!=repo.identity.id && !scroll.canScrollForward,

@@ -1951,9 +1951,6 @@ class DiskTransport internal constructor(
             contact && workBeforeText && event.kind==Kind.MESSAGE && event.attachment==null && !event.isGroupInvitationNotice() &&
                 event.timestamp>=cutoff && (attachmentRetry[event.id] ?: 0L)<=now
         }?.takeIf { event -> signalQueue.none { it.first==peer.id } && event.id in repo.state.value.outbox }
-        if(priorityText!=null && !sendDirectText(peer,priorityText,own.internetMessages)) {
-            uploadTextBatch(peer,listOf(Packet(name=own.name,status=publishedStatus,event=priorityText)))
-        }
         if(directPeer && (contact || !callHandshakeInProgress())) internetSignals[peer.id]?.let { signal ->
             if(!own.internetMessages || app.submarine.BackgroundConnection.directRestrictedNow() || !signal.valid())
                 internetSignals.remove(peer.id,signal)
@@ -1970,6 +1967,9 @@ class DiskTransport internal constructor(
         }
         if(directPeer && (contact || !callHandshakeInProgress())) publishDirectReadiness(peer)
         if(!callHandshakeInProgress() && (contact && peer.id==focusedInternetPeer || publishGroupAddress)) publishYggAddress(peer,now)
+        if(priorityText!=null && !sendDirectText(peer,priorityText,own.internetMessages)) {
+            uploadTextBatch(peer,listOf(Packet(name=own.name,status=publishedStatus,event=priorityText)))
+        }
         val batchSupported=(batchCapUntil[peer.id] ?: 0L)>now
         // A recipient may be unable to download a regular file even though its upload succeeded.
         val recipientReadiness=peerRegularSmallFileReadiness(peer.id)

@@ -144,7 +144,7 @@ pub unsafe extern "C" fn submarine_ygg_start(
         };
         let public_key = key.verifying_key().to_bytes();
         let (media, media_requests) = tokio::sync::mpsc::channel(8);
-        runtime.spawn(run(key, config, proxy, incoming, gate, warm_targets, Some(media_requests)));
+        runtime.spawn(run(key, config, proxy, incoming, gate, warm_targets, Some(media_requests), false));
         *bridge = Some(BridgeRuntime { runtime, media, media_activity: HashMap::new(), transport: None });
         unsafe { std::ptr::copy_nonoverlapping(public_key.as_ptr(), public_key_out, 32) };
         Some(port)
@@ -175,14 +175,14 @@ pub unsafe extern "C" fn submarine_ygg_start_transport(
         let port = proxy.local_addr().ok()?.port();
         let listener = runtime.block_on(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))).ok()?;
         let incoming = listener.local_addr().ok()?.port();
-        let transport = transport::Transport::new(signing, &contacts, port, gate, callback?)?;
+        let transport = transport::Transport::new(signing, &contacts, port, gate, key.verifying_key().to_bytes(), callback?)?;
         let config = Config {
             peers: peers.lines().take(4).map(str::to_owned).collect(), listen: Vec::new(),
             node_info_privacy: true, ..Config::default()
         };
         let public_key = key.verifying_key().to_bytes();
         let (media, media_requests) = tokio::sync::mpsc::channel(8);
-        runtime.spawn(run(key, config, proxy, incoming, gate, warm_targets, Some(media_requests)));
+        runtime.spawn(run(key, config, proxy, incoming, gate, warm_targets, Some(media_requests), true));
         runtime.spawn(transport.clone().listen(listener));
         runtime.spawn(transport.clone().maintain());
         *bridge = Some(BridgeRuntime { runtime, media, media_activity: HashMap::new(), transport: Some(transport) });
@@ -203,6 +203,37 @@ pub unsafe extern "C" fn submarine_ygg_set_idle(peer: *const c_char, closed: u8,
 pub unsafe extern "C" fn submarine_ygg_peer_active(peer: *const u8) -> bool {
     let Some(peer) = (unsafe { bytes::<32>(peer) }) else { return false; };
     BRIDGE.lock().ok().and_then(|bridge| bridge.as_ref().and_then(|value| value.transport.as_ref()).map(|transport| transport.is_active(peer))).unwrap_or(false)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn submarine_ygg_peer_outbound_ready(peer: *const u8) -> bool {
+    let Some(peer) = (unsafe { bytes::<32>(peer) }) else { return false; };
+    BRIDGE.lock().ok().and_then(|bridge| bridge.as_ref().and_then(|value| value.transport.as_ref()).map(|transport| transport.outbound_ready(peer))).unwrap_or(false)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn submarine_ygg_set_typing(peer: *const u8, active: bool) {
+    let Some(peer) = (unsafe { bytes::<32>(peer) }) else { return; };
+    if let Ok(bridge) = BRIDGE.lock() {
+        if let Some(transport) = bridge.as_ref().and_then(|value| value.transport.as_ref()) { transport.set_typing(peer, active); }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn submarine_ygg_peer_typing(peer: *const u8) -> bool {
+    let Some(peer) = (unsafe { bytes::<32>(peer) }) else { return false; };
+    BRIDGE.lock().ok().and_then(|bridge| bridge.as_ref().and_then(|value| value.transport.as_ref()).map(|transport| transport.peer_typing(peer))).unwrap_or(false)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn submarine_ygg_peer_target(peer: *const u8, target: *mut u8) -> bool {
+    let Some(peer) = (unsafe { bytes::<32>(peer) }) else { return false; };
+    if target.is_null() { return false; }
+    let learned = BRIDGE.lock().ok().and_then(|bridge| bridge.as_ref().and_then(|value| value.transport.as_ref()).and_then(|transport| transport.learned_target(peer)));
+    if let Some(key) = learned {
+        unsafe { std::ptr::copy_nonoverlapping(key.as_ptr(), target, 32) };
+        true
+    } else { false }
 }
 
 #[unsafe(no_mangle)]
@@ -348,7 +379,7 @@ pub extern "C" fn submarine_ygg_stop() {
 }
 
 async fn run(key: SigningKey, config: Config, proxy: TcpListener, incoming: u16, gate: [u8;32], warm_targets: Vec<[u8; 32]>,
-    media_requests: Option<tokio::sync::mpsc::Receiver<MediaCommand>>,
+    media_requests: Option<tokio::sync::mpsc::Receiver<MediaCommand>>, authenticated_preface: bool,
 ) {
     let core = Core::new(key, config);
     core.init_links().await;
@@ -381,7 +412,10 @@ async fn run(key: SigningKey, config: Config, proxy: TcpListener, incoming: u16,
                 let Ok(slot) = inbound.clone().try_acquire_owned() else { continue };
                 tokio::spawn(async move {
                     let _slot = slot;
-                    let Ok(socket) = TcpStream::connect((Ipv4Addr::LOCALHOST,incoming)).await else { return };
+                    let Ok(mut socket) = TcpStream::connect((Ipv4Addr::LOCALHOST,incoming)).await else { return };
+                    if authenticated_preface {
+                        if socket.write_all(&gate).await.is_err() || socket.write_all(&stream.remote_key().0).await.is_err() { return; }
+                    }
                     bridge(stream,socket).await;
                 });
             }
@@ -603,7 +637,7 @@ mod tests {
             listen: Vec::new(),
             ..Config::default()
         };
-        let node = tokio::spawn(run(SigningKey::from_bytes(&seed), config, proxy, local.local_addr().unwrap().port(), gate, vec![target], None));
+        let node = tokio::spawn(run(SigningKey::from_bytes(&seed), config, proxy, local.local_addr().unwrap().port(), gate, vec![target], None, false));
         timeout(Duration::from_secs(45), async {
             if role == "receive" {
                 let (mut socket, _) = local.accept().await.unwrap();
@@ -643,8 +677,8 @@ mod tests {
         let endpoint = outbound.local_addr().unwrap();
         let receiver_port = receiver.local_addr().unwrap().port();
         let gate = [4; 32];
-        let sender = tokio::spawn(run(first, config.clone(), outbound, receiver_port, gate, vec![target], None));
-        let recipient = tokio::spawn(run(second, config, other_proxy, receiver_port, gate, Vec::new(), None));
+        let sender = tokio::spawn(run(first, config.clone(), outbound, receiver_port, gate, vec![target], None, false));
+        let recipient = tokio::spawn(run(second, config, other_proxy, receiver_port, gate, Vec::new(), None, false));
 
         timeout(Duration::from_secs(45), async {
             let mut socket = open_route(endpoint, gate, target).await;

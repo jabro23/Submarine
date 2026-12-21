@@ -189,7 +189,7 @@ struct AttachmentVaultTests {
 
     @MainActor
     private static func emergencyTests(crypto: CloudCrypto, directory: URL) throws {
-        let schema = Schema([Contact.self, SavedMessage.self, ChatRecord.self, DiskReceipt.self, LocalGroupRecord.self, LocalGroupMessageRecord.self])
+        let schema = Schema([Contact.self, SavedMessage.self, ChatRecord.self, DiskReceipt.self, LocalGroupRecord.self, LocalGroupMessageRecord.self, LocalGroupReadReceipt.self])
         let config = ModelConfiguration(schema: schema, url: directory.appendingPathComponent("emergency-\(UUID().uuidString).store"), cloudKitDatabase: .none)
         let container = try ModelContainer(for: schema, configurations: [config])
         let context = ModelContext(container); context.autosaveEnabled = false
@@ -262,7 +262,7 @@ struct AttachmentVaultTests {
 
     @MainActor
     private static func databaseTests(crypto: CloudCrypto, confirmed: AttachmentArchiveRecord, bytes: Data) throws {
-        let schema = Schema([Contact.self, SavedMessage.self, ChatRecord.self, DiskReceipt.self, LocalGroupRecord.self, LocalGroupMessageRecord.self])
+        let schema = Schema([Contact.self, SavedMessage.self, ChatRecord.self, DiskReceipt.self, LocalGroupRecord.self, LocalGroupMessageRecord.self, LocalGroupReadReceipt.self])
         let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)])
         let context = ModelContext(container); context.autosaveEnabled = false
         let store = ChatStore(context: context, key: SymmetricKey(data: Data(repeating: 4, count: 32)))

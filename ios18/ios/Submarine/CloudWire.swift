@@ -310,6 +310,8 @@ struct CloudPacket: Codable {
     var data: String?
     let call: CallSignal?
     var avatar: String? = nil
+    var typing: Bool? = nil
+    var yggEndpoint: String? = nil
 
     init(name: String, event: ChatEvent, status: String = "", attachment: Data? = nil) {
         version = 1

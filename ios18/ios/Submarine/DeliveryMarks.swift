@@ -79,7 +79,7 @@ struct DeliveryMark: View {
                             path.addLine(to: CGPoint(x: 9.5, y: 10.5))
                             path.addLine(to: CGPoint(x: 16, y: 4))
                         }
-                        canvas.stroke(mark, with: .color(stage == .read || (directRoute && showDirect) ? ink : colors.secondary),
+                        canvas.stroke(mark, with: .color(stage == .read ? ink : colors.secondary),
                                       style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
                     }
                     .frame(width: 17, height: 14)
@@ -96,13 +96,11 @@ struct DeliveryMark: View {
     private var bubble: some View { Circle().fill(ink).frame(width: 9, height: 9) }
 
     private var ink: Color {
-        if showDirect && directRoute && stage == .delivered { return Color(red: 0.16, green: 0.71, blue: 0.96) }
-        return switch stage {
+        switch stage {
         case .queued: .gray
         case .directSending: showDirect ? Color(red: 0.16, green: 0.71, blue: 0.96) : colors.secondary
         case .diskSending, .uploaded: Color(red: 0.84, green: 0.61, blue: 0.13)
-        case .delivered: colors.scheme == .light ? Color(red: 0.47, green: 0.28, blue: 0.82)
-            : Color(red: 0.72, green: 0.58, blue: 0.96)
+        case .delivered: colors.scheme == .light ? Color(rgb: 0x7947D0) : Color(rgb: 0xB793F6)
         case .read: Color(red: 0.15, green: 0.61, blue: 0.33)
         }
     }

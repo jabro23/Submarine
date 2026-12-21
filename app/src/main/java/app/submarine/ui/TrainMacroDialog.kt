@@ -108,7 +108,8 @@ private val trainLightColors=lightColorScheme(
 @OptIn(ExperimentalMaterial3Api::class,ExperimentalLayoutApi::class)
 @Composable internal fun TrainMacroDialog(repo:Repository,options:TrainMacroOptions,command:TrainCommand,close:()->Unit,
     screenBackdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current,promptForSetup:Boolean=true,
-    sendToChat:(suspend (String)->Unit)?=null) = TrainPopupStyle(screenBackdrop) {
+    sendToChat:(suspend (String)->Unit)?=null,
+    onWidgetOptions:((TrainMacroOptions)->Unit)?=null) = TrainPopupStyle(screenBackdrop) {
     val context=LocalContext.current
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     val scope=rememberCoroutineScope()
@@ -142,7 +143,7 @@ private val trainLightColors=lightColorScheme(
     }
     val liveOptions by rememberUpdatedState(options)
     fun update(value:TrainMacroOptions) { scope.launch {
-        try { repo.updateTrainMacro(value) } catch(e:CancellationException) { throw e }
+        try { if(onWidgetOptions!=null) onWidgetOptions(value) else repo.updateTrainMacro(value) } catch(e:CancellationException) { throw e }
         catch(_:Exception) { shownError="Проверьте настройки макроса" }
     } }
     fun startTracking(train:TrackedTrain) {

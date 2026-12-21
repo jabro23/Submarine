@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/macro_widget_item" android:layout_width="match_parent"
+    android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical"
+    android:paddingTop="2dp" android:paddingBottom="2dp" android:paddingEnd="5dp">
+    <ImageView android:id="@+id/macro_widget_weather_left" android:layout_width="36dp"
+        android:layout_height="36dp" android:layout_marginEnd="9dp" android:scaleType="fitCenter" />
+    <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+        android:orientation="vertical" android:gravity="start">
+        <TextView android:id="@+id/macro_widget_item_left" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:textStyle="bold" android:textSize="21sp"
+            android:maxLines="1" android:ellipsize="end" />
+        <TextView android:id="@+id/macro_widget_item_right" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:textSize="12sp" android:maxLines="2"
+            android:ellipsize="end" />
+        <TextView android:id="@+id/macro_widget_item_detail" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:textSize="11sp" android:maxLines="1"
+            android:ellipsize="end" android:visibility="gone" />
+    </LinearLayout>
+</LinearLayout>

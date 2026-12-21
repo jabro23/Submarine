@@ -47,6 +47,11 @@ private final class TestDirectTransport: DirectMessageTransport {
     var attachmentBusy = false
     var attachmentAvailable = false
     var attachmentFailed = false
+    var ready = false
+    var capacity: Int?
+    var signalingCount = 0
+    var sendBeforeSignaling = false
+    func outgoingReady(peer: String) -> Bool { ready }
     func request(_ peer: String) {}
     func attachmentState(eventID: String, peer: String) -> DirectAttachmentState {
         if attachmentFailed { return .failed }
@@ -54,13 +59,15 @@ private final class TestDirectTransport: DirectMessageTransport {
         return attachmentAvailable ? .ready : .unavailable
     }
     func send(_ event: ChatEvent, to peer: Invitation) -> Bool {
+        if signalingCount == 0 { sendBeforeSignaling = true }
+        if let capacity, sent.count >= capacity { return false }
         if event.attachment != nil { attachmentBusy = true }
         sent.append(event.id)
         return true
     }
     func exchange(peer: Invitation, crypto: CloudCrypto, store: ChatStore, files: Set<String>,
                   read: (String) async throws -> CloudPayload,
-                  write: (String, CloudPayload) async throws -> Void) async {}
+                  write: (String, CloudPayload) async throws -> Void) async { signalingCount += 1 }
     func stop() {}
 }
 
@@ -179,6 +186,29 @@ struct ChatRecovery {
             try await sync.sync(peer: bobInvite, name: "alice") {}
             precondition(events.allSatisfy { event in isolated.objects.keys.contains { $0.hasSuffix(event.id + ".bin") } })
             print("PASS: busy direct attachment queue never falls through to Disk; failed route permits fallback.")
+        }
+
+        do {
+            let database = try store("pressured-direct-queue")
+            let isolated = TestMailbox()
+            let sync = CloudSync(mailbox: isolated, store: database, crypto: alice, account: account("alice"))
+            let direct = TestDirectTransport()
+            direct.ready = true
+            direct.capacity = 8
+            sync.direct = direct
+            let events = (0..<30).map { ChatEvent(peer: bob.id, own: alice.id, text: "Очередь \($0)") }
+            for event in events { try database.queue(event) }
+            let order = try database.directOutbox(peer: bob.id).map(\.eventID)
+            let drain = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(150))
+                direct.capacity = nil
+            }
+            try await sync.sync(peer: bobInvite, name: "alice") {}
+            _ = await drain.value
+            precondition(!direct.sendBeforeSignaling && direct.sent.count >= 24)
+            precondition(direct.sent == Array(order.prefix(direct.sent.count)))
+            precondition(!isolated.objects.keys.contains { path in events.contains { path.hasSuffix($0.id + ".bin") } })
+            print("PASS: signaling precedes 30 queued sends; bounded direct drain preserves ordering without cloud duplicates.")
         }
 
         let sent = try store("alice")
@@ -536,7 +566,7 @@ struct ChatRecovery {
         precondition(delivered.contains { $0.id == delayed.id })
         print("PASS: call history persists without sending receipts, and a listed 404 is retried.")
 
-        let groupSchema = Schema([Contact.self, ChatRecord.self, DiskReceipt.self, LocalGroupRecord.self, LocalGroupMessageRecord.self])
+        let groupSchema = Schema([Contact.self, ChatRecord.self, DiskReceipt.self, LocalGroupRecord.self, LocalGroupMessageRecord.self, LocalGroupReadReceipt.self])
         func groupContext(_ name: String) throws -> ModelContext {
             let config = ModelConfiguration(schema: groupSchema, url: directory.appendingPathComponent(name + ".store"),
                                             cloudKitDatabase: .none)
@@ -798,6 +828,21 @@ struct ChatRecovery {
             let retained = try groupContext("damaged-history").fetch(FetchDescriptor<LocalGroupMessageRecord>())
             precondition(retained.count == 1 && retained[0].payload == damaged.payload)
         }
+        var repeatedNotifications = 0
+        groupOwner.onGroupNotification = { _ in repeatedNotifications += 1 }
+        _ = try groupOwner.seeGroupMessage(groupID, message: meshLine)
+        let savedReadRow = try groupOwnerContext.fetch(FetchDescriptor<LocalGroupMessageRecord>()).first { $0.storageID == groupID + "/" + meshLine }!
+        groupOwnerContext.delete(savedReadRow)
+        try groupOwnerContext.save()
+        let restoredOwner = try groupStore("group-alice")
+        restoredOwner.onGroupNotification = { _ in repeatedNotifications += 1 }
+        let restoredEvent = ChatEvent(peer: alice.id, own: bob.id, text: meshEvent.text, messageId: ChatEvent.identifier(), kind: "GROUP", revision: 0)
+        _ = try restoredOwner.importPacket(.init(packet: CloudPacket(name: "Боб", event: restoredEvent)), peer: bob.id, own: alice.id, marker: "restored-group")
+        let restoredLine = try restoredOwner.groupMessages(groupID).filter { $0.id == meshLine }
+        precondition(restoredLine.count == 1 && restoredLine[0].deliveryRoutes == ["yggdrasil"] && repeatedNotifications == 0)
+        let restoredRecord = try groupContext("group-alice").fetch(FetchDescriptor<LocalGroupMessageRecord>()).first { $0.storageID == groupID + "/" + meshLine }
+        precondition(restoredRecord?.unread != true)
+        print("PASS: read group receipt survives row removal, reopen and restored packet without another notification.")
         print("PASS: mesh replay after disk, reopen, damaged group ciphertext retained.")
         print("PASS: negotiated progressive group delivery uses independent authenticated packets and records the actual route.")
 

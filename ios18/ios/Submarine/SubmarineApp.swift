@@ -61,7 +61,7 @@ struct SubmarineApp: App {
     private let storage = Result {
         let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                                      appropriateFor: nil, create: true)
-        let schema = Schema([Contact.self, ContactFolder.self, SavedMessage.self, ChatRecord.self, DiskReceipt.self, LocalGroupRecord.self, LocalGroupMessageRecord.self])
+        let schema = Schema([Contact.self, ContactFolder.self, SavedMessage.self, ChatRecord.self, DiskReceipt.self, LocalGroupRecord.self, LocalGroupMessageRecord.self, LocalGroupReadReceipt.self])
         let configuration = ModelConfiguration(schema: schema, url: directory.appendingPathComponent("default.store"),
                                                cloudKitDatabase: .none)
         return try ModelContainer(for: schema, configurations: [configuration])
@@ -966,10 +966,15 @@ struct Home: View {
                 releaseExchangeGrant()
             }
             if let activeExchange { _ = await activeExchange.value }
-            guard !Task.isCancelled, UIApplication.shared.applicationState == .background,
-                  UIApplication.shared.backgroundTimeRemaining > 4,
-                  (try? cloud.store?.hasWorkOnLock()) == true else { return }
-            await exchangeOnce()
+            // Drain additional bounded batches while iOS permits background execution.
+            let deadline = Date.now.addingTimeInterval(25)
+            while !Task.isCancelled, UIApplication.shared.applicationState == .background,
+                  UIApplication.shared.backgroundTimeRemaining > 5, Date.now < deadline,
+                  (try? cloud.store?.hasWorkOnLock()) == true {
+                let previous = cloud.version
+                await exchangeOnce()
+                if previous == cloud.version { break }
+            }
         }
     }
 

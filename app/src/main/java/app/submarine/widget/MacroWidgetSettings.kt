@@ -108,9 +108,14 @@ open class MacroWidgetSettings:ComponentActivity() {
                 var openMacro by remember { mutableStateOf(fromHome) }
                 val permitted=ready && lock.ready && !lock.locked && !signedOut
                 val city=if(permitted) options.city ?: macroWeatherCity(app,repo.identity.id) else null
+                val train=options.train ?: state.trainMacro
                 val enabled=permitted && kind.enabled(state)
                 fun save() {
-                    MacroWidgetState.save(this@MacroWidgetSettings,id,options)
+                    val selected=when(kind) {
+                        MacroWidgetKind.TRAINS -> options.copy(train=train)
+                        MacroWidgetKind.WEATHER -> options.copy(city=city)
+                    }
+                    MacroWidgetState.save(this@MacroWidgetSettings,id,selected)
                     if(configuring) setResult(Activity.RESULT_OK,Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,id))
                     finish()
                 }
@@ -125,7 +130,7 @@ open class MacroWidgetSettings:ComponentActivity() {
                                 Text("Город",style=MaterialTheme.typography.titleSmall)
                                 FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                                     FilledTonalButton(onClick={chooseCity=true}) { Text(city?.name ?: "Выбрать город") }
-                                    if(options.city!=null) TextButton(onClick={options=options.copy(city=null)}) { Text("Из макроса") }
+                                    if(options.city!=null) TextButton(onClick={options=options.copy(city=macroWeatherCity(app,repo.identity.id))}) { Text("Город макроса") }
                                 }
                                 WidgetOptions("Прогноз",listOf("Сейчас","По часам","Сегодня","Неделя"),options.weatherMode.ordinal) {
                                     options=options.copy(weatherMode=WeatherWidgetMode.entries[it])
@@ -134,17 +139,28 @@ open class MacroWidgetSettings:ComponentActivity() {
                                 if(options.weatherMode==WeatherWidgetMode.NOW) {
                                     WidgetSwitch("Ощущается как",options.feelsLike) { options=options.copy(feelsLike=it) }
                                     WidgetSwitch("Ветер",options.wind) { options=options.copy(wind=it) }
+                                    WidgetSwitch("Влажность",options.humidity) { options=options.copy(humidity=it) }
+                                    WidgetSwitch("Мин. и макс. за день",options.dayRange) { options=options.copy(dayRange=it) }
                                 }
+                                if(options.weatherMode in listOf(WeatherWidgetMode.NOW,WeatherWidgetMode.TODAY))
+                                    WidgetSwitch("Объём осадков",options.rainAmount) { options=options.copy(rainAmount=it) }
                                 if(options.weatherMode!=WeatherWidgetMode.DAYS)
                                     WidgetSwitch("Вероятность осадков",options.precipitation) { options=options.copy(precipitation=it) }
                                 else Text("Если семь дней не помещаются, прокрутите прогноз внутри виджета.",style=MaterialTheme.typography.bodySmall)
                             } else {
-                                Text(listOfNotNull(state.trainMacro.from?.name,state.trainMacro.to?.name.takeUnless { state.trainMacro.stationMode })
-                                    .joinToString(" → ").ifBlank { "Станции выбираются в макросе «Электрички»" })
-                                FilledTonalButton(onClick={openMacro=true}) { Text("Открыть расписание") }
+                                Text(listOfNotNull(train.from?.name,train.to?.name.takeUnless { train.stationMode })
+                                    .joinToString(" → ").ifBlank { "Выберите маршрут для этого виджета" })
+                                FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                    FilledTonalButton(onClick={openMacro=true}) { Text("Выбрать маршрут") }
+                                    if(train.from!=null && train.to!=null && !train.stationMode)
+                                        FilledTonalButton(onClick={options=options.copy(train=train.copy(from=train.to,to=train.from))}) { Text("Обратно") }
+                                }
+                                WidgetSwitch("Направление рейса",options.trainDirection) { options=options.copy(trainDirection=it) }
+                                WidgetSwitch("Платформа",options.trainPlatform) { options=options.copy(trainPlatform=it) }
+                                WidgetSwitch("Время в пути",options.trainDuration) { options=options.copy(trainDuration=it) }
                             }
-                            if(kind==MacroWidgetKind.TRAINS || options.weatherMode!=WeatherWidgetMode.DAYS)
-                                WidgetOptions("Строки",if(kind==MacroWidgetKind.TRAINS) listOf("1","2","3") else listOf("1","2","3","4"),
+                            if(kind==MacroWidgetKind.TRAINS || options.weatherMode in listOf(WeatherWidgetMode.HOURS,WeatherWidgetMode.TODAY))
+                                WidgetOptions(if(kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.HOURS) "Количество часов" else "Строки",if(kind==MacroWidgetKind.TRAINS) listOf("1","2","3") else (1..4).map(Int::toString),
                                     (options.rowCount-1).coerceIn(0,if(kind==MacroWidgetKind.TRAINS) 2 else 3)) { options=options.copy(rowCount=it+1) }
                             WidgetOptions("Автообновление",macroWidgetIntervals.map { if(it==0) "Вручную" else "$it мин" },
                                 macroWidgetIntervals.indexOf(options.minutes)) { options=options.copy(minutes=macroWidgetIntervals[it]) }
@@ -157,6 +173,20 @@ open class MacroWidgetSettings:ComponentActivity() {
                         }
                         HorizontalDivider()
                         WidgetOptions("Тема виджета",listOf("Системная","Тёмная","Светлая"),options.theme.ordinal) { options=options.copy(theme=MacroWidgetTheme.entries[it]) }
+                        WidgetOptions("Акцент",listOf("Бирюза","Синий","Янтарь","Лиловый","Розовый","Зелёный"),options.accent.ordinal) {
+                            options=options.copy(accent=WidgetAccent.entries[it])
+                        }
+                        val artworkChoices=if(kind==MacroWidgetKind.WEATHER) WidgetArtwork.entries else listOf(WidgetArtwork.NONE,WidgetArtwork.OCEAN)
+                        WidgetOptions("Иллюстрация",artworkChoices.map { when(it) {
+                            WidgetArtwork.NONE -> "Без картинки"
+                            WidgetArtwork.WEATHER -> "По погоде"
+                            WidgetArtwork.OCEAN -> "Океан Submarine"
+                        } },artworkChoices.indexOf(options.artwork)) { options=options.copy(artwork=artworkChoices[it]) }
+                        if(kind==MacroWidgetKind.WEATHER) {
+                            WidgetSwitch("Живые эффекты погоды",options.liveWeather) { options=options.copy(liveWeather=it) }
+                            if(options.liveWeather) Text("Движение дождя, снега, тумана и облаков. В ясную погоду видны лёгкие блики на иллюстрации.",
+                                style=MaterialTheme.typography.bodySmall)
+                        }
                         WidgetOptions("Фон",listOf("Стеклянный","Обычный"),if(options.glass) 0 else 1) { options=options.copy(glass=it==0) }
                         if(options.glass) {
                             Text("Прозрачность · ${options.transparency}%",style=MaterialTheme.typography.labelLarge)
@@ -188,8 +218,16 @@ open class MacroWidgetSettings:ComponentActivity() {
                             LocalWidgetMacroTransition provides fromHome,
                             LocalPopupGlassSource provides if(fromHome) PopupGlassSource.SCREEN else state.popupGlassSource) {
                             when(kind) {
-                                MacroWidgetKind.TRAINS -> TrainMacroDialog(repo,state.trainMacro,TrainCommand.OPEN,close=close,promptForSetup=!fromHome)
-                                MacroWidgetKind.WEATHER -> WeatherMacroDialog(repo.identity.id,close=close,initialCity=city,promptForSetup=!fromHome)
+                                MacroWidgetKind.TRAINS -> TrainMacroDialog(repo,train,TrainCommand.OPEN,close=close,promptForSetup=!fromHome,
+                                    onWidgetOptions={ updated ->
+                                        options=options.copy(train=updated)
+                                        if(fromHome) MacroWidgetState.save(this@MacroWidgetSettings,id,options)
+                                    })
+                                MacroWidgetKind.WEATHER -> WeatherMacroDialog(repo.identity.id,close=close,initialCity=city,promptForSetup=!fromHome,
+                                    onWidgetCity={ place ->
+                                        options=options.copy(city=place)
+                                        if(fromHome) MacroWidgetState.save(this@MacroWidgetSettings,id,options)
+                                    })
                             }
                         }
                     }
@@ -215,18 +253,53 @@ open class MacroWidgetSettings:ComponentActivity() {
 }
 
 @Composable private fun WidgetPreview(context:Context,id:Int,kind:MacroWidgetKind,options:MacroWidgetOptions) {
+    var weatherPreview by remember { mutableStateOf(WidgetWeatherIcon.PARTLY) }
+    var dayPart by remember { mutableStateOf(WeatherDayPart.DAY) }
+    val previewWeather=when {
+        dayPart==WeatherDayPart.NIGHT && weatherPreview==WidgetWeatherIcon.SUN -> WidgetWeatherIcon.MOON
+        dayPart==WeatherDayPart.NIGHT && weatherPreview==WidgetWeatherIcon.PARTLY -> WidgetWeatherIcon.PARTLY_NIGHT
+        else -> weatherPreview
+    }
+    if(kind==MacroWidgetKind.WEATHER) {
+        val conditions=listOf(WidgetWeatherIcon.SUN,WidgetWeatherIcon.PARTLY,WidgetWeatherIcon.CLOUD,WidgetWeatherIcon.RAIN,
+            WidgetWeatherIcon.SNOW,WidgetWeatherIcon.FOG,WidgetWeatherIcon.STORM)
+        WidgetOptions("Предпросмотр погоды",listOf("Ясно","Мало облаков","Пасмурно","Дождь","Снег","Туман","Гроза"),
+            conditions.indexOf(weatherPreview)) { weatherPreview=conditions[it] }
+        WidgetOptions("Время суток",listOf("Утро","День","Вечер","Ночь"),dayPart.ordinal) { dayPart=WeatherDayPart.entries[it] }
+    }
     val sample=when(kind) {
-        MacroWidgetKind.TRAINS -> MacroWidgetCard("Станция отправления → Станция прибытия",listOf(
-            MacroWidgetRow("10:24 → 10:56","№ 6402"),MacroWidgetRow("10:49 → 11:21","№ 6404"),MacroWidgetRow("11:13 → 11:47","№ 6406")),0)
+        MacroWidgetKind.TRAINS -> MacroWidgetCard(options.train?.let { listOfNotNull(it.from?.name,it.to?.name.takeUnless { _ -> it.stationMode }).joinToString(" → ") }?.ifBlank { null } ?: "Станция отправления → Станция прибытия",listOf(
+            MacroWidgetRow("10:24 → 10:56","№ 6402",detail=buildList { if(options.trainDirection) add("Лиски → Воронеж"); if(options.trainPlatform) add("Платф. 2"); if(options.trainDuration) add("32 мин") }.joinToString(" · ").ifBlank { null }),MacroWidgetRow("10:49 → 11:21","№ 6404"),MacroWidgetRow("11:13 → 11:47","№ 6406")),0)
         MacroWidgetKind.WEATHER -> {
             val unit=if(options.fahrenheit) "°F" else "°C"
             val temperature=if(options.fahrenheit) "+37$unit" else "+3$unit"
             val rows=when(options.weatherMode) {
-                WeatherWidgetMode.NOW -> listOf(MacroWidgetRow(temperature,"Облачно",leftTemperature=temperature,leftWeather=WidgetWeatherIcon.PARTLY),
-                    MacroWidgetRow("Ветер","12 км/ч"))
-                WeatherWidgetMode.HOURS -> listOf(MacroWidgetRow("10:00",temperature,rightTemperature=temperature,rightWeather=WidgetWeatherIcon.SUN),
-                    MacroWidgetRow("11:00",temperature,rightTemperature=temperature,rightWeather=WidgetWeatherIcon.CLOUD))
-                WeatherWidgetMode.TODAY -> listOf(MacroWidgetRow(temperature,"Осадки 20%",leftTemperature=temperature,leftWeather=WidgetWeatherIcon.PARTLY))
+                WeatherWidgetMode.NOW -> buildList {
+                    add(weatherWidgetSummaryRow(temperature,previewWeather))
+                    if(options.feelsLike) add(MacroWidgetRow("Ощущается","2$unit"))
+                    if(options.wind) add(MacroWidgetRow("Ветер","12 км/ч"))
+                    if(options.humidity) add(MacroWidgetRow("Влажность","78%"))
+                    if(options.dayRange) add(MacroWidgetRow("Мин. / макс.","1° / 5°"))
+                    if(options.rainAmount) add(MacroWidgetRow("Осадки за день","1,2 мм"))
+                    if(options.precipitation) add(MacroWidgetRow("Осадки 20%",""))
+                }
+                WeatherWidgetMode.HOURS -> (0..3).map { hour ->
+                    val temp=if(options.fahrenheit) "${37+hour}°F" else "+${3+hour}°C"
+                    val first=when(dayPart) {
+                        WeatherDayPart.DAWN -> 6
+                        WeatherDayPart.DAY -> 12
+                        WeatherDayPart.DUSK -> 18
+                        WeatherDayPart.NIGHT -> 0
+                    }
+                    val daylight=dayPart!=WeatherDayPart.NIGHT
+                    MacroWidgetRow("%02d:00".format((first+hour)%24),if(options.precipitation) "$temp · Осадки ${hour*5}%" else temp,
+                        rightTemperature=temp,rightWeather=widgetWeatherIcon(listOf(0,2,3,61)[hour],daylight))
+                }
+                WeatherWidgetMode.TODAY -> buildList {
+                    val range=if(options.fahrenheit) "41° / 34°F" else "+5° / +1°C"
+                    add(weatherWidgetSummaryRow(range,previewWeather,20.takeIf { options.precipitation },
+                        1.2.takeIf { options.rainAmount }))
+                }
                 WeatherWidgetMode.DAYS -> {
                     val today=java.time.LocalDate.now()
                     val codes=listOf(0,2,3,61,71,45,95)
@@ -236,10 +309,10 @@ open class MacroWidgetSettings:ComponentActivity() {
                     }
                 }
             }
-            MacroWidgetCard(options.city?.name ?: "Город",rows,0)
+            MacroWidgetCard((options.city?.name ?: "Город") + if(options.weatherMode==WeatherWidgetMode.HOURS) " · $unit" else "",rows,0,weather=previewWeather,dayPart=dayPart)
         }
     }
-    val views=remember(options,id,kind) { MacroWidgetState.views(context,id,kind,options,preview=sample) }
+    val views=remember(options,id,kind,weatherPreview,dayPart) { MacroWidgetState.views(context,id,kind,options,preview=sample) }
     AndroidView(factory={ host -> FrameLayout(host) },update={ host ->
         host.removeAllViews()
         host.addView(views.apply(host.context,host),FrameLayout.LayoutParams(-1,-1))
@@ -248,4 +321,14 @@ open class MacroWidgetSettings:ComponentActivity() {
 }
 
 internal fun macroWidgetPreviewHeight(kind:MacroWidgetKind,options:MacroWidgetOptions):Int =
-    if(kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.DAYS) 290 else 200
+    when {
+        kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.HOURS -> 180
+        kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.DAYS -> 290
+        kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.NOW -> {
+            val rows=1+listOf(options.feelsLike,options.wind,options.humidity,options.dayRange,options.rainAmount,options.precipitation).count { it }
+            maxOf(200,100+rows*28)
+        }
+        kind==MacroWidgetKind.WEATHER -> maxOf(200,100+options.rowCount.coerceIn(1,4)*28)
+        options.trainDirection || options.trainPlatform || options.trainDuration -> 245
+        else -> 200
+    }

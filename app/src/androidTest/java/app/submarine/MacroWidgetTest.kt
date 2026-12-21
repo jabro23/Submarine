@@ -106,6 +106,203 @@ class MacroWidgetTest {
         }
     }
 
+    @Test fun rendersArtworkAndOptionalWeatherEffectsWithoutChangingOtherWidgetOptions() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val context=ins.targetContext
+        ins.runOnMainSync {
+            val options=MacroWidgetOptions(artwork=WidgetArtwork.WEATHER,liveWeather=true,accent=WidgetAccent.VIOLET,rowCount=8)
+            val sample=MacroWidgetCard("Воронеж",listOf(MacroWidgetRow("0°C","Снег",rightWeather=WidgetWeatherIcon.SNOW)),0,
+                weather=WidgetWeatherIcon.SNOW)
+            val view=MacroWidgetState.views(context,android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID,
+                MacroWidgetKind.WEATHER,options,preview=sample).apply(context,FrameLayout(context))
+            assertEquals(View.VISIBLE,view.findViewById<View>(R.id.widget_weather_effect).visibility)
+            val animation=view.findViewById<android.widget.ViewFlipper>(R.id.widget_weather_effect)
+            assertEquals(WidgetGlass.WEATHER_FRAME_COUNT,animation.childCount)
+            assertNotNull(animation.getChildAt(0).findViewById<ImageView>(R.id.widget_weather_effect_frame).drawable)
+            assertNull(animation.inAnimation)
+            assertNull(animation.outAnimation)
+            assertTrue(WidgetGlass.hasWeatherEffect(WidgetWeatherIcon.SUN))
+            assertNotEquals(widgetArtworkResource(WidgetArtwork.WEATHER,WidgetWeatherIcon.SUN),
+                widgetArtworkResource(WidgetArtwork.WEATHER,WidgetWeatherIcon.CLOUD))
+            assertNotEquals(widgetArtworkResource(WidgetArtwork.WEATHER,WidgetWeatherIcon.PARTLY),
+                widgetArtworkResource(WidgetArtwork.WEATHER,WidgetWeatherIcon.CLOUD))
+            val artworkIds=WeatherDayPart.entries.flatMap { phase -> listOf(WidgetWeatherIcon.SUN,WidgetWeatherIcon.PARTLY,
+                WidgetWeatherIcon.CLOUD,WidgetWeatherIcon.RAIN,WidgetWeatherIcon.SNOW,WidgetWeatherIcon.FOG,
+                WidgetWeatherIcon.STORM).map { widgetArtworkResource(WidgetArtwork.WEATHER,it,phase) } }
+            assertEquals(28,artworkIds.distinct().size)
+            for(weather in listOf(WidgetWeatherIcon.SNOW,WidgetWeatherIcon.RAIN,WidgetWeatherIcon.FOG,WidgetWeatherIcon.SUN)) {
+                val first=WidgetGlass.weatherEffect(weather,0,220,166,false)
+                val next=WidgetGlass.weatherEffect(weather,1,220,166,false)
+                assertFalse("Weather motion must actually change: $weather",first.sameAs(next))
+                assertTrue("Loop must close: $weather",first.sameAs(WidgetGlass.weatherEffect(weather,WidgetGlass.WEATHER_FRAME_COUNT,220,166,false)))
+            }
+            val staticView=MacroWidgetState.views(context,android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID,
+                MacroWidgetKind.WEATHER,options.copy(liveWeather=false),preview=sample).apply(context,FrameLayout(context))
+            assertEquals(View.GONE,staticView.findViewById<View>(R.id.widget_weather_effect).visibility)
+            val route=app.submarine.core.TrainMacroOptions(from=app.submarine.core.TrainStation("s1","Лиски"),
+                to=app.submarine.core.TrainStation("s2","Воронеж"))
+            val a=MacroWidgetOptions(train=route)
+            val b=a.copy(train=route.copy(from=route.to,to=route.from))
+            val state=app.submarine.core.VaultState()
+            assertNotEquals(macroWidgetIdentity(context,MacroWidgetKind.TRAINS,"profile",state,a),
+                macroWidgetIdentity(context,MacroWidgetKind.TRAINS,"profile",state,b))
+        }
+    }
+
+    @Test fun weatherDayPartFollowsLocalSunriseAndSunset() {
+        val today=java.time.LocalDate.of(2026,12,22)
+        val hours=(0..23).map { hour -> app.submarine.net.WeatherHour(today.atTime(hour,0),0.0,71,23,hour in 8..16) }
+        assertEquals(WeatherDayPart.NIGHT,weatherDayPart(today.atTime(3,0),hours))
+        assertEquals(WeatherDayPart.DAWN,weatherDayPart(today.atTime(8,30),hours))
+        assertEquals(WeatherDayPart.DAY,weatherDayPart(today.atTime(12,0),hours))
+        assertEquals(WeatherDayPart.DUSK,weatherDayPart(today.atTime(17,0),hours))
+        assertEquals(WeatherDayPart.NIGHT,weatherDayPart(today.atTime(20,0),hours))
+    }
+
+    @Test fun weatherAnimationAdvancesInAttachedRemoteViews() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val context=ins.targetContext
+        val options=MacroWidgetOptions(artwork=WidgetArtwork.WEATHER,liveWeather=true,weatherMode=WeatherWidgetMode.TODAY)
+        val sample=MacroWidgetCard("Воронеж",listOf(weatherWidgetSummaryRow("1° / 0°C",WidgetWeatherIcon.SNOW,23,1.2)),0,
+            weather=WidgetWeatherIcon.SNOW,dayPart=WeatherDayPart.NIGHT)
+        val views=MacroWidgetState.views(context,AppWidgetManager.INVALID_APPWIDGET_ID,MacroWidgetKind.WEATHER,options,preview=sample)
+        val parcel=android.os.Parcel.obtain()
+        val restored=try {
+            views.writeToParcel(parcel,0)
+            parcel.setDataPosition(0)
+            android.widget.RemoteViews.CREATOR.createFromParcel(parcel)
+        } finally { parcel.recycle() }
+        androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var flipper:android.widget.ViewFlipper
+            lateinit var host:android.widget.LinearLayout
+            lateinit var snow:View
+            scenario.onActivity { activity ->
+                host=android.widget.LinearLayout(activity).apply {
+                    orientation=android.widget.LinearLayout.VERTICAL
+                    gravity=android.view.Gravity.CENTER
+                    setBackgroundColor(0xff172832.toInt())
+                }
+                activity.setContentView(host)
+                val density=activity.resources.displayMetrics.density
+                fun params()=android.widget.LinearLayout.LayoutParams((292*density).toInt(),(166*density).toInt()).apply {
+                    bottomMargin=(18*density).toInt()
+                }
+                snow=restored.apply(activity,host)
+                host.addView(snow,params())
+                flipper=snow.findViewById(R.id.widget_weather_effect)
+                val hours=(0..3).map { hour -> MacroWidgetRow("${12+hour}:00","+${3+hour}°C · Осадки ${hour*5}%",
+                    rightTemperature="+${3+hour}°C",rightWeather=if(hour<2) WidgetWeatherIcon.SUN else WidgetWeatherIcon.PARTLY) }
+                val hourly=MacroWidgetState.views(activity,AppWidgetManager.INVALID_APPWIDGET_ID,MacroWidgetKind.WEATHER,
+                    options.copy(weatherMode=WeatherWidgetMode.HOURS,rowCount=4,liveWeather=false),
+                    preview=MacroWidgetCard("Воронеж · °C",hours,0,weather=WidgetWeatherIcon.SUN,dayPart=WeatherDayPart.DAY))
+                host.addView(hourly.apply(activity,host),params())
+                assertEquals(WidgetGlass.WEATHER_FRAME_COUNT,flipper.childCount)
+            }
+            ins.waitForIdleSync()
+            var first=0
+            scenario.onActivity { first=flipper.displayedChild }
+            Thread.sleep(700)
+            scenario.onActivity {
+                assertTrue(flipper.isFlipping)
+                assertNotEquals("The frame sequence must actually advance on screen",first,flipper.displayedChild)
+                val image=android.graphics.Bitmap.createBitmap(host.width,host.height,android.graphics.Bitmap.Config.ARGB_8888)
+                host.draw(android.graphics.Canvas(image))
+                java.io.File(context.cacheDir,"weather-widget-preview.png").outputStream().use {
+                    image.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)
+                }
+                image.recycle()
+                flipper.stopFlipping()
+            }
+            // Render the actual RemoteViews frames for visual inspection of the loop.
+            val frames=java.io.File(context.cacheDir,"weather-widget-frames").apply { mkdirs() }
+            repeat(WidgetGlass.WEATHER_FRAME_COUNT) { index ->
+                lateinit var frame:android.graphics.Bitmap
+                scenario.onActivity {
+                    flipper.displayedChild=index
+                    val width=snow.width
+                    val height=snow.height
+                    snow.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY))
+                    snow.layout(snow.left,snow.top,snow.left+width,snow.top+height)
+                    val current=flipper.getChildAt(index) as ImageView
+                    assertNotNull(current.drawable)
+                    assertTrue(current.width>0 && current.height>0)
+                    val scale=320f/snow.width
+                    frame=android.graphics.Bitmap.createBitmap(320,(snow.height*scale).toInt().coerceAtLeast(1),android.graphics.Bitmap.Config.ARGB_8888)
+                    android.graphics.Canvas(frame).apply { scale(scale,scale); snow.draw(this) }
+                }
+                java.io.File(frames,"%02d.png".format(index)).outputStream().use {
+                    frame.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)
+                }
+                frame.recycle()
+            }
+        }
+    }
+
+    @Test fun todayWeatherPreviewPlacesConditionUnderTemperatureBesideIcon() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val context=ins.targetContext
+        ins.runOnMainSync {
+            val options=MacroWidgetOptions(weatherMode=WeatherWidgetMode.TODAY)
+            val row=weatherWidgetSummaryRow("1° / 0°C",WidgetWeatherIcon.SNOW,23,1.2)
+            val sample=MacroWidgetCard("Город",listOf(row),0,weather=WidgetWeatherIcon.SNOW)
+            val view=MacroWidgetState.views(context,AppWidgetManager.INVALID_APPWIDGET_ID,MacroWidgetKind.WEATHER,
+                options,preview=sample).apply(context,FrameLayout(context))
+            val density=context.resources.displayMetrics.density
+            val width=(270*density).toInt()
+            val height=(166*density).toInt()
+            view.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY))
+            view.layout(0,0,width,height)
+            val summary=view.findViewById<android.widget.LinearLayout>(R.id.macro_widget_preview_rows).getChildAt(0)
+            val icon=summary.findViewById<ImageView>(R.id.macro_widget_weather_left)
+            val temp=summary.findViewById<TextView>(R.id.macro_widget_item_left)
+            val condition=summary.findViewById<TextView>(R.id.macro_widget_item_right)
+            assertEquals("1° / 0°C",temp.text.toString())
+            assertEquals("Осадки 23% (снег)",condition.text.toString())
+            assertEquals(View.VISIBLE,icon.visibility)
+            assertTrue(condition.top>=temp.bottom)
+            assertEquals(temp.left,condition.left)
+            val detail=summary.findViewById<TextView>(R.id.macro_widget_item_detail)
+            assertEquals(temp.left,detail.left)
+            assertTrue(detail.text.endsWith("мм"))
+            assertTrue(detail.top>=condition.bottom)
+        }
+    }
+
+    @Test fun hourlyWeatherUsesAHorizontalRowWithTemperatureUnderTheTime() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val context=ins.targetContext
+        ins.runOnMainSync {
+            val rows=(0..3).map { hour -> MacroWidgetRow("${10+hour}:00","+3°C · Осадки 20%",
+                rightTemperature="+3°C",rightWeather=WidgetWeatherIcon.PARTLY) }
+            val view=MacroWidgetState.views(context,AppWidgetManager.INVALID_APPWIDGET_ID,MacroWidgetKind.WEATHER,
+                MacroWidgetOptions(weatherMode=WeatherWidgetMode.HOURS,rowCount=4),
+                preview=MacroWidgetCard("Город · °C",rows,0)).apply(context,FrameLayout(context))
+            val density=context.resources.displayMetrics.density
+            val width=(270*density).toInt()
+            val height=(166*density).toInt()
+            view.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY))
+            view.layout(0,0,width,height)
+            val hours=view.findViewById<android.widget.LinearLayout>(R.id.macro_widget_hours)
+            assertEquals(View.VISIBLE,hours.visibility)
+            assertEquals(android.widget.LinearLayout.HORIZONTAL,hours.orientation)
+            assertTrue(hours.childCount>=2)
+            assertEquals(View.GONE,view.findViewById<View>(R.id.macro_widget_list).visibility)
+            for(index in 0 until hours.childCount) {
+                val cell=hours.getChildAt(index)
+                val time=cell.findViewById<TextView>(R.id.macro_widget_hour_time)
+                val temp=cell.findViewById<TextView>(R.id.macro_widget_hour_temperature)
+                assertEquals("${10+index}:00",time.text.toString())
+                assertEquals("+3°",temp.text.toString())
+                assertTrue(temp.top>=time.bottom)
+                assertTrue(cell.width>0)
+                if(index>0) assertTrue(cell.left>=hours.getChildAt(index-1).right)
+            }
+        }
+    }
+
     @Test fun rendersBothWidgetsWithIndependentThemesAndHidesDepartedTrains() {
         val ins=InstrumentationRegistry.getInstrumentation()
         val context=ins.targetContext

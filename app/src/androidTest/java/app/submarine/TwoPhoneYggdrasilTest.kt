@@ -1,6 +1,8 @@
 package app.submarine
 
 import android.content.ContextWrapper
+import app.submarine.core.encodeInvitationLink
+import app.submarine.net.signedDirectInvitation
 import android.os.SystemClock
 import android.content.Intent
 import android.net.ConnectivityManager
@@ -90,7 +92,13 @@ class TwoPhoneYggdrasilTest {
             withTimeout(25_000) { repo.yggdrasilInvitationHost.first { it!=null } }
             stage("local-node-started")
             // The test runner moves only invitations between devices. The messages use the overlay.
-            withContext(Dispatchers.IO) { localInvite.writeText(repo.invitation(direct=true)) }
+            withContext(Dispatchers.IO) {
+                val asymmetric=InstrumentationRegistry.getArguments().getString("rtcOneSided")=="true"
+                val invite=if(asymmetric && offer) encodeInvitationLink(
+                    signedDirectInvitation(repo.identity,repo.state.value.name,emptyList(),
+                        encryptionKey=repo.cloudCrypto.publicKey())) else repo.invitation(direct=true)
+                localInvite.writeText(invite)
+            }
             withTimeout(60_000) { while(!remoteInvite.isFile) delay(250) }
             val invitation=withContext(Dispatchers.IO) { repo.parseInvitation(remoteInvite.readText().trim()) }
             repo.addPeer(invitation,"")
@@ -106,11 +114,26 @@ class TwoPhoneYggdrasilTest {
             repo.acknowledge(warmEvent,MessageRoute.DISK)
             check(warmEvent.id !in repo.state.value.outbox)
             transport.focus(peer)
+            val burst=if(InstrumentationRegistry.getArguments().getString("rtcOneSided")=="true") {
+                (1..8).map { index ->
+                    repo.send(peer,"early-$role-$index")
+                    repo.state.value.events.last().id
+                }
+            } else emptyList()
             allowDispatch.set(true)
             withTimeout(80_000) { transport.activePeers.first { peer in it } }
             val oppositeRole=if(offer) "answer" else "offer"
             check(repo.state.value.events.none { it.origin==peer && it.text=="warm-confirmed-$oppositeRole" })
             stage("focused-route-opened-without-resending-confirmed-event")
+            if(burst.isNotEmpty()) {
+                withTimeout(60_000) {
+                    repo.state.first { state ->
+                        burst.all { state.messageRoutes[it]==MessageRoute.YGGDRASIL } &&
+                            state.events.count { it.origin==peer && it.text.startsWith("early-$oppositeRole-") }==8
+                    }
+                }
+                stage("one-sided-route-established-under-burst")
+            }
             repo.send(peer,"yggdrasil-$role")
             stage("message-queued")
             val original=repo.state.value.events.last { it.kind==Kind.MESSAGE && it.origin==repo.identity.id }

@@ -45,6 +45,8 @@ final class DirectMessages: ObservableObject, DirectMessageTransport {
     private var nextProbe: [String: Date] = [:]
     private var nextRead: [String: Date] = [:]
     private var focusedPeer: String?
+    private var typingUntil: [String: Date] = [:]
+    private var lastTypingSent: [String: Date] = [:]
 
     private var enabled: Bool { UserDefaults.standard.object(forKey: "internetMessages") as? Bool ?? true }
 
@@ -57,6 +59,16 @@ final class DirectMessages: ObservableObject, DirectMessageTransport {
         guard focusedPeer != peer else { return }
         focusedPeer = peer
         for (id, session) in sessions { session.setFocus(id == peer) }
+    }
+
+    func setTyping(_ peer: String, active: Bool) {
+        guard let session = sessions[peer], session.isOpen else { return }
+        if active, Date.now.timeIntervalSince(lastTypingSent[peer] ?? .distantPast) < 1.5 { return }
+        if session.send(.init(session: session.id, typing: active)) { lastTypingSent[peer] = .now }
+    }
+
+    func isTyping(_ peer: String) -> Bool {
+        typingUntil[peer, default: .distantPast] > .now
     }
 
     func checkNow(_ peer: String) {
@@ -113,6 +125,8 @@ final class DirectMessages: ObservableObject, DirectMessageTransport {
         return await session.sendDiskReceipts(ids)
     }
 
+    func outgoingReady(peer: String) -> Bool { enabled && readiness == true && sessions[peer]?.isOpen == true }
+
     func send(_ event: ChatEvent, to peer: Invitation) -> Bool {
         guard enabled, readiness == true,
               (event.kind != "GROUP" || event.meshWire != nil && event.attachment == nil), let session = sessions[peer.id], session.isOpen else { return false }
@@ -157,7 +171,10 @@ final class DirectMessages: ObservableObject, DirectMessageTransport {
         let now = Date()
         let id = peer.id
         guard enabled else { stop(); return }
-        if let session = sessions[id], readiness == false || session.expired(at: now) { close(id) }
+        if let session = sessions[id], readiness == false || session.expired(at: now) {
+            close(id)
+            if focusedPeer == id && requested[id, default: .distantPast] > now { nextProbe[id] = now }
+        }
         if pending[id]?.valid(at: now) == false {
             pending[id] = nil
             if sessions[id] == nil { routes[id] = nil }
@@ -258,6 +275,7 @@ final class DirectMessages: ObservableObject, DirectMessageTransport {
         session.onFrame = { [weak self, weak session] frame in
             guard let self, let session, self.sessions[peer.id] === session else { return }
             session.acceptFocus(frame)
+            if let typing = frame.typing { self.typingUntil[peer.id] = typing ? .now.addingTimeInterval(6) : nil }
             if let call = frame.call, call.kind == .offer, call.isValid(at: .now), self.onCall(peer, call) {
                 _ = session.send(.init(session: session.id, callReceipt: call.id))
             }
@@ -319,6 +337,7 @@ private struct InternetFrame: Codable {
     let session: String
     var event: ChatEvent?
     var receipt: String?
+    var typing: Bool?
     var chatOpen: Bool?
     var chatIdlePolicy: DirectChatIdlePolicy?
     var call: CallSignal?

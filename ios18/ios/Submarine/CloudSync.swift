@@ -11,6 +11,7 @@ protocol DirectMessageTransport: AnyObject {
     func request(_ peer: String)
     func focus(_ peer: String?)
     func send(_ event: ChatEvent, to peer: Invitation) -> Bool
+    func outgoingReady(peer: String) -> Bool
     func exchange(peer: Invitation, crypto: CloudCrypto, store: ChatStore, files: Set<String>,
                   read: (String) async throws -> CloudPayload,
                   write: (String, CloudPayload) async throws -> Void) async
@@ -23,6 +24,7 @@ protocol DirectMessageTransport: AnyObject {
 
 extension DirectMessageTransport {
     func focus(_ peer: String?) {}
+    func outgoingReady(peer: String) -> Bool { false }
     func canTransferAttachments(peer: String) -> Bool { false }
     func attachmentState(eventID: String, peer: String) -> DirectAttachmentState {
         canTransferAttachments(peer: peer) ? .ready : .unavailable
@@ -148,29 +150,57 @@ final class CloudSync {
         let outbound = account.path + "/" + CloudPayload.mailbox(sender: own, recipient: peer.id)
         let scope = peer.id + ":" + Invitation.digest(Data(peer.diskUrl.utf8))
         var sentDirect = Set<String>()
-        let personalRows = groupScope == nil ? try store.directOutbox(peer: peer.id, includingAttachments: true) : []
-        let groupRows = try store.directMeshOutbox(peer: peer.id, scope: groupScope, own: own)
-        for row in personalRows + groupRows {
-            try Task.checkCancellation()
-            let event = try store.decode(row)
-            if groupScope == nil, event.attachment != nil, event.kind == "MESSAGE" || event.kind == "EDIT" {
-                if dispatchDirectAttachment(event, to: peer) { sentDirect.insert(event.id) }
-                continue
+        var attemptedDirect = false
+        func dispatchPendingDirect() throws {
+            guard !attemptedDirect else { return }
+            attemptedDirect = true
+            let personalRows = groupScope == nil ? try store.directOutbox(peer: peer.id, includingAttachments: true) : []
+            let groupRows = try store.directMeshOutbox(peer: peer.id, scope: groupScope, own: own)
+            for row in (personalRows + groupRows).sorted(by: { ($0.encryptedAttachment != nil ? 1 : 0, $0.ordinal) < ($1.encryptedAttachment != nil ? 1 : 0, $1.ordinal) }) {
+                try Task.checkCancellation()
+                let event = try store.decode(row)
+                if groupScope == nil, event.attachment != nil, event.kind == "MESSAGE" || event.kind == "EDIT" {
+                    if dispatchDirectAttachment(event, to: peer) { sentDirect.insert(event.id) }
+                    continue
+                }
+                func webRTC() -> Bool { groupScope == nil && !peer.isPostQuantum && direct?.send(event, to: peer) == true }
+                #if os(iOS)
+                let accepted = YggMessages.priority == .yggdrasil
+                    ? (YggMessages.shared.dispatch(event, to: peer) || webRTC())
+                    : (webRTC() || YggMessages.shared.dispatch(event, to: peer))
+                #else
+                let accepted = webRTC()
+                #endif
+                if accepted { sentDirect.insert(event.id) }
             }
-            func webRTC() -> Bool { groupScope == nil && !peer.isPostQuantum && direct?.send(event, to: peer) == true }
-            #if os(iOS)
-            let accepted = YggMessages.priority == .yggdrasil
-                ? (YggMessages.shared.dispatch(event, to: peer) || webRTC())
-                : (webRTC() || YggMessages.shared.dispatch(event, to: peer))
-            #else
-            let accepted = webRTC()
-            #endif
-            if accepted { sentDirect.insert(event.id) }
         }
         var failure: Error?
         do {
             try await receive(peer: peer, remote: inbound, scope: scope, onCall: onCall, onProfile: onProfile,
-                              onMessage: onMessage, groupScope: groupScope, onChange: onChange)
+                              onMessage: onMessage, groupScope: groupScope, beforeMessages: {
+                if !knownRoots.contains(outbound) {
+                    try await mailbox.ensure(outbound)
+                    knownRoots.insert(outbound)
+                }
+                try Task.checkCancellation()
+                if groupScope == nil, let direct, !peer.isPostQuantum {
+                    await direct.exchange(peer: peer, crypto: crypto, store: store, files: remoteControls[scope] ?? []) { file in
+                        let envelope = try await mailbox.download(publicURL: peer.diskUrl, path: "\(inbound)/\(file)")
+                        return try CloudPayload.decode(crypto.open(envelope, from: peer))
+                    } write: { file, payload in
+                        try await upload(payload, to: peer, path: "\(outbound)/\(file)")
+                    }
+                }
+                #if os(iOS)
+                await YggMessages.shared.exchangeCapability(peer: peer, files: remoteControls[scope] ?? []) {
+                    let envelope = try await mailbox.download(publicURL: peer.diskUrl, path: "\(inbound)/\(CloudPayload.yggCapabilityFile)")
+                    return try CloudPayload.decodeYggAdvertisement(crypto.open(envelope, from: peer))
+                } write: { payload in
+                    try await upload(payload, to: peer, path: "\(outbound)/\(CloudPayload.yggCapabilityFile)")
+                }
+                #endif
+                try dispatchPendingDirect()
+            }, onChange: onChange)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -178,6 +208,7 @@ final class CloudSync {
         }
 
         try Task.checkCancellation()
+        try dispatchPendingDirect()
         if !knownRoots.contains(outbound) {
             try await mailbox.ensure(outbound)
             knownRoots.insert(outbound)
@@ -203,7 +234,8 @@ final class CloudSync {
                 try store.acknowledged(receipt)
             }
         }
-        for row in try store.outbox(peer: peer.id, now: now()) {
+        var directDrainDeadline: Date?
+        for row in try store.outbox(peer: peer.id, now: now()).sorted(by: { ($0.encryptedAttachment != nil ? 1 : 0, $0.ordinal) < ($1.encryptedAttachment != nil ? 1 : 0, $1.ordinal) }) {
             try Task.checkCancellation()
             guard row.pending, !row.delivered else { continue }
             let event = try store.decode(row)
@@ -211,6 +243,36 @@ final class CloudSync {
                 guard let group = row.wireGroup, groupScope.contains(group) else { continue }
             }
             if sentDirect.contains(event.id) { continue }
+            if event.attachment == nil {
+                func directReady() -> Bool {
+                    if groupScope == nil, !peer.isPostQuantum, direct?.outgoingReady(peer: peer.id) == true { return true }
+                    #if os(iOS)
+                    return YggMessages.shared.outboundPeers.contains(peer.id)
+                    #else
+                    return false
+                    #endif
+                }
+                func dispatch() -> Bool {
+                    func webRTC() -> Bool { groupScope == nil && !peer.isPostQuantum && direct?.send(event, to: peer) == true }
+                    #if os(iOS)
+                    return YggMessages.priority == .yggdrasil ? (YggMessages.shared.dispatch(event, to: peer) || webRTC()) : (webRTC() || YggMessages.shared.dispatch(event, to: peer))
+                    #else
+                    return webRTC()
+                    #endif
+                }
+                if dispatch() { continue }
+                if directReady() {
+                    // A saturated direct channel gets a brief chance to drain, shared by this sync pass.
+                    let deadline = directDrainDeadline ?? Date.now.addingTimeInterval(1.0)
+                    directDrainDeadline = deadline
+                    var accepted = false
+                    while Date.now < deadline, directReady(), !Task.isCancelled {
+                        try await Task.sleep(for: .milliseconds(50))
+                        if dispatch() || !row.pending || row.delivered { accepted = true; break }
+                    }
+                    if accepted { continue }
+                }
+            }
             if groupScope == nil, event.attachment != nil, event.kind == "MESSAGE" || event.kind == "EDIT",
                dispatchDirectAttachment(event, to: peer) { continue }
             onSending(row.eventID, true)
@@ -234,23 +296,6 @@ final class CloudSync {
             onPublished(peer.id)
             onChange()
         }
-        try Task.checkCancellation()
-        if groupScope == nil, let direct, !peer.isPostQuantum {
-            await direct.exchange(peer: peer, crypto: crypto, store: store, files: remoteControls[scope] ?? []) { file in
-                let envelope = try await mailbox.download(publicURL: peer.diskUrl, path: "\(inbound)/\(file)")
-                return try CloudPayload.decode(crypto.open(envelope, from: peer))
-            } write: { file, payload in
-                try await upload(payload, to: peer, path: "\(outbound)/\(file)")
-            }
-        }
-        #if os(iOS)
-        await YggMessages.shared.exchangeCapability(peer: peer, files: remoteControls[scope] ?? []) {
-            let envelope = try await mailbox.download(publicURL: peer.diskUrl, path: "\(inbound)/\(CloudPayload.yggCapabilityFile)")
-            return try CloudPayload.decodeYggAdvertisement(crypto.open(envelope, from: peer))
-        } write: { payload in
-            try await upload(payload, to: peer, path: "\(outbound)/\(CloudPayload.yggCapabilityFile)")
-        }
-        #endif
         if groupScope != nil {
             if let failure { throw failure }
             return
@@ -360,7 +405,7 @@ final class CloudSync {
 
     private func receive(peer: Invitation, remote: String, scope: String,
                          onCall: (CallSignal) -> Void, onProfile: (CloudPacket, Date?) -> Void,
-                         onMessage: (ChatEvent) -> Void, groupScope: Set<String>?, onChange: () -> Void) async throws {
+                         onMessage: (ChatEvent) -> Void, groupScope: Set<String>?, beforeMessages: () async throws -> Void, onChange: () -> Void) async throws {
         let first = try await page(peer: peer, remote: remote, offset: 0)
         remoteControls[scope] = Set(first.map(\.name)).intersection(CloudPayload.directFiles)
         if groupScope == nil, let latest = first.first(where: { $0.name.hasPrefix("00000000-") })?.name, readProfiles[scope] != latest,
@@ -404,7 +449,12 @@ final class CloudSync {
             + pending.filter { $0.name.hasPrefix("call-") && !$0.name.hasPrefix("call-0-") }
             + pending.filter { $0.name.hasPrefix("ack-") }
             + pending.filter { !$0.name.hasPrefix("call-") && !$0.name.hasPrefix("ack-") }
+        var signaled = false
         for item in ordered.prefix(32) {
+            if !signaled && !item.name.hasPrefix("call-") {
+                signaled = true
+                try await beforeMessages()
+            }
             try Task.checkCancellation()
             let transfers = IncomingAttachmentTransfers.shared
             let personalNotice = groupScope == nil && (item.size ?? 0) > 16_384
@@ -462,6 +512,7 @@ final class CloudSync {
                 if !incomplete { failure = error }
             }
         }
+        if !signaled { try await beforeMessages() }
         if let failure { throw failure }
     }
 

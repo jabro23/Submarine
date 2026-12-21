@@ -124,7 +124,6 @@ import java.util.Locale
         }) else null
     }
     var lastBounds by remember(chat,timeline.lastOrNull()?.key) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-    val runDeliveries=remember(timeline,uploaded,directInTransit,diskInTransit,repo.identity.id) { mutableMapOf<IntRange,String?>() }
     val appended=rememberAppendedTail(chat,timeline) { it.key }
     val circleBubbleVisits=remember(chat) { mutableSetOf<String>() }
     fun seamAt(index:Int):Boolean=ranges?.get(index)?.let { index>it.rows.first }==true
@@ -452,7 +451,7 @@ import java.util.Locale
         HolidayGarland(deliveryState.holiday,Modifier.align(Alignment.TopCenter).padding(top=statusInset))
         }
         PinNavigation(pins,navigationRows,scrolledBackdrop=scrolledBackdrop)
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        VpnNoticePane(chat,peer!=null,Modifier.weight(1f).fillMaxWidth()) {
         val showEmptyHistory=fullTimeline.isEmpty() && incomingHints.isEmpty()
         if(peer!=null && showEmptyHistory) {
             val explanation=when {
@@ -515,9 +514,6 @@ import java.util.Locale
                 val joinedBubble=run?.let { JoinedBubble(timeline[it.first].key,entry.key) }
                 val runWidth=layout?.width ?: 0
                 val mine=author==repo.identity.id
-                val commonDelivery=if(mine && run!=null) runDeliveries.getOrPut(run) {
-                    slowestDelivery(run.asSequence().flatMap { timeline[it].messages.asSequence() },repo.identity.id,uploaded,directInTransit,diskInTransit)
-                } else null
                 fun neighbourWidth(i:Int)=timeline.getOrNull(i)?.takeIf { it.messages.firstOrNull()?.base?.let { base -> base.origin==author && base.forwarded==group.first().base.forwarded }==true }?.let { displayedWidths[it.key] }
                 val bubbleShape=messageBubbleShape(deliveryState.bubbleStyle,mine,displayedWidths[entry.key],
                     neighbourWidth(index-1),neighbourWidth(index+1),
@@ -528,7 +524,7 @@ import java.util.Locale
                 }.trackVideoAnchor(group.filter { it.base.attachment?.let { file -> file.mime.startsWith("video/") && !file.isVideoCircle }==true }
                     .map { it.base.id },mine)
                 val record:((Int)->Unit)?=if(run!=null || group.size==1) { width -> measurements.natural[entry.key]=width } else null
-                if(group.size > 1) AlbumBubble(repo,group,rowVisible,menu,open,toggle,save,selected,uploaded,deliveryState.deliveryMode,bubbleShape,measure,runWidth,record,showTimes=!tightBottom,lastTimeOnly=tightTop,highlight=pins.highlight,commonDelivery=commonDelivery ?: if(mine) slowestDelivery(group.asSequence(),repo.identity.id,uploaded) else null,joinAbove=joinAbove,joinBelow=joinBelow,joinedBubble=joinedBubble,headerEdge=bubbleShadeEdge,sendingFor=::sending,bubbleTint=if(mine) deliveryState.outgoingBubbleTint else deliveryState.incomingBubbleTint,swipeReply=swipeReply.takeIf { selected.isEmpty() && !editing },replyMotion=replyMotion,replyRun=run?.let { timeline[it.first].key },
+                if(group.size > 1) AlbumBubble(repo,group,rowVisible,menu,open,toggle,save,selected,uploaded,deliveryState.deliveryMode,bubbleShape,measure,runWidth,record,showTimes=!tightBottom,lastTimeOnly=tightTop,highlight=pins.highlight,deliveryFor={ photo -> if(mine) deliveryLabel(photo,repo.identity.id,uploaded,directInTransit,diskInTransit) else null },joinAbove=joinAbove,joinBelow=joinBelow,joinedBubble=joinedBubble,headerEdge=bubbleShadeEdge,sendingFor=::sending,bubbleTint=if(mine) deliveryState.outgoingBubbleTint else deliveryState.incomingBubbleTint,swipeReply=swipeReply.takeIf { selected.isEmpty() && !editing },replyMotion=replyMotion,replyRun=run?.let { timeline[it.first].key },
                     showTransport=deliveryState.showDirectDeliveryIndicator,transportFor=if(deliveryState.showDirectDeliveryIndicator && mine) { photo ->
                         routeMarker(photo)
                     } else null)
@@ -563,7 +559,7 @@ import java.util.Locale
                             spacing=if(gifMessage) 3.dp else 4.dp,
                             mine=mine,edited=message.edited && !message.deleted,
                             timestamp=remember(message.base.timestamp,androidx.compose.ui.platform.LocalConfiguration.current) { SimpleDateFormat("HH:mm",Locale.getDefault()).format(Date(message.base.timestamp)) },
-                            delivery=commonDelivery ?: if(mine) deliveryLabel(message,repo.identity.id,uploaded,directInTransit,diskInTransit) else null,
+                            delivery=if(mine) deliveryLabel(message,repo.identity.id,uploaded,directInTransit,diskInTransit) else null,
                             transport=routeMarker(message)
                                 .takeIf { deliveryState.showDirectDeliveryIndicator && mine && !message.deleted },
                             showTransport=deliveryState.showDirectDeliveryIndicator,
@@ -669,7 +665,6 @@ import java.util.Locale
             }
         }
         FloatingControlVisibility(selected.isEmpty() && editing && (files.isNotEmpty() || preparing),Modifier.align(Alignment.TopCenter).padding(8.dp)) { editBadge(true) }
-        if(peer!=null) VpnNotice(chat,true,scrolledBackdrop)
         val lastAuthor=timeline.lastOrNull()?.messages?.lastOrNull()?.base?.origin
         Box(Modifier.fillMaxSize().zIndex(1f)) {
                 ChatAudioMiniPlayer(lastAuthor!=null && lastAuthor!=repo.identity.id && !list.canScrollForward,

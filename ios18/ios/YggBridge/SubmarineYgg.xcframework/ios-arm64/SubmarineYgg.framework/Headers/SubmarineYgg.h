@@ -15,6 +15,10 @@ bool submarine_ygg_start_transport(const uint8_t *seed, const uint8_t *signing, 
 void submarine_ygg_set_contacts(const char *contacts);
 void submarine_ygg_set_idle(const char *peer, uint8_t closed, uint8_t open);
 bool submarine_ygg_peer_active(const uint8_t *peer);
+bool submarine_ygg_peer_outbound_ready(const uint8_t *peer);
+void submarine_ygg_set_typing(const uint8_t *peer, bool active);
+bool submarine_ygg_peer_typing(const uint8_t *peer);
+bool submarine_ygg_peer_target(const uint8_t *peer, uint8_t *target);
 bool submarine_ygg_connect_peer(const uint8_t *target, const uint8_t *peer);
 void submarine_ygg_ack(uint64_t request, const char *ack);
 bool submarine_ygg_send_message(const uint8_t *target, const uint8_t *peer, const uint8_t *envelope, size_t length, const char *event);
