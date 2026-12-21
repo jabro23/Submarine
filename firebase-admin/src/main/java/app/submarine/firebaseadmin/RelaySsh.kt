@@ -216,7 +216,7 @@ internal class RelaySsh(context:Context) {
             Device(row.getString("id"),row.getString("status"),row.getLong("until"),
                 row.getInt("wake"),row.getInt("call"),row.optString("name").take(160),row.optString("model").take(128),
                 row.optString("profile").takeIf { it.matches(Regex("[a-f0-9]{64}")) }.orEmpty(),
-                if(row.optString("platform")=="ios") "ios" else "android")
+                row.optString("platform").takeIf { it=="ios" || it=="web" } ?: "android")
         },result.getBoolean("operatorConfigured"),result.optString("enrollmentMode").takeIf { it in setOf("manual","automatic","first-time") },
             List(size) { index ->
                 val row=checkNotNull(requests).getJSONObject(index)

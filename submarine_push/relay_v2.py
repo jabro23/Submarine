@@ -664,7 +664,7 @@ def issue_tickets(config, db, remote, account, info, folder, count):
 def admin_devices(db, now):
     rows = db.execute("""
         SELECT d.device,d.profile,d.deadline,d.token IS NOT NULL AS registered,
-               CASE WHEN d.token LIKE 'web|%' THEN 'ios' WHEN d.token LIKE 'ios|%' THEN 'ios' ELSE 'android' END AS platform,
+               CASE WHEN d.token LIKE 'web|%' THEN 'web' WHEN d.token LIKE 'ios|%' THEN 'ios' ELSE 'android' END AS platform,
                wake.count AS wake,call.count AS call,stats.name,stats.model
         FROM v2_devices d
         LEFT JOIN v2_delivery_totals wake ON wake.device=d.device AND wake.kind='wake'
@@ -673,7 +673,7 @@ def admin_devices(db, now):
         ORDER BY d.deadline DESC,d.device
     """)
     return [{"id": row["device"], "until": row["deadline"],
-             **({"platform":"ios"} if row["platform"] == "ios" else {}),
+             **({"platform":row["platform"]} if row["platform"] != "android" else {}),
              "status": ("expired" if row["deadline"] <= now else
                         "registered" if row["registered"] else "pending"),
              "wake": row["wake"] or 0, "call": row["call"] or 0,

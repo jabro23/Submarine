@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="storage_space_used">Storage · space used</string>
+    <string name="storage_disk_free">Free on Disk: %1$s</string>
+    <string name="storage_auto_unused">Automatically clean attachment originals</string>
+    <string name="storage_unused_age">Time without references</string>
+    <string name="storage_limits_only">Only at storage limits</string>
+    <string name="storage_days">%1$d days</string>
+    <string name="storage_unused_hint">Data without live references is removed after the selected interval. Storage pressure allows cleanup after the seven-day grace period. Attachments in history are preserved.</string>
+    <string name="storage_phone">Phone storage</string>
+    <string name="attachment_vault_phone_limit">Storage limit</string>
+    <string name="storage_minimum">Minimum free space</string>
+    <string name="storage_disk_limits">Yandex Disk limits</string>
+    <string name="storage_emergency">Emergency storage recovery</string>
+    <string name="storage_emergency_hint">When an incoming file cannot fit, clear temporary cache and unused originals first. If more space is needed, the oldest read personal messages with attachments may be removed. Pinned, favorite, unread and actively used files are preserved.</string>
+    <string name="storage_cache">Temporary cache</string>
+    <string name="storage_keep_gifs">Keep GIF cache and library</string>
+    <string name="storage_archive_optional">Optional cloud archive</string>
+    <string name="storage_archive_age">Time since last view</string>
+    <string name="storage_archive_now">Move originals to archive</string>
+    <string name="storage_clean_now">Clean unused data now</string>
+    <string name="storage_clean_result">Freed: %1$s (originals: %2$s).</string>
+    <string name="storage_delayed_attachments">Jump to received attachments</string>
+    <string name="storage_delete_queue">Cloud deletion queue: %1$d</string>
+    <string name="storage_unused_pending">Local cleanup is complete. Unused Disk objects will be checked when the network is available and active transfers finish.</string>
+</resources>

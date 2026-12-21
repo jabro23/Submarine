@@ -114,6 +114,8 @@ internal fun parseNickTint(data:String?):NickTint? {
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     internal val publicContactOrigin:String?=null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    internal val invitationHosting:InvitationHosting?=null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     internal val invitationDecisions:List<InvitationDecision> = emptyList(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     internal val invitationReviews:Map<String,List<GroupJoinReview>> = emptyMap(),
@@ -235,6 +237,18 @@ internal fun parseNickTint(data:String?):NickTint? {
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val directProbeOnOpen:Boolean = false,
     val cacheDecryptedAttachments:Boolean = false,
     val attachmentCacheRetentionHours:Int = 168,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val autoOffloadAttachments:Boolean = false,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val attachmentCleanupPending:Boolean = false,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val attachmentOriginalLimitMiB:Int = 0,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val attachmentStoragePolicy:AttachmentStoragePolicy = AttachmentStoragePolicy(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val emergencyAttachmentDeletes:Set<String> = emptySet(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val unusedCleanupPending:Boolean = false,
     val cleanDiskCopiesAtQuota:Boolean = true,
     val chatMacros:List<InstalledChatMacro> = emptyList(),
     val showComposerMacros:Boolean = true,

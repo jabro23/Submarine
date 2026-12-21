@@ -37,6 +37,7 @@ class DiskSyncJob : JobService() {
                         }
                         launch { refreshInvitations { app.publicGroupJoin.refresh() } }
                         launch { refreshInvitations { app.publicGroupJoin.refreshContacts() } }
+                        launch { refreshInvitations { app.publicGroupJoin.refreshHosting() } }
                     }
                     val policy=app.repository.state.value
                     if(policy.sharedFileDays>0 && YandexAccount(app).isSignedIn()) {

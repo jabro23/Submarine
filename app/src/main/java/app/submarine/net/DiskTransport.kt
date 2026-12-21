@@ -142,10 +142,35 @@ class DiskTransport internal constructor(
     private val batchHelloSent=ConcurrentHashMap<String,Long>()
     private val diskQuota=MutableStateFlow(DiskQuotaStatus())
     val quotaStatus=diskQuota.asStateFlow()
+    @Volatile private var lastAppDiskUsage:Long=0
     private val progressLock = Any()
     private val receipts=DiskReceipts(context)
     private val archiveMutex=Mutex()
     private val historyArchive=DiskHistoryArchive(repo,api,receipts)
+    internal val attachmentArchive by lazy {
+        AttachmentArchiveStore(YandexAttachmentArchiveStorage(api,mayTransfer={ !callHandshakeInProgress() },
+            mayUpload={ attachmentMaintenanceIdle() && !attachmentDiskPressure() }),
+            { name,bytes -> repo.cloudCrypto.encryptHistory(name,bytes) },
+            { name,bytes -> repo.cloudCrypto.decryptHistory(name,bytes) })
+    }
+    internal suspend fun attachmentArchiveAvailable():Boolean =
+        repo.ready.value && repo.state.value.diskPath.isNotEmpty() && attachmentMaintenanceIdle() &&
+            context.getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork!=null &&
+            api.rateLimitRemainingMillis()==0L && account.isSignedIn()
+    private fun attachmentMaintenanceIdle():Boolean {
+        if(callHandshakeInProgress()) return false
+        val call=(context.applicationContext as? app.submarine.SubmarineApp)
+            ?.takeIf { !app.submarine.BuildConfig.GROUP_BOT && it.repository===repo }?.calls?.state?.value
+        if(call?.phase==CallPhase.ACTIVE) return false
+        val state=repo.state.value
+        val recent=System.currentTimeMillis()-90_000L
+        return state.outbox.none { (state.events.eventById(it)?.timestamp ?: 0L)>=recent }
+    }
+    internal fun attachmentDiskPressure():Boolean {
+        val policy=repo.state.value.attachmentStoragePolicy
+        val status=diskQuota.value
+        return status.knownFull || policy.diskPressure(lastAppDiskUsage,status.quota?.free ?: Long.MAX_VALUE)
+    }
     private val scope = CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private val internetSignals=java.util.concurrent.ConcurrentHashMap<String,InternetSignal>()
     private val internetProbes=ConcurrentHashMap<String,DirectReadiness>()
@@ -205,6 +230,7 @@ class DiskTransport internal constructor(
         }
         internet?.focus(peer)
     }
+    internal fun isAttachmentChatActive(chat:String)=focusedInternetPeer==chat || focusedGroup==chat
     internal fun inspectInternetChat(peer:String) { internet?.inspect(peer) }
     internal fun noteInternetTyping(peer:String,active:Boolean) { internet?.typing(peer,active) }
     internal fun cancelPendingInternetAfterCall(peer:String) {
@@ -241,6 +267,8 @@ class DiskTransport internal constructor(
     private val attachmentRetry = java.util.concurrent.ConcurrentHashMap<String,Long>()
     private val attachmentJobs = java.util.concurrent.ConcurrentHashMap<String,Job>()
     private val attachmentDirectFallback=ConcurrentHashMap<String,Long>()
+    private val attachmentFailedRoutes=ConcurrentHashMap<String,Pair<String?,String?>>()
+    private val receiptRepairNext=ConcurrentHashMap<String,Long>()
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val receiveWake = Channel<Unit>(Channel.CONFLATED)
     internal fun networkChanged() {
@@ -362,7 +390,7 @@ class DiskTransport internal constructor(
     )
     suspend fun retryEvent(id:String) = mutex.withLock {
         val event=repo.state.value.events.find { it.id==id } ?: return@withLock
-        attachmentDirectFallback.remove(id);attachmentRetry.remove(id); retryAfter.remove(event.chatId); wake.trySend(Unit)
+        attachmentDirectFallback.remove(id);attachmentFailedRoutes.remove(id);attachmentRetry.remove(id); retryAfter.remove(event.chatId); wake.trySend(Unit)
     }
     suspend fun cancelEvent(id:String) = mutex.withLock {
         val event=repo.state.value.events.find { it.id==id } ?: return@withLock
@@ -436,7 +464,7 @@ class DiskTransport internal constructor(
             repo.configureDisk("","")
             receipts.clear()
         }
-        knownRoots.clear(); sentOnline.clear(); liveProfileModified.clear(); profileReadAt.clear(); macroRead.clear(); macroUploaded.clear(); attachmentRetry.clear();attachmentDirectFallback.clear()
+        knownRoots.clear(); sentOnline.clear(); liveProfileModified.clear(); profileReadAt.clear(); macroRead.clear(); macroUploaded.clear(); attachmentRetry.clear();attachmentDirectFallback.clear();attachmentFailedRoutes.clear();receiptRepairNext.clear()
         profileUploaded.clear(); tintUploaded.clear()
         directOffers.values.forEach { it.cancel() }
         directOffers.clear()
@@ -522,12 +550,29 @@ class DiskTransport internal constructor(
                 launch {
                     while(isActive) {
                         delay(5*60*1000L)
-                        if(!repo.ready.value || historyRestore.value?.running==true || !account.isSignedIn() || api.rateLimitRemainingMillis()>0L ||
-                            diskQuota.value.level in setOf(DiskQuotaLevel.CRITICAL,DiskQuotaLevel.FULL)) continue
+                        if(!repo.ready.value || historyRestore.value?.running==true || !account.isSignedIn() || api.rateLimitRemainingMillis()>0L) continue
                         try {
-                            archiveMutex.withLock {
-                                loadProgress()
-                                historyArchive.backup()
+                            if(diskQuota.value.level !in setOf(DiskQuotaLevel.CRITICAL,DiskQuotaLevel.FULL)) {
+                                archiveMutex.withLock {
+                                    loadProgress()
+                                    historyArchive.backup()
+                                }
+                            }
+                            if(attachmentMaintenanceIdle()) {
+                                if(repo.state.value.unusedCleanupPending) {
+                                    repo.cleanUnusedAttachments(manual=true)
+                                    if(repo.attachmentArchiveAvailable()) {
+                                        val removed=cleanDeliveredDiskCopies(pressure=true)
+                                        if(removed<4 && attachmentMaintenanceIdle() && repo.attachmentArchiveAvailable())
+                                            repo.unusedCleanupPending(false)
+                                    }
+                                }
+                                else if(repo.state.value.attachmentCleanupPending) repo.resumeAttachmentCleanup()
+                                else if(repo.state.value.autoOffloadAttachments) repo.cleanAttachmentVault(manual=false)
+                                else repo.collectUnusedAttachmentArchives()
+                                if((repo.state.value.attachmentStoragePolicy.autoCleanUnused ||
+                                    repo.state.value.emergencyAttachmentDeletes.isNotEmpty()) && !callHandshakeInProgress())
+                                    cleanDeliveredDiskCopies()
                             }
                         } catch(e:CancellationException) { throw e }
                         catch(e:Exception) { app.submarine.Diagnostics.warning { "text history backup failed: ${e.javaClass.simpleName}" } }
@@ -771,7 +816,7 @@ class DiskTransport internal constructor(
     }
 
 
-    internal suspend fun checkAppDiskUsage():DiskAppUsage = api.appUsage()
+    internal suspend fun checkAppDiskUsage():DiskAppUsage = api.appUsage().also { lastAppDiskUsage=it.bytes }
 
     suspend fun refreshDiskQuota(manualCleanup:Boolean=false) = quotaMutex.withLock {
         diskQuota.value=diskQuota.value.copy(loading=true,error=false)
@@ -789,10 +834,12 @@ class DiskTransport internal constructor(
             val full=diskQuota.value.knownFull && before==null
             diskQuota.value=diskQuota.value.copy(quota=before,knownFull=full,cleanupFailed=false,
                 needsQuotaPermission=before==null,error=before==null)
-            val critical=full || before?.level in setOf(DiskQuotaLevel.CRITICAL,DiskQuotaLevel.FULL)
+            val policy=repo.state.value.attachmentStoragePolicy
+            val appUsage=if(policy.diskLimitMiB>0) checkAppDiskUsage().bytes else 0L
+            val critical=full || policy.diskPressure(appUsage,before?.free ?: Long.MAX_VALUE)
             if(manualCleanup || (critical && repo.state.value.cleanDiskCopiesAtQuota)) {
                 cleaning=true
-                val removed=cleanDeliveredDiskCopies()
+                val removed=cleanDeliveredDiskCopies(pressure=true)
                 val after=if(removed>0 && before!=null) readQuota() else before
                 diskQuota.value=DiskQuotaStatus(quota=after,cleanupChecked=true,removed=removed,loading=true,
                     needsQuotaPermission=after==null,error=after==null,knownFull=full && removed==0)
@@ -807,7 +854,8 @@ class DiskTransport internal constructor(
         }
     }
 
-    private suspend fun cleanDeliveredDiskCopies():Int = mutex.withLock {
+    private suspend fun cleanDeliveredDiskCopies(pressure:Boolean=false):Int = mutex.withLock {
+        if(!attachmentMaintenanceIdle()) return@withLock 0
         val state=repo.state.value
         val owner=repo.identity.id
         val prefix="app:/submarine-"
@@ -817,13 +865,31 @@ class DiskTransport internal constructor(
         val edited=state.events.asSequence().filter { it.kind==Kind.EDIT && it.origin==owner }
             .mapTo(hashSetOf()) { it.chatId to it.messageId }
         val now=System.currentTimeMillis()
+        val referenced=app.submarine.data.attachmentVaultPlan(state,owner).referencedHashes
         val candidates=state.events.asSequence().filter { it.chatId in peers && it.id !in progress!!.purgedAttachments }
-            .filter { eligibleDiskAttachmentCopy(it,owner,state.delivered,state.outbox,now) && (it.chatId to it.messageId) !in edited }
+            .filter { it.kind==Kind.MESSAGE && it.origin==owner && it.attachment!=null &&
+                validId(it.id) && it.timestamp in 1..(now-7L*24*60*60*1000) &&
+                it.id in state.delivered && it.id !in state.outbox && (it.chatId to it.messageId) !in edited }
+            .filter { it.attachment?.sha256 !in referenced }
             .sortedBy { it.timestamp }.take(12).toList()
         var removed=0
+        for(id in state.emergencyAttachmentDeletes.take(4)) {
+            if(!attachmentMaintenanceIdle()) break
+            val event=repo.state.value.events.eventById(id) ?: continue
+            val latest=repo.state.value
+            if(event.origin!=owner || event.kind!=Kind.MESSAGE || event.attachment==null ||
+                id !in latest.hiddenMessages || id !in latest.delivered || id in latest.outbox ||
+                !validId(id) || event.chatId !in peers ||
+                event.attachment.sha256 in app.submarine.data.attachmentVaultPlan(latest,owner).referencedHashes) continue
+            try { api.remove("${state.diskPath}/${pair(owner,event.chatId)}/$id.bin") }
+            catch(e:DiskHttpException) { if(e.status!=404) throw e }
+            repo.completeEmergencyAttachmentDelete(id)
+            removed++
+        }
         for(event in candidates) {
-            if(removed>=4) break
-            if(!repo.hasIntactVaultAttachment(owner,requireNotNull(event.attachment))) continue
+            if(removed>=4 || !attachmentMaintenanceIdle()) break
+            val attachment=requireNotNull(event.attachment)
+            if(!repo.unusedAttachmentEligible(attachment,pressure)) continue
             val path="${state.diskPath}/${pair(owner,event.chatId)}/${event.id}.bin"
             val exists=try {
                 val file=api.api("GET","/resources",mapOf("path" to path,"fields" to "type,size"))
@@ -841,12 +907,13 @@ class DiskTransport internal constructor(
                     ?.takeIf(::validId)?.let { it to event } }
                 .groupBy({it.first},{it.second})
             for((id,copies) in shared) {
-                if(removed>=4) break
+                if(removed>=4 || !attachmentMaintenanceIdle()) break
                 if(copies.all { it.id in progress!!.purgedAttachments } || copies.any {
-                    it.id !in state.delivered || it.id in state.outbox || it.timestamp !in 1..(now-AGE_OF_COPY_MS)
+                    it.id !in state.delivered || it.id in state.outbox || it.timestamp !in 1..(now-7L*24*60*60*1000)
                 }) continue
                 val file=requireNotNull(copies.first().attachment)
-                if(!repo.hasIntactVaultAttachment(owner,file)) continue
+                if(file.sha256 in referenced) continue
+                if(!repo.unusedAttachmentEligible(file,pressure)) continue
                 val root="${state.diskPath}/group-media"
                 groupBlobLock(id).withLock {
                     api.remove("$root/$id.bin")
@@ -883,6 +950,7 @@ class DiskTransport internal constructor(
             val pendingReceiptPeers=progress!!.pendingAcks.keys.mapTo(hashSetOf()) { it.substringBefore(':') }
             val state=repo.state.value
             if(attachmentDirectFallback.isNotEmpty()) attachmentDirectFallback.keys.retainAll(state.outbox.toSet())
+            if(attachmentFailedRoutes.isNotEmpty()) attachmentFailedRoutes.keys.retainAll(state.outbox.toSet())
             val focus=focusedInternetPeer
             val recent=System.currentTimeMillis()-90_000L
             val freshPeers=state.outbox.asSequence().filterNot(progress!!.uploaded::contains)
@@ -1403,6 +1471,7 @@ class DiskTransport internal constructor(
         if(state.events.any { it.id==event.id && it.origin==peer.id }) return packet
         val group=state.groups.find { it.id==wire.group } ?: error("Состав группы ещё не получен")
         require(!group.closed && !group.invited && peer.id in group.members && repo.identity.id in group.members)
+        repo.expectIncomingAttachment(peer.id,line.id,wire.group,line.text)
         val encrypted=attachmentDownloads.withPermit {
             api.download(peer.diskUrl,"/group-media/${line.id}.bin",maxBytes=file.size+16)
         }
@@ -1454,7 +1523,21 @@ class DiskTransport internal constructor(
 
         val currentProfiles=currentCloudProfileFiles(names,timestamps)
         val modified=timestamps[LIVE_PROFILE].orEmpty()
-        val recorded=receipts.recordedNames(peer.id,names)
+        var recorded=receipts.recordedNames(peer.id,names)
+        val repairNow=android.os.SystemClock.elapsedRealtime()
+        if(!historyOnly && !onlyCalls && contact && (receiptRepairNext[peer.id] ?: 0L)<=repairNow) {
+            receiptRepairNext[peer.id]=repairNow+60_000
+            val latest=repo.state.value
+            val repair=recorded.asSequence().filter { it.endsWith(".bin") || it.endsWith(".meta") }
+                .filter { recentDiskPublication(timestamps[it].orEmpty(),System.currentTimeMillis()-30L*24*60*60*1000) }
+                .map { it.substringBeforeLast('.') }.filter(::validId).distinct()
+                .filter { id -> id !in latest.hiddenMessages && latest.events.eventById(id)==null && "repair:${peer.id}:$id" !in receipts }
+                .take(8).toList()
+            var reopened=false
+            for(id in repair) if(receipts.reopenMissingEvent(peer.id,id)) reopened=true
+            if(reopened)
+                recorded=receipts.recordedNames(peer.id,names)
+        }
         val historic=names.mapNotNull { name ->
             if(name in recorded) null else
                 historyPacketTime(name,timestamps[name].orEmpty(),cutoff)?.let { name to it }
@@ -1525,13 +1608,16 @@ class DiskTransport internal constructor(
                 val profile = name.startsWith("00000000-")
                 if(!profile && !isDiskControlFile(name) && marker in receipts) continue
                 if(name==LIVE_PROFILE && modified.isEmpty() && (profileReadAt[peer.id] ?: 0L) > android.os.SystemClock.elapsedRealtime()) continue
+                val transferStarted=android.os.SystemClock.elapsedRealtime()
+                val neutral=!historyOnly && contact && validId(name.removeSuffix(".bin")) && name.endsWith(".bin")
                 val bytes = prefetched[name] ?: if(historyOnly) error("Пакет истории не загружен") else try {
+                    if(neutral) repo.anonymousIncomingAttachment(peer.id,true)
                     mailbox.download(peer.diskUrl,"$remote/$name")
                 } catch(e:Exception) {
                     if(name.endsWith(".bin") && (e is java.net.UnknownHostException || e is java.net.SocketTimeoutException))
                         binaryDownloadRetryAt=android.os.SystemClock.elapsedRealtime()+300_000L
                     throw e
-                }
+                } finally { if(neutral) repo.anonymousIncomingAttachment(peer.id,false) }
                 val payload=decodeMailboxPayload(peer,bytes)
                 if(!historyOnly) payload.regularSmallFiles?.let { readable ->
                     val publishedAt=runCatching { OffsetDateTime.parse(timestamps[name].orEmpty().substringBefore('/')).toInstant().toEpochMilli() }.getOrNull()
@@ -1624,6 +1710,10 @@ class DiskTransport internal constructor(
                         continue
                     }
                     val packet=readGroupBlob(peer,rawPacket,payload.groupBlob)
+                    packet.event?.takeIf { it.kind==Kind.MESSAGE && it.attachment!=null && !historyOnly }?.let {
+                        repo.expectIncomingAttachment(peer.id,it.id,text=it.text,
+                            immediate=android.os.SystemClock.elapsedRealtime()-transferStarted>=700)
+                    }
                     val tint=if(personal && !profile && packet.event==null && packet.call==null) parseNickTint(packet.data) else null
                     val publishedAt=historic[name]
                     val before=repo.state.value
@@ -1641,7 +1731,8 @@ class DiskTransport internal constructor(
                     }
                     val received = if(tint==null) repo.receive(peer.id,packet,publishedAt,presencePulse=name==LIVE_PROFILE && !historyOnly)
                         else { if(publishedAt==null) repo.receiveNickTint(peer.id,tint); null }
-                    if(received==app.submarine.data.IncomingEventResult.RetryLater) {
+                    if(received==app.submarine.data.IncomingEventResult.RetryLater ||
+                        received==app.submarine.data.IncomingEventResult.IdentityConflict) {
                         deferredPacket=IllegalStateException("Packet admission deferred")
                     }
                     val ack=received?.acknowledgment
@@ -1750,18 +1841,42 @@ class DiskTransport internal constructor(
         catch(_:Exception) { yggAdvertised[peer.id]=address to (now+30_000) }
     }
 
-    private suspend fun preferredAttachmentRoute(peer:Peer,event:Event,priority:DirectMessagePriority):Boolean {
-        if(callHandshakeInProgress()) return false
+    private suspend fun preferredAttachmentRoute(peer:Peer,event:Event,priority:DirectMessagePriority):DirectAttachmentAttempt {
+        if(event.id in repo.state.value.delivered) return DirectAttachmentAttempt.DELIVERED
+        if(callHandshakeInProgress()) return DirectAttachmentAttempt.BUSY
         val rtcFirst=!priority.prefersYggdrasil(direct.hasDirectWebRtc(peer.id))
-        return if(rtcFirst) internet?.sendAttachment(peer,event)==true || direct.yggdrasil.sendAttachment(peer,event)
-            else direct.yggdrasil.sendAttachment(peer,event) || internet?.sendAttachment(peer,event)==true
+        val rtc:suspend ()->DirectAttachmentAttempt={ internet?.sendAttachment(peer,event) ?: DirectAttachmentAttempt.UNAVAILABLE }
+        val ygg:suspend ()->DirectAttachmentAttempt={ direct.yggdrasil.sendAttachment(peer,event) }
+        return if(rtcFirst) attemptDirectAttachment(rtc,ygg) else attemptDirectAttachment(ygg,rtc)
     }
 
-    private fun startActiveAttachment(peer:Peer,event:Event,priority:DirectMessagePriority) {
+    private suspend fun attachmentRoutes(peer:String)=
+        (internet?.attachmentRouteToken(peer) to direct.yggdrasil.attachmentRouteToken(peer))
+
+    private suspend fun directAttachmentReady(peer:String,id:String):Boolean {
+        val routes=attachmentRoutes(peer)
+        if(routes.first==null && routes.second==null) return false
+        return (attachmentDirectFallback[id] ?: 0L)<=android.os.SystemClock.elapsedRealtime() ||
+            attachmentFailedRoutes[id]!=routes
+    }
+
+    private fun startActiveAttachment(peer:Peer,event:Event) {
         val key=peer.id+":"+event.id
         val worker=scope.launch(start=CoroutineStart.LAZY) {
             try {
-                if(!preferredAttachmentRoute(peer,event,priority)) attachmentDirectFallback[event.id]=android.os.SystemClock.elapsedRealtime()+15_000L
+                while(event.id in repo.state.value.outbox) {
+                    val routes=attachmentRoutes(peer.id)
+                    val result=preferredAttachmentRoute(peer,event,repo.state.value.directMessagePriority)
+                    if(result==DirectAttachmentAttempt.BUSY || result==DirectAttachmentAttempt.IN_PROGRESS) {
+                        delay(350)
+                        continue
+                    }
+                    if(!result.defersCloud) {
+                        attachmentFailedRoutes[event.id]=routes
+                        attachmentDirectFallback[event.id]=android.os.SystemClock.elapsedRealtime()+5_000L
+                    }
+                    break
+                }
             } finally { transferProgress.update { it-event.id } }
         }
         if(attachmentJobs.putIfAbsent(key,worker)==null) {
@@ -1779,12 +1894,10 @@ class DiskTransport internal constructor(
         val saved=progress!!
         val pending=own.outbox.asSequence().mapNotNull { own.events.eventById(it) }
             .filter { it.chatId==peer.id && (contact || own.allowsScopedGroupEvent(repo.identity.id,peer.id,it)) }.toList()
-        val directNow=android.os.SystemClock.elapsedRealtime()
         if(contact && !callHandshakeInProgress() && (direct.hasDirectWebRtc(peer.id) || direct.yggdrasil.hasActiveRoute(peer.id)) &&
             attachmentJobs.keys.none { it.startsWith(peer.id+":") }) {
-            pending.firstOrNull { it.attachment!=null && it.kind in setOf(Kind.MESSAGE,Kind.EDIT) && it.id !in own.delivered &&
-                (attachmentDirectFallback[it.id] ?: 0L)<=directNow && (attachmentRetry[it.id] ?: 0L)<=directNow }?.let {
-                startActiveAttachment(peer,it,own.directMessagePriority)
+            pending.firstOrNull { it.attachment!=null && it.kind in setOf(Kind.MESSAGE,Kind.EDIT) && it.id !in own.delivered }?.let {
+                if(directAttachmentReady(peer.id,it.id)) startActiveAttachment(peer,it)
             }
         }
         val directControl=internetSignals.containsKey(peer.id) || internetProofRequests.containsKey(peer.id) || internetProbes.containsKey(peer.id)
@@ -1954,14 +2067,27 @@ class DiskTransport internal constructor(
                     attachmentUploads.withPermit {
                         val allowed=groupMailboxPublication(peer.id,listOf(event))
                         if(event.id !in repo.state.value.outbox || allowed?.invoke()==false) return@withPermit
-                        if(contact && event.id !in progress!!.uploaded &&
-                            (attachmentDirectFallback[event.id] ?: 0L)<=android.os.SystemClock.elapsedRealtime() &&
-                            preferredAttachmentRoute(peer,event,own.directMessagePriority)) return@withPermit
+                        suspend fun tryDirectBeforeCloud():Boolean {
+                            if(!contact || event.kind !in setOf(Kind.MESSAGE,Kind.EDIT)) return false
+                            if(event.id !in repo.state.value.outbox) return true
+                            if(callHandshakeInProgress()) return true
+                            if(event.id in progress!!.uploaded || !directAttachmentReady(peer.id,event.id)) return false
+                            val routes=attachmentRoutes(peer.id)
+                            val result=preferredAttachmentRoute(peer,event,repo.state.value.directMessagePriority)
+                            if(result.defersCloud) {
+                                delay(350)
+                                return true
+                            }
+                            attachmentFailedRoutes[event.id]=routes
+                            attachmentDirectFallback[event.id]=android.os.SystemClock.elapsedRealtime()+5_000L
+                            return false
+                        }
+                        if(tryDirectBeforeCloud()) return@withPermit
                         val blob=if(event.isGroupWire("meshLine")) {
                             groupBlobFor(event,requireNotNull(allowed)) ?: return@withPermit
                         } else null
                         val bytes=if(blob==null) repo.attachmentBytes(repo.identity.id,requireNotNull(event.attachment)) else null
-                        if(event.id !in repo.state.value.outbox) return@withPermit
+                        if(event.id !in repo.state.value.outbox || tryDirectBeforeCloud()) return@withPermit
                         val payload=CloudPayload(packet=Packet(name=own.name,status=publishedStatus,event=event),groupBlob=blob)
                         if(!uploadEvent(peer,event.id,payload,bytes)) return@withPermit
                         sendErrors.remove(event.id)

@@ -146,6 +146,8 @@ class RelayV2Tests(unittest.TestCase):
         register = {"profile": bob.uid, "spki": b64(bob.spki), "token": web_token,
                     "platform": "web", "allow": {"wake": [alice.uid], "call": []}}
         self.ingest(recipient, "register", self.slot(recipient, "register", "register", register))
+        devices = {entry["id"]: entry for entry in admin_devices(self.db, self.now)}
+        self.assertEqual(devices[recipient.device]["platform"], "web")
         self.ingest(sender, "wake", self.signal(sender, "wake", [bob.uid]))
         self.db.execute("INSERT OR REPLACE INTO v2_meta VALUES ('fcm_pause',?)",
                         (str(self.now+60_000),))

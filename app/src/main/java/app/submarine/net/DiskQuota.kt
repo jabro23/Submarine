@@ -63,7 +63,7 @@ internal suspend fun countDiskAppUsage(
                 if(name.isEmpty() || name=="." || name==".." || '/' in name || '\\' in name) continue
                 if(folder==root) {
                     if(entry.directory) {
-                        if(!name.startsWith("submarine-") || !validId(name.removePrefix("submarine-").removeSuffix("-history"))) continue
+                        if(!name.startsWith("submarine-") || !validId(name.removePrefix("submarine-").removeSuffix("-history").removeSuffix("-attachments-v1"))) continue
                     } else {
                         val suffix=name.removePrefix("submarine-share-")
                         if(suffix==name || suffix.getOrNull(36)!='-' || !validId(suffix.take(36))) continue

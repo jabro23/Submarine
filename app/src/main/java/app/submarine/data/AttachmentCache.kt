@@ -184,13 +184,13 @@ class AttachmentCache(private val context: Context) {
         originalsLock.withLock { clearOriginalsLocked() }
     }
 
-    internal suspend fun prune(hours: Int, plaintextEnabled: Boolean) = withContext(Dispatchers.IO) {
+    internal suspend fun prune(hours: Int, plaintextEnabled: Boolean,keepGifs:Boolean=true) = withContext(Dispatchers.IO) {
         mutex.withLock {
             waveLock.withLock {
                 val now=System.currentTimeMillis()
                 if(hours>0) {
                     val files=disk.listFiles().orEmpty().filter {
-                        it.isFile && !it.name.startsWith("file-gif-") && expired(it,hours,now)
+                        it.isFile && (!keepGifs || !it.name.startsWith("file-gif-") && !it.name.startsWith("gif-poster-")) && expired(it,hours,now)
                     }
                     if(files.isNotEmpty()) {
                         files.forEach { it.delete() }

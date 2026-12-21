@@ -108,6 +108,9 @@ import kotlinx.coroutines.launch
         YandexSetup()
         DiskHistoryRestoreSettings()
         val state by repo.state.collectAsState()
+        var invitationHosting by remember { mutableStateOf(false) }
+        val invitationClient=(context.applicationContext as app.submarine.SubmarineApp).publicGroupJoin
+        if(invitationHosting) InvitationHostingDialog(repo,invitationClient) { invitationHosting=false }
         if(!app.submarine.BuildConfig.GROUP_BOT) DirectMessagePrioritySettings(repo,state)
         SettingsHeading(stringResource(LocalizedStrings.ui_2_notifications_and_background_work))
         EconomyReceptionSettings(showHintWhenOff=true)
@@ -137,6 +140,11 @@ import kotlinx.coroutines.launch
         else SettingsActionButton(stringResource(LocalizedStrings.ui_allow_installation_of_updates)) {
             openSettings(PermissionResult(LocalizedStrings.permission_install_updates,false,updatePermissionIntent(context)))
         }
+        Spacer(Modifier.height(12.dp))
+        SettingsHeading("Облачные приглашения (необязательно)")
+        InvitationHostingMenuOption(state) { invitationHosting=true }
+        SettingsHint("Сервер позволяет создавать ссылки для двустороннего добавления контактов и вступления в группы. Получатель отправляет заявку, владелец подтверждает её. Обычные QR-приглашения работают и без этой настройки.")
+        Spacer(Modifier.height(12.dp))
         SettingsHeading(stringResource(LocalizedStrings.ui_5_vk_turn_optionally))
         VkTurnSettings()
     }

@@ -123,6 +123,7 @@
         <receiver android:name=".ui.AudioNotice" android:exported="false" />
         <receiver android:name=".CallActionReceiver" android:exported="false" />
         <receiver android:name=".NotificationActionReceiver" android:exported="false" />
+        <receiver android:name=".PublicInvitationActionReceiver" android:exported="false" />
         <service android:name=".TrainReminderService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-started train departure countdown with a persistent stop action and scheduled alerts. Stops when the last tracked train departs or is cancelled." />
         </service>

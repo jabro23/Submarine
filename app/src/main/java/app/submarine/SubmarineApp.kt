@@ -32,6 +32,7 @@ class SubmarineApp : Application() {
     internal val publicGroupJoin by lazy {
         app.submarine.net.PublicGroupJoinClient(repository,notify=groupJoinNotifications::update).also {
             it.notifyContacts=groupJoinNotifications::updateContacts
+            it.canAutoApprove={ !MessageNotifications.protected(this) }
         }
     }
     private val incomingScope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
@@ -108,6 +109,14 @@ class SubmarineApp : Application() {
         incomingScope.launch {
             repository.ready.first { it }
             publicGroupJoin.restoreReviews()
+            launch { appLock.state.collect { publicGroupJoin.restoreReviews() } }
+            launch {
+                combine(repository.state,profileSession.signedOut) { state,signedOut ->
+                    !signedOut && state.invitationHosting?.let {
+                        it.token.isNotBlank() && it.lastRenewalAttempt>0 && !it.webVerified
+                    }==true
+                }.distinctUntilChanged().collect(groupJoinNotifications::updateHostingSession)
+            }
             combine(BackgroundConnection.visibleState,BackgroundConnection.active,profileSession.signedOut) { visible,active,signedOut ->
                 !signedOut && (visible || active)
             }.distinctUntilChanged().collectLatest { shouldPoll ->
@@ -118,6 +127,9 @@ class SubmarineApp : Application() {
                     try { publicGroupJoin.refreshContacts() }
                     catch(e:CancellationException) { throw e }
                     catch(_:Exception) { /* The next poll retries temporary errors. */ }
+                    try { publicGroupJoin.refreshHosting() }
+                    catch(e:CancellationException) { throw e }
+                    catch(_:Exception) { /* The account screen exposes errors on manual verification. */ }
                     delay(20_000)
                 }
             }
@@ -189,7 +201,7 @@ class SubmarineApp : Application() {
                 }
             }
             val policy=repository.state.value
-            try { repository.attachmentCache.prune(policy.attachmentCacheRetentionHours,repository.persistentOriginalsAllowed()) }
+            try { repository.attachmentCache.prune(policy.attachmentCacheRetentionHours,repository.persistentOriginalsAllowed(),policy.attachmentStoragePolicy.preserveGifCache) }
             catch(e: CancellationException) { throw e }
             catch(_: Exception) { Diagnostics.warning { "attachment cache cleanup failed" } }
             repository.state.map { it.attachmentCacheRetentionHours }.distinctUntilChanged().collect { hours ->

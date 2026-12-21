@@ -107,6 +107,7 @@ import kotlinx.coroutines.withTimeoutOrNull
                 }
             }
             if(status.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text(stringResource(Strings.storage_delete_queue,state.emergencyAttachmentDeletes.size),style=MaterialTheme.typography.bodyMedium)
             if(status.error) SettingsHint(stringResource(when {
                 status.cleanupFailed -> Strings.disk_quota_cleanup_error
                 status.needsQuotaPermission -> Strings.disk_quota_scope_hint

@@ -1,0 +1,914 @@
+import CryptoKit
+import Foundation
+import SwiftData
+
+private final class TestMailbox: CloudMailbox {
+    var offline = false
+    var lostAcknowledgements = false
+    var unavailableObjects = Set<String>()
+    var timedOutListURLs = Set<String>()
+    var objects: [String: Data] = [:]
+    private var folders = Set<String>()
+
+    func ensure(_ path: String) async throws {
+        if offline { throw URLError(.notConnectedToInternet) }
+        folders.insert(path)
+    }
+
+    private func local(_ publicURL: String, _ path: String) -> String {
+        "app:/" + publicURL.split(separator: "/").last! + path
+    }
+
+    func list(publicURL: String, path: String, offset: Int) async throws -> [String] {
+        if offline { throw URLError(.notConnectedToInternet) }
+        if timedOutListURLs.contains(publicURL) { throw URLError(.timedOut) }
+        let root = local(publicURL, path)
+        guard folders.contains(root) else { throw DiskError(status: 404) }
+        return Array(objects.keys.filter { $0.hasPrefix(root + "/") }.sorted()
+            .dropFirst(offset).prefix(DiskAPI.pageSize).map { String($0.dropFirst(root.count + 1)) })
+    }
+
+    func download(publicURL: String, path: String) async throws -> Data {
+        let key = local(publicURL, path)
+        guard !unavailableObjects.contains(key), let data = objects[key] else { throw DiskError(status: 404) }
+        return data
+    }
+
+    func upload(path: String, bytes: Data) async throws {
+        if offline { throw URLError(.notConnectedToInternet) }
+        if lostAcknowledgements, path.split(separator: "/").last!.hasPrefix("ack-") { return }
+        objects[path] = bytes
+    }
+}
+
+@MainActor
+private final class TestDirectTransport: DirectMessageTransport {
+    var sent: [String] = []
+    var attachmentBusy = false
+    var attachmentAvailable = false
+    var attachmentFailed = false
+    func request(_ peer: String) {}
+    func attachmentState(eventID: String, peer: String) -> DirectAttachmentState {
+        if attachmentFailed { return .failed }
+        if attachmentBusy { return .busy }
+        return attachmentAvailable ? .ready : .unavailable
+    }
+    func send(_ event: ChatEvent, to peer: Invitation) -> Bool {
+        if event.attachment != nil { attachmentBusy = true }
+        sent.append(event.id)
+        return true
+    }
+    func exchange(peer: Invitation, crypto: CloudCrypto, store: ChatStore, files: Set<String>,
+                  read: (String) async throws -> CloudPayload,
+                  write: (String, CloudPayload) async throws -> Void) async {}
+    func stop() {}
+}
+
+@main
+struct ChatRecovery {
+    @MainActor
+    static func main() async throws {
+        let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        let model = Schema([ChatRecord.self, DiskReceipt.self])
+        let storageKey = SymmetricKey(data: Data(repeating: 3, count: 32))
+        if CommandLine.arguments.count == 4, let count = Int(CommandLine.arguments[3]), count > 0 {
+            let config = ModelConfiguration(schema: model, url: directory.appendingPathComponent("scale-\(count).store"),
+                                            cloudKitDatabase: .none)
+            if CommandLine.arguments[2] == "seed" {
+                try seed(model: model, config: config, key: storageKey, count: count)
+            } else {
+                try scale(model: model, config: config, key: storageKey, count: count)
+            }
+            return
+        }
+        let mailbox = TestMailbox()
+
+        func store(_ name: String) throws -> ChatStore {
+            let config = ModelConfiguration(schema: model, url: directory.appendingPathComponent(name + ".store"),
+                                            cloudKitDatabase: .none)
+            let container = try ModelContainer(for: model, configurations: [config])
+            let context = ModelContext(container)
+            context.autosaveEnabled = false
+            return ChatStore(context: context, key: storageKey)
+        }
+
+        func identity(_ byte: UInt8) throws -> CloudCrypto {
+            try CloudCrypto(signing: .init(rawRepresentation: Data(repeating: byte, count: 32)),
+                            encryption: .init(rawRepresentation: Data(repeating: byte + 1, count: 32)),
+                            keyID: UInt32(byte))
+        }
+
+        func account(_ name: String) -> DiskAccount {
+            DiskAccount(token: "synthetic", path: "app:/submarine-\(name)",
+                        publicURL: "https://disk.yandex.ru/d/submarine-\(name)")
+        }
+
+        func invitation(_ name: String, _ crypto: CloudCrypto, _ own: String) throws -> Invitation {
+            let link = try Invitation.create(name: name, hosts: [], key: crypto.signing,
+                                             cloud: (account(name).publicURL, crypto.publicKey))
+            return try Invitation.parse(link, own: own)
+        }
+
+        let alice = try identity(4)
+        let bob = try identity(7)
+        do {
+            let contactLink = try Invitation.create(name: "alice", hosts: [], key: alice.signing)
+            let compactLink = try Invitation.create(name: "alice", hosts: [], key: alice.signing, compact: true)
+            let address = try GroupJoinAddress.parse("https://groups.example/j/" + String(repeating: "a", count: 32))
+            precondition(InvitationLink.find(in: "中文だけ") == nil)
+            precondition(InvitationLink.find(in: "submarine://invite/中文") == nil)
+            precondition(InvitationLink.find(in: "Приглашение: \(contactLink).") == contactLink)
+            precondition(InvitationLink.find(in: "[Контакт](\(compactLink))") == compactLink)
+            precondition(InvitationLink.find(in: "«\(address.link)»") == address.link)
+            precondition(InvitationLink.find(in: "Группа: \(address.appLink)") == address.appLink)
+            precondition(InvitationLink.find(in: "https://example.com/обычный-текст") == nil)
+            print("PASS: copying contact and group invitations extracts links and rejects unrelated text.")
+        }
+
+        let aliceInvite = try invitation("alice", alice, bob.id)
+        let bobInvite = try invitation("bob", bob, alice.id)
+        let message = ChatEvent(peer: bob.id, own: alice.id, text: "Офлайн 🐈")
+        do {
+            let database = try store("alice")
+            try database.queue(message)
+            mailbox.offline = true
+            let sync = CloudSync(mailbox: mailbox, store: database, crypto: alice, account: account("alice"))
+            do {
+                try await sync.sync(peer: bobInvite, name: "alice") {}
+                preconditionFailure("An offline sync must report a failure")
+            } catch is URLError {}
+            let queued = try database.outbox(peer: bob.id, now: Date())
+            precondition(queued.count == 1 && queued[0].attempt == 0)
+        }
+
+        do {
+            let database = try store("direct-before-disk")
+            let event = ChatEvent(peer: bob.id, own: alice.id, text: "Повторная доставка")
+            try database.queue(event)
+            let queued = try database.outbox(peer: bob.id, now: .now)
+            try database.uploaded(queued[0], at: .now)
+            let notDue = try database.outbox(peer: bob.id, now: .now)
+            precondition(notDue.isEmpty)
+            let sync = CloudSync(mailbox: mailbox, store: database, crypto: alice, account: account("alice"))
+            let direct = TestDirectTransport()
+            sync.direct = direct
+            do {
+                try await sync.sync(peer: bobInvite, name: "alice") {}
+                preconditionFailure("Disk should still report offline")
+            } catch is URLError {}
+            precondition(direct.sent == [event.id], "An established direct route must send before Disk, including uploaded rows")
+            print("PASS: direct delivery attempts existing queued rows before an unavailable Disk.")
+        }
+
+        mailbox.offline = false
+        do {
+            let database = try store("direct-attachment-queue")
+            let isolated = TestMailbox()
+            let sync = CloudSync(mailbox: isolated, store: database, crypto: alice, account: account("alice"))
+            let direct = TestDirectTransport()
+            direct.attachmentAvailable = true
+            sync.direct = direct
+            let file = OutgoingFile(name: "photo.jpg", mime: "image/jpeg", bytes: Data(repeating: 3, count: 100))
+            let events = (0..<3).map { _ in ChatEvent(peer: bob.id, own: alice.id, text: "Фото", attachment: file.reference) }
+            for event in events { try database.queue(event, file: file.bytes) }
+            try await sync.sync(peer: bobInvite, name: "alice") {}
+            precondition(direct.sent.count == 1)
+            precondition(!isolated.objects.keys.contains { path in events.contains { path.hasSuffix($0.id + ".bin") } })
+            direct.attachmentBusy = false
+            direct.attachmentFailed = true
+            try await sync.sync(peer: bobInvite, name: "alice") {}
+            precondition(events.allSatisfy { event in isolated.objects.keys.contains { $0.hasSuffix(event.id + ".bin") } })
+            print("PASS: busy direct attachment queue never falls through to Disk; failed route permits fallback.")
+        }
+
+        let sent = try store("alice")
+        let bobStore = try store("bob")
+        var clock = Date()
+        let aliceSync = CloudSync(mailbox: mailbox, store: sent, crypto: alice, account: account("alice")) { clock }
+        let bobSync = CloudSync(mailbox: mailbox, store: bobStore, crypto: bob, account: account("bob"))
+        try await aliceSync.sync(peer: bobInvite, name: "alice") {}
+        mailbox.lostAcknowledgements = true
+        try await bobSync.sync(peer: aliceInvite, name: "bob") {}
+        try await aliceSync.sync(peer: bobInvite, name: "alice") {}
+        var page = try sent.page(peer: bob.id)
+        precondition(page.count == 1 && !page[0].delivered && !page[0].read)
+
+        let filesBeforeRetry = Set(mailbox.objects.keys)
+        clock = clock.addingTimeInterval(121)
+        try await aliceSync.sync(peer: bobInvite, name: "alice") {}
+        let retries = Set(mailbox.objects.keys).subtracting(filesBeforeRetry)
+        precondition(retries.count == 1 && retries.first!.hasSuffix(".bin"))
+        mailbox.lostAcknowledgements = false
+        try await bobSync.sync(peer: aliceInvite, name: "bob") {}
+        try await aliceSync.sync(peer: bobInvite, name: "alice") {}
+        page = try sent.page(peer: bob.id)
+        precondition(page[0].delivered && !page[0].read)
+
+        let original = try JSONEncoder().encode(message)
+        var conflict = try JSONSerialization.jsonObject(with: original) as! [String: Any]
+        conflict["text"] = "Другой текст с тем же ID"
+        let altered = try JSONDecoder().decode(ChatEvent.self, from: JSONSerialization.data(withJSONObject: conflict))
+        try bobStore.importPacket(CloudPayload(packet: CloudPacket(name: "alice", event: altered)),
+                                  peer: alice.id, own: bob.id, marker: "same-id-different-content")
+        let receipts = try bobStore.receipts(peer: alice.id)
+        precondition(receipts.isEmpty)
+        let received = try bobStore.page(peer: alice.id)
+        precondition(received.count == 1 && received[0].event.text == message.text)
+        try bobStore.markRead(received[0], own: bob.id)
+        try await bobSync.sync(peer: aliceInvite, name: "bob") {}
+        try await aliceSync.sync(peer: bobInvite, name: "alice") {}
+        page = try sent.page(peer: bob.id)
+        precondition(page[0].delivered && page[0].read)
+        let renewed = try store("alice").page(peer: bob.id)
+        precondition(renewed.count == 1 && renewed[0].id == message.id && renewed[0].read)
+
+        let nicknameMailbox = TestMailbox()
+        let nicknameSender = CloudSync(mailbox: nicknameMailbox, store: try store("nickname-sender"),
+                                       crypto: alice, account: account("alice"))
+        let nicknameReceiver = CloudSync(mailbox: nicknameMailbox, store: try store("nickname-receiver"),
+                                         crypto: bob, account: account("bob"))
+        let tint = NicknameAnnouncement(revision: 42, rgb: 0x328c81, mode: "GRADIENT", seconds: 11)
+        try await nicknameSender.sync(peer: bobInvite, name: "alice", nickname: tint) {}
+        var receivedAppearance: NicknameAnnouncement?
+        try await nicknameReceiver.sync(peer: aliceInvite, name: "bob", onProfile: { packet, _ in
+            if let tint = packet.nickname { receivedAppearance = tint }
+        }) {}
+        precondition(receivedAppearance == tint)
+        precondition(tint.wireValue == "tint2/42/3312769/GRADIENT/11/0")
+        precondition(NicknameAnnouncement.parse("tint1/43/-1/0") == NicknameAnnouncement(revision: 43, rgb: -1))
+        print("PASS: nickname appearance reaches a contact using the Android tint wire format.")
+
+        let afterTimeout = ChatEvent(peer: bob.id, own: alice.id, text: "Отправка при тайм-ауте входящих")
+        let timeoutMailbox = TestMailbox()
+        let timeoutSender = try store("timeout-sender")
+        let timeoutReceiver = try store("timeout-receiver")
+        let sendingWhileTimedOut = CloudSync(mailbox: timeoutMailbox, store: timeoutSender, crypto: alice, account: account("alice"))
+        let receivingAfterTimeout = CloudSync(mailbox: timeoutMailbox, store: timeoutReceiver, crypto: bob, account: account("bob"))
+        try timeoutSender.queue(afterTimeout)
+        timeoutMailbox.timedOutListURLs.insert(bobInvite.diskUrl)
+        do {
+            try await sendingWhileTimedOut.sync(peer: bobInvite, name: "alice") {}
+            preconditionFailure("An inbound timeout must remain visible in diagnostics")
+        } catch {
+            precondition(DiskError.backgroundRetryNotice(for: error) != nil)
+        }
+        timeoutMailbox.timedOutListURLs.remove(bobInvite.diskUrl)
+        try await receivingAfterTimeout.sync(peer: aliceInvite, name: "bob") {}
+        try await sendingWhileTimedOut.sync(peer: bobInvite, name: "alice") {}
+        let afterTimeoutLine = try timeoutSender.page(peer: bob.id).first { $0.id == afterTimeout.id }
+        precondition(afterTimeoutLine?.delivered == true)
+        precondition(DiskError.backgroundRetryNotice(for: DiskError(status: 401)) == nil)
+        print("PASS: an inbound timeout remains diagnostic while the outbound message is delivered.")
+
+        let radio = "Привет, SOS 🌊"
+        precondition(ChatEvent.radiogramText(ChatEvent.radiogramPrefix + radio) == radio)
+        precondition(ChatEvent.radiogramText(radio) == nil)
+        precondition(ChatEvent.radiogramText(ChatEvent.radiogramPrefix + " ") == nil)
+        let sos = MorseTimings.encode("SOS")
+        let radioLetters = MorseTimings.encode("a 🌊 О")
+        precondition(radioLetters.filter(\.sound).compactMap(\.letter) == [0, 0, 4, 4, 4])
+        precondition(radioLetters.contains { !$0.sound && $0.duration == 80 && $0.letter == 0 })
+        precondition(radioLetters.filter { $0.duration == 560 && !$0.sound }.allSatisfy { $0.letter == nil })
+        precondition(sos.filter(\.sound).map(\.duration) == [80, 80, 80, 240, 240, 240, 80, 80, 80])
+        precondition(sos.compactMap(\.reveal) == [1, 2, 3])
+
+        let callTime = Date()
+        let millis = Int64(callTime.timeIntervalSince1970 * 1000)
+        let turn = CallTurn(servers: [.init(urls: ["turn:calls.vk.ru:3478"], username: "test", credential: "test")],
+                            obtainedAt: millis, validUntil: millis + 480_000)
+        let unsafe = CallTurn.Server(urls: ["turn:192.168.10.1:3478"], username: "test", credential: "test")
+        precondition(turn.isValid(at: callTime) && !unsafe.isValid())
+        let signal = CallSignal(callID: ChatEvent.identifier(), kind: .offer, body: "v=0\r\nm=audio", date: callTime, turn: turn)
+        try await aliceSync.sendCall(signal, to: bobInvite, name: "alice", status: "")
+        var callIDs: [String] = []
+        try await bobSync.sync(peer: aliceInvite, name: "bob", onCall: { callIDs.append($0.id) }) {}
+        try await bobSync.sync(peer: aliceInvite, name: "bob", onCall: { callIDs.append($0.id) }) {}
+        precondition(callIDs == [signal.id])
+        precondition(!signal.isValid(at: callTime.addingTimeInterval(181)))
+        let withCall = try bobStore.page(peer: alice.id)
+        precondition(withCall.count == 1)
+        print("PASS: radiogram wire prefix, SOS timing, TURN validation, signed call delivery once, and expiry.")
+
+        for number in 0..<101 {
+            try sent.queue(.init(peer: bob.id, own: alice.id, text: "Page \(number)"))
+        }
+        let first = try sent.page(peer: bob.id)
+        let second = try sent.page(peer: bob.id, before: first.last!.ordinal)
+        let third = try sent.page(peer: bob.id, before: second.last!.ordinal)
+        precondition(first.count == 50 && second.count == 50 && third.count == 2)
+        precondition(Set((first + second + third).map(\.id)).count == 102)
+
+        let attachments = try store("attachments")
+        let bytes = Data("Синтетическое вложение".utf8)
+        let file = OutgoingFile(name: "test.txt", mime: "text/plain", bytes: bytes)
+        let reference = file.reference
+        let sentFile = ChatEvent(peer: bob.id, own: alice.id, text: "Файл", attachment: reference)
+        try attachments.queue(sentFile, file: bytes)
+        let savedFile = try attachments.attachment(eventID: sentFile.id)
+        precondition(savedFile == bytes)
+        let signedPacket = CloudPayload(packet: CloudPacket(name: "alice", event: sentFile, attachment: bytes))
+        let envelope = try alice.seal(signedPacket.encoded(), to: bobInvite)
+        let decoded = try CloudPayload.decode(bob.open(envelope, from: aliceInvite))
+        try bobStore.importPacket(decoded, peer: alice.id, own: bob.id, marker: "file")
+        let receivedFile = try bobStore.attachment(eventID: sentFile.id)
+        precondition(receivedFile == bytes)
+        let corruptedFile = ChatEvent(peer: bob.id, own: alice.id, text: "", attachment: reference)
+        let corruptPacket = CloudPacket(name: "alice", event: corruptedFile, attachment: Data(repeating: 1, count: bytes.count))
+        do {
+            try bobStore.importPacket(CloudPayload(packet: corruptPacket), peer: alice.id, own: bob.id, marker: "bad-file")
+            preconditionFailure("Corrupt attachment must remain retryable")
+        } catch ImportError.transport {}
+        let corruptBlob = try bobStore.attachment(eventID: corruptedFile.id)
+        let consumed = try bobStore.hasReceipt("bad-file")
+        precondition(corruptBlob == nil && !consumed)
+        let recovery = try store("attachment-retry")
+        do {
+            try recovery.importPacket(.init(packet: .init(name: "alice", event: corruptedFile)), peer: alice.id, own: bob.id, marker: "retry-file")
+            preconditionFailure("Missing file must remain retryable")
+        } catch ImportError.transport {}
+        let retryAccepted = try recovery.importPacket(.init(packet: .init(name: "alice", event: corruptedFile, attachment: bytes)), peer: alice.id, own: bob.id, marker: "retry-file")
+        precondition(retryAccepted == [corruptedFile.id])
+        let retryFile = try recovery.attachment(eventID: corruptedFile.id)
+        precondition(retryFile == bytes)
+        let oldContainer = try ModelContainer(for: model, configurations: [ModelConfiguration(schema: model, isStoredInMemoryOnly: true)])
+        let oldContext = ModelContext(oldContainer)
+        let oldMarker = "legacy:" + corruptedFile.id + ".bin"
+        let oldReceipt = DiskReceipt(marker: oldMarker, peer: alice.id, acknowledgements: [])
+        oldReceipt.verifiedEmptyReceipt = nil
+        oldContext.insert(oldReceipt)
+        try oldContext.save()
+        let oldStore = ChatStore(context: oldContext, key: storageKey)
+        let wasConsumed = try oldStore.hasReceipt(oldMarker)
+        precondition(!wasConsumed)
+        let repaired = try oldStore.importPacket(.init(packet: .init(name: "alice", event: corruptedFile, attachment: bytes)), peer: alice.id, own: bob.id, marker: oldMarker)
+        let isConsumed = try oldStore.hasReceipt(oldMarker)
+        precondition(repaired == [corruptedFile.id] && isConsumed)
+        let repairedFile = try oldStore.attachment(eventID: corruptedFile.id)
+        precondition(repairedFile == bytes)
+        print("PASS: previously skipped attachment with an empty legacy receipt can be recovered.")
+        print("PASS: missing/corrupt attachment leaves no receipt; the same packet succeeds once file is available.")
+
+        let remoteMark = ChatEvent(peer: alice.id, own: bob.id, text: "👍", messageId: sentFile.messageId,
+                                   kind: "REACTION", revision: 1, targetAuthor: alice.id)
+        try attachments.importPacket(.init(packet: .init(name: "Боб", event: remoteMark)),
+                                     peer: bob.id, own: alice.id, marker: "remote-reaction")
+        let unreadReaction = try attachments.unseenReactionTargets(peer: bob.id)
+        precondition(unreadReaction.map(\.id) == [sentFile.id])
+        let reactedLine = try attachments.page(peer: bob.id).first!
+        let seenReaction = try attachments.markVisibleHistory([reactedLine], peer: bob.id, own: alice.id, report: true)
+        precondition(seenReaction)
+        try attachments.importPacket(.init(packet: .init(name: "Боб", event: remoteMark)),
+                                     peer: bob.id, own: alice.id, marker: "duplicate-remote-reaction")
+        let unreadAfterReplay = try attachments.unseenReactionTargets(peer: bob.id)
+        precondition(unreadAfterReplay.isEmpty)
+        let originalFileLine = try bobStore.page(peer: alice.id).first!
+        let beforeBatchReceipts = try bobStore.pendingCount()
+        let markedVisible = try bobStore.markVisibleHistory([originalFileLine, originalFileLine], peer: alice.id,
+                                                            own: bob.id, report: true)
+        let afterBatchReceipts = try bobStore.pendingCount()
+        let markedAgain = try bobStore.markVisibleHistory([originalFileLine], peer: alice.id, own: bob.id, report: true)
+        precondition(markedVisible && !markedAgain && afterBatchReceipts == beforeBatchReceipts + 1)
+        precondition(originalFileLine.event.id == sentFile.id && originalFileLine.replyReference.attachmentName == file.name)
+        try bobStore.mutate(originalFileLine, own: bob.id, kind: "REACTION", text: "👍")
+        try bobStore.mutate(originalFileLine, own: bob.id, kind: "REACTION", text: "🌊")
+        let reactionLine = try bobStore.page(peer: alice.id).first!
+        precondition(reactionLine.reactions[bob.id] == ["👍", "🌊"])
+        let edit = ChatEvent(peer: bob.id, own: alice.id, text: "Новая подпись", messageId: sentFile.messageId,
+                             kind: "EDIT", revision: 1)
+        try bobStore.importPacket(CloudPayload(packet: CloudPacket(name: "alice", event: edit)),
+                                  peer: alice.id, own: bob.id, marker: "edit-file-caption")
+        let edited = try bobStore.page(peer: alice.id).first!
+        precondition(edited.text == "Новая подпись" && edited.edited && edited.attachment == reference)
+        try bobStore.setPinned(edited, true)
+        let pinned = try bobStore.pinned(peer: alice.id)
+        precondition(pinned.map(\.id) == [edited.id])
+        let search = try await bobStore.search(peer: alice.id, text: "подпись")
+        precondition(search.map(\.id) == [edited.id])
+        let deletion = ChatEvent(peer: bob.id, own: alice.id, text: "", messageId: sentFile.messageId,
+                                 kind: "DELETE", revision: 2)
+        try bobStore.importPacket(CloudPayload(packet: CloudPacket(name: "alice", event: deletion)),
+                                  peer: alice.id, own: bob.id, marker: "delete-file")
+        let deleted = try bobStore.page(peer: alice.id).first!
+        precondition(deleted.deleted)
+        try bobStore.hide(deleted)
+        let visible = try bobStore.page(peer: alice.id)
+        precondition(visible.count == 1 && visible[0].id == message.id)
+        print("PASS: file ciphertext, wrong digest rejection, multi-reaction, edit, pin, search, delete and hide.")
+
+        precondition(DiskAuthorization.challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+                     == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+        precondition(DiskAuthorization.normalizedCode(" 123 456 ") == "123456")
+        precondition(DiskAuthorization.normalizedCode("y0_invalid") == nil)
+        precondition(DiskAuthorization.normalizedCode("https://oauth.yandex.ru/verification_code") == nil)
+        let smallPacket = Data((0..<250).map(UInt8.init))
+        let encoded = smallPacket.base64URL
+        let sha = Invitation.digest(smallPacket)
+        let generation = "g" + sha.prefix(12) + "_"
+        let commit = "done_2_" + sha
+        let secondBlock = String(encoded.dropFirst(220))
+        let firstPart = generation + "p000_" + encoded.prefix(220)
+        precondition(DiskAPI.completeSmallPacket([commit, firstPart]) == nil)
+        precondition(DiskAPI.completeSmallPacket([commit, firstPart, generation + "p001_" + secondBlock]) == smallPacket)
+        precondition(DiskAPI.completeSmallPacket([commit, firstPart, generation + "p001_" + secondBlock + "a"]) == nil)
+        print("PASS: offline queue, reopen, lost ACK, timed retry, duplicate/collision, delivery/read split, pagination, .meta.")
+        let directTime = Int64(clock.timeIntervalSince1970 * 1000)
+        let readiness = DirectReadiness(nonce: ChatEvent.identifier(), createdAt: directTime)
+        let readyPayload = CloudPayload(directReadiness: readiness)
+        let sealedReady = try alice.seal(readyPayload.encoded(), to: bobInvite)
+        let verifiedReady = try CloudPayload.decode(bob.open(sealedReady, from: aliceInvite))
+        precondition(verifiedReady.directReadiness == readiness && readiness.valid(at: clock))
+        precondition(!readiness.valid(at: clock.addingTimeInterval(36)))
+        let directSignal = InternetSignal(session: ChatEvent.identifier(), offer: true, createdAt: directTime,
+                                    sdp: "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n",
+                                    readinessNonce: readiness.nonce)
+        precondition(directSignal.valid(at: clock) && !directSignal.valid(at: clock.addingTimeInterval(91)))
+        let directMessage = ChatEvent(peer: bob.id, own: alice.id, text: "По прямому каналу")
+        try sent.queue(directMessage)
+        let directPacket = CloudPayload(packet: CloudPacket(name: "alice", event: directMessage))
+        let directReceipt = try bobStore.importPacket(directPacket, peer: alice.id, own: bob.id, marker: nil)
+        precondition(directReceipt == [directMessage.id])
+        try sent.importPacket(.init(ack: directMessage.id), peer: bob.id, own: alice.id, marker: nil)
+        let outgoingDirect = try sent.page(peer: bob.id).first { $0.id == directMessage.id }
+        let incomingDirect = try bobStore.page(peer: alice.id).first { $0.id == directMessage.id }
+        precondition(outgoingDirect?.delivered == true && outgoingDirect?.directRoute == true)
+        precondition(incomingDirect?.directRoute == true)
+
+        try await aliceSync.sync(peer: bobInvite, name: "alice", status: "На связи", publishPresence: true) {}
+        var verifiedPresence: Date?
+        try await CloudSync(mailbox: mailbox, store: bobStore, crypto: bob, account: account("bob"), now: { clock })
+            .sync(peer: aliceInvite, name: "bob", onProfile: { profile, observed in
+                if profile.status == "На связи" { verifiedPresence = observed }
+            }) {}
+        precondition(verifiedPresence.map { abs($0.timeIntervalSince(clock)) < 0.01 } == true)
+        print("PASS: signed readiness, signal expiration, direct receipts and profile pulse.")
+        do {
+            let database = try store("arrival-order")
+            let created = Date()
+            func incoming(_ text: String, seconds: TimeInterval) -> ChatEvent {
+                ChatEvent(peer: alice.id, own: bob.id, text: text, messageId: ChatEvent.identifier(),
+                          kind: "MESSAGE", revision: 0, date: created.addingTimeInterval(seconds))
+            }
+            let later = incoming("Позднее", seconds: 2)
+            let earlier = incoming("Ранее", seconds: 1)
+            for event in [later, earlier] {
+                try database.importPacket(.init(packet: CloudPacket(name: "bob", event: event)), peer: bob.id, own: alice.id, marker: event.id)
+            }
+            let reply = ChatEvent(peer: bob.id, own: alice.id, text: "Ответ")
+            try database.queue(reply)
+            let oldest = incoming("До ответа", seconds: 0)
+            try database.importPacket(.init(packet: CloudPacket(name: "bob", event: oldest)), peer: bob.id, own: alice.id, marker: "late")
+            let ordered = try database.page(peer: bob.id)
+            precondition(ordered.map(\.id) == [oldest.id, reply.id, later.id, earlier.id])
+            try database.importPacket(.init(ack: reply.id), peer: bob.id, own: alice.id, marker: "disk-ack")
+            try database.importPacket(.init(ack: reply.id), peer: bob.id, own: alice.id, marker: nil, route: "yggdrasil")
+            let acknowledged = try database.page(peer: bob.id).first { $0.id == reply.id }
+            precondition(acknowledged?.delivered == true && acknowledged?.directRoute == false)
+            print("PASS: delayed incoming messages preserve sender order and local reply boundary; late direct ACK preserves original route.")
+            let diskOnly = ChatEvent(peer: bob.id, own: alice.id, text: "Квитанция Диска")
+            try database.queue(diskOnly)
+            let partial = try database.acknowledgeDiskReceipts(peer: bob.id, ids: [diskOnly.id, ChatEvent.identifier()])
+            let duplicate = try database.acknowledgeDiskReceipts(peer: bob.id, ids: [diskOnly.id, diskOnly.id])
+            let pending = try database.pendingOutgoing(diskOnly.id, peer: bob.id)
+            precondition(!partial && !duplicate && pending)
+            let applied = try database.acknowledgeDiskReceipts(peer: bob.id, ids: [diskOnly.id])
+            let diskLine = try database.page(peer: bob.id).first { $0.id == diskOnly.id }
+            precondition(applied && diskLine?.delivered == true && diskLine?.directRoute != true)
+            print("PASS: accelerated Disk receipts validate the entire batch and preserve the original route.")
+        }
+
+
+        let localSchema = Schema([ChatRecord.self, DiskReceipt.self, SavedMessage.self])
+        let localConfig = ModelConfiguration(schema: localSchema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        let localContainer = try ModelContainer(for: localSchema, configurations: [localConfig])
+        let localContext = ModelContext(localContainer)
+        let note = SavedMessage("Старая заметка")
+        note.date = Date(timeIntervalSince1970: 1_700_000_000)
+        localContext.insert(note)
+        try localContext.save()
+        let local = ChatStore(context: localContext, key: storageKey)
+        let migrated = try local.importSavedNotes(own: alice.id)
+        let repeated = try local.importSavedNotes(own: alice.id)
+        let previousNotes = try local.page(peer: ChatStore.savedPeer)
+        precondition(migrated == 1 && repeated == 0 && previousNotes.count == 1)
+        precondition(previousNotes[0].text == "Старая заметка" && previousNotes[0].event.timestamp == 1_700_000_000_000)
+
+        let before = OutgoingFile(name: "original.txt", mime: "text/plain", bytes: Data("First".utf8))
+        let replacement = OutgoingFile(name: "replacement.txt", mime: "text/plain", bytes: Data("Second".utf8))
+        let messageWithFile = ChatEvent(peer: ChatStore.savedPeer, own: alice.id, text: "", attachment: before.reference)
+        try local.queue(messageWithFile, file: before.bytes)
+        let toEdit = try local.page(peer: ChatStore.savedPeer).first!
+        try local.mutate(toEdit, own: alice.id, kind: "EDIT", text: "", file: replacement)
+        let updatedLocal = try local.page(peer: ChatStore.savedPeer).first!
+        let editedBytes = try local.attachment(eventID: updatedLocal.attachmentEventID)
+        let outbox = try local.outbox(peer: ChatStore.savedPeer, now: .now)
+        precondition(updatedLocal.attachment?.name == replacement.name && editedBytes == replacement.bytes && outbox.isEmpty)
+        print("PASS: original note dates, repeat-safe migration, local-only storage and attachment replacement.")
+
+        let localHistory = try store("call-history")
+        let log = CallHistoryEntry(incoming: true, video: false, connectedSeconds: nil, outcome: "Пропущенный звонок")
+        let callID = ChatEvent.identifier()
+        try localHistory.recordCall(log, id: callID, peer: alice.id, own: bob.id, at: clock)
+        try localHistory.recordCall(log, id: callID, peer: alice.id, own: bob.id, at: clock)
+        let reopenedHistory = try store("call-history")
+        let callRows = try reopenedHistory.page(peer: alice.id)
+        precondition(callRows.count == 1 && callRows[0].event.callHistory == log && !callRows[0].read)
+        try reopenedHistory.markRead(callRows[0], own: bob.id)
+        let historyOutbox = try reopenedHistory.outbox(peer: alice.id, now: clock)
+        precondition(historyOutbox.isEmpty)
+
+        let delayed = ChatEvent(peer: bob.id, own: alice.id, text: "Объект появится позже")
+        let delayedPath = account("alice").path + "/" + CloudPayload.mailbox(sender: alice.id, recipient: bob.id)
+            + "/" + delayed.id + ".bin"
+        let delayedPayload = CloudPayload(packet: CloudPacket(name: "alice", event: delayed))
+        mailbox.objects[delayedPath] = try alice.seal(delayedPayload.encoded(), to: bobInvite)
+        mailbox.unavailableObjects.insert(delayedPath)
+        let deferredSync = CloudSync(mailbox: mailbox, store: bobStore, crypto: bob, account: account("bob")) { clock }
+        try await deferredSync.sync(peer: aliceInvite, name: "bob") {}
+        mailbox.unavailableObjects.remove(delayedPath)
+        clock = clock.addingTimeInterval(61)
+        try await deferredSync.sync(peer: aliceInvite, name: "bob") {}
+        let delivered = try bobStore.page(peer: alice.id)
+        precondition(delivered.contains { $0.id == delayed.id })
+        print("PASS: call history persists without sending receipts, and a listed 404 is retried.")
+
+        let groupSchema = Schema([Contact.self, ChatRecord.self, DiskReceipt.self, LocalGroupRecord.self, LocalGroupMessageRecord.self])
+        func groupContext(_ name: String) throws -> ModelContext {
+            let config = ModelConfiguration(schema: groupSchema, url: directory.appendingPathComponent(name + ".store"),
+                                            cloudKitDatabase: .none)
+            let context = ModelContext(try ModelContainer(for: groupSchema, configurations: [config]))
+            context.autosaveEnabled = false
+            return context
+        }
+        func groupStore(_ name: String) throws -> ChatStore {
+            try ChatStore(context: groupContext(name), key: storageKey)
+        }
+        do {
+            let client = PublicGroupJoinClient()
+            let draft = try client.draftContact(origin: "https://submarine.example", admin: aliceInvite, duration: .week, crypto: alice)
+            let address = try GroupJoinAddress.parse(draft.url)
+            let parsed = try GroupJoinAddress.parse(address.appLink)
+            precondition(address.contact && parsed == address && address.endpoint.path == "/v1/contact-joins/" + address.id)
+            precondition(InvitationLink.find(in: "Контакт: " + address.appLink) == address.appLink)
+            precondition((try? GroupJoinAddress.parse("submarine://group-join/" + Data(address.link.utf8).base64URL)) == nil)
+            var submitted: [String: String]?
+            var receipt: String?
+            var result = "pending"
+            let testClient = PublicGroupJoinClient(requestOverride: { request in
+                var response: [String: Any]
+                if request.httpBody == nil {
+                    precondition(request.url == URL(string: address.link))
+                    response = ["descriptor": draft.descriptor, "expires": PublicGroupLink.now + 3600]
+                } else {
+                    precondition(request.url == address.endpoint)
+                    let command = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
+                    let action = command["action"] as! String
+                    let data = command["data"] as! [String: String]
+                    let canonical = try JSONSerialization.data(withJSONObject: data, options: [.sortedKeys, .withoutEscapingSlashes])
+                    let key = try GroupJoinAddress.decode(command["key"] as! String, limit: 2200)
+                    let signature = try GroupJoinAddress.decode(command["sig"] as! String, limit: 2200)
+                    let time = command["time"] as! Int64
+                    let signed = Data(["submarine-contact-join/v1", action, address.id, String(time), Invitation.digest(canonical)].joined(separator: "\n").utf8)
+                    let signer = Invitation.digest(key)
+                    let expected = ["apply", "status"].contains(action) ? bobInvite : aliceInvite
+                    precondition(signer == expected.id)
+                    let validSignature = try expected.verifies(signature, data: signed)
+                    precondition(validSignature)
+                    switch action {
+                    case "create":
+                        precondition(data["group"] == String(alice.id.prefix(32)))
+                        response = ["expires": PublicGroupLink.now + 3600]
+                    case "apply":
+                        if let submitted { precondition(submitted == data) }
+                        submitted = data
+                        response = ["request": data["request"]!, "state": "pending"]
+                    case "list":
+                        response = ["applications": [["guest": bob.id, "request": submitted!["request"]!, "envelope": submitted!["envelope"]!]]]
+                    case "decide":
+                        try PublicGroupJoinClient.verifyContactReceipt(data["receipt"]!, address: address, request: data["request"]!,
+                                                                       guest: bob.id, decision: data["decision"]!, admin: aliceInvite)
+                        receipt = data["receipt"]
+                        result = data["decision"]!
+                        response = ["request": data["request"]!, "state": result, "receipt": receipt!]
+                    case "status":
+                        response = ["request": submitted!["request"]!, "state": result]
+                        if let receipt { response["receipt"] = receipt }
+                    default: preconditionFailure("Unexpected contact command")
+                    }
+                }
+                return (200, try JSONSerialization.data(withJSONObject: response))
+            })
+            let created = try await testClient.create(draft, group: String(alice.id.prefix(32)), provision: String(repeating: "x", count: 32), crypto: alice)
+            precondition(created.active && !created.creating)
+            let preview = try await testClient.preview(address, own: bob.id)
+            precondition(preview.descriptor.contact == true && preview.descriptor.admin.id == alice.id)
+            let application = try testClient.application(for: preview, guest: bobInvite, crypto: bob)
+            var outgoing = PublicContactApplication(descriptor: preview.descriptor, application: application, created: .now)
+            let first = try await testClient.updateContact(outgoing, crypto: bob)
+            let retry = try await testClient.updateContact(outgoing, crypto: bob)
+            precondition(first == "pending" && retry == first)
+            outgoing.application.state = first
+            let reviews = try await testClient.reviews(created, group: String(alice.id.prefix(32)), crypto: alice)
+            precondition(reviews.count == 1 && reviews[0].guest == bobInvite)
+            let ownerContext = try groupContext("contact-owner")
+            let guestContext = try groupContext("contact-guest")
+            let owner = ChatStore(context: ownerContext, key: storageKey)
+            let guest = ChatStore(context: guestContext, key: storageKey)
+            // Guest already imported an ordinary invitation. Approval must merge the existing record.
+            try guest.saveVerifiedContact(aliceInvite, own: bob.id)
+            let preexisting = try guestContext.fetch(FetchDescriptor<Contact>()).first!
+            preexisting.alias = "Локальное имя"
+            preexisting.notificationsMuted = true
+            try guestContext.save()
+            let decision = PublicGroupDecision(review: reviews[0], approve: true)
+            try owner.saveVerifiedContact(reviews[0].guest, own: alice.id)
+            try await testClient.decide(decision, crypto: alice)
+            try owner.saveVerifiedContact(bobInvite, own: alice.id, mutual: true)
+            let approved = try await testClient.updateContact(outgoing, crypto: bob)
+            precondition(approved == "approved")
+            try guest.saveVerifiedContact(preview.descriptor.admin, own: bob.id, mutual: true)
+            let ownerContacts = try ownerContext.fetch(FetchDescriptor<Contact>())
+            let guestContacts = try guestContext.fetch(FetchDescriptor<Contact>())
+            precondition(ownerContacts.count == 1 && ownerContacts[0].fingerprint == bob.id && ownerContacts[0].mutualInvitationConfirmed == true)
+            precondition(guestContacts.count == 1 && guestContacts[0].fingerprint == alice.id && guestContacts[0].alias == "Локальное имя" && guestContacts[0].notificationsMuted == true)
+            do {
+                try PublicGroupJoinClient.verifyContactReceipt(receipt!, address: address, request: application.id,
+                                                                guest: alice.id, decision: "approved", admin: aliceInvite)
+                preconditionFailure("A receipt for another guest must be rejected")
+            } catch {}
+            receipt = Data(repeating: 1, count: 64).base64URL
+            do {
+                _ = try await testClient.updateContact(outgoing, crypto: bob)
+                preconditionFailure("Forged approval must be rejected")
+            } catch {}
+            let state = PublicContactInvitations(links: [created], applications: [outgoing], reviews: reviews, decisions: [decision])
+            let reopened = try JSONDecoder().decode(PublicContactInvitations.self, from: JSONEncoder().encode(state))
+            precondition(reopened == state)
+            print("PASS: bidirectional contact invitations, signed protocol, request retry, owner receipt, mutual contact merge and persistent state.")
+        }
+
+        let groupOwnerContext = try groupContext("group-alice")
+        let groupGuestContext = try groupContext("group-bob")
+        let groupOwner = ChatStore(context: groupOwnerContext, key: storageKey)
+        let groupGuest = ChatStore(context: groupGuestContext, key: storageKey)
+        let transit = TestMailbox()
+        let ownerSend = CloudSync(mailbox: transit, store: groupOwner, crypto: alice, account: account("alice"))
+        let guestSend = CloudSync(mailbox: transit, store: groupGuest, crypto: bob, account: account("bob"))
+        let groupID = try groupOwner.createGroup(title: "Экспедиция", invitees: [bob.id: "Боб"], own: alice.id, name: "Алиса")
+        try await ownerSend.sync(peer: bobInvite, name: "Алиса") {}
+        try await guestSend.sync(peer: aliceInvite, name: "Боб") {}
+        let invitation = try groupGuest.group(groupID)
+        precondition(invitation?.invited == true && invitation?.owner == alice.id)
+        try groupGuest.groupAction(.init(op: "join", group: groupID), own: bob.id, name: "Боб")
+        try await guestSend.sync(peer: aliceInvite, name: "Боб") {}
+        try await ownerSend.sync(peer: bobInvite, name: "Алиса") {}
+        try await guestSend.sync(peer: aliceInvite, name: "Боб") {}
+        let roster = try groupGuest.group(groupID)
+        precondition(roster?.members == [alice.id, bob.id] && roster?.invited == false)
+
+        try groupGuest.groupAction(.init(op: "say", group: groupID, value: "Проверка группы"), own: bob.id, name: "Боб")
+        let outgoing = try groupGuest.groupMessages(groupID).first { $0.line.author == bob.id && $0.line.system != true }
+        precondition(outgoing?.pending == true)
+        try await guestSend.sync(peer: aliceInvite, name: "Боб") {}
+        try await ownerSend.sync(peer: bobInvite, name: "Алиса") {}
+        try await guestSend.sync(peer: aliceInvite, name: "Боб") {}
+        let echoed = try groupGuest.groupMessages(groupID).filter { $0.line.author == bob.id && $0.line.system != true }
+        precondition(echoed.count == 1 && echoed.first?.id == outgoing?.id && echoed.first?.pending == false)
+        let messageID = echoed[0].id
+        let unreadGroupCount = try groupOwner.groupUnread(groupID)
+        precondition(unreadGroupCount == 1)
+        let groupRead = try groupOwner.seeGroupMessages(groupID, messages: [messageID, messageID])
+        precondition(groupRead)
+        let groupReadRepeated = try groupOwner.seeGroupMessages(groupID, messages: [messageID])
+        precondition(!groupReadRepeated)
+        let persistedUnreadGroup = try groupStore("group-alice").groupUnread(groupID)
+        precondition(persistedUnreadGroup == 0)
+        try groupOwner.groupAction(.init(op: "react", group: groupID, value: "🌊", author: messageID),
+                                   own: alice.id, name: "Алиса")
+        try await ownerSend.sync(peer: bobInvite, name: "Алиса") {}
+        try await guestSend.sync(peer: aliceInvite, name: "Боб") {}
+        let groupReactions = try groupGuest.groupUnseenReactionTargets(groupID)
+        precondition(groupReactions.map(\.id) == [messageID])
+        let seenGroupReaction = try groupGuest.seeGroupMessage(groupID, message: messageID)
+        precondition(seenGroupReaction)
+        let remainingGroupReactions = try groupGuest.groupUnseenReactionTargets(groupID)
+        precondition(remainingGroupReactions.isEmpty)
+        print("PASS: unread reactions and group message markers persist and clear without replaying duplicates.")
+        try groupOwner.groupAction(.init(op: "pin", group: groupID, value: "true", author: messageID),
+                                   own: alice.id, name: "Алиса")
+        try await ownerSend.sync(peer: bobInvite, name: "Алиса") {}
+        try await guestSend.sync(peer: aliceInvite, name: "Боб") {}
+        let groupPin = try groupGuest.groupMessages(groupID).first { $0.id == messageID }
+        precondition(groupPin?.pinned == true)
+        try groupGuest.configureGroupNotifications(groupID, muted: false, soundMuted: true)
+        let reopenedGroup = try groupStore("group-bob").group(groupID)
+        precondition(reopenedGroup?.muted == false && reopenedGroup?.soundMuted == true)
+        let groupSearch = try await groupOwner.searchGroup(groupID, text: "ПРОВЕРКА")
+        precondition(groupSearch.map(\.id) == [messageID])
+
+        let applicantLink = try Invitation.create(name: "Боб", hosts: [], key: bob.signing,
+                                                    cloud: (bobInvite.diskUrl, bob.publicKey), compact: true)
+        let adminLink = try Invitation.create(name: "Алиса", hosts: [], key: alice.signing,
+                                                cloud: (aliceInvite.diskUrl, alice.publicKey), compact: true)
+        for approval in [false, true] {
+            try groupGuest.groupAction(.init(op: "contactAsk", group: groupID, value: applicantLink, author: alice.id),
+                                       own: bob.id, name: "Боб")
+            try await guestSend.sync(peer: aliceInvite, name: "Боб") {}
+            try await ownerSend.sync(peer: bobInvite, name: "Алиса") {}
+            let pending = try groupOwner.group(groupID)
+            precondition(pending?.pendingContactApplicants == [bob.id])
+            precondition(pending?.contactRequests[bob.id] == applicantLink)
+            try groupOwner.groupAction(.init(op: approval ? "contactAccept" : "contactDecline", group: groupID,
+                                            value: approval ? adminLink : "", author: bob.id), own: alice.id, name: "Алиса")
+            try await ownerSend.sync(peer: bobInvite, name: "Алиса") {}
+            try await guestSend.sync(peer: aliceInvite, name: "Боб") {}
+            let ownerGroup = try groupOwner.group(groupID)
+            let guestGroup = try groupGuest.group(groupID)
+            let ownerContacts = try groupOwnerContext.fetch(FetchDescriptor<Contact>())
+            let guestContacts = try groupGuestContext.fetch(FetchDescriptor<Contact>())
+            precondition(ownerGroup?.pendingContactApplicants.isEmpty == true)
+            precondition(guestGroup?.requestedContacts.contains(alice.id) == false)
+            precondition(ownerContacts.map(\.fingerprint) == (approval ? [bob.id] : []))
+            precondition(guestContacts.map(\.fingerprint) == (approval ? [alice.id] : []))
+        }
+        let contactNotices = try groupOwner.groupMessages(groupID).filter { $0.line.system == true && $0.line.text.contains("Заявка в контакты") }
+        precondition(contactNotices.count == 2)
+        print("PASS: group history search, private requests to the administrator, decline, accept, and stored decisions.")
+        for index in 1...4 {
+            try groupOwner.groupAction(.init(op: "say", group: groupID, value: "Страница \(index)"),
+                                       own: alice.id, name: "Алиса")
+        }
+        let completeHistory = try groupOwner.groupMessages(groupID)
+        var pages = try groupOwner.groupMessages(groupID, limit: 2)
+        while let boundary = pages.first {
+            let older = try groupOwner.groupMessages(groupID, limit: 2, before: boundary)
+            guard !older.isEmpty else { break }
+            precondition(Set(pages.map(\.id)).isDisjoint(with: older.map(\.id)))
+            pages.insert(contentsOf: older, at: 0)
+        }
+        precondition(pages == completeHistory)
+        let hidden = pages[pages.count - 2]
+        try groupOwner.hideGroupMessages(groupID, messages: [hidden.id])
+        let afterHiding = try groupOwner.groupMessages(groupID, limit: 2)
+        precondition(afterHiding.map(\.id) == [pages[pages.count - 3].id, pages[pages.count - 1].id])
+        print("PASS: group pages are adjacent and duplicate-free; hidden rows do not consume visible page slots.")
+
+        try groupOwner.prepareProgressiveGroupRoutes(own: alice.id, knownPeers: [bob.id])
+        try groupGuest.prepareProgressiveGroupRoutes(own: bob.id, knownPeers: [alice.id])
+        for _ in 0..<3 {
+            try await ownerSend.sync(peer: bobInvite, name: "Алиса") {}
+            try await guestSend.sync(peer: aliceInvite, name: "Боб") {}
+        }
+        let meshOwner = try groupOwner.group(groupID)
+        let meshGuest = try groupGuest.group(groupID)
+        precondition(meshOwner?.progressivePeers == [bob.id] && meshGuest?.progressivePeers == [alice.id])
+        try groupGuest.groupAction(.init(op: "say", group: groupID, value: "Прямой обмен группы"), own: bob.id, name: "Боб")
+        let meshRows = try groupGuest.directMeshOutbox(peer: alice.id, scope: nil, own: bob.id)
+        let meshEvent = try groupGuest.decode(meshRows.last!)
+        let meshLine = meshEvent.meshWire!.line!.id
+        let meshPacket = CloudPayload(packet: CloudPacket(name: "Боб", event: meshEvent))
+        let meshAccepted = try groupOwner.importPacket(meshPacket, peer: bob.id, own: alice.id, marker: nil, route: "yggdrasil")
+        precondition(meshAccepted == [meshEvent.id])
+        try groupGuest.importPacket(.init(ack: meshEvent.id), peer: alice.id, own: bob.id, marker: nil, route: "yggdrasil")
+        let meshReceived = try groupOwner.groupMessages(groupID).first { $0.id == meshLine }
+        let meshSent = try groupGuest.groupMessages(groupID).first { $0.id == meshLine }
+        precondition(meshReceived?.line.text == "Прямой обмен группы" && meshReceived?.deliveryRoutes == ["yggdrasil"])
+        precondition(meshSent?.pending == false && meshSent?.deliveryRoutes == ["yggdrasil"])
+        print("PASS: negotiated progressive group delivery uses independent authenticated packets and records the actual route.")
+
+        let groupFile = OutgoingFile(name: "group-photo.jpg", mime: "image/jpeg", bytes: Data(repeating: 19, count: 40_000))
+        try groupGuest.groupAction(.init(op: "say", group: groupID, value: "Подпись фото"),
+                                   own: bob.id, name: "Боб", file: groupFile)
+        let fileRows = try groupGuest.outbox(peer: alice.id, now: .now)
+        let fileEvent = try fileRows.map { try groupGuest.decode($0) }.first { $0.attachment != nil }!
+        let fileWire = fileEvent.meshWire!
+        let fileLine = fileWire.line!
+        let ref = fileEvent.attachment!
+        let blobKeyBytes = Data(repeating: 53, count: 32)
+        let blobNonce = Data(repeating: 9, count: 12)
+        let blobKey = GroupBlobKey(key: blobKeyBytes.base64EncodedString(), nonce: blobNonce.base64EncodedString())
+        let aad = Data("submarine-group-file-v1\n\(groupID)\n\(fileLine.id)\n\(bob.id)\n\(ref.id)\n\(ref.sha256)\n\(ref.size)".utf8)
+        let encryptedBlob = try AES.GCM.seal(groupFile.bytes, using: SymmetricKey(data: blobKeyBytes),
+                                            nonce: AES.GCM.Nonce(data: blobNonce), authenticating: aad)
+        let metadata = CloudPayload(groupBlob: blobKey, packet: .init(name: "Боб", event: fileEvent))
+        let fileRoot = account("bob").path + "/" + CloudPayload.mailbox(sender: bob.id, recipient: alice.id)
+        try await transit.ensure(fileRoot)
+        try await transit.upload(path: fileRoot + "/" + fileEvent.id + ".bin", bytes: bob.seal(metadata.encoded(), to: aliceInvite))
+        try await transit.upload(path: account("bob").path + "/group-media/" + fileLine.id + ".bin",
+                                 bytes: encryptedBlob.ciphertext + encryptedBlob.tag)
+        try await ownerSend.sync(peer: bobInvite, name: "Алиса") {}
+        let importedGroupFile = try groupOwner.groupMessages(groupID).first { $0.id == fileLine.id }
+        let importedGroupBytes = try groupOwner.attachment(eventID: fileEvent.id)
+        precondition(importedGroupFile?.line.text == "Подпись фото" && importedGroupBytes == groupFile.bytes)
+        print("PASS: Android encrypted group-media blob and caption are imported together.")
+        
+        let idleStart = Date()
+        let localIdle = DirectChatIdlePolicy(closedMinutes: 4, openMinutes: 15)
+        let remoteIdle = DirectChatIdlePolicy(closedMinutes: 10, openMinutes: 20)
+        var idle = DirectChatIdleWindow(connectedAt: idleStart)
+        precondition(!idle.expired(at: idleStart.addingTimeInterval(4 * 60), localOpen: false, remoteOpen: false, local: localIdle, remote: remoteIdle))
+        precondition(idle.expired(at: idleStart.addingTimeInterval(10 * 60), localOpen: false, remoteOpen: false, local: localIdle, remote: remoteIdle))
+        idle = DirectChatIdleWindow(connectedAt: idleStart)
+        precondition(!idle.expired(at: idleStart.addingTimeInterval(15 * 60), localOpen: true, remoteOpen: false, local: localIdle, remote: remoteIdle))
+        precondition(idle.expired(at: idleStart.addingTimeInterval(20 * 60), localOpen: true, remoteOpen: false, local: localIdle, remote: remoteIdle))
+        print("PASS: shared idle policy uses the longer window and keepalive does not count as user activity.")
+
+        try groupOwner.groupAction(.init(op: "kick", group: groupID, value: bob.id), own: alice.id, name: "Алиса")
+        try await ownerSend.sync(peer: bobInvite, name: "Алиса") {}
+        try await guestSend.sync(peer: aliceInvite, name: "Боб") {}
+        let removed = try groupGuest.group(groupID)
+        precondition(removed?.closed == true && removed?.members == [alice.id])
+        print("PASS: group invitation, joining, moderated message echo, shared pin, silence preference, and removal.")
+
+        let publicID = try groupOwner.createGroup(title: "Без списка контактов", invitees: [:], own: alice.id, name: "Алиса")
+        let publicGroup = try groupOwner.group(publicID)!
+        let client = PublicGroupJoinClient()
+        let draft = try client.draft(group: publicGroup, origin: "https://submarine.example", admin: aliceInvite,
+                                     duration: .week, crypto: alice)
+        let address = try GroupJoinAddress.parse(draft.url)
+        let appLink = "submarine://group-join/" + Data(address.link.utf8).base64URL
+        let decodedLink = try GroupJoinAddress.parse(appLink)
+        precondition(decodedLink == address)
+        precondition((try? GroupJoinAddress.parse(address.link + "?redirect=yes")) == nil)
+        precondition((try? GroupJoinAddress.server("https://submarine.example@wrong.example")) == nil)
+        let preview = PublicGroupPreview(address: address,
+                                         descriptor: .init(group: publicID, link: address.id, title: publicGroup.title,
+                                                           origin: address.origin, admin: aliceInvite), expires: nil)
+        let join = try client.application(for: preview, guest: bobInvite, crypto: bob)
+        let joinEnvelope = try JSONSerialization.jsonObject(with: GroupJoinAddress.decode(join.envelope, limit: 16000)) as! [String: String]
+        precondition(joinEnvelope["key"] == bobInvite.signingKey)
+        let sealed = try GroupJoinAddress.decode(joinEnvelope["data"]!, limit: 12000)
+        let application = try JSONSerialization.jsonObject(with: alice.open(sealed, from: bobInvite)) as! [String: Any]
+        precondition(application["request"] as? String == join.id && application["group"] as? String == publicID)
+        try groupGuest.preparePublicApplication(join, preview: preview, own: bob.id)
+        let waiting = try groupStore("group-bob").group(publicID)
+        precondition(waiting?.publicApplication?.id == join.id && waiting?.requested == true)
+        try groupOwner.savePublicLink(draft, group: publicID, own: alice.id)
+        let review = PublicGroupReview(url: address.link, id: join.id, guest: bobInvite)
+        let approved = PublicGroupDecision(review: review, approve: true)
+        try groupOwner.queuePublicDecision(approved, group: publicID, own: alice.id)
+        let decisionRecord = try groupStore("group-alice").group(publicID)
+        precondition(decisionRecord?.publicDecisions == [approved])
+        try groupOwner.finishPublicDecision(approved, group: publicID, own: alice.id)
+        let privateMessage = ChatEvent(peer: bob.id, own: alice.id, text: "Личное сообщение")
+        try groupOwner.queue(privateMessage)
+        try await ownerSend.sync(peer: bobInvite, name: "Алиса", groupScope: [publicID]) {}
+        try await guestSend.sync(peer: aliceInvite, name: "Боб", groupScope: [publicID]) {}
+        let accepted = try groupGuest.group(publicID)
+        precondition(accepted?.publicApplication == nil && accepted?.members == [alice.id, bob.id])
+        let privateOutbox = try groupOwner.outbox(peer: bob.id, now: .now)
+        precondition(privateOutbox.contains { $0.eventID == privateMessage.id && $0.attempt == 0 })
+        let scoped = try groupGuest.scopedGroupCredentials()
+        precondition(scoped[alice.id]?.groups == [publicID])
+        print("PASS: public group link, encrypted application, restart-safe approval, and group-only transport.")
+
+
+    }
+
+    @MainActor
+    private static func seed(model: Schema, config: ModelConfiguration, key: SymmetricKey, count: Int) throws {
+        let encoder = JSONEncoder()
+        let peer = String(repeating: "a", count: 64)
+        let own = String(repeating: "b", count: 64)
+        let container = try ModelContainer(for: model, configurations: [config])
+        for start in stride(from: 0, to: count, by: 1000) {
+            let context = ModelContext(container)
+            context.autosaveEnabled = false
+            for index in start..<min(start + 1000, count) {
+                let event = ChatEvent(peer: peer, own: own, text: "Synthetic history message \(index)")
+                let data = try AES.GCM.seal(encoder.encode(event), using: key,
+                                           authenticating: Data(event.id.utf8)).combined!
+                context.insert(ChatRecord(event: event, peer: peer, ordinal: Int64(index + 1),
+                                          outgoing: false, encrypted: data))
+            }
+            try context.save()
+        }
+    }
+
+    @MainActor
+    private static func scale(model: Schema, config: ModelConfiguration, key: SymmetricKey, count: Int) throws {
+        let clock = ContinuousClock()
+        let peer = String(repeating: "a", count: 64)
+        let started = clock.now
+        let container = try ModelContainer(for: model, configurations: [config])
+        let database = ChatStore(context: ModelContext(container), key: key)
+        var page = try database.page(peer: peer)
+        let opening = started.duration(to: clock.now)
+        let traversing = clock.now
+        var rows = page.count
+        for _ in 1..<20 {
+            guard let last = page.last else { break }
+            page = try database.page(peer: peer, before: last.ordinal)
+            rows += page.count
+        }
+        let paging = traversing.duration(to: clock.now)
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        func milliseconds(_ duration: Duration) -> Double {
+            Double(duration.components.seconds) * 1000 + Double(duration.components.attoseconds) / 1e15
+        }
+        precondition(rows == min(count, 1000))
+        print(String(format: "%d rows, open + first page %.1f ms, next pages %.1f ms, peak %.1f MiB",
+                     count, milliseconds(opening), milliseconds(paging), Double(usage.ru_maxrss) / 1_048_576))
+    }
+
+}

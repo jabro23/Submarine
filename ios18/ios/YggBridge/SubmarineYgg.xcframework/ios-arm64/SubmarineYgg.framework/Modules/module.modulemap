@@ -1,0 +1,5 @@
+framework module SubmarineYgg {
+    umbrella header "SubmarineYgg.h"
+    export *
+    module * { export * }
+}

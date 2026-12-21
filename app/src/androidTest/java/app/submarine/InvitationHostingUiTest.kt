@@ -1,0 +1,149 @@
+package app.submarine
+
+import android.os.SystemClock
+import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.graphics.Rect
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.activity.compose.setContent
+import androidx.compose.material3.MaterialTheme
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import app.submarine.ui.InvitationHostingDialog
+import app.submarine.ui.ContactInvitationsDialog
+import app.submarine.ui.QuickSetup
+import app.submarine.ui.SettingsHome
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class InvitationHostingUiTest {
+    @Test fun loginTokenAndSharedHostingEntryAreVisible() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        fun contains(node:AccessibilityNodeInfo?,label:String):Boolean {
+            if(node==null) return false
+            if(node.isVisibleToUser && node.text?.toString()?.contains(label)==true) return true
+            return (0 until node.childCount).any { contains(node.getChild(it),label) }
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { screen ->
+            screen.onActivity { activity ->
+                val app=activity.application as SubmarineApp
+                activity.setContent { MaterialTheme { InvitationHostingDialog(app.repository,app.publicGroupJoin) {} } }
+            }
+            val labels=listOf("PythonAnywhere для групп и контактов","Войти в аккаунт и получить API-токен","Вставить")
+            val deadline=SystemClock.elapsedRealtime()+8_000
+            while(SystemClock.elapsedRealtime()<deadline && !labels.all { contains(ins.uiAutomation.rootInActiveWindow,it) })
+                SystemClock.sleep(100)
+            assertTrue(labels.all { contains(ins.uiAutomation.rootInActiveWindow,it) })
+        }
+    }
+
+    @Test fun contactExchangeOpensSharedHostingAndReturns() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        fun find(node:AccessibilityNodeInfo?,label:String):AccessibilityNodeInfo? {
+            if(node==null) return null
+            if(node.isVisibleToUser && node.text?.toString()==label) return node
+            for(index in 0 until node.childCount) find(node.getChild(index),label)?.let { return it }
+            return null
+        }
+        fun waitFor(label:String):AccessibilityNodeInfo {
+            val deadline=SystemClock.elapsedRealtime()+8_000
+            while(SystemClock.elapsedRealtime()<deadline) {
+                find(ins.uiAutomation.rootInActiveWindow,label)?.let { return it }
+                SystemClock.sleep(100)
+            }
+            error("Missing invitation settings element: $label")
+        }
+        fun click(label:String) {
+            var target=waitFor(label)
+            while(!target.isClickable) target=checkNotNull(target.parent)
+            assertTrue(target.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { screen ->
+            screen.onActivity { activity ->
+                val app=activity.application as SubmarineApp
+                activity.setContent { MaterialTheme { ContactInvitationsDialog(app.repository.state.value,app.publicGroupJoin,{}) } }
+            }
+            waitFor("Быстрый обмен контактами")
+            click("PythonAnywhere для групп и контактов")
+            waitFor("Войти в аккаунт и получить API-токен")
+            click("Закрыть")
+            waitFor("Быстрый обмен контактами")
+            waitFor("PythonAnywhere для групп и контактов")
+        }
+    }
+
+    @Test fun settingsSearchFindsLatinTechnologyNames() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        fun find(node:AccessibilityNodeInfo?,matches:(AccessibilityNodeInfo)->Boolean):AccessibilityNodeInfo? {
+            if(node==null) return null
+            if(node.isVisibleToUser && matches(node)) return node
+            for(index in 0 until node.childCount) find(node.getChild(index),matches)?.let { return it }
+            return null
+        }
+        fun waitFor(matches:(AccessibilityNodeInfo)->Boolean):AccessibilityNodeInfo {
+            val deadline=SystemClock.elapsedRealtime()+8_000
+            while(SystemClock.elapsedRealtime()<deadline) {
+                find(ins.uiAutomation.rootInActiveWindow,matches)?.let { return it }
+                SystemClock.sleep(100)
+            }
+            error("Settings search element did not appear")
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { screen ->
+            var searchLabel=""
+            screen.onActivity { activity ->
+                searchLabel=activity.getString(R.string.search_settings)
+                activity.setContent { MaterialTheme { SettingsHome {} } }
+            }
+            var target=waitFor { it.contentDescription?.toString()==searchLabel }
+            while(!target.isClickable) target=checkNotNull(target.parent)
+            assertTrue(target.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            fun search(query:String) {
+                val field=waitFor { it.isEditable }
+                val args=Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,query) }
+                assertTrue(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args))
+            }
+            search("WebRTC diagnostics")
+            waitFor { it.text?.toString()=="Диагностика WebRTC и Yggdrasil" }
+            search("PythonAnywhere renewal")
+            waitFor { it.text?.toString()=="PythonAnywhere для групп и контактов" }
+        }
+    }
+
+    @Test fun quickSetupShowsHostingNearVkTurnWithExplanation() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        fun find(node:AccessibilityNodeInfo?,matches:(AccessibilityNodeInfo)->Boolean):AccessibilityNodeInfo? {
+            if(node==null) return null
+            if(node.isVisibleToUser && matches(node)) return node
+            for(index in 0 until node.childCount) find(node.getChild(index),matches)?.let { return it }
+            return null
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { screen ->
+            var vkTitle=""
+            screen.onActivity { activity ->
+                val app=activity.application as SubmarineApp
+                vkTitle=activity.getString(R.string.ui_5_vk_turn_optionally)
+                activity.setContent { MaterialTheme { QuickSetup(app.repository) } }
+            }
+            var sawEntry=false
+            var sawHint=false
+            var sawVk=false
+            for(step in 0..24) {
+                SystemClock.sleep(350)
+                val root=ins.uiAutomation.rootInActiveWindow
+                if(find(root) { it.text?.toString()=="PythonAnywhere для групп и контактов" }!=null) sawEntry=true
+                if(find(root) { it.text?.toString()?.contains("Сервер позволяет создавать ссылки") == true }!=null) sawHint=true
+                if(find(root) { it.text?.toString()==vkTitle }!=null) sawVk=true
+                if(sawEntry && sawHint && sawVk) break
+                if(root!=null) {
+                    val bounds=Rect().also(root::getBoundsInScreen)
+                    val x=bounds.centerX()
+                    val from=bounds.top+(bounds.height()*.82f).toInt()
+                    val to=bounds.top+(bounds.height()*.28f).toInt()
+                    val command=ins.uiAutomation.executeShellCommand("input swipe $x $from $x $to 400")
+                    ParcelFileDescriptor.AutoCloseInputStream(command).use { it.readBytes() }
+                }
+            }
+            assertTrue("Visible while scrolling quick setup: hosting=$sawEntry, hint=$sawHint, VK TURN=$sawVk",sawEntry && sawHint && sawVk)
+        }
+    }
+}

@@ -26,6 +26,9 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -86,11 +89,27 @@ private val latestMessagesButtonSize=48.dp
 
 @Composable internal fun ConversationJumpButtons(
     showLatest:Boolean,pending:Int,compact:Boolean,reactionCount:Int,showReactions:Boolean,reactionsEnabled:Boolean,
-    modifier:Modifier=Modifier,jumpToReaction:()->Unit,jumpToLatest:()->Unit
+    modifier:Modifier=Modifier,jumpToReaction:()->Unit,attachmentCount:Int=0,
+    jumpToAttachment:()->Unit={},jumpToLatest:()->Unit
 ) {
     val reactionInset by animateDpAsState(
         if(showLatest) latestMessagesButtonSize+6.dp else 0.dp,tween(220),label="Unread reactions position")
     Box(modifier,contentAlignment=Alignment.BottomEnd) {
+        val attachmentInset by animateDpAsState(
+            reactionInset+if(showReactions && reactionCount>0) 50.dp else 0.dp,tween(220),label="Attachment jump position")
+        AnimatedVisibility(showReactions && attachmentCount>0,Modifier.padding(bottom=attachmentInset),
+            enter=fadeIn(tween(190))+slideInVertically(tween(220)) { it/4 },
+            exit=fadeOut(tween(190))+slideOutVertically(tween(220)) { it/4 }) {
+            Surface(onClick=jumpToAttachment,enabled=reactionsEnabled,shape=CircleShape,
+                modifier=Modifier.height(44.dp).conversationControlBackdrop(),
+                color=frostedTint(MaterialTheme.colorScheme.floatingSurface)) {
+                Row(Modifier.padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Outlined.AttachFile,androidx.compose.ui.res.stringResource(app.submarine.R.string.storage_delayed_attachments),Modifier.size(20.dp))
+                    Text(attachmentCount.toString(),style=MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
         UnreadReactionsButton(reactionCount,showReactions,reactionsEnabled,Modifier.padding(bottom=reactionInset),jumpToReaction)
         LatestMessagesButton(showLatest,pending,compact,jump=jumpToLatest)
     }

@@ -21,7 +21,10 @@ class AttachmentCacheJob : JobService() {
                     return@launch
                 }
                 val policy=repo.state.value
-                repo.attachmentCache.prune(policy.attachmentCacheRetentionHours,repo.persistentOriginalsAllowed())
+                repo.attachmentCache.prune(policy.attachmentCacheRetentionHours,repo.persistentOriginalsAllowed(),policy.attachmentStoragePolicy.preserveGifCache)
+                if((policy.attachmentStoragePolicy.autoCleanUnused || policy.attachmentStoragePolicy.emergencyEnabled) && repo.attachmentStorageLow())
+                    repo.attachmentCache.clear(policy.attachmentStoragePolicy.preserveGifCache)
+                repo.cleanUnusedAttachments()
                 jobFinished(params,false)
             } catch(e: CancellationException) {
                 throw e
@@ -43,11 +46,7 @@ class AttachmentCacheJob : JobService() {
 
         internal fun schedule(context: Context, hours: Int) {
             val scheduler=context.getSystemService(JobScheduler::class.java)
-            if(hours<=0) {
-                if(scheduler.getPendingJob(JOB_ID)!=null) scheduler.cancel(JOB_ID)
-                return
-            }
-            val interval=hours.coerceAtMost(24)*60*60*1000L
+            val interval=hours.takeIf { it>0 }?.coerceAtMost(24)?.times(60*60*1000L) ?: 24*60*60*1000L
             if(scheduler.getPendingJob(JOB_ID)?.intervalMillis!=interval) {
                 scheduler.schedule(JobInfo.Builder(JOB_ID,ComponentName(context,AttachmentCacheJob::class.java))
                     .setPeriodic(interval).setPersisted(true).build())

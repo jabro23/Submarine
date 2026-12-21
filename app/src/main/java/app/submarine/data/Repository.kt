@@ -54,6 +54,62 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     val cloudCrypto:app.submarine.net.CloudCrypto
         @Synchronized get() = crypto ?: app.submarine.net.CloudCrypto(context,identity).also {crypto=it}
     private val files = EncryptedFiles(context)
+    private val attachmentVault by lazy { AttachmentVaultManager(this,files) }
+    private fun attachmentDisk()=(context.applicationContext as? app.submarine.SubmarineApp)
+        ?.takeIf { it.repository===this }?.disk
+    internal fun attachmentArchiveStore()=checkNotNull(attachmentDisk()).attachmentArchive
+    internal suspend fun attachmentArchiveAvailable():Boolean = try { attachmentDisk()?.attachmentArchiveAvailable()==true }
+        catch(e:kotlinx.coroutines.CancellationException) { throw e }
+        catch(_:Exception) { false }
+    internal suspend fun <T> withAttachmentStateLocked(action:(VaultState)->T):T =
+        receiveMutex.withLock { mutex.withLock { action(state.value) } }
+    internal suspend fun attachmentVaultUsage()=attachmentVault.usage()
+    internal fun attachmentFreeBytes():Long =
+        runCatching { android.os.StatFs(context.filesDir.absolutePath).availableBytes }.getOrDefault(Long.MAX_VALUE)
+    internal fun attachmentStorageLow():Boolean =
+        storagePressure(0,attachmentFreeBytes(),0,state.value.attachmentStoragePolicy.phoneMinimumMiB)
+    internal fun attachmentChatActive(chat:String)=attachmentDisk()?.isAttachmentChatActive(chat)==true
+    internal fun attachmentDiskPressure()=attachmentDisk()?.attachmentDiskPressure()==true
+    internal suspend fun cleanUnusedAttachments(manual:Boolean=false):Long {
+        if(manual && state.value.diskPath.isNotEmpty()) unusedCleanupPending(true)
+        return attachmentVault.collectUnused(manual)
+    }
+    internal suspend fun unusedCleanupPending(pending:Boolean)=change { it.copy(unusedCleanupPending=pending) }
+    internal suspend fun attachmentStoragePolicy(update:(AttachmentStoragePolicy)->AttachmentStoragePolicy)=change {
+        it.copy(attachmentStoragePolicy=update(it.attachmentStoragePolicy))
+    }
+    internal suspend fun completeEmergencyAttachmentDelete(id:String)=change {
+        it.copy(emergencyAttachmentDeletes=it.emergencyAttachmentDeletes-id)
+    }
+    internal fun unusedAttachmentEligible(file:Attachment,pressure:Boolean)=
+        attachmentVault.unusedEligible(file,state.value,pressure)
+    internal fun expectIncomingAttachment(peer:String,id:String,chat:String=peer,text:String="",immediate:Boolean=false) {
+        val app=context.applicationContext as? app.submarine.SubmarineApp ?: return
+        if(app.repository===this) app.pendingIncoming.expect(state.value,identity.id,chat,id,peer,true,immediate,text)
+    }
+    internal fun anonymousIncomingAttachment(peer:String,starting:Boolean) {
+        val app=context.applicationContext as? app.submarine.SubmarineApp ?: return
+        if(app.repository===this) app.pendingIncoming.anonymousTransfer(peer,starting)
+    }
+    internal fun dismissIncomingAttachment(peer:String,id:String) {
+        val app=context.applicationContext as? app.submarine.SubmarineApp ?: return
+        if(app.repository===this) app.pendingIncoming.dismiss(peer,id)
+    }
+    internal suspend fun cleanAttachmentVault(manual:Boolean,progress:(AttachmentCleanupProgress)->Unit={}):AttachmentCleanupResult {
+        if(manual) attachmentCleanupPending(true)
+        val result=attachmentVault.cleanup(manual,progress)
+        if(manual && !result.interrupted && !result.moreWork) attachmentCleanupPending(false)
+        return result
+    }
+    internal suspend fun resumeAttachmentCleanup() {
+        if(!state.value.attachmentCleanupPending) return
+        val result=attachmentVault.cleanup(manual=true,batchLimit=4)
+        if(!result.interrupted && !result.moreWork) attachmentCleanupPending(false)
+    }
+    internal fun hasAttachmentArchive(file:Attachment)=attachmentVault.hasArchived(file)
+    internal fun hasAnyAttachmentArchives()=attachmentVault.hasRecords()
+    internal suspend fun collectUnusedAttachmentArchives()=attachmentVault.collectUnused()
+    internal suspend fun verifiedAttachmentArchive(file:Attachment)=attachmentVault.verifiedOnDisk(file)
     private val history = HistoryStore(context, files)
     // Keep an immediately visible value while the single writer commits edits in order.
     private val draftValues=mutableMapOf<String,String>()
@@ -105,7 +161,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             val migrated=current.copy(alignMessageTextRight=false,
                 contactVkInvites=if(current.acceptVkInvites) current.contactVkInvites else emptyMap(),
                 contactSubmarineTimer=current.contactSubmarineTimer && !current.contactSubmarineRim,
-                diskHistoryCutoff=cutoff).migrateConversationChrome()
+                diskHistoryCutoff=cutoff).migrateConversationChrome().migrateInvitationHosting()
             if(migrated!=current) history.save(migrated)
             runCatching { attachmentCache.warmPreviewDimensions() }
             mutable.value=migrated
@@ -143,6 +199,12 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     suspend fun attachmentCacheRetentionHours(hours: Int) = change {
         require(hours in attachmentCacheRetentionOptions)
         it.copy(attachmentCacheRetentionHours=hours)
+    }
+    suspend fun autoOffloadAttachments(enabled:Boolean) = change { it.copy(autoOffloadAttachments=enabled) }
+    suspend fun attachmentCleanupPending(pending:Boolean) = change { it.copy(attachmentCleanupPending=pending) }
+    suspend fun attachmentOriginalLimitMiB(limit:Int) = change {
+        require(limit in attachmentOriginalLimitOptions)
+        it.copy(attachmentOriginalLimitMiB=limit)
     }
     suspend fun cleanDiskCopiesAtQuota(enabled:Boolean) = change { it.copy(cleanDiskCopiesAtQuota=enabled) }
     suspend fun importChatMacro(uri:Uri):String {
@@ -1010,12 +1072,18 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                 signedOut-server else signedOut)
     }
 
-    internal suspend fun signOutPublicGroupHosting(id:String,origin:String)=change { state ->
+    internal suspend fun signOutPublicGroupHosting(id:String,origin:String) {
+        if(state.value.invitationHosting?.origin==origin) {
+            signOutPublicContactHosting(origin)
+            return
+        }
+        change { state ->
         require(state.groups.any { it.id==id && it.admin==identity.id && !it.closed && !it.invited })
         val server=groupJoinOrigin(origin)
         require((state.publicGroupReceiverOrigins[id]==server || state.publicContactOrigin==server) &&
             app.submarine.net.pythonAnywherePanel(server)!=null)
         state.copy(publicGroupHostingSignedOut=state.publicGroupHostingSignedOut+server)
+        }
     }
 
     internal suspend fun savePublicGroupReceiverRenewal(id:String,origin:String,day:Long?)=change { state ->
@@ -1039,8 +1107,9 @@ class Repository(private val context: Context, identity: Identity = Identity(),
 
     internal suspend fun savePublicContactHosting(origin:String,provision:String?=null,renewalDay:Long?=null)=change { state ->
         val server=groupJoinOrigin(origin)
-        require(app.submarine.net.pythonAnywherePanel(server)!=null || BuildConfig.DEBUG && server.startsWith("http://127.0.0.1:"))
-        state.copy(publicContactOrigin=server,
+        val hosting=state.invitationHosting ?: InvitationHosting()
+        state.copy(publicContactOrigin=server,invitationHosting=if(hosting.origin==server) hosting.copy(contactsEnabled=true)
+            else InvitationHosting(server,contactsEnabled=true,groupsEnabled=server in state.publicGroupReceiverOrigins.values),
             publicGroupReceiverProvisionKeys=if(provision==null) state.publicGroupReceiverProvisionKeys
                 else state.publicGroupReceiverProvisionKeys+(server to provision),
             publicGroupReceiverRenewalDays=if(renewalDay==null) state.publicGroupReceiverRenewalDays
@@ -1049,8 +1118,41 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     }
 
     internal suspend fun signOutPublicContactHosting(origin:String)=change { state ->
-        require(state.publicContactOrigin==groupJoinOrigin(origin) || origin in state.publicGroupReceiverOrigins.values)
-        state.copy(publicGroupHostingSignedOut=state.publicGroupHostingSignedOut+origin)
+        require(state.invitationHosting?.origin==origin || state.publicContactOrigin==groupJoinOrigin(origin) || origin in state.publicGroupReceiverOrigins.values)
+        state.copy(publicGroupHostingSignedOut=state.publicGroupHostingSignedOut+origin,
+            publicContactOrigin=state.publicContactOrigin.takeUnless { it==origin },
+            invitationHosting=if(state.invitationHosting?.origin==origin) InvitationHosting() else state.invitationHosting,
+            publicGroupReceiverOrigins=state.publicGroupReceiverOrigins.filterValues { it!=origin },
+            publicGroupReceiverProvisionKeys=state.publicGroupReceiverProvisionKeys-origin,
+            publicGroupReceiverRenewalDays=state.publicGroupReceiverRenewalDays-origin)
+    }
+
+    internal suspend fun configureSharedInvitationHosting(origin:String,provision:String,token:String="",renewalDay:Long?=null)=change { state ->
+        val server=groupJoinOrigin(origin)
+        require(provision.length in 32..256)
+        val previous=state.invitationHosting
+        val same=previous?.origin==server
+        val account=if(same) previous!!.copy(token=token.ifBlank { previous.token },
+            lastExpiryCheck=if(renewalDay!=null) System.currentTimeMillis() else previous.lastExpiryCheck)
+            else InvitationHosting(server,contactsEnabled=true,groupsEnabled=true,token=token,
+                lastExpiryCheck=if(renewalDay!=null) System.currentTimeMillis() else 0)
+        state.copy(invitationHosting=account,publicContactOrigin=server.takeIf { account.contactsEnabled },
+            publicGroupReceiverProvisionKeys=state.publicGroupReceiverProvisionKeys+(server to provision),
+            publicGroupReceiverRenewalDays=if(renewalDay==null) state.publicGroupReceiverRenewalDays else state.publicGroupReceiverRenewalDays+(server to renewalDay),
+            publicGroupHostingSignedOut=state.publicGroupHostingSignedOut-server)
+    }
+
+    internal suspend fun updateInvitationHosting(origin:String,update:(InvitationHosting)->InvitationHosting)=change { state ->
+        val current=state.invitationHosting?.takeIf { it.origin==origin } ?: return@change state
+        val next=update(current)
+        state.copy(invitationHosting=next,publicContactOrigin=origin.takeIf { next.contactsEnabled })
+    }
+
+    internal suspend fun updateHostingExpiry(origin:String,day:Long?,checked:Long,renewed:Boolean=false)=change { state ->
+        val account=state.invitationHosting?.takeIf { it.origin==origin && it.token.isNotBlank() } ?: return@change state
+        state.copy(invitationHosting=account.copy(lastExpiryCheck=checked,
+            nextRenewalDay=if(renewed) account.renewalIntervalDays?.let { java.time.LocalDate.now().toEpochDay()+it } else account.nextRenewalDay),
+            publicGroupReceiverRenewalDays=if(day==null) state.publicGroupReceiverRenewalDays-origin else state.publicGroupReceiverRenewalDays+(origin to day))
     }
 
     internal suspend fun saveContactHostingRenewal(origin:String,day:Long?)=change { state ->
@@ -1074,8 +1176,11 @@ class Repository(private val context: Context, identity: Identity = Identity(),
 
     internal suspend fun queuePublicContactJoin(join:OutgoingGroupJoin)=change { state ->
         val contact=join.descriptor.admin.fingerprint
-        require(join.descriptor.contact && contact!=identity.id && state.peers.none { it.id==contact }) { "Этот контакт уже добавлен" }
-        withPeer(state,join.descriptor.admin,"")
+        require(join.descriptor.contact && contact!=identity.id)
+        val existing=state.peers.firstOrNull { it.id==contact }
+        if(existing==null) withPeer(state,join.descriptor.admin,"")
+        else require(existing.signingKey==join.descriptor.admin.signingKey &&
+            app.submarine.net.verifyCloudInvitation(join.descriptor.admin)) { "Ключ контакта не совпадает" }
         if(state.outgoingContactJoins.any { !it.declined && it.descriptor.admin.fingerprint==contact }) return@change state
         require(state.outgoingContactJoins.count { !it.declined }<20) { "Слишком много ожидающих заявок" }
         state.copy(outgoingContactJoins=state.outgoingContactJoins.filterNot {
@@ -1088,7 +1193,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         val next=state.copy(outgoingContactJoins=state.outgoingContactJoins.mapNotNull {
             if(it.request!=request) it else if(approved) null else it.copy(submitted=true,declined=declined)
         })
-        if(approved && next.peers.none { it.id==join.descriptor.admin.fingerprint }) withPeer(next,join.descriptor.admin,"") else next
+        if(approved) mergeApprovedContact(next,join.descriptor.admin) else next
     }
 
     internal suspend fun saveInvitationReviews(url:String,reviews:List<GroupJoinReview>)=change { state ->
@@ -1100,14 +1205,14 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         state.copy(invitationReviews=cache)
     }
 
-    internal suspend fun queueInvitationDecision(choice:InvitationDecision)=change { state ->
+    internal suspend fun queueInvitationDecision(choice:InvitationDecision,automatic:Boolean=false)=change { state ->
         val (url,_,guest)=choice.review
         val group=choice.group
         require(choice.review in state.invitationReviews[url].orEmpty())
         require(guest.fingerprint!=identity.id && app.submarine.net.verifyCloudInvitation(guest))
         if(group==null) {
             require(state.publicContactLinks.any { it.url==url })
-            if(choice.approved && state.peers.none { it.id==guest.fingerprint }) withPeer(state,guest,"")
+            if(choice.approved) mergeApprovedContact(state,guest)
         } else {
             require(state.publicGroupLinks.any { it.group==group && it.url==url })
             val stored=publicGroupForDecision(state,group)
@@ -1118,7 +1223,14 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         if(existing!=null) state else {
             val active=state.invitationDecisions.filterNot { it.refused }
             require(active.size<100)
-            state.copy(invitationDecisions=active+state.invitationDecisions.filter { it.refused }.takeLast(100)+choice)
+            val links=if(automatic) {
+                val link=state.publicContactLinks.firstOrNull { it.url==url } ?: error("Ссылка отсутствует")
+                require(group==null && choice.approved && link.autoApprove && link.expires!=null &&
+                    link.autoAccepted<8 && link.active(System.currentTimeMillis()/1000))
+                state.publicContactLinks.map { if(it.url==url) it.copy(autoAccepted=it.autoAccepted+1) else it }
+            } else state.publicContactLinks
+            state.copy(invitationDecisions=active+state.invitationDecisions.filter { it.refused }.takeLast(100)+choice,
+                publicContactLinks=links)
         }
     }
 
@@ -1158,8 +1270,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         when {
             !choice.approved -> next
             choice.group!=null -> approvePublicGroupJoin(next,choice.group,guest)
-            next.peers.none { it.id==guest.fingerprint } -> withPeer(next,guest,"")
-            else -> next
+            else -> mergeApprovedContact(next,guest)
         }
     }
 
@@ -1677,7 +1788,9 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             val pin=next.pins[line.id]?.takeIf { it.active } ?: continue
             val label=if(line.id in next.forwardedLines) "forwarded" else ""
             if(line.id in next.directLines && line.author!=identity.id) line.attachment?.let {
-                files.write("file-${identity.id}-${it.id}",files.read("file-${line.author}-${it.id}"))
+                val local=attachmentVault.readLocal(line.author,it)
+                if(local!=null) files.write("file-${identity.id}-${it.id}",local)
+                else check(attachmentVault.hasArchived(it)) { "Закреплённое вложение недоступно" }
             }
             joined=groupSend(joined,actor,GroupWire("line",g.id,line=line,version=v,author=label),line.attachment)
             joined=groupSend(joined,actor,GroupWire("pinState",g.id,"true",version=pin.order,author=line.id))
@@ -1888,7 +2001,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                 if(wire.op=="line" && (event.origin!=initial.admin || row.author !in initial.members)) continue
                 if(wire.op=="meshLine" && (wire.version!=(initial.deliveryRoster?.version ?: initial.version) ||
                     event.origin !in initial.members || !hasGroupLink(original,initial,event.origin))) continue
-                if(row.attachment?.let { !files.exists("file-${event.origin}-${it.id}") }==true) {
+                if(row.attachment?.let { !files.exists("file-${event.origin}-${it.id}") && !attachmentVault.hasArchived(it) }==true) {
                     missingFile=true
                     continue
                 }
@@ -2282,6 +2395,17 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             else folder.copy(members=folder.members-invite.fingerprint,order=folder.order-invite.fingerprint)
         })
     }
+    private fun mergeApprovedContact(state:VaultState,invite:Invitation):VaultState {
+        require(app.submarine.net.verifyCloudInvitation(invite))
+        val existing=state.peers.firstOrNull { it.id==invite.fingerprint } ?: return withPeer(state,invite,"")
+        require(existing.signingKey==invite.signingKey) { "Ключ контакта не совпадает" }
+        val postQuantum=existing.encryptionKey.isNotEmpty() &&
+            app.submarine.net.PostQuantumCloud.importPublic(Base64.decode(existing.encryptionKey,Base64.DEFAULT))!=null
+        return if(postQuantum && invite.version<3) state.copy(peers=state.peers.map {
+            if(it.id==existing.id) it.copy(diskUrl=invite.diskUrl) else it
+        }) else withPeer(state,invite,"")
+    }
+
     private fun withPeer(state:VaultState,invite:Invitation,host:String):VaultState {
         requireInvitationTransport(invite)
         if(invite.version >= 2) require(app.submarine.net.verifyCloudInvitation(invite))
@@ -2309,6 +2433,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     private fun append(s: VaultState, e: Event): VaultState {
         validateEvent(e)
         s.events.eventById(e.id)?.let { existing -> require(existing == e) { "Конфликт идентификаторов" }; return s }
+        e.attachment?.let(attachmentVault::markReferenced)
         return s.copy(events = s.events.withEvents(listOf(e)), outbox = if (e.chatId != identity.id && e.origin == identity.id) s.outbox + e.id else s.outbox)
     }
     private suspend fun linkAttachment(text:String):Attachment? {
@@ -2544,7 +2669,29 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                 val bytes = Base64.decode(encoded, Base64.NO_WRAP)
                 require(bytes.size == attachment.size && digest(bytes) == attachment.sha256) { "Вложение повреждено" }
                 withContext(Dispatchers.IO) {
-                    files.write("file-${peer}-${attachment.id}",bytes)
+                    val policy=state.value.attachmentStoragePolicy
+                    suspend fun reclaim() {
+                        attachmentCache.clear(keepGifs=true)
+                        if(!policy.incomingFits(attachmentFreeBytes(),bytes.size.toLong())) {
+                            mutex.withLock {
+                                attachmentVault.reclaimForIncoming(state.value,
+                                    (bytes.size+STORAGE_MIB-attachmentFreeBytes()).coerceAtLeast(1)) { next ->
+                                    history.save(next)
+                                    mutable.value=next
+                                }
+                            }
+                        }
+                    }
+                    if(!policy.incomingFits(attachmentFreeBytes(),bytes.size.toLong())) reclaim()
+                    val key="file-${peer}-${attachment.id}"
+                    try { files.write(key,bytes) }
+                    catch(e:Exception) {
+                        if(e is kotlinx.coroutines.CancellationException || generateSequence<Throwable>(e) { it.cause }
+                                .none { (it as? android.system.ErrnoException)?.errno==android.system.OsConstants.ENOSPC ||
+                                    it.message?.contains("ENOSPC",ignoreCase=true)==true }) throw e
+                        reclaim()
+                        files.write(key,bytes)
+                    }
                     attachmentCache.indexImageHeader(peer,attachment,bytes)
                 }
                 if(attachment.mime=="audio/x-submarine-voice") VoiceWaveform.embedded(bytes)?.let {attachmentCache.storeWaveform(attachment.sha256,it.pack())}
@@ -2735,21 +2882,18 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     }
 
     suspend fun attachmentBytes(author: String, attachment: Attachment): ByteArray = withContext(Dispatchers.IO) {
-        val key = "file-${author}-${attachment.id}"
-        fun decrypt(): ByteArray {
-            val bytes = files.read(key)
-            require(bytes.size == attachment.size && digest(bytes) == attachment.sha256)
-            return bytes
-        }
-        if(!persistentOriginalsAllowed() || !files.exists(key)) return@withContext decrypt()
-        attachmentCache.original(author,attachment,{ state.value.attachmentCacheRetentionHours },
-            ::persistentOriginalsAllowed,::decrypt)
+        if(!persistentOriginalsAllowed())
+            return@withContext attachmentVault.read(author,attachment)
+        try {
+            attachmentCache.original(author,attachment,{ state.value.attachmentCacheRetentionHours },
+                ::persistentOriginalsAllowed) {
+                    attachmentVault.readLocal(author,attachment) ?: error("Локальная копия вложения недоступна")
+                }
+        } catch(e:kotlinx.coroutines.CancellationException) { throw e }
+        catch(_:Exception) { attachmentVault.read(author,attachment) }
     }
     internal suspend fun hasIntactVaultAttachment(author:String,attachment:Attachment):Boolean = withContext(Dispatchers.IO) {
-        runCatching {
-            val bytes=files.read("file-$author-${attachment.id}")
-            bytes.size==attachment.size && digest(bytes)==attachment.sha256
-        }.getOrDefault(false)
+        attachmentVault.readLocal(author,attachment,touch=false)!=null
     }
     suspend fun cancelOutgoing(id:String) = change { s ->
         val event=s.events.find { it.id==id && it.origin==identity.id && it.kind==Kind.MESSAGE && it.id in s.outbox } ?: return@change s
@@ -2765,7 +2909,16 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             group.copy(lines=group.lines.filterNot { it.id==lineId }))
     }
     suspend fun forward(message:Message,chat:String)=forward(listOf(message),chat)
-    suspend fun forward(selected:List<Message>,chat:String) = change { initial ->
+    suspend fun forward(selected:List<Message>,chat:String) = attachmentVault.protect {
+        require(selected.size in 1..20)
+        // A visible message may have been offloaded. Restore before entering the repository writer.
+        selected.forEach { message ->
+            message.base.attachment?.let { attachment ->
+                if(attachmentVault.readLocal(message.base.origin,attachment,touch=false)==null)
+                    attachmentVault.read(message.base.origin,attachment)
+            }
+        }
+        change { initial ->
         require(selected.size in 1..20) { "Можно переслать до 20 сообщений" }
         val destination=initial.groups.find { it.id==chat && !it.closed && identity.id in it.members }
         require(destination!=null || chat==identity.id || initial.peers.any { it.id==chat })
@@ -2790,7 +2943,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         try {
             ordered.foldIndexed(initial) { index,state,message ->
                 val file=message.base.attachment?.let { original ->
-                    val bytes=files.read("file-${message.base.origin}-${original.id}")
+                    val bytes=attachmentVault.readLocal(message.base.origin,original) ?: error("Вложение недоступно")
                     require(bytes.size==original.size && digest(bytes)==original.sha256) {"Вложение повреждено"}
                     original.copy(id=newId()).also { copy ->
                         val key="file-${identity.id}-${copy.id}"
@@ -2815,6 +2968,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         } catch(e:Exception) {
             createdFiles.forEach {files.delete(it)}
             throw e
+        }
         }
     }
     suspend fun setCallsEnabled(enabled:Boolean)=change { it.copy(callsEnabled=enabled) }

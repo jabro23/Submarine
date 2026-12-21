@@ -1,0 +1,10 @@
+/work/
+/DerivedData/
+xcuserdata/
+*.xcuserstate
+*.ipa
+*.xcarchive/
+*.mobileprovision
+*.p8
+GoogleService-Info.plist
+Submarine/FirebaseResources/LocalAppearance.plist

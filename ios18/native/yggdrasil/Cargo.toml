@@ -1,0 +1,21 @@
+[package]
+name = "submarine-ygg"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "submarine_ygg"
+crate-type = ["staticlib"]
+
+[dependencies]
+ed25519-dalek = "2"
+hex = "0.4"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
+ygg_stream = { git = "https://github.com/Revertron/ygg_stream", rev = "94199be31bb099bde5a9cb4baed26544759bb5c7" }
+yggdrasil = { git = "https://github.com/Revertron/Yggdrasil-ng", rev = "c3a3aa65", default-features = false, features = ["ws", "quic"] }
+rcgen = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+sha2 = "0.10"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+x509-parser = { version = "0.18", features = ["verify"] }

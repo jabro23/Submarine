@@ -26,6 +26,7 @@ import app.submarine.core.VaultState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collectLatest
 
 internal const val PENDING_INCOMING_ROW="incoming-placeholder"
 
@@ -63,7 +64,23 @@ internal const val PENDING_INCOMING_ROW="incoming-placeholder"
 @Composable internal fun rememberIncomingHints(chat:String):List<PendingIncoming> {
     val app=LocalContext.current.applicationContext as? SubmarineApp ?: return emptyList()
     val pending by app.pendingIncoming.items.collectAsState()
-    return remember(pending,chat) { pending.filter { it.chat==chat } }
+    return remember(pending,chat) { pending.filter { it.chat==chat && it.visible } }
+}
+
+@Composable internal fun rememberDelayedAttachments(chat:String,active:Boolean,
+    isPresent:(String)->Boolean,visibleIds:()->Set<String>):List<PendingIncoming> {
+    val app=LocalContext.current.applicationContext as? SubmarineApp ?: return emptyList()
+    val all by app.pendingIncoming.completedAttachments.collectAsState()
+    val items=remember(all,chat) { all.filter { it.chat==chat } }
+    val present by rememberUpdatedState(isPresent)
+    val visible by rememberUpdatedState(visibleIds)
+    LaunchedEffect(chat,items,active) {
+        if(active && items.isNotEmpty()) snapshotFlow {
+            val now=visible()
+            items.filter { it.id in now || !present(it.id) }.mapTo(hashSetOf()) { it.id }
+        }.collectLatest { app.pendingIncoming.seenAttachments(chat,it) }
+    }
+    return if(active) items.filter { isPresent(it.id) && it.id !in visibleIds() } else emptyList()
 }
 
 internal fun LazyListScope.pendingIncomingRows(rows:List<PendingIncoming>,state:VaultState) {
@@ -103,6 +120,7 @@ internal fun LazyListScope.pendingIncomingRows(rows:List<PendingIncoming>,state:
                 if(!hint.failed) CircularProgressIndicator(Modifier.size(16.dp),strokeWidth=2.dp)
                 Column {
                     if(!sender.isNullOrBlank()) Text(sender,style=MaterialTheme.typography.labelLarge)
+                    if(hint.text.isNotBlank()) Text(hint.text,style=MaterialTheme.typography.bodyMedium)
                     Text(stringResource(if(hint.failed) R.string.pending_message_failed else R.string.pending_message_loading),
                         style=MaterialTheme.typography.bodySmall)
                 }

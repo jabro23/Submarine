@@ -1,0 +1,544 @@
+import CryptoKit
+import Foundation
+import Darwin
+import SwiftUI
+import UIKit
+#if canImport(SubmarineYgg)
+import SubmarineYgg
+#endif
+
+// Personal Yggdrasil traffic uses the same signed and encrypted packets, IDs and store as Disk.
+@MainActor
+final class YggMessages: ObservableObject {
+    enum Priority: String, CaseIterable, Identifiable {
+        case auto = "AUTO", webRTC = "WEBRTC", yggdrasil = "YGGDRASIL"
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .auto: "Автоматически"
+            case .webRTC: "WebRTC"
+            case .yggdrasil: "Yggdrasil"
+            }
+        }
+    }
+
+    static let shared = YggMessages()
+    static let capabilityFile = "capabilities-yggdrasil.bin"
+    static var enabled: Bool { YggPeerProbe.available && (UserDefaults.standard.object(forKey: "yggdrasilEnabled") as? Bool ?? true) }
+    static var priority: Priority { Priority(rawValue: UserDefaults.standard.string(forKey: "directMessagePriority") ?? "AUTO") ?? .auto }
+
+    @Published private(set) var nodeReady = false
+    @Published private(set) var activePeers = Set<String>()
+    @Published private(set) var sending = Set<String>()
+    private var nodeAddress: String?
+    private var runningPeers = ""
+    private var stopping = false
+    private var runningIdentity: String?
+    private var retainedMediaCall: String?
+    private var focusedPeer: String?
+    private var focusedProbeAttempted = false
+    private var contacts: [String: Invitation] = [:]
+    private var groupScopes: [String: Set<String>] = [:]
+    private var crypto: CloudCrypto?
+    private weak var store: ChatStore?
+    private var generation = UUID()
+    private var endpoints: [String: Endpoint] = [:]
+    private var retryAt: [String: Date] = [:]
+    private var advertised: [String: Date] = [:]
+    private var readAt: [String: Date] = [:]
+    private var lastActivity: [String: Date] = [:]
+    private var transfers: [String: Transfer] = [:]
+    var onChange: () -> Void = {}
+    var onMessage: (String, ChatEvent) -> Void = { _, _ in }
+    var onCall: (Invitation, CallSignal) -> Bool = { _, _ in false }
+
+    private struct Endpoint {
+        let key: Data
+        let until: Date
+        let attachments: Bool
+    }
+    private struct Transfer {
+        let started: Date
+        let task: Task<Void, Never>
+    }
+
+    func configure(crypto: CloudCrypto, store: ChatStore, contacts peers: [Invitation], groupScopes: [String: Set<String>] = [:]) {
+        guard Self.enabled, UIApplication.shared.applicationState == .active else { suspendIfIdle(); return }
+        guard !stopping else { return }
+        let bootstrap = YggPeerProbe.orderedPeers.joined(separator: "\n")
+        if nodeAddress != nil, runningPeers != bootstrap || runningIdentity != crypto.id {
+            if runningIdentity != crypto.id || retainedMediaCall == nil { stop() }
+            return
+        }
+        self.crypto = crypto
+        self.store = store
+        let next = Dictionary(uniqueKeysWithValues: peers.map { ($0.id, $0) })
+        let changed = Set(next.keys) != Set(contacts.keys)
+        contacts = next
+        self.groupScopes = groupScopes
+        endpoints = endpoints.filter { contacts[$0.key] != nil && $0.value.until > .now }
+        lastActivity = lastActivity.filter { contacts[$0.key] != nil && Date.now.timeIntervalSince($0.value) < 75 }
+#if canImport(SubmarineYgg)
+        if nodeAddress == nil {
+            guard let seed = try? ProfileKey.loadOrCreate("yggdrasil-ed25519-v1", make: { Curve25519.Signing.PrivateKey().rawRepresentation }), seed.count == 32 else { return }
+            let gate = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+            let privateKey = crypto.signing.derRepresentation
+            let allowed = contacts.keys.sorted().joined(separator: "\n")
+            var publicKey = Data(count: 32)
+            let started = seed.withUnsafeBytes { seedBytes in
+              privateKey.withUnsafeBytes { keyBytes in
+                gate.withUnsafeBytes { gateBytes in
+                  publicKey.withUnsafeMutableBytes { output in
+                    bootstrap.withCString { bootstrapText in
+                      "".withCString { warm in
+                        allowed.withCString { allowedText in
+                            submarine_ygg_start_transport(seedBytes.bindMemory(to: UInt8.self).baseAddress,
+                                keyBytes.bindMemory(to: UInt8.self).baseAddress, privateKey.count,
+                                bootstrapText, gateBytes.bindMemory(to: UInt8.self).baseAddress, warm, allowedText,
+                                Self.receiveCallback, output.bindMemory(to: UInt8.self).baseAddress)
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            guard started else { return }
+            nodeAddress = "key:" + publicKey.map { String(format: "%02x", $0) }.joined()
+            runningPeers = bootstrap
+            runningIdentity = crypto.id
+        } else if changed {
+            contacts.keys.sorted().joined(separator: "\n").withCString { submarine_ygg_set_contacts($0) }
+        }
+        updateNativeFocus()
+        let ready = submarine_ygg_connected()
+        if ready != nodeReady { nodeReady = ready }
+        let routes = ready ? Set(contacts.keys.filter { peer in
+            guard let fingerprint = Self.hex(peer) else { return false }
+            return fingerprint.withUnsafeBytes { submarine_ygg_peer_active($0.bindMemory(to: UInt8.self).baseAddress) }
+        }) : []
+        if routes != activePeers { activePeers = routes }
+        maybeConnectFocused()
+#endif
+    }
+
+    func setFocus(_ peer: String?) {
+        if focusedPeer != peer { focusedPeer = peer; focusedProbeAttempted = false }
+        updateNativeFocus()
+        maybeConnectFocused()
+    }
+
+    private func updateNativeFocus() {
+#if canImport(SubmarineYgg)
+        let policy = DirectChatIdlePolicy.local
+        (focusedPeer ?? "").withCString { submarine_ygg_set_idle($0, UInt8(policy.closedMinutes), UInt8(policy.openMinutes)) }
+#endif
+    }
+
+    private func maybeConnectFocused() {
+#if canImport(SubmarineYgg)
+        guard Self.enabled, nodeReady, UserDefaults.standard.bool(forKey: "directProbeOnOpen"), !focusedProbeAttempted,
+              let peer = focusedPeer, let endpoint = endpoints[peer], endpoint.until > .now,
+              let recipient = Self.hex(peer) else { return }
+        focusedProbeAttempted = true
+        let generation = self.generation
+        Task { [weak self] in
+            let result = await Task.detached(priority: .utility) {
+                endpoint.key.withUnsafeBytes { target in
+                    recipient.withUnsafeBytes { fingerprint in
+                        submarine_ygg_connect_peer(target.bindMemory(to: UInt8.self).baseAddress,
+                            fingerprint.bindMemory(to: UInt8.self).baseAddress)
+                    }
+                }
+            }.value
+            if result, let self, self.generation == generation { self.markActive(peer) }
+        }
+#endif
+    }
+
+    func reserveCallMedia(_ id: String) -> String? {
+        guard Self.enabled, nodeReady, let nodeAddress, retainedMediaCall == nil || retainedMediaCall == id else { return nil }
+        retainedMediaCall = id
+        return nodeAddress
+    }
+
+    func releaseCallMedia(_ id: String) {
+        guard retainedMediaCall == id else { return }
+        retainedMediaCall = nil
+        if UIApplication.shared.applicationState != .active { stop() }
+    }
+
+    func suspendIfIdle() {
+        if retainedMediaCall == nil { stop() }
+    }
+
+    func stop() {
+        retainedMediaCall = nil
+        focusedProbeAttempted = false
+        guard nodeAddress != nil || !transfers.isEmpty || !contacts.isEmpty else { return }
+        generation = UUID()
+        for transfer in transfers.values { transfer.task.cancel() }
+        transfers.removeAll()
+        sending.removeAll()
+        contacts.removeAll()
+        groupScopes.removeAll()
+        endpoints.removeAll()
+        retryAt.removeAll()
+        advertised.removeAll()
+        readAt.removeAll()
+        lastActivity.removeAll()
+        activePeers.removeAll()
+        nodeAddress = nil
+        nodeReady = false
+        crypto = nil
+        store = nil
+#if canImport(SubmarineYgg)
+        // Shutting down the native runtime can wait up to two seconds.
+        stopping = true
+        DispatchQueue.global(qos: .utility).async {
+            submarine_ygg_stop()
+            Task { @MainActor in YggMessages.shared.stopping = false }
+        }
+#endif
+    }
+
+    func exchangeCapability(peer: Invitation, files: Set<String>, read: () async throws -> CloudPayload,
+                            write: (CloudPayload) async throws -> Void) async {
+        guard Self.enabled, contacts[peer.id] != nil else { return }
+        let now = Date()
+        if files.contains(Self.capabilityFile), now >= (readAt[peer.id] ?? .distantPast) {
+            readAt[peer.id] = now.addingTimeInterval(30)
+            if let packet = try? await read().packet, let value = packet.data,
+               packet.name.isEmpty, packet.event == nil, packet.call == nil {
+                observe(value, attachments: packet.status == "attachments-v1", peer: peer.id)
+            }
+        }
+        guard let address = nodeAddress, nodeReady, now >= (advertised[peer.id] ?? .distantPast) else { return }
+        do {
+            let data = "\(address)|\(Int64(now.timeIntervalSince1970 * 1000))"
+            try await write(.init(packet: CloudPacket(yggAdvertisement: data, attachments: groupScopes[peer.id] == nil)))
+            advertised[peer.id] = now.addingTimeInterval(300)
+        } catch { advertised[peer.id] = now.addingTimeInterval(30) }
+    }
+
+    private func observe(_ value: String, attachments: Bool, peer: String) {
+        let parts = value.split(separator: "|", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts[0].hasPrefix("key:"), let published = Int64(parts[1]),
+              let key = Self.hex(String(parts[0].dropFirst(4))), key.count == 32 else { return }
+        let age = Date.now.timeIntervalSince1970 - Double(published) / 1000
+        guard age >= -60, age < 900 else { return }
+        if endpoints[peer]?.key != key { retryAt[peer] = nil }
+        endpoints[peer] = Endpoint(key: key, until: .now.addingTimeInterval(900 - max(age, 0)), attachments: attachments)
+        maybeConnectFocused()
+    }
+
+    func canSendAttachment(to peer: String) -> Bool {
+        Self.enabled && nodeReady && groupScopes[peer] == nil && endpoints[peer]?.attachments == true && (endpoints[peer]?.until ?? .distantPast) > .now
+    }
+
+    func attachmentState(eventID: String, peer: String) -> DirectAttachmentState {
+        if transfers[eventID] != nil { return .inFlight }
+        guard canSendAttachment(to: peer) else { return .unavailable }
+        if Date.now < (retryAt[peer] ?? .distantPast) { return .failed }
+        return transfers.count >= 2 ? .busy : .ready
+    }
+
+    func dispatch(_ event: ChatEvent, to peer: Invitation) -> Bool {
+#if canImport(SubmarineYgg)
+        guard Self.enabled, nodeReady, let endpoint = endpoints[peer.id], endpoint.until > .now,
+              contacts[peer.id] != nil, let crypto, let store, event.origin == crypto.id, event.chatId == peer.id,
+              eligible(event, endpoint: endpoint, peer: peer.id), let fingerprint = Self.hex(peer.id) else { return false }
+        if let transfer = transfers[event.id] { return Date.now.timeIntervalSince(transfer.started) < (event.attachment == nil ? 3 : 45) }
+        guard transfers.count < 2, Date.now >= (retryAt[peer.id] ?? .distantPast) else { return false }
+        let generation = self.generation
+        let task = Task { [weak self, weak store] in
+            guard let self, let store else { return }
+            defer {
+                if generation == self.generation {
+                    self.transfers[event.id] = nil
+                    self.sending.remove(event.id)
+                }
+            }
+            do {
+                guard try store.pendingOutgoing(event.id, peer: peer.id) else { return }
+                let attachment = event.attachment == nil ? nil : try await store.attachmentForPreview(eventID: event.id)
+                guard event.attachment == nil || attachment != nil else { return }
+                let packet = CloudPacket(name: UserDefaults.standard.string(forKey: "profileName") ?? "Submarine",
+                                         event: event, attachment: attachment)
+                let envelope = try await Task.detached(priority: .utility) { try crypto.seal(JSONEncoder().encode(packet), to: peer) }.value
+                guard !Task.isCancelled, generation == self.generation, try store.pendingOutgoing(event.id, peer: peer.id) else { return }
+                let result = await withCheckedContinuation { continuation in
+                    DispatchQueue.global(qos: .utility).async {
+                        let delivered = endpoint.key.withUnsafeBytes { target in
+                            fingerprint.withUnsafeBytes { recipient in
+                                envelope.withUnsafeBytes { data in
+                                    event.id.withCString { id in
+                                        submarine_ygg_send_message(target.bindMemory(to: UInt8.self).baseAddress,
+                                            recipient.bindMemory(to: UInt8.self).baseAddress,
+                                            data.bindMemory(to: UInt8.self).baseAddress, envelope.count, id)
+                                    }
+                                }
+                            }
+                        }
+                        continuation.resume(returning: delivered)
+                    }
+                }
+                guard generation == self.generation, Self.enabled, !Task.isCancelled else { return }
+                if result {
+                    try store.importPacket(.init(ack: event.id), peer: peer.id, own: crypto.id, marker: nil, route: "yggdrasil")
+                    self.markActive(peer.id)
+                    self.onChange()
+                } else { self.retryAt[peer.id] = .now.addingTimeInterval(15) }
+            } catch { self.retryAt[peer.id] = .now.addingTimeInterval(15) }
+        }
+        transfers[event.id] = Transfer(started: .now, task: task)
+        sending.insert(event.id)
+        return true
+#else
+        return false
+#endif
+    }
+
+    func sendCall(_ signal: CallSignal, to peer: Invitation, name: String, status: String) async -> Bool {
+        guard signal.isValid(at: .now) else { return false }
+        return await transmitControl(CloudPacket(name: name, status: status, call: signal), id: signal.id, to: peer)
+    }
+
+    func sendDiskReceipts(_ ids: [String], to peer: Invitation, name: String) async -> Bool {
+        guard (1...48).contains(ids.count), Set(ids).count == ids.count, ids.allSatisfy(ChatEvent.validID),
+              activePeers.contains(peer.id) else { return false }
+        let nonce = ChatEvent.identifier()
+        let packet = CloudPacket(name: name, controlData: "disk-receipts:\(nonce):\(ids.joined(separator: ","))")
+        var result: Bool?
+        Task { @MainActor in result = await transmitControl(packet, id: nonce, to: peer) }
+        let deadline = Date.now.addingTimeInterval(1.5)
+        while result == nil, !Task.isCancelled, Date.now < deadline { try? await Task.sleep(for: .milliseconds(50)) }
+        return result == true
+    }
+
+    private func transmitControl(_ packet: CloudPacket, id: String, to peer: Invitation) async -> Bool {
+#if canImport(SubmarineYgg)
+        guard Self.enabled, nodeReady, groupScopes[peer.id] == nil, contacts[peer.id] != nil,
+              let endpoint = endpoints[peer.id], endpoint.until > .now, let fingerprint = Self.hex(peer.id), let crypto else { return false }
+        let generation = self.generation
+        let result = await Task.detached(priority: .userInitiated) {
+            guard let envelope = try? crypto.seal(JSONEncoder().encode(packet), to: peer), envelope.count <= 65_536 else { return false }
+            return endpoint.key.withUnsafeBytes { target in
+                fingerprint.withUnsafeBytes { recipient in
+                    envelope.withUnsafeBytes { data in
+                        id.withCString { identifier in
+                            submarine_ygg_send_message(target.bindMemory(to: UInt8.self).baseAddress,
+                                recipient.bindMemory(to: UInt8.self).baseAddress,
+                                data.bindMemory(to: UInt8.self).baseAddress, envelope.count, identifier)
+                        }
+                    }
+                }
+            }
+        }.value
+        guard generation == self.generation else { return false }
+        if result { markActive(peer.id) }
+        return result
+#else
+        return false
+#endif
+    }
+
+    private func eligible(_ event: ChatEvent, endpoint: Endpoint, peer: String) -> Bool {
+        if event.kind == "GROUP" {
+            guard event.attachment == nil, let mesh = event.meshWire, let crypto, let store,
+                  groupScopes[peer].map({ $0.contains(mesh.group) }) ?? true else { return false }
+            return (try? store.canUseGroupMesh(mesh.group, peer: peer, own: crypto.id)) == true
+        }
+        guard groupScopes[peer] == nil, event.callHistory == nil,
+              !event.text.hasPrefix("Приглашение в группу · ") else { return false }
+        if event.attachment != nil { return endpoint.attachments && ["MESSAGE", "EDIT"].contains(event.kind) }
+        return true
+    }
+
+    private func markActive(_ peer: String) {
+        lastActivity[peer] = .now
+        retryAt[peer] = nil
+        activePeers.insert(peer)
+    }
+
+#if canImport(SubmarineYgg)
+    nonisolated private static let receiveCallback: SubmarineYggReceive = { request, fingerprint, bytes, count in
+        guard let fingerprint, count <= CloudCrypto.maxEnvelope else { return }
+        let peer = Data(bytes: fingerprint, count: 32).map { String(format: "%02x", $0) }.joined()
+        let token = "ygg/\(request)"
+        guard let bytes else {
+            Task { @MainActor in
+                let transport = YggMessages.shared
+                guard transport.contacts[peer] != nil, transport.groupScopes[peer] == nil else { return }
+                if count > 0 { IncomingAttachmentTransfers.shared.begin(chat: peer, token: token) }
+                else { IncomingAttachmentTransfers.shared.end(chat: peer, token: token) }
+            }
+            return
+        }
+        guard count > 0 else { return }
+        let envelope = Data(bytes: bytes, count: count)
+        Task { @MainActor in await YggMessages.shared.receive(request: request, peerID: peer, envelope: envelope) }
+    }
+
+    private func receive(request: UInt64, peerID: String, envelope: Data) async {
+        guard Self.enabled, let peer = contacts[peerID], let crypto, let store else { return }
+        let generation = self.generation
+        let token = "ygg/\(request)"
+        let possibleAttachment = envelope.count > 16_384 && groupScopes[peerID] == nil
+        if possibleAttachment { IncomingAttachmentTransfers.shared.begin(chat: peerID, token: token) }
+        defer { if possibleAttachment { IncomingAttachmentTransfers.shared.end(chat: peerID, token: token) } }
+        do {
+            let packet = try await Task.detached(priority: .utility) {
+                let bytes = try crypto.open(envelope, from: peer)
+                return try JSONDecoder().decode(CloudPacket.self, from: bytes)
+            }.value
+            guard generation == self.generation, Self.enabled, contacts[peerID] != nil,
+                  packet.version == 1, (1...32).contains(packet.name.utf16.count), packet.status.utf16.count <= 80 else { return }
+            if let signal = packet.call, packet.event == nil, groupScopes[peerID] == nil, signal.isValid(at: .now), onCall(peer, signal) {
+                signal.id.withCString { submarine_ygg_ack(request, $0) }
+                markActive(peerID)
+                return
+            }
+            if packet.event == nil, packet.call == nil, groupScopes[peerID] == nil,
+               let value = packet.data, value.hasPrefix("disk-receipts:"), value.utf8.count <= 1900 {
+                let parts = value.dropFirst("disk-receipts:".count).split(separator: ":", maxSplits: 1)
+                if parts.count == 2, ChatEvent.validID(String(parts[0])),
+                   try store.acknowledgeDiskReceipts(peer: peerID, ids: parts[1].split(separator: ",", omittingEmptySubsequences: false).map(String.init)) {
+                    String(parts[0]).withCString { submarine_ygg_ack(request, $0) }
+                    markActive(peerID)
+                    onChange()
+                }
+                return
+            }
+            guard packet.call == nil, let event = packet.event, event.origin == peerID, event.callHistory == nil,
+                  event.kind != "GROUP" || event.meshWire != nil && event.attachment == nil,
+                  event.attachment == nil || ["MESSAGE", "EDIT"].contains(event.kind) else { return }
+            let scope = groupScopes[peerID]
+            if let scope { guard let mesh = event.meshWire, scope.contains(mesh.group) else { return } }
+            let accepted = try store.importPacket(.init(packet: packet), peer: peerID, own: crypto.id, marker: nil,
+                                                  groupScope: scope, route: "yggdrasil", onMessage: { self.onMessage(peerID, $0) })
+            guard accepted.contains(event.id) else { return }
+            event.id.withCString { submarine_ygg_ack(request, $0) }
+            markActive(peerID)
+            onChange()
+        } catch { }
+    }
+#endif
+
+    private static func hex(_ value: String) -> Data? {
+        guard value.utf8.count == 64 else { return nil }
+        var result = Data(capacity: 32)
+        let characters = Array(value.utf8)
+        for index in stride(from: 0, to: characters.count, by: 2) {
+            guard let byte = UInt8(String(decoding: characters[index...index + 1], as: UTF8.self), radix: 16) else { return nil }
+            result.append(byte)
+        }
+        return result
+    }
+}
+
+// Same SDP attribute and 16-byte call tag as the Android overlay media transport.
+struct YggCallMediaCandidate: Equatable {
+    let host: String
+    let port: UInt16
+    let mid: String?
+    let line: Int32
+
+    static func parse(_ sdp: String, mid: String?, line: Int32, localAddresses: Set<String>) -> Self? {
+        let fields = sdp.split(whereSeparator: \.isWhitespace)
+        guard line == 0, fields.count >= 8, fields[1] == "1", fields[2].lowercased() == "udp",
+              fields[6] == "typ", fields[7] == "host", localAddresses.contains(String(fields[4])),
+              let port = UInt16(fields[5]), port > 0 else { return nil }
+        return .init(host: String(fields[4]), port: port, mid: mid, line: line)
+    }
+
+    var candidatePrefix: String { "candidate:yggdrasil 1 udp 255 \(host)" }
+    func relaySDP(port relayPort: UInt16) -> String {
+        "\(candidatePrefix) \(relayPort) typ relay raddr \(host) rport \(port)"
+    }
+
+    static func localIPv4Addresses() -> Set<String> {
+        var first: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&first) == 0, let first else { return [] }
+        defer { freeifaddrs(first) }
+        var addresses = Set<String>()
+        var current: UnsafeMutablePointer<ifaddrs>? = first
+        while let cursor = current {
+            let item = cursor.pointee
+            current = item.ifa_next
+            guard let address = item.ifa_addr, address.pointee.sa_family == UInt8(AF_INET),
+                  item.ifa_flags & UInt32(IFF_UP) != 0, item.ifa_flags & UInt32(IFF_LOOPBACK) == 0 else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+                addresses.insert(String(cString: host))
+            }
+        }
+        return addresses
+    }
+}
+
+enum YggCallMedia {
+    static let hint = "a=x-submarine-ygg-media:"
+
+    static func nodeKey(_ value: String) -> Data? {
+        guard value.hasPrefix("key:"), value.utf8.count == 68 else { return nil }
+        let hex = Array(value.dropFirst(4).utf8)
+        guard hex.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        var bytes = Data(capacity: 32)
+        for index in stride(from: 0, to: hex.count, by: 2) {
+            guard let byte = UInt8(String(decoding: hex[index...index + 1], as: UTF8.self), radix: 16) else { return nil }
+            bytes.append(byte)
+        }
+        return bytes
+    }
+
+    static func advertise(_ key: String, in sdp: String) -> String {
+        guard nodeKey(key) != nil, let firstMedia = sdp.range(of: "\nm=", options: .literal) else { return sdp }
+        return sdp.replacingOccurrences(of: "\nm=", with: "\n" + hint + key + "\r\nm=", options: .literal, range: firstMedia)
+    }
+
+    static func readHint(_ sdp: String) -> String? {
+        guard let line = sdp.components(separatedBy: .newlines).first(where: { $0.hasPrefix(hint) }) else { return nil }
+        let key = String(line.dropFirst(hint.count))
+        return nodeKey(key) != nil ? key : nil
+    }
+
+    static func tag(_ id: String) -> Data? {
+        guard ChatEvent.validID(id), var uuid = UUID(uuidString: id)?.uuid else { return nil }
+        return withUnsafeBytes(of: &uuid) { Data($0) }
+    }
+
+    static func open(id: String, peer: String, media: YggCallMediaCandidate) async -> UInt16 {
+#if canImport(SubmarineYgg)
+        guard let tag = tag(id), let key = nodeKey(peer) else { return 0 }
+        return await Task.detached(priority: .utility) {
+            tag.withUnsafeBytes { call in
+                key.withUnsafeBytes { target in
+                    media.host.withCString { host in
+                        submarine_ygg_open_media(call.bindMemory(to: UInt8.self).baseAddress,
+                            target.bindMemory(to: UInt8.self).baseAddress, host, media.port)
+                    }
+                }
+            }
+        }.value
+#else
+        return 0
+#endif
+    }
+
+    static func isActive(_ id: String) -> Bool {
+#if canImport(SubmarineYgg)
+        guard let tag = tag(id) else { return false }
+        return tag.withUnsafeBytes { submarine_ygg_media_active($0.bindMemory(to: UInt8.self).baseAddress) }
+#else
+        return false
+#endif
+    }
+
+    static func close(_ id: String) {
+#if canImport(SubmarineYgg)
+        guard let tag = tag(id) else { return }
+        tag.withUnsafeBytes { submarine_ygg_close_media($0.bindMemory(to: UInt8.self).baseAddress) }
+#endif
+    }
+}

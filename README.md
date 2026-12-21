@@ -8,7 +8,7 @@ Submarine — мессенджер для Android 10 и новее. Контак
 
 В разделе «Макросы» можно подключить автоответы и переменные на основе собственных JSON-источников. Формат, примеры и скрипты загрузки описаны в [руководстве по макросам](docs/MACROS.md).
 
-Для самостоятельного развёртывания уведомлений Android и iOS доступна [инструкция по Firebase, Relay и Web Push](docs/FIREBASE-SETUP.md). IPA для iOS 18 распространяется отдельным файлом в релизе. Установка описана в [руководстве SideStore](docs/IOS-SIDESTORE.md).
+Для самостоятельного развёртывания уведомлений Android и iOS доступна [инструкция по Firebase, Relay и Web Push](docs/FIREBASE-SETUP.md). Актуальный порт iOS 18+ и KMP находится в [ios18](ios18/README.md), сайт спутника — в [push-companion](push-companion/README.md). IPA распространяется отдельным файлом в релизе. Установка описана в [руководстве SideStore](docs/IOS-SIDESTORE.md).
 
 ## Сборка
 

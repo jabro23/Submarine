@@ -1,0 +1,2369 @@
+import AVFoundation
+import ImageIO
+import PhotosUI
+import QuickLook
+import SwiftData
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct DiskSettings: View {
+    @Environment(\.openURL) private var openURL
+    @ObservedObject var cloud: CloudSession
+    var openNetwork: (() -> Void)? = nil
+    @State private var authorization: DiskAuthorization?
+    @State private var code = ""
+    @State private var token = ""
+    @State private var preparation: Task<Void, Never>?
+    @State private var confirmSignOut = false
+    @AppStorage("internetMessages") private var internetMessages = true
+    @AppStorage("directProbeOnOpen") private var directProbeOnOpen = false
+    @State private var error = ""
+    private var preparing: Bool { preparation != nil }
+    private let preparationTimeoutMessage = "Яндекс не ответил вовремя. Проверьте сеть и повторите подключение."
+
+    var body: some View {
+        OceanSettingsForm {
+            if let openNetwork {
+                Section {
+                    Button("Проверка сети", systemImage: "network", action: openNetwork)
+                }
+            }
+            Section {
+                Button("Войти в Яндекс Диск") {
+                    beginAuthorization(includeQuota: false)
+                }
+                .disabled(preparing || cloud.diskSignedIn)
+                if cloud.account != nil {
+                    Button("Выйти из Яндекс Диска", role: .destructive) { confirmSignOut = true }
+                        .disabled(preparing)
+                }
+                if let authorization {
+                    SecureField("Код подтверждения Яндекса", text: $code)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Button("Подключить Диск") {
+                    let submitted = code
+                        prepare { try await authorization.exchange(code: submitted) }
+                    }
+                    .disabled(preparing || code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                if preparing {
+                    ProgressView("Подключаем Яндекс Диск…")
+                    Button("Отменить подключение", role: .cancel) { preparation?.cancel() }
+                }
+                if cloud.diskSignedIn {
+                    Label("Папка обмена готова", systemImage: "checkmark.circle")
+                } else if cloud.diskNeedsSignIn {
+                    Text("Для доступа к папке обмена снова войдите в Яндекс Диск.")
+                }
+                if !error.isEmpty { Text(error).foregroundStyle(.red) }
+                if !cloud.lastIssue.isEmpty { Text(cloud.lastIssue).foregroundStyle(.secondary) }
+            } header: {
+                Text("Тестовая учётная запись")
+            } footer: {
+                Text("На странице Яндекса выберите тестовый аккаунт, затем введите код подтверждения. Для переписки обменяйтесь приглашениями Диска v2.")
+            }
+            if cloud.diskSignedIn {
+                DiskQuotaSettings(cloud: cloud) { beginAuthorization(includeQuota: true) }
+            }
+            Section("Очередь отправки") {
+                let queued = try? cloud.store?.pendingCount()
+                LabeledContent("В очереди", value: queued.map(String.init) ?? "—")
+            }
+            if internetMessages {
+                SettingsChoices("Проверка прямого соединения", selection: $directProbeOnOpen) {
+                    Text("С первым сообщением").tag(false)
+                    Text("При открытии диалога").tag(true)
+                }
+            }
+            DirectRouteDiagnostics()
+            Section("Тестовый стенд") {
+                SecureField("OAuth-токен", text: $token)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                Button("Подготовить папку по токену") {
+                    let submitted = token
+                    token = ""
+                    prepare { submitted }
+                }
+                .disabled(preparing || token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .navigationTitle("Яндекс Диск")
+        .onDisappear { preparation?.cancel() }
+        .task(id: cloud.settingsVersion) { await cloud.checkDiskSignIn() }
+        .confirmationDialog("Выйти из Яндекс Диска?", isPresented: $confirmSignOut, titleVisibility: .visible) {
+            Button("Выйти из Яндекс Диска", role: .destructive) {
+                do {
+                    try cloud.signOutOfDisk()
+                    code = ""
+                    token = ""
+                    authorization = nil
+                    error = ""
+                } catch { self.error = error.localizedDescription }
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Обмен через Диск приостановится. Переписка сохранится на устройстве.")
+        }
+    }
+
+    private func beginAuthorization(includeQuota: Bool) {
+        let pending = DiskAuthorization(includeQuota: includeQuota)
+        authorization = pending
+        code = ""
+        error = ""
+        openURL(pending.signInURL) { accepted in
+            if !accepted {
+                authorization = nil
+                error = "Не удалось открыть страницу Яндекса. Попробуйте войти ещё раз."
+            }
+        }
+    }
+
+    private func prepare(token: @escaping () async throws -> String) {
+        guard preparation == nil else { return }
+        error = ""
+        preparation = Task {
+            let deadline = Task { @MainActor in
+                do { try await Task.sleep(for: .seconds(45)) } catch { return }
+                preparation?.cancel()
+                error = preparationTimeoutMessage
+            }
+            defer {
+                deadline.cancel()
+                preparation = nil
+            }
+            do {
+                let value = try await token()
+                try Task.checkCancellation()
+                try await cloud.prepare(token: value)
+                authorization = nil
+                code = ""
+            } catch is CancellationError {
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.error = (error as? URLError)?.code == .timedOut
+                    ? preparationTimeoutMessage
+                    : error.localizedDescription
+            }
+        }
+    }
+}
+
+enum AttachmentPlacement: String, CaseIterable {
+    case insideInput, besideEmoji, header
+
+    var title: String {
+        switch self {
+        case .insideInput: "Внутри поля ввода"
+        case .besideEmoji: "Рядом с эмодзи"
+        case .header: "В шапке диалога"
+        }
+    }
+}
+
+private struct ChatBubbleLayout: Layout {
+    private let maxWidth: CGFloat = 264
+    private let gap: CGFloat = 5
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let cap = max(0, min(proposal.width ?? maxWidth, maxWidth))
+        let sizes = subviews.map { subview in
+            let natural = subview.sizeThatFits(.unspecified)
+            return subview.sizeThatFits(ProposedViewSize(width: min(cap, natural.width), height: nil))
+        }
+        return CGSize(width: min(cap, sizes.map(\.width).max() ?? 0),
+                      height: sizes.reduce(0) { $0 + $1.height } + (sizes.count > 1 ? gap : 0))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var top = bounds.minY
+        for (index, subview) in subviews.enumerated() {
+            let ideal = subview.sizeThatFits(.unspecified)
+            let width = min(bounds.width, ideal.width)
+            let childProposal = ProposedViewSize(width: width, height: nil)
+            subview.place(at: CGPoint(x: index == 0 ? bounds.minX : bounds.maxX, y: top),
+                          anchor: index == 0 ? .topLeading : .topTrailing, proposal: childProposal)
+            top += subview.sizeThatFits(childProposal).height + gap
+        }
+    }
+}
+
+private enum ChatPlayerCorner: CaseIterable {
+    case topLeading, topTrailing, bottomLeading, bottomTrailing
+
+    var top: Bool { self == .topLeading || self == .topTrailing }
+    var leading: Bool { self == .topLeading || self == .bottomLeading }
+}
+
+private struct PlayerObstacleBounds: PreferenceKey {
+    static var defaultValue: [Anchor<CGRect>] { [] }
+
+    static func reduce(value: inout [Anchor<CGRect>], nextValue: () -> [Anchor<CGRect>]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
+struct ChatView: View {
+    @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var calls: SubmarineCalls
+    @ObservedObject var direct: DirectMessages
+    @ObservedObject private var ygg = YggMessages.shared
+    @Environment(\.verticalSizeClass) private var verticalSize
+    @Query(sort: \Contact.name) private var contacts: [Contact]
+    @ObservedObject var cloud: CloudSession
+    let contact: Contact
+    let showsBack: Bool
+    let goBack: (() -> Void)?
+    let openGroup: ((String) -> Void)?
+    let removeContact: () -> Void
+    private let resumeKey: String
+
+    init(cloud: CloudSession, calls: SubmarineCalls, direct: DirectMessages, contact: Contact, showsBack: Bool,
+         initialHistory: [ChatLine]? = nil, goBack: (() -> Void)? = nil, openGroup: ((String) -> Void)? = nil,
+         removeContact: @escaping () -> Void) {
+        self.cloud = cloud
+        self.calls = calls
+        self.direct = direct
+        self.contact = contact
+        self.showsBack = showsBack
+        self.goBack = goBack
+        self.openGroup = openGroup
+        self.removeContact = removeContact
+        let key = (cloud.identityID ?? "local") + "/chat/" + contact.fingerprint
+        resumeKey = key
+        let resume = ConversationResume.read(key)
+        _draft = State(initialValue: resume.draft)
+        _pendingBookmark = State(initialValue: resume.bookmark)
+        _followingEnd = State(initialValue: resume.bookmark == nil)
+        _positionBookmark = State(initialValue: resume.bookmark)
+        let hasBookmark = resume.bookmark.map { bookmark in
+            initialHistory?.contains { $0.id == bookmark.message } == true
+        } ?? false
+        if let bookmark = resume.bookmark, !hasBookmark {
+            _historyBefore = State(initialValue: bookmark.window(padding: 20))
+        } else {
+            _lines = State(initialValue: Array((initialHistory ?? []).prefix(50)))
+            _didLoadHistory = State(initialValue: initialHistory != nil)
+            _hasOlder = State(initialValue: (initialHistory?.count ?? 0) > 50)
+        }
+
+    }
+
+    @AppStorage("chatWallpaper") private var wallpaper = false
+    @AppStorage("chatWallpaperBrightness") private var brightness = WallpaperBrightness.initial
+    @AppStorage("bubbleStyle") private var bubbleStyle = "round"
+    @AppStorage("deliveryStyle") private var deliveryStyle = DeliveryStyle.bubbles.rawValue
+    @AppStorage("showDirectDelivery") private var showDirectDelivery = true
+    @AppStorage("directProbeOnOpen") private var probeOnOpen = false
+    @AppStorage("showAudioCallButton") private var showAudioCall = true
+    @AppStorage("showVideoCallButton") private var showVideoCall = true
+    @AppStorage("showAttachmentButton") private var showAttachment = true
+    @AppStorage("attachmentPlacement") private var attachmentPlacement = AttachmentPlacement.insideInput.rawValue
+    @AppStorage("showEmojiButton") private var showEmoji = true
+    @AppStorage("showComposerMacros") private var showMacros = false
+    @State private var choosingMacros = false
+    @State private var composerInput = ComposerInputSize()
+    @State private var lines: [ChatLine] = []
+    @State private var didLoadHistory = false
+    @State private var pinned: [ChatLine] = []
+    @State private var favorites: [ChatLine] = []
+    @State private var pageLimit = 50
+    @State private var hasOlder = false
+    @State private var draft = ""
+    @State private var pendingBookmark: ConversationResume.Bookmark?
+    @State private var positionBookmark: ConversationResume.Bookmark?
+    @State private var atChatEnd = true
+    @State private var atExactChatEnd = true
+    @State private var followingEnd = true
+    @State private var historyCanScroll = false
+    @State private var unreadJumpCount = 0
+    @State private var reactionTargets: [ChatJumpTarget] = []
+    @State private var rowVisibility = ConversationRowVisibility()
+    @ObservedObject private var incomingTransfers = IncomingAttachmentTransfers.shared
+    @State private var readBatch = ConversationReadBatch<ChatLine>()
+    @State private var historyBefore = Int64.max
+    @State private var waitingForLatest = false
+    @ObservedObject private var voicePlayback = VoicePlayback.shared
+    @AppStorage("showFloatingAudioPlayer") private var showFloatingAudioPlayer = true
+    @State private var glass = ConversationGlass()
+    @Environment(\.conversationBottomInset) private var bottomInset
+    @State private var measuredComposerHeight: CGFloat = 62
+    @State private var composerResizeUntil = Date.distantPast
+    @State private var composerHeightMeasured = false
+    @State private var chatHeaderHeight: CGFloat = 56
+    private let floatingPlayerWidth: CGFloat = 268
+    private let floatingPlayerHeight: CGFloat = 46
+    @State private var floatingPlayerCorner: ChatPlayerCorner?
+    @State private var scrollingHistory = false
+    @State private var historyPosition = ScrollPosition(idType: String.self)
+    @State private var endJump = 0
+    @State private var animateEndJump = false
+    @State private var reply: ChatLine?
+    @State private var editing: ChatLine?
+    @State private var draftBeforeEdit: (text: String, attachment: OutgoingFile?, reply: ChatLine?, radio: Bool)?
+    @State private var deletion: ChatLine?
+    @State private var forwarding: ChatLine?
+    @State private var selectedMessages = Set<String>()
+    @State private var showBatchForward = false
+    @State private var showBatchDelete = false
+
+    @State private var reacting: ChatLine?
+    @State private var showSearch = false
+    @State private var selectedSearchHit: HistorySearchHit?
+    @State private var revealedSearchHit: HistorySearchHit?
+    @State private var showPinned = false
+    @State private var showFavorites = false
+    @State private var messageMenu: ChatLine?
+    @State private var afterMessageMenu: (() -> Void)?
+    @State private var showContact = false
+    @State private var renameContact = false
+    @State private var transportNotice = false
+    @State private var diskIssueNotice: String?
+
+    private var diskIssue: String? { saved ? nil : cloud.peerIssues[contact.fingerprint] }
+    @State private var removeAfterClosingContact = false
+    @State private var showCallDisk = false
+    @State private var showFiles = false
+    @State private var recordingVoice = false
+    @State private var recordingCircle = false
+    @State private var circleHold: CircleHoldGesture?
+    @AppStorage("previewHeldCircle") private var previewHeldCircle = true
+    @AppStorage("previewHeldVoice") private var previewHeldVoice = true
+    @State private var heldVoiceResult: Result<OutgoingFile, Error>?
+    @State private var convertingMovie = false
+    @State private var radiogram = false
+    @AppStorage("composerMode") private var composerMode = ComposerMode.voice.rawValue
+    @StateObject private var holdVoice = ComposerVoice()
+    @State private var holdingVoice = false
+    @State private var emojiPicker = false
+    @FocusState private var composerFocused: Bool
+    @State private var video: ChatVideo?
+    @State private var circlePreviews = CirclePreviewSelection()
+    @State private var circleFocus: CGFloat?
+    @State private var circleScrollInProgress = false
+    @State private var expandedCircle: CirclePresentation?
+    @State private var deliveryDetails: ChatLine?
+    @State private var pickingPhoto = false
+    @State private var photo: PhotosPickerItem?
+    @State private var file: OutgoingFile?
+    @State private var documentPreview: OpenedAttachment?
+    @State private var export = false
+    @State private var document: HistoryDocument?
+    @AppStorage("saveGIFInLibrary") private var saveGIFInLibrary = true
+    @State private var gifPreview: Data?
+    @State private var gifDocument: GIFDocument?
+    @State private var exportGIF = false
+    @State private var error = ""
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let transportGap: CGFloat = 9
+    private var composerAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.22) }
+    private var colors = OceanColors()
+    private var holiday = HolidayPreferences()
+    private var saved: Bool { contact.fingerprint == ChatStore.savedPeer }
+    private var peer: Invitation? { try? Invitation.parse(contact.invitation, own: "") }
+    private var connected: Bool { saved || cloud.account?.publicURL.isEmpty == false }
+    private var linkPhase: DirectMessages.Phase? { direct.routes[contact.fingerprint] }
+
+    private var establishedRoute: MessageTransportIndicator? {
+        MessageTransportIndicator.established(webRTC: linkPhase == .connected,
+                                              yggdrasil: ygg.activePeers.contains(contact.fingerprint),
+                                              preferYggdrasil: YggMessages.priority == .yggdrasil)
+    }
+
+    private var checkingRoute: Bool {
+        establishedRoute == nil && (linkPhase == .checking || linkPhase == .negotiating)
+    }
+
+    private var transportLabel: String? {
+        if saved { return nil }
+        if establishedRoute == .yggdrasil { return "Соединение Yggdrasil установлено" }
+        if establishedRoute == .direct { return "Соединение WebRTC установлено" }
+        return switch linkPhase {
+        case .checking: "Проверка прямого соединения"
+        case .negotiating: "Устанавливается прямое соединение"
+        case .connected: "Соединение WebRTC установлено"
+        case nil: connected ? "через Яндекс Диск" : nil
+        }
+    }
+
+    private var mode: ComposerMode { ComposerMode(rawValue: composerMode) ?? .voice }
+    private var ready: Bool {
+        connected && (file != nil || editing?.attachment != nil || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            && draft.utf16.count + (radiogram ? ChatEvent.radiogramPrefix.utf16.count : 0) <= 16_000
+            && !convertingMovie
+    }
+
+    var body: some View {
+        mediaPresentation(messagePresentation(conversationContent.conversationGlass(glass)))
+    }
+
+    private var conversationContent: some View {
+        Group {
+            if saved || peer?.isCloud == true {
+                conversation(peer)
+            } else {
+                ContentUnavailableView("Облачный чат недоступен", systemImage: "bubble.left",
+                                       description: Text("Для переписки обменяйтесь приглашениями Яндекс Диска v2 или X-Wing v3."))
+                    .safeAreaInset(edge: .top, spacing: 0) { chatHeader(nil) }
+                    .background(OceanBackground())
+            }
+        }
+        .overlayPreferenceValue(ChatVideoBounds.self) { sources in
+            if let video {
+                GeometryReader { geometry in
+                    let anchor = video.sourceID.flatMap { sources[$0] }.map { geometry[$0] }
+                    let message = lines.first { $0.id == video.sourceID }
+                    ChatVideoPlayer(video: video, anchor: anchor, topInset: chatHeaderHeight + transportGap, bottomInset: composerHeight,
+                                    forward: message.map { line in { forwarding = line } },
+                                    close: { self.video = nil })
+                        .id(video.id)
+                }
+            }
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .onChange(of: cloud.version) { reload() }
+        .task(id: transportLabel) {
+            transportNotice = transportLabel != nil
+            if !checkingRoute {
+                do { try await Task.sleep(for: .seconds(3.2)) }
+                catch { return }
+                withAnimation(.easeInOut(duration: 0.18)) { transportNotice = false }
+            }
+        }
+        .task(id: diskIssue) {
+            diskIssueNotice = diskIssue
+            guard diskIssueNotice != nil else { return }
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            withAnimation(.easeOut(duration: 0.18)) { diskIssueNotice = nil }
+        }
+        .onChange(of: composerFocused) { if composerFocused { emojiPicker = false } }
+        .onChange(of: showsConversationPlayer) { if !showsConversationPlayer { floatingPlayerCorner = nil } }
+        .onChange(of: voicePlayback.playing) { if voicePlayback.playing { closeCircle() } }
+        .onChange(of: recordingCircle) { if recordingCircle { closeCircle() } }
+        .task(id: contact.fingerprint) {
+            reload()
+            radiogram = mode == .radio
+            if probeOnOpen && !saved && peer?.isPostQuantum != true { direct.request(contact.fingerprint) }
+        }
+        .onDisappear {
+            ConversationResume(draft: draftBeforeEdit?.text ?? draft, bookmark: positionBookmark).write(resumeKey)
+            video?.player.pause()
+            video = nil
+            expandedCircle?.player.pause()
+            expandedCircle = nil
+            circleHold = nil
+            holdingVoice = false
+            heldVoiceResult = nil
+            holdVoice.stop(keep: false) { _ in }
+        }
+    }
+
+    private func messagePresentation<Content: View>(_ content: Content) -> some View {
+        content
+        .alert("Submarine", isPresented: Binding(get: { !error.isEmpty }, set: { if !$0 { error = "" } })) {
+            Button("Закрыть") { error = "" }
+        } message: { Text(error) }
+        .confirmationDialog("Удалить сообщение?", isPresented: Binding(
+            get: { deletion != nil }, set: { if !$0 { deletion = nil } }
+        ), presenting: deletion) { line in
+            Button("Удалить у меня", role: .destructive) {
+                perform { try cloud.localChange { try $0.hide(line) } }
+                deletion = nil
+            }
+            if line.outgoing && connected && !saved {
+                Button("Удалить у всех", role: .destructive) {
+                    perform { try cloud.mutate(line, kind: "DELETE") }
+                    deletion = nil
+                }
+            }
+        }
+        .sheet(isPresented: $showSearch, onDismiss: revealSearchSelection) {
+            HistorySearch(find: { query in
+                let matches = try await cloud.store?.search(peer: contact.fingerprint, text: query) ?? []
+                return matches.map {
+                    HistorySearchHit(id: $0.id, position: $0.ordinal, timestamp: $0.event.timestamp, text: $0.preview)
+                }
+            }, select: { selectedSearchHit = $0 })
+        }
+        .sheet(isPresented: $showPinned) {
+            NavigationStack {
+                List(pinned) { line in
+                    HStack {
+                        Text(line.preview)
+                        Spacer()
+                        Button("Открепить", systemImage: "pin.slash") {
+                            perform { try cloud.localChange { try $0.setPinned(line, false) } }
+                        }.labelStyle(.iconOnly)
+                    }
+                }
+                .overlay {
+                    if pinned.isEmpty { ContentUnavailableView("Закреплённых сообщений нет", systemImage: "pin") }
+                }
+                .navigationTitle("Закреплённые")
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Готово") { showPinned = false } } }
+            }
+        }
+        .sheet(isPresented: $showContact, onDismiss: {
+            if removeAfterClosingContact {
+                removeAfterClosingContact = false
+                removeContact()
+            }
+        }) { contactSheet }
+        .sheet(isPresented: $renameContact) { LocalContactNameEditor(contact: contact) }
+        .sheet(isPresented: $showCallDisk) {
+            NavigationStack {
+                DiskSettings(cloud: cloud)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { showCallDisk = false } }
+                    }
+            }
+        }
+        .sheet(item: $forwarding) { line in forwardSheet(line) }
+        .sheet(isPresented: $showBatchForward) {
+            BatchForwardPicker(count: selectedMessages.count, contacts: contacts, send: forwardSelected)
+        }
+        .confirmationDialog("Удалить выбранные сообщения?", isPresented: $showBatchDelete) {
+            Button("Удалить у меня", role: .destructive) {
+                perform {
+                    let targets = lines.filter { selectedMessages.contains($0.id) }
+                    try cloud.localChange { try $0.hideMessages(targets) }
+                    selectedMessages.removeAll()
+                }
+            }
+            if connected && !saved && lines.filter({ selectedMessages.contains($0.id) }).allSatisfy({ $0.outgoing && !$0.deleted }) {
+                Button("Удалить у всех", role: .destructive) {
+                    perform {
+                        try cloud.deleteBatch(lines.filter { selectedMessages.contains($0.id) })
+                        selectedMessages.removeAll()
+                    }
+                }
+            }
+            Button("Отмена", role: .cancel) {}
+        }
+        .sheet(item: $reacting) { line in reactionSheet(line) }
+        .sheet(item: $messageMenu, onDismiss: runMessageAction) { line in messageMenuSheet(line) }
+        .sheet(isPresented: $showFavorites) { favoriteSheet }
+    }
+
+    private func mediaPresentation<Content: View>(_ content: Content) -> some View {
+        content
+        .sheet(isPresented: $choosingMacros) {
+            ComposerMacrosPicker(account: cloud.account) { value in
+                draft += draft.isEmpty ? value : "\n" + value
+                choosingMacros = false
+            }
+        }
+        .photosPicker(isPresented: $pickingPhoto, selection: $photo, matching: .images)
+        .task(id: photo) { await pickPhoto() }
+        .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item]) { result in
+            perform { file = try readFile(result.get()); radiogram = false }
+        }
+        .sheet(isPresented: $recordingVoice) {
+            VoiceCapture { file = $0; radiogram = false }
+        }
+        .fullScreenCover(isPresented: $recordingCircle) {
+            CircleCamera(autoStart: false) { url in
+                recordingCircle = false
+                if let url { convertCircle(url) }
+            }
+        }
+        .sheet(isPresented: Binding(get: { gifPreview != nil }, set: { if !$0 { gifPreview = nil } })) {
+            NavigationStack {
+                if let gifPreview {
+                    GIFPlayer(bytes: gifPreview).padding(18)
+                        .navigationTitle("GIF").navigationBarTitleDisplayMode(.inline)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { self.gifPreview = nil } } }
+                }
+            }
+        }
+        .fileExporter(isPresented: $exportGIF, document: gifDocument, contentType: .gif,
+                      defaultFilename: "Анимация.gif") { result in
+            perform { _ = try result.get() }
+            gifDocument = nil
+        }
+        .sheet(item: $deliveryDetails) { line in
+            NavigationStack {
+                OceanSettingsForm {
+                    let staged = delivery(line)
+                    LabeledContent("Транспорт", value: line.deliveryRoute == "yggdrasil" || ygg.sending.contains(line.id)
+                                   ? "Yggdrasil" : line.directRoute || staged == .directSending ? "WebRTC" : "Яндекс Диск")
+                    LabeledContent("Статус", value: line.outgoing ? delivery(line).label : "Получено")
+                    LabeledContent("Время", value: Date(timeIntervalSince1970: Double(line.event.timestamp) / 1000).formatted())
+                }
+                .navigationTitle("Сведения о доставке")
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Готово") { deliveryDetails = nil } } }
+            }
+        }
+        .fileExporter(isPresented: $export, document: document, contentType: .plainText,
+                      defaultFilename: "Submarine-история") { result in perform { _ = try result.get() } }
+        .quickLookPreview(Binding(get: { documentPreview?.url }, set: { url in
+            if url == nil { documentPreview = nil }
+        }))
+    }
+
+    private func forwardSelected(_ target: Contact?) {
+        Task {
+            do {
+                let peer = try target.map { try Invitation.parse($0.invitation, own: cloud.identityID ?? "") }
+                var entries: [(String, OutgoingFile?)] = []
+                for line in lines.reversed() where selectedMessages.contains(line.id) && !line.deleted {
+                    var outgoing: OutgoingFile?
+                    if let ref = line.attachment {
+                        guard let bytes = try await cloud.store?.attachmentForPreview(eventID: line.attachmentEventID, reference: ref) else { throw MediaError.unavailable }
+                        outgoing = OutgoingFile(name: ref.name, mime: ref.mime, bytes: bytes)
+                    }
+                    entries.append((line.text, outgoing))
+                }
+                try cloud.forwardBatch(entries, to: peer)
+                showBatchForward = false
+                selectedMessages.removeAll()
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private var showsConversationPlayer: Bool {
+        guard showsBack, showFloatingAudioPlayer, !voicePlayback.failed, !holdingVoice, video == nil, expandedCircle == nil,
+              let track = voicePlayback.track else { return false }
+        return !track.hasPrefix("draft-") && !track.hasPrefix("edit-")
+    }
+
+    private var showsLatestJump: Bool {
+        !lines.isEmpty && (historyBefore != .max || (!followingEnd && historyCanScroll && !atChatEnd))
+    }
+
+    private var unseenOffscreen: [ChatJumpTarget] { reactionTargets.filter { !rowVisibility.containsForReaction($0.id) } }
+
+    private var incomingAttachments: [PendingIncomingAttachment] {
+        incomingTransfers.pending[contact.fingerprint] ?? []
+    }
+
+    private var receivedAttachments: [ChatJumpTarget] {
+        (incomingTransfers.completed[contact.fingerprint] ?? []).filter { !rowVisibility.containsForReaction($0.id) }
+    }
+
+    private func revealAttachment() {
+        guard let target = receivedAttachments.first else { return }
+        selectedSearchHit = .init(id: target.id, position: target.position, timestamp: target.position, text: "")
+        revealSearchSelection()
+        incomingTransfers.seen(chat: contact.fingerprint, id: target.id)
+    }
+
+    private func revealSearchSelection() {
+        guard let hit = selectedSearchHit else { return }
+        selectedSearchHit = nil
+        followingEnd = false
+        pendingBookmark = nil
+        if !lines.contains(where: { $0.id == hit.id }) {
+            historyBefore = ConversationResume.Bookmark(message: hit.id, position: hit.position).window(padding: 1)
+            reload(keepingPosition: false)
+        }
+        guard lines.contains(where: { $0.id == hit.id }) else { return }
+        positionBookmark = .init(message: hit.id, position: hit.position)
+        revealedSearchHit = hit
+    }
+
+    private func revealReaction() {
+        guard let target = unseenOffscreen.first else { return }
+        followingEnd = false
+        if !lines.contains(where: { $0.id == target.id }) {
+            historyBefore = target.position < Int64.max - 6 ? target.position + 6 : .max
+            reload()
+        }
+        Task { @MainActor in
+            await Task.yield()
+            withAnimation(composerAnimation) { historyPosition.scrollTo(id: target.id, anchor: .center) }
+        }
+    }
+
+    private func readVisible(_ line: ChatLine) {
+        guard !line.deleted else { return }
+        readBatch.add(line, id: line.id) { lines in
+            perform { try cloud.markVisibleHistory(lines, peer: contact.fingerprint) }
+        }
+    }
+
+    private func historyRow(_ line: ChatLine, older: ChatLine?, peer: Invitation?, reactionToken: String?) -> some View {
+        Group {
+            if let log = line.event.callHistory { callHistoryRow(log, line: line, peer: peer) }
+            else { message(line, grouped: older?.outgoing == line.outgoing && older?.event.callHistory == nil) }
+        }
+        .historySearchHighlight(revealedSearchHit?.id == line.id, tint: colors.accent)
+        .conversationRefraction(enabled: line.attachment == nil && line.event.attachment == nil)
+        .id(line.id)
+        .transition(.opacity.combined(with: .offset(y: -7)))
+        .chatVisibleRead(token: line.outgoing ? reactionToken : (line.read ? nil : line.id),
+            settled: !scrollingHistory && selectedMessages.isEmpty && expandedCircle == nil && video == nil,
+            topInset: chatHeaderHeight, bottomInset: composerHeight,
+            observe: { visible in
+                rowVisibility.setVisible(visible, id: line.id, hasPendingReaction: reactionToken != nil)
+                if visible { incomingTransfers.seen(chat: contact.fingerprint, id: line.id) }
+            }, mark: { readVisible(line) })
+    }
+
+    private func chatHistory(_ peer: Invitation?, layout: ConversationHistoryLayout) -> some View {
+        let reactionTokens = Dictionary(reactionTargets.map { ($0.id, $0.reaction) }, uniquingKeysWith: { first, _ in first })
+        let historyEnd = "conversation/history/end"
+        return ScrollViewReader { reader in
+            ScrollView {
+                VStack(spacing: 0) {
+                    LazyVStack(spacing: 7) {
+                        if hasOlder, let oldest = lines.last {
+                            ConversationOlderPage(version: cloud.version, fetch: {
+                                try cloud.store?.page(peer: contact.fingerprint, before: oldest.ordinal, count: 51) ?? []
+                            }, insert: appendOlder, report: { error = $0.localizedDescription })
+                            .id("older/\(oldest.id)")
+                        }
+                        ForEach(Array(lines.enumerated().reversed()), id: \.element.id) { index, line in
+                            historyRow(line, older: lines.indices.contains(index + 1) ? lines[index + 1] : nil,
+                                       peer: peer, reactionToken: reactionTokens[line.id])
+                        }
+                        if historyBefore == .max {
+                            IncomingAttachmentRows(transfers: incomingAttachments)
+                        }
+                    }
+                    .scrollTargetLayout()
+                    .padding(.horizontal, 12)
+                    .fitConversationHistory(layout)
+                    .environment(\.preparesConversationMedia, !scrollingHistory)
+                    .environment(\.conversationMediaViewport, .init(topInset: chatHeaderHeight, bottomInset: composerHeight))
+                    Color.clear.frame(height: 1)
+                        .accessibilityHidden(true)
+                        .id(historyEnd)
+                }
+            }
+            .scrollPosition($historyPosition)
+        .onChange(of: incomingTransfers.completed[contact.fingerprint]) { _, targets in
+            for target in targets ?? [] where rowVisibility.visible.contains(target.id) {
+                incomingTransfers.seen(chat: contact.fingerprint, id: target.id)
+            }
+        }
+            .task(id: revealedSearchHit?.id) {
+                guard let hit = revealedSearchHit else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                withAnimation(composerAnimation) { reader.scrollTo(hit.id, anchor: .center) }
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                withAnimation(composerAnimation) { revealedSearchHit = nil }
+            }
+            .task(id: endJump) {
+                guard endJump != 0, pendingBookmark == nil, !lines.isEmpty else { return }
+                await Task.yield()
+                guard !Task.isCancelled, followingEnd, !circleScrollInProgress else { return }
+                withAnimation(animateEndJump && !reduceMotion ? .easeOut(duration: 0.24) : nil) {
+                    reader.scrollTo(historyEnd, anchor: .bottom)
+                }
+            }
+            .task(id: lines.isEmpty) {
+                guard let bookmark = pendingBookmark, !lines.isEmpty else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                let destination = lines.first { $0.id == bookmark.message }
+                    ?? lines.last { $0.ordinal >= bookmark.position }
+                    ?? lines.first
+                if let destination { reader.scrollTo(destination.id, anchor: .center) }
+                pendingBookmark = nil
+            }
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(.bottom, for: .alignment)
+            .defaultScrollAnchor(followingEnd ? .bottom : nil, for: .sizeChanges)
+            .scrollBounceBehavior(.basedOnSize, axes: .vertical)
+            .scrollDismissesKeyboard(.interactively)
+            .simultaneousGesture(DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                .onChanged { gesture in
+                    if abs(gesture.translation.height) > abs(gesture.translation.width) {
+                        let location = gesture.location.y
+                        if circleFocus.map({ abs($0 - location) >= 24 }) ?? true { circleFocus = location }
+                    }
+                })
+            .onScrollPhaseChange { previousPhase, phase, context in
+                scrollingHistory = phase != .idle
+                circleScrollInProgress = phase == .interacting || phase == .decelerating
+                if phase == .interacting {
+                    followingEnd = false
+                } else if phase == .idle && context.geometry.isAtConversationEnd {
+                    followingEnd = true
+                }
+                if phase == .idle && atChatEnd {
+                    circleFocus = nil
+                }
+                if phase == .idle, pendingBookmark == nil {
+                    if waitingForLatest && context.geometry.isAtConversationEnd { restoreLatestPage() }
+                    else if previousPhase == .animating, followingEnd, historyBefore == .max,
+                            revealedSearchHit == nil, !context.geometry.isAtConversationEnd {
+                        reader.scrollTo(historyEnd, anchor: .bottom)
+                    } else { captureHistoryPosition() }
+                }
+            }
+            .onScrollGeometryChange(for: ConversationEndLayout.self) { geometry in
+                ConversationEndLayout(geometry, nearby: 48)
+            } action: { previous, current in
+                if atChatEnd != current.nearEnd { atChatEnd = current.nearEnd }
+                if atExactChatEnd != current.atEnd { atExactChatEnd = current.atEnd }
+                if historyCanScroll != current.canScroll { historyCanScroll = current.canScroll }
+                // Keep following late media layout changes once the composer finishes resizing.
+                if followingEnd, !circleScrollInProgress, pendingBookmark == nil, historyBefore == .max,
+                   !lines.isEmpty, current.endOffset > previous.endOffset + 1, !current.atEnd, Date.now >= composerResizeUntil {
+                    reader.scrollTo(historyEnd, anchor: .bottom)
+                }
+            }
+            .oceanScrollBottomFade(depth: layout.fadeDepth)
+            .overlay(alignment: .top) {
+                if didLoadHistory && lines.isEmpty {
+                    ContentUnavailableView("Сообщений пока нет", systemImage: "bubble.left.and.bubble.right")
+                        .padding(.top, chatHeaderHeight + 24)
+                }
+            }
+        }
+    }
+
+    private func conversation(_ peer: Invitation?) -> some View {
+        GeometryReader { viewport in
+            chatHistory(peer, layout: ConversationHistoryLayout(viewportHeight: viewport.size.height,
+                                                                  headerHeight: chatHeaderHeight,
+                                                                  composerHeight: composerHeight))
+        }
+            .oceanScrollTopShade(depth: max(72, chatHeaderHeight + 14), extendsToScreenTop: true)
+            .overlay(alignment: .bottom) {
+                composer(peer)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { updateComposerHeight($0) }
+                    .offset(y: composerDrop)
+            }
+            .animation(composerAnimation, value: composerDrop)
+            .overlayPreferenceValue(PlayerObstacleBounds.self) { anchors in
+                if showsConversationPlayer {
+                    GeometryReader { geometry in
+                        let width = min(floatingPlayerWidth, geometry.size.width - 24)
+                        let top = chatHeaderHeight + (diskIssueNotice != nil ? 46 + transportGap : transportNotice ? 33 + transportGap : 6)
+                        let bottom = geometry.size.height - composerHeight - 6 - floatingPlayerHeight
+                        if width > 0, bottom >= 6 {
+                            let corners = ChatPlayerCorner.allCases.map { corner in
+                                let x = corner.leading ? 12 : geometry.size.width - width - 12
+                                let y = corner.top ? min(top, bottom) : bottom
+                                return (corner, CGRect(x: x, y: y, width: width, height: floatingPlayerHeight))
+                            }
+                            let preferred = scrollingHistory ? nil : preferredPlayerCorner(corners, obstacles: anchors.map { geometry[$0] })
+                            let corner = floatingPlayerCorner ?? preferred ?? .bottomLeading
+                            let position = corners.first { $0.0 == corner }?.1 ?? corners[0].1
+                            FloatingVoicePlayer()
+                                .frame(width: width)
+                                .position(x: position.midX, y: position.midY)
+                                .animation(.easeInOut(duration: 0.26), value: corner)
+                                .transition(.opacity)
+                                .task(id: preferred) {
+                                    guard let preferred else { return }
+                                    if floatingPlayerCorner != nil {
+                                        do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+                                    }
+                                    floatingPlayerCorner = preferred
+                                }
+                        }
+                    }
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if !saved, selectedMessages.isEmpty {
+                    ConversationJumpButtons(showLatest: showsLatestJump,
+                                            unread: unreadJumpCount,
+                                            reactions: unseenOffscreen.count, jumpToLatest: {
+                        restoreLatestPage()
+                    }, jumpToReaction: revealReaction, attachments: receivedAttachments.count, jumpToAttachment: revealAttachment)
+                    .padding(.trailing, 14).padding(.bottom, composerHeight + 10)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if emojiPicker, selectedMessages.isEmpty {
+                    EmojiPanel { emoji in
+                        draft += emoji
+                    } chooseGIF: { data in
+                        file = OutgoingFile(name: "Анимация.gif", mime: "image/gif", bytes: data)
+                        radiogram = false
+                        emojiPicker = false
+                    } close: {
+                        emojiPicker = false
+                    }
+                    .frame(height: verticalSize == .compact ? 175 : 238)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, composerHeight + 8)
+                    .transition(reduceMotion ? .opacity : .emojiPanel)
+                }
+            }
+            .animation(composerAnimation, value: emojiPicker)
+            .overlay(alignment: .top) {
+                Group {
+                    if selectedMessages.isEmpty { chatHeader(peer) } else { batchHeader }
+                }
+                .overlay(alignment: .top) {
+                    if holiday.mode.active {
+                        HolidayGarland(style: holiday.style, motion: holiday.motion)
+                            .offset(y: -14).allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chatHeaderHeight = $0 }
+                .oceanNoticeOverlay(gap: transportGap) {
+                    if let notice = diskIssueNotice ?? (transportNotice ? transportLabel : nil) {
+                        HStack(spacing: 7) {
+                            if diskIssueNotice != nil {
+                                Image(systemName: "exclamationmark.circle").foregroundStyle(.orange).accessibilityHidden(true)
+                            } else if checkingRoute {
+                                ProgressView().controlSize(.mini).tint(.blue)
+                            } else {
+                                (establishedRoute ?? .disk)
+                                    .accessibilityHidden(true)
+                            }
+                            Text(notice).font(colors.font(.caption, weight: .medium)).lineLimit(2)
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .oceanGlass(in: Capsule(), tint: colors.raised, role: .panel)
+                        .padding(.horizontal, 10)
+                        .transition(.opacity)
+                        .allowsHitTesting(false)
+                    }
+                }
+                .zIndex(1)
+            }
+            .overlay {
+                if let circleHold {
+                    CircleCamera(autoStart: true, hold: circleHold, sendOnRelease: !previewHeldCircle) { url in
+                        let sendNow = self.circleHold == .released && !previewHeldCircle
+                        self.circleHold = nil
+                        if let url { convertCircle(url, sendImmediately: sendNow) }
+                    }
+                    .allowsHitTesting(circleHold == .released)
+                    .accessibilityHidden(circleHold == .holding)
+                }
+            }
+            .modifier(CirclePresentationLayer(presentation: $expandedCircle, previews: $circlePreviews,
+                                              focus: atChatEnd && !circleScrollInProgress ? nil : circleFocus,
+                                              newest: newestCirclePreview, allowPreview: canPreviewCircles,
+                                              scrolling: circleScrollInProgress, topInset: chatHeaderHeight,
+                                              bottomInset: composerHeight))
+            .modifier(OceanScene(wallpaper: wallpaper, brightness: brightness))
+    }
+
+    private func openCircle(id: String, file: OpenedAttachment, poster: UIImage?) {
+        voicePlayback.pause()
+        video?.player.pause()
+        video = nil
+        composerFocused = false
+        expandedCircle = CirclePresentation(id: id, file: file, poster: poster)
+    }
+
+    private func closeCircle() {
+        expandedCircle?.closing = true
+    }
+
+    private func preferredPlayerCorner(_ corners: [(ChatPlayerCorner, CGRect)], obstacles: [CGRect]) -> ChatPlayerCorner {
+        let preferTop = composerHeight > 120 || (atChatEnd && lines.first?.outgoing == false)
+        func score(_ candidate: (ChatPlayerCorner, CGRect)) -> CGFloat {
+            let (corner, rect) = candidate
+            let overlap = obstacles.reduce(CGFloat.zero) { total, obstacle in
+                let region = rect.intersection(obstacle)
+                return total + (region.isNull ? 0 : region.width * region.height)
+            }
+            let movement: CGFloat = floatingPlayerCorner == nil || corner == floatingPlayerCorner ? 0 : 1600
+            let jumps = showsLatestJump || !unseenOffscreen.isEmpty
+            let jumpOverlap: CGFloat = jumps && !corner.top && !corner.leading ? 10_000 : 0
+            return overlap + movement + jumpOverlap + (corner.top == preferTop ? 0 : 160) + (corner.leading ? 0 : 120)
+        }
+        return corners.min { score($0) < score($1) }?.0 ?? .bottomLeading
+    }
+
+    private func playerObstacle(_ anchor: Anchor<CGRect>) -> [Anchor<CGRect>] {
+        showsConversationPlayer ? [anchor] : []
+    }
+
+    private func captureHistoryPosition() {
+        if atChatEnd, historyBefore == .max {
+            positionBookmark = nil
+        } else if let line = lines.first(where: { $0.id == historyPosition.viewID(type: String.self) })
+            ?? lines.first(where: { rowVisibility.visible.contains($0.id) }) {
+            positionBookmark = .init(message: line.id, position: line.ordinal)
+        }
+    }
+
+    private func restoreLatestPage() {
+        waitingForLatest = false
+        if historyBefore != .max {
+            historyBefore = .max
+            pageLimit = 50
+        }
+        reload(keepingPosition: false)
+        followEnd(animated: true)
+    }
+
+    private var composerDrop: CGFloat {
+        ConversationHistoryLayout.composerDrop(bottomInset: bottomInset, editing: composerFocused)
+    }
+
+    private var composerHeight: CGFloat { max(0, measuredComposerHeight - composerDrop) }
+
+    private func updateComposerHeight(_ height: CGFloat) {
+        guard height > 0 else { return }
+        guard composerHeightMeasured else {
+            composerHeightMeasured = true
+            measuredComposerHeight = height
+            return
+        }
+        guard abs(measuredComposerHeight - height) >= 0.5 else { return }
+        if historyBefore == .max, pendingBookmark == nil, !scrollingHistory, atChatEnd {
+            followingEnd = true
+        }
+        if !reduceMotion { composerResizeUntil = .now.addingTimeInterval(0.25) }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+            measuredComposerHeight = height
+        }
+    }
+
+    private func resizeComposerInput(to next: ComposerInputSize) {
+        guard next != composerInput else { return }
+        withAnimation(composerAnimation) {
+            composerInput = next
+        }
+    }
+
+    private func followEnd(animated: Bool) {
+        followingEnd = true
+        pendingBookmark = nil
+        positionBookmark = nil
+        animateEndJump = animated
+        endJump &+= 1
+    }
+
+    @ScaledMetric(relativeTo: .body) private var headerHeight = 48.0
+
+    private var batchHeader: some View {
+        HStack(spacing: 7) {
+            headerButton("Снять выделение", symbol: "xmark") { selectedMessages.removeAll() }
+                .oceanGlass(in: Circle(), tint: colors.raised, role: .control)
+            Text("Выбрано \(selectedMessages.count)").font(colors.font(.headline))
+            Spacer()
+            HStack(spacing: 0) {
+                headerButton("Переслать выбранное", symbol: "arrowshape.turn.up.right") { showBatchForward = true }
+                headerButton("Удалить выбранное", symbol: "trash") { showBatchDelete = true }
+            }
+            .oceanGlass(in: Capsule(), tint: colors.raised, role: .control)
+        }
+        .padding(.horizontal, 4).padding(.vertical, 2)
+    }
+
+    private func toggleSelection(_ id: String) {
+        composerFocused = false
+        if !selectedMessages.insert(id).inserted { selectedMessages.remove(id) }
+    }
+
+    private func activateMessage(_ line: ChatLine) {
+        if selectedMessages.isEmpty { messageMenu = line }
+        else { toggleSelection(line.id) }
+    }
+
+    private func chatHeader(_ peer: Invitation?) -> some View {
+        HStack(spacing: 4) {
+            if showsBack {
+                Button {
+                    if let goBack { goBack() } else { dismiss() }
+                } label: {
+                    headerIcon("chevron.left", width: headerHeight)
+                        .oceanGlass(in: Circle(), tint: colors.surface, role: .control)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Назад")
+            }
+            Button { if !saved { showContact = true } } label: {
+                HStack(spacing: 7) {
+                    ContactAvatar(contact: contact, size: 32, direct: establishedRoute != nil)
+                        .overlay(alignment: .bottomTrailing) {
+                            if !saved {
+                                ContactPresenceMark(lastSeen: contact.lastPresence, lastActivity: contact.lastActivity,
+                                                    route: establishedRoute)
+                            }
+                        }
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 5) {
+                            StyledNickname(text: contact.displayName,
+                                           appearance: NicknameAnnouncement.parse(contact.remoteNicknameAppearance),
+                                           font: colors.font(.headline, weight: .semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                            ChatNotificationMark(muted: contact.notificationsMuted == true,
+                                                 soundMuted: contact.notificationSoundMuted == true)
+                        }
+                        if let status = contact.remoteStatus, !status.isEmpty {
+                            Text(status).font(.caption2).foregroundStyle(colors.secondary).lineLimit(1)
+                        }
+                        if saved {
+                            Text("На этом устройстве").font(.caption2).foregroundStyle(colors.secondary)
+                        } else {
+                            ContactPresenceMark(lastSeen: contact.lastPresence, showsLabel: true, route: establishedRoute)
+                        }
+                    }
+                }
+                .padding(.leading, 7).padding(.trailing, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: headerHeight)
+                .oceanGlass(in: Capsule(), tint: colors.surface, role: .panel)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .allowsHitTesting(!saved)
+            HStack(spacing: 0) {
+                if let peer {
+                    if showAudioCall {
+                        headerButton("Позвонить", symbol: "phone") { startCall(peer, video: false) }
+                    }
+                    if showVideoCall {
+                        headerButton("Видеозвонок", symbol: "video") { startCall(peer, video: true) }
+                    }
+                }
+                if (peer != nil || saved) && showAttachment && attachmentPlacement == AttachmentPlacement.header.rawValue {
+                    attachmentMenu(inHeader: true)
+                }
+                ChatHeaderMenu(title: "Действия в диалоге") {
+                    headerIcon("ellipsis")
+                } options: {
+                    if let peer, peer.version >= 2, connected {
+                        if !showAudioCall {
+                            ChatHeaderMenuAction("Позвонить", systemImage: "phone") { startCall(peer, video: false) }
+                        }
+                        if !showVideoCall {
+                            ChatHeaderMenuAction("Видеозвонок", systemImage: "video") { startCall(peer, video: true) }
+                        }
+                    }
+                    ChatHeaderMenuAction("Поиск по истории", systemImage: "magnifyingglass") { showSearch = true }
+                    ChatHeaderMenuAction("Закреплённые сообщения", systemImage: "pin") { showPinned = true }
+                    ChatHeaderMenuAction("Избранные сообщения", systemImage: "star") { showFavorites = true }
+                    ChatHeaderMenuAction("Экспорт истории", systemImage: "square.and.arrow.up") {
+                        perform {
+                            guard let text = try cloud.store?.exportHistory(peer: contact.fingerprint) else { return }
+                            document = HistoryDocument(text: text)
+                            export = true
+                        }
+                    }
+                    if !saved {
+                        ChatHeaderMenuAction("Информация о контакте", systemImage: "person.crop.circle") { showContact = true }
+                        ChatHeaderMenuAction("Переименовать локально", systemImage: "pencil") { renameContact = true }
+                        ChatHeaderMenuAction(contact.notificationsMuted == true ? "Включить уведомления" : "Выключить уведомления",
+                               systemImage: contact.notificationsMuted == true ? "bell" : "bell.slash") {
+                            contact.notificationsMuted = contact.notificationsMuted != true
+                            perform { try context.save() }
+                        }
+                        ChatHeaderMenuAction(contact.notificationSoundMuted == true ? "Включить звук" : "Выключить звук",
+                               systemImage: contact.notificationSoundMuted == true ? "speaker.wave.2" : "speaker.slash") {
+                            contact.notificationSoundMuted = contact.notificationSoundMuted != true
+                            perform { try context.save() }
+                        }
+                    }
+                }
+            }
+            .frame(height: headerHeight)
+            .oceanGlass(in: Capsule(), tint: colors.surface, role: .control)
+        }
+        .foregroundStyle(colors.foreground)
+        .overlay {
+            AudioSpectrumBackdrop(.conversation).opacity(0.55).allowsHitTesting(false).accessibilityHidden(true)
+        }
+        .padding(.vertical, 2)
+        .padding(.horizontal, 4)
+    }
+
+    private func headerButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            headerIcon(symbol)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+    }
+
+    private func headerIcon(_ symbol: String, width: CGFloat = 44) -> some View {
+        Image(systemName: symbol).font(.system(size: 17, weight: .medium))
+            .foregroundStyle(colors.accent)
+            .frame(width: width, height: headerHeight)
+            .contentShape(Rectangle())
+    }
+
+    private func callHistoryRow(_ log: CallHistoryEntry, line: ChatLine, peer: Invitation?) -> some View {
+        let date = Date(timeIntervalSince1970: Double(line.event.timestamp) / 1000)
+        let symbol = log.video ? "video.fill" : log.incoming ? "phone.arrow.down.left" : "phone.arrow.up.right"
+        return HStack {
+            if line.outgoing { Spacer(minLength: 48) }
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .foregroundStyle(log.connectedSeconds == nil ? .red : colors.accent)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(log.title).font(colors.font(.subheadline, weight: .semibold))
+                    Text(log.detail).font(colors.font(.footnote))
+                    Text(date.formatted(date: .numeric, time: .shortened))
+                        .font(colors.font(.caption2)).foregroundStyle(colors.secondary)
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .oceanGlass(in: RoundedRectangle(cornerRadius: 22), tint: colors.raised, role: .bubble)
+            .accessibilityElement(children: .combine)
+            .anchorPreference(key: PlayerObstacleBounds.self, value: .bounds, transform: playerObstacle)
+            .contextMenu {
+                if let peer, connected && calls.call == nil {
+                    Button("Перезвонить", systemImage: symbol) { calls.dial(peer, video: log.video) }
+                }
+                Button("Удалить у меня", systemImage: "trash", role: .destructive) {
+                    perform { try cloud.localChange { try $0.hide(line) } }
+                }
+            }
+            if !line.outgoing { Spacer(minLength: 48) }
+        }
+    }
+
+    private var newestCirclePreview: String? {
+        guard atChatEnd else { return nil }
+        return lines.first { !$0.deleted && $0.attachment?.isVideoCircle == true }?.id
+    }
+
+    private var canPreviewCircles: Bool {
+        expandedCircle == nil && !voicePlayback.playing && !recordingCircle && circleHold == nil
+            && !holdingVoice && video == nil && selectedMessages.isEmpty
+    }
+
+    private func message(_ line: ChatLine, grouped: Bool) -> some View {
+        let circle = !line.deleted && line.attachment?.isVideoCircle == true
+        return HStack {
+            if line.outgoing { Spacer(minLength: 48) }
+            let content = ChatBubbleLayout {
+                VStack(alignment: .leading, spacing: 6) {
+                    if line.deleted {
+                        Text("Сообщение удалено").italic().foregroundStyle(colors.secondary)
+                    } else {
+                        if line.event.forwarded {
+                            Label("Переслано", systemImage: "arrowshape.turn.up.right")
+                                .font(colors.font(.caption)).foregroundStyle(colors.accent)
+                        }
+                        if let reply = line.event.replyTo {
+                            quote(reply.excerpt.isEmpty ? reply.attachmentName : reply.excerpt,
+                                  title: "Ответ на сообщение")
+                        } else if !line.event.quote.isEmpty {
+                            quote(line.event.quote, title: "Цитата")
+                        }
+                        if let attachment = line.attachment {
+                            if attachment.mime.hasPrefix("audio/") {
+                                AudioMessagePlayer(id: line.attachmentEventID,
+                                                   voice: attachment.mime == "audio/x-submarine-voice",
+                                                   title: attachment.name, prepare: playbackQueue, loadWaveform: {
+                                    try await cloud.store?.attachmentForPreview(eventID: line.attachmentEventID, reference: attachment)
+                                }) {
+                                    try await cloud.store?.attachmentForPreview(eventID: line.attachmentEventID, reference: attachment)
+                                }
+                            } else if attachment.isGIF {
+                                ChatGIF(id: line.id + attachment.sha256, digest: attachment.sha256, revision: cloud.version,
+                                        mayAnimate: !scrollingHistory && expandedCircle == nil && video == nil) {
+                                    try await cloud.store?.attachmentForPreview(eventID: line.attachmentEventID, reference: attachment)
+                                }
+                                .id(attachment.sha256)
+                            } else if attachment.isVideoCircle {
+                                InlineVideoCircle(reference: attachment, size: 176, revision: cloud.version,
+                                                  motionPreview: canPreviewCircles && circlePreviews.active == line.id,
+                                                  hidden: expandedCircle?.id == line.id, sourceID: line.id) { file, poster in
+                                    openCircle(id: line.id, file: file, poster: poster)
+                                } load: {
+                                    try await cloud.store?.attachmentForPreview(eventID: line.attachmentEventID, reference: attachment)
+                                }
+                                .id(attachment.sha256)
+                            } else {
+                                Button { Task { do { try await preview(line) } catch { self.error = error.localizedDescription } } } label: {
+                                    AttachmentTile(reference: attachment, revision: cloud.version) {
+                                        try await cloud.store?.attachmentForPreview(eventID: line.attachmentEventID, reference: attachment)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .anchorPreference(key: ChatVideoBounds.self, value: .bounds) {
+                                    attachment.mime.hasPrefix("video/") ? [line.id: $0] : [:]
+                                }
+                            }
+                        }
+                        if let groupID = groupInvitationID(line.text), let openGroup,
+                           let group = try? cloud.store?.group(groupID), !group.closed,
+                           line.outgoing || group.owner == contact.fingerprint {
+                            Button(group.title, systemImage: "person.3.sequence") { openGroup(groupID) }
+                                .buttonStyle(.bordered)
+                        } else if let text = ChatEvent.radiogramText(line.text) {
+                            RadiogramPlayer(text: text)
+                        } else if !line.text.isEmpty {
+                            Text(line.text)
+                                .font(colors.font(.body))
+                        }
+                        let emoji = line.reactions.values.flatMap { $0 }
+                        if !emoji.isEmpty {
+                            ViewThatFits(in: .horizontal) {
+                                reactionLabels(emoji)
+                                ScrollView(.horizontal) { reactionLabels(emoji) }.scrollIndicators(.hidden)
+                            }
+                        }
+                    }
+                }
+                HStack(spacing: 5) {
+                    if line.pinned && !line.deleted { Image(systemName: "pin.fill").accessibilityLabel("Закреплено") }
+                    if line.favorite && !line.deleted { Image(systemName: "star.fill").accessibilityLabel("В избранном") }
+                    if line.edited && !line.deleted { Text("изменено") }
+                    if line.outgoing, !line.deleted, showDirectDelivery, let route = messageTransport(line) { route }
+                    Text(Date(timeIntervalSince1970: Double(line.event.timestamp) / 1000), style: .time)
+                    if line.outgoing && !saved {
+                        DeliveryMark(stage: delivery(line), style: DeliveryStyle(rawValue: deliveryStyle) ?? .bubbles,
+                                     showDirect: showDirectDelivery, directRoute: line.directRoute)
+                    }
+                }
+                .font(colors.font(.caption))
+                .foregroundStyle(colors.secondary)
+            }
+            Group {
+                if circle {
+                    content
+                        .onLongPressGesture { toggleSelection(line.id) }
+                } else {
+                    content
+                        .padding(.horizontal, 13).padding(.vertical, 9)
+                        .oceanGlass(in: bubble(line, grouped: grouped),
+                                    tint: line.outgoing ? colors.outgoing : colors.surface, role: .bubble)
+                        .contentShape(bubble(line, grouped: grouped))
+                        .onTapGesture { activateMessage(line) }
+                        .onLongPressGesture { toggleSelection(line.id) }
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if selectedMessages.contains(line.id) {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(colors.accent)
+                        .padding(4).allowsHitTesting(false)
+                }
+            }
+            .modifier(MessageReplySwipe(outgoing: line.outgoing, enabled: selectedMessages.isEmpty && editing == nil && !line.deleted) {
+                reply = line
+                composerFocused = true
+            })
+            .accessibilityAction(named: Text("Действия с сообщением")) { activateMessage(line) }
+            .accessibilityAction(named: Text("Выбрать сообщение")) { toggleSelection(line.id) }
+            .anchorPreference(key: PlayerObstacleBounds.self, value: .bounds, transform: playerObstacle)
+            if !line.outgoing { Spacer(minLength: 48) }
+        }
+    }
+
+    private func groupInvitationID(_ text: String) -> String? {
+        guard text.hasPrefix("Приглашение в группу · "),
+              let finalLine = text.split(separator: "\n").last,
+              finalLine.hasPrefix("submarine://group/") else { return nil }
+        let id = String(finalLine.dropFirst("submarine://group/".count))
+        return ChatEvent.validID(id) ? id : nil
+    }
+
+    private func messageTransport(_ line: ChatLine) -> MessageTransportIndicator? {
+        if line.deliveryRoute == "yggdrasil" || ygg.sending.contains(line.id) { return .yggdrasil }
+        if line.directRoute { return .direct }
+        if line.outgoing && (line.uploaded || cloud.diskSending.contains(line.id)) { return .disk }
+        return nil
+    }
+
+    private func delivery(_ line: ChatLine) -> DeliveryStage {
+        if line.read { return .read }
+        if line.delivered { return .delivered }
+        if direct.sending.contains(line.id) || ygg.sending.contains(line.id) { return .directSending }
+        if line.uploaded { return .uploaded }
+        if cloud.diskSending.contains(line.id) { return .diskSending }
+        return .queued
+    }
+
+    private func bubble(_ line: ChatLine, grouped: Bool) -> UnevenRoundedRectangle {
+        let corner: CGFloat = bubbleStyle == "round" ? 19 : 6
+        let top: CGFloat = bubbleStyle == "grouped" && grouped ? 6 : 19
+        return UnevenRoundedRectangle(topLeadingRadius: line.outgoing ? 19 : top,
+            bottomLeadingRadius: line.outgoing ? 19 : corner,
+            bottomTrailingRadius: line.outgoing ? corner : 19,
+            topTrailingRadius: line.outgoing ? top : 19)
+    }
+
+    private func reactionLabels(_ emoji: [String]) -> some View {
+        let counts = Dictionary(grouping: emoji, by: { $0 })
+        return HStack(spacing: 4) {
+            ForEach(counts.keys.sorted(), id: \.self) { mark in
+                let count = counts[mark, default: []].count
+                Text(count > 1 ? "\(mark) \(count)" : mark)
+                    .font(.caption).padding(.horizontal, 7).padding(.vertical, 3)
+                    .background(colors.accent.opacity(0.13), in: Capsule())
+            }
+        }
+    }
+
+    @ViewBuilder private func messageActions(_ line: ChatLine) -> some View {
+        if !line.deleted {
+            Button("Выбрать", systemImage: "checkmark.circle") { closeMessageMenu { toggleSelection(line.id) } }
+            Button("Ответить с цитатой", systemImage: "arrowshape.turn.up.left") {
+                closeMessageMenu { reply = line; editing = nil; composerFocused = true }
+            }
+            Button("Переслать", systemImage: "arrowshape.turn.up.right") {
+                closeMessageMenu { forwarding = line }
+            }
+            if line.attachment?.isGIF == true {
+                Button(saveGIFInLibrary ? "Сохранить в библиотеку GIF" : "Сохранить GIF в «Файлы»",
+                       systemImage: "square.and.arrow.down") {
+                    closeMessageMenu { Task {
+                        do {
+                            guard let bytes = try await cloud.store?.attachmentForPreview(eventID: line.attachmentEventID),
+                                  GIFLibrary.valid(bytes) else { throw MediaError.unavailable }
+                            if saveGIFInLibrary { try GIFLibrary.save(bytes) }
+                            else { gifDocument = GIFDocument(bytes); exportGIF = true }
+                        } catch { self.error = error.localizedDescription }
+                    } }
+                }
+            }
+            if !line.text.isEmpty {
+                Button("Копировать", systemImage: "doc.on.doc") {
+                    UIPasteboard.general.string = ChatEvent.radiogramText(line.text) ?? line.text
+                    closeMessageMenu()
+                }
+            }
+            Button(line.favorite ? "Убрать из избранного" : "В избранное", systemImage: "star") {
+                closeMessageMenu { perform { try cloud.localChange { try $0.setFavorite(line, !line.favorite) } } }
+            }
+            Button(line.pinned ? "Открепить" : "Закрепить", systemImage: "pin") {
+                closeMessageMenu { perform { try cloud.localChange { try $0.setPinned(line, !line.pinned) } } }
+            }
+            if line.outgoing && connected && line.attachment?.isVideoCircle != true {
+                Button("Редактировать", systemImage: "pencil") {
+                    closeMessageMenu {
+                        if editing == nil { draftBeforeEdit = (draft, file, reply, radiogram) }
+                        reply = nil
+                        file = nil
+                        editing = line
+                        let radio = ChatEvent.radiogramText(line.text)
+                        radiogram = radio != nil
+                        draft = radio ?? line.text
+                        composerFocused = true
+                    }
+                }
+            }
+        }
+        if !saved {
+            Button("Сведения о доставке", systemImage: "arrow.left.arrow.right") { closeMessageMenu { deliveryDetails = line } }
+        }
+        Button("Удалить", systemImage: "trash", role: .destructive) { closeMessageMenu { deletion = line } }
+    }
+
+    private func closeMessageMenu(then action: (() -> Void)? = nil) {
+        afterMessageMenu = action
+        messageMenu = nil
+    }
+
+    private func runMessageAction() {
+        let action = afterMessageMenu
+        afterMessageMenu = nil
+        action?()
+    }
+
+    private func messageMenuSheet(_ line: ChatLine) -> some View {
+        NavigationStack {
+            OceanSettingsForm {
+                if !line.preview.isEmpty {
+                    Section { Text(line.preview).lineLimit(3).foregroundStyle(colors.secondary) }
+                }
+                if !line.deleted {
+                    Section("Реакции") {
+                        HStack(spacing: 4) {
+                            ScrollView(.horizontal) {
+                                LazyHStack(spacing: 3) {
+                                    ForEach(ChatEvent.reactions, id: \.self) { emoji in
+                                        Button {
+                                            closeMessageMenu {
+                                                perform { try cloud.mutate(line, kind: "REACTION", text: emoji) }
+                                            }
+                                        } label: {
+                                            Text(emoji).font(.title2).frame(width: 44, height: 44)
+                                                .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(!connected)
+                                    }
+                                }
+                            }
+                            .frame(height: 44)
+                            .scrollIndicators(.visible)
+                            Button("Все реакции", systemImage: "plus.circle") {
+                                closeMessageMenu { reacting = line }
+                            }.labelStyle(.iconOnly).buttonStyle(.plain)
+                                .frame(width: 44, height: 44)
+                                .disabled(!connected)
+                        }
+                    }
+                }
+                Section { messageActions(line) }
+            }
+            .navigationTitle("Сообщение")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { closeMessageMenu() } } }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private var favoriteSheet: some View {
+        NavigationStack {
+            List(favorites) { line in
+                HStack {
+                    Text(line.preview).lineLimit(3)
+                    Spacer()
+                    Button("Убрать из избранного", systemImage: "star.slash") {
+                        perform { try cloud.localChange { try $0.setFavorite(line, false) } }
+                    }.labelStyle(.iconOnly)
+                }
+            }
+            .overlay {
+                if favorites.isEmpty { ContentUnavailableView("Избранных сообщений пока нет", systemImage: "star") }
+            }
+            .navigationTitle("Избранное")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Готово") { showFavorites = false } } }
+        }
+    }
+
+    private func quote(_ text: String, title: String) -> some View {
+        HStack(spacing: 8) {
+            Capsule().fill(colors.accent).frame(width: 3)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(colors.font(.caption, weight: .semibold)).foregroundStyle(colors.accent)
+                Text(text).font(colors.font(.caption)).lineLimit(2)
+            }
+            Spacer(minLength: 0)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(7)
+        .background(colors.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
+    }
+
+    private func composer(_ peer: Invitation?) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !connected {
+                Button("Подключить Яндекс Диск") { showCallDisk = true }
+                    .font(colors.font(.footnote)).foregroundStyle(colors.accent)
+            }
+            if let line = reply ?? editing {
+                HStack {
+                    quote(line.preview, title: editing == nil ? "Ответ" : "Редактирование")
+                    Spacer(minLength: 0)
+                    composerCancel(editing == nil ? "Отменить ответ" : "Отменить редактирование") {
+                        if editing != nil { finishEditing() }
+                        else { reply = nil }
+                    }
+                }
+            }
+            if let file {
+                let key = "draft-" + Invitation.digest(file.bytes)
+                let reference = ChatEvent.AttachmentReference(id: CloudPayload.stableID(key), name: file.name,
+                    mime: file.mime, size: file.bytes.count, sha256: Invitation.digest(file.bytes))
+                attachmentDraft(reference, id: key, load: { file.bytes }, remove: { self.file = nil })
+            } else if let editing, let reference = editing.attachment {
+                attachmentDraft(reference, id: "edit-" + editing.attachmentEventID, load: {
+                    try await cloud.store?.attachmentForPreview(eventID: editing.attachmentEventID, reference: reference)
+                })
+            }
+            if convertingMovie { ProgressView("Подготовка видеокружка") }
+            if radiogram {
+                HStack {
+                    Label("Радиограмма", systemImage: "waveform.path")
+                    Spacer()
+                    if editing == nil {
+                        Button { selectMode(.voice) } label: { Image(systemName: "xmark.circle.fill") }
+                            .accessibilityLabel("Отключить радиограмму")
+                    }
+                }
+                .font(colors.font(.footnote)).foregroundStyle(colors.accent)
+                .transition(.opacity.combined(with: .offset(y: 5)))
+            }
+            if let started = holdVoice.startedAt {
+                TimelineView(.periodic(from: started, by: 1)) { context in
+                    let seconds = max(0, 60 - Int(context.date.timeIntervalSince(started)))
+                    Label(String(format: "Запись · %d:%02d", seconds / 60, seconds % 60), systemImage: "mic.fill")
+                        .foregroundStyle(.red).font(.footnote.monospacedDigit())
+                        .accessibilityLabel("Запись голосового сообщения")
+                }
+            }
+            HStack(alignment: .center, spacing: 6) {
+                HStack(alignment: .bottom, spacing: 0) {
+                    ComposerToolButtons(emoji: showEmoji, macros: showMacros, tall: composerInput.stacked) {
+                        composerFocused = false
+                        emojiPicker.toggle()
+                    } openMacros: {
+                        composerFocused = false
+                        emojiPicker = false
+                        choosingMacros = true
+                    }
+                    if showAttachment && attachmentPlacement == AttachmentPlacement.besideEmoji.rawValue {
+                        attachmentMenu().padding(.trailing, 4)
+                    }
+                    HStack(spacing: 0) {
+                        TextField(mode == .radio ? "Текст радиограммы" : "Сообщение", text: $draft, axis: .vertical)
+                            .font(colors.font(.body)).lineLimit(1...4)
+                            .focused($composerFocused)
+                            .padding(.leading, 12)
+                            .padding(.trailing, showAttachment && attachmentPlacement == AttachmentPlacement.insideInput.rawValue ? 0 : 13)
+                            .padding(.vertical, 11)
+                        if showAttachment && attachmentPlacement == AttachmentPlacement.insideInput.rawValue {
+                            attachmentMenu()
+                        }
+                    }
+                    .frame(height: composerInput.height)
+                    .background(colors.composerField, in: RoundedRectangle(cornerRadius: max(22, min(34, composerInput.height / 2)), style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: max(22, min(34, composerInput.height / 2)), style: .continuous)
+                            .strokeBorder(colors.accent.opacity(composerFocused ? 0.60 : 0.30), lineWidth: 1)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .background {
+                    ComposerInputMeasure(
+                        text: draft, font: colors.font(.body), showEmoji: showEmoji, showMacros: showMacros,
+                        attachmentInside: showAttachment && attachmentPlacement == AttachmentPlacement.insideInput.rawValue,
+                        attachmentBeside: showAttachment && attachmentPlacement == AttachmentPlacement.besideEmoji.rawValue,
+                        verticalPadding: 11
+                    ) { next in
+                        resizeComposerInput(to: next)
+                    }
+                }
+                ZStack {
+                    if ready || editing != nil || !draft.isEmpty || file != nil {
+                        ComposerSendButton(title: editing == nil ? "Отправить" : "Сохранить правку",
+                                           icon: editing != nil ? "checkmark" : radiogram ? "waveform" : "paperplane.fill") {
+                            send(peer)
+                        }
+                        .disabled(!ready)
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                    } else {
+                        ComposerHoldButton(title: holdVoice.startedAt == nil ? mode.title : "Идёт запись",
+                                           icon: holdVoice.startedAt == nil ? mode.symbol : "record.circle",
+                                           ink: UIColor(holdVoice.startedAt == nil ? colors.accentForeground : colors.background),
+                                           fill: holdVoice.startedAt == nil ? UIColor(colors.accent) : .systemRed,
+                                           tap: switchMode, begin: beginHold,
+                                           end: finishHold)
+                        .frame(width: 44, height: 44)
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                        .accessibilityAction(named: Text("Начать запись")) {
+                            if mode == .voice { recordingVoice = true }
+                            else if mode == .video { openCircle() }
+                            else { composerFocused = true }
+                        }
+                    }
+                }
+                .animation(.easeInOut(duration: 0.24), value: ready || editing != nil || !draft.isEmpty || file != nil)
+            }
+        }
+        .padding(.horizontal, 7).padding(.vertical, 7)
+        .oceanGlass(in: RoundedRectangle(cornerRadius: max(28, min(40, composerInput.height / 2 + 7)), style: .continuous), tint: colors.surface, role: .panel)
+        .padding(.horizontal, 10).padding(.bottom, 4)
+        .animation(composerAnimation, value: radiogram)
+    }
+
+    private func composerCancel(_ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "xmark.circle.fill").font(.system(size: 21, weight: .medium))
+                .foregroundStyle(colors.accent)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    @ViewBuilder private func attachmentDraft(_ reference: ChatEvent.AttachmentReference, id: String,
+                                               load: @escaping () async throws -> Data?, remove: (() -> Void)? = nil) -> some View {
+        let voice = reference.mime == "audio/x-submarine-voice"
+        let content = HStack(spacing: 5) {
+            if voice {
+                AudioMessagePlayer(id: id, draft: true, load: load).id(id)
+            } else if reference.isGIF {
+                ChatGIF(id: id, digest: reference.sha256, revision: cloud.version, mayAnimate: false, load: load)
+                    .frame(width: 104, height: 75).clipped()
+                Spacer(minLength: 0)
+            } else if reference.isVideoCircle {
+                InlineVideoCircle(reference: reference, size: 104, hidden: expandedCircle?.id == id, sourceID: id) { file, poster in
+                    openCircle(id: id, file: file, poster: poster)
+                } load: { try await load() }
+                .id(id)
+                Spacer(minLength: 0)
+            } else {
+                Button {
+                    Task {
+                        do {
+                            guard let bytes = try await load() else { throw FileProblem.missing }
+                            try preview(reference, bytes: bytes)
+                        } catch { self.error = error.localizedDescription }
+                    }
+                } label: {
+                    AttachmentTile(reference: reference, thumbnailHeight: 42, load: load)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Открыть предпросмотр вложения")
+            }
+            if let remove { composerCancel("Убрать вложение", action: remove) }
+        }
+        if reference.isVideoCircle { content }
+        else { content.oceanGlass(in: RoundedRectangle(cornerRadius: 16), tint: colors.raised) }
+    }
+
+    private func finishEditing() {
+        let previous = draftBeforeEdit
+        draftBeforeEdit = nil
+        editing = nil
+        draft = previous?.text ?? ""
+        reply = previous?.reply
+        file = previous?.attachment
+        radiogram = previous?.radio ?? (mode == .radio)
+    }
+
+    private func attachmentMenu(inHeader: Bool = false) -> some View {
+        ChatHeaderMenu(title: "Прикрепить", arrowEdge: inHeader ? .top : .bottom) {
+            if inHeader {
+                headerIcon("paperclip")
+            } else {
+                Image(systemName: "paperclip").font(.system(size: 19))
+                    .frame(width: 42, height: 44).contentShape(Rectangle())
+            }
+        } options: {
+            ChatHeaderMenuAction("Фото", systemImage: "photo.on.rectangle") { pickingPhoto = true }
+            ChatHeaderMenuAction("Файл", systemImage: "doc") { showFiles = true }
+        }
+        .disabled(holdingVoice)
+    }
+
+    private func switchMode() {
+        selectMode(mode.next)
+    }
+
+    private func startCall(_ peer: Invitation, video: Bool) {
+        if connected { calls.dial(peer, video: video) }
+        else { showCallDisk = true }
+    }
+
+    private func selectMode(_ mode: ComposerMode) {
+        composerMode = mode.rawValue
+        radiogram = mode == .radio
+    }
+
+    private func beginHold() {
+        switch mode {
+        case .voice:
+            VoicePlayback.shared.pause()
+            heldVoiceResult = nil
+            holdingVoice = true
+            Task {
+                guard holdingVoice else { return }
+                await holdVoice.start { result in
+                    if holdingVoice { heldVoiceResult = result }
+                    else { acceptRecording(result, sendImmediately: !previewHeldVoice) }
+                }
+            }
+        case .video:
+            VoicePlayback.shared.pause()
+            closeCircle()
+            composerFocused = false
+            circleHold = .holding
+        case .radio:
+            composerFocused = true
+        }
+    }
+
+    private func finishHold(_ keep: Bool) {
+        if circleHold == .holding {
+            circleHold = keep ? .released : nil
+            return
+        }
+        guard holdingVoice else { return }
+        holdingVoice = false
+        let previous = heldVoiceResult
+        heldVoiceResult = nil
+        if let previous {
+            if keep { acceptRecording(previous, sendImmediately: !previewHeldVoice) }
+        } else {
+            holdVoice.stop(keep: keep) { result in
+                acceptRecording(result, sendImmediately: !previewHeldVoice)
+            }
+        }
+    }
+
+    private func openCircle() {
+        VoicePlayback.shared.pause()
+        composerFocused = false
+        recordingCircle = true
+    }
+
+    private func acceptRecording(_ result: Result<OutgoingFile, Error>, sendImmediately: Bool) {
+        perform {
+            file = try result.get()
+            radiogram = false
+            if sendImmediately { send(peer) }
+        }
+    }
+
+    private func send(_ peer: Invitation?) {
+        perform {
+            let text = radiogram ? ChatEvent.radiogramPrefix + draft : draft
+            if let editing {
+                try cloud.mutate(editing, kind: "EDIT", text: text, file: file)
+                finishEditing()
+                return
+            } else if saved {
+                try cloud.saveLocally(text: text, reply: reply?.replyReference, file: file)
+            } else if let peer {
+                try cloud.queue(text: text, for: peer, reply: reply?.replyReference, file: file)
+            } else {
+                throw ImportError.transport
+            }
+            draft = ""
+            reply = nil
+            editing = nil
+            file = nil
+            photo = nil
+            radiogram = mode == .radio
+            restoreLatestPage()
+        }
+    }
+
+    private var contactSheet: some View {
+        NavigationStack {
+            OceanSettingsForm {
+                Section {
+                    ContactAvatar(contact: contact, size: 64, direct: establishedRoute != nil)
+                        .frame(maxWidth: .infinity)
+                    if let status = contact.remoteStatus, !status.isEmpty { LabeledContent("Статус", value: status) }
+                    ContactPresenceMark(lastSeen: contact.lastPresence, showsLabel: true, route: establishedRoute)
+                }
+                Section("Соединение") {
+                    if contact.mutualInvitationConfirmed != true, establishedRoute == nil,
+                       let peer = try? Invitation.parse(contact.invitation, own: cloud.identityID ?? ""), peer.isCloud {
+                        Text("Ожидаем ответного приглашения").foregroundStyle(colors.secondary)
+                        NavigationLink("Показать ответное приглашение") {
+                            ContactReplyInvitationView(cloud: cloud, version: peer.version)
+                        }
+                    }
+                    if let transportLabel { Text(transportLabel) }
+                    Button("Проверить прямое соединение", systemImage: "network") {
+                        direct.checkNow(contact.fingerprint)
+                    }
+                    .disabled(!connected || linkPhase != nil)
+                }
+                TextField("Имя контакта", text: Binding(get: { contact.alias ?? contact.name }, set: {
+                    if $0.utf16.count <= 32 { contact.alias = $0 }
+                }))
+                LabeledContent("Имя в приглашении", value: contact.name)
+                Section("Уведомления") {
+                    Toggle("Уведомления от контакта", isOn: Binding(
+                        get: { contact.notificationsMuted != true },
+                        set: { enabled in
+                            contact.notificationsMuted = !enabled
+                            perform { try context.save() }
+                        }
+                    ))
+                    Toggle("Звук уведомлений", isOn: Binding(
+                        get: { contact.notificationSoundMuted != true },
+                        set: { enabled in
+                            contact.notificationSoundMuted = !enabled
+                            perform { try context.save() }
+                        }
+                    ))
+                    .disabled(contact.notificationsMuted == true)
+                }
+                Section("Отпечаток ключа") {
+                    Text(contact.fingerprint).textSelection(.enabled).font(.footnote.monospaced())
+                    Button("Скопировать отпечаток ключа") { UIPasteboard.general.string = contact.fingerprint }
+                }
+                Section {
+                    Button("Удалить контакт", systemImage: "trash", role: .destructive) {
+                        removeAfterClosingContact = true
+                        showContact = false
+                    }
+                }
+            }
+            .navigationTitle("Контакт")
+            .toolbar { ToolbarItem(placement: .confirmationAction) {
+                Button("Готово") { perform { try context.save() }; showContact = false }
+            } }
+        }
+    }
+
+    private func forwardSheet(_ line: ChatLine) -> some View {
+        NavigationStack {
+            List {
+                if line.attachment == nil {
+                    Button("Сохранённое") {
+                        context.insert(SavedMessage(line.text))
+                        perform { try context.save() }
+                        forwarding = nil
+                    }
+                }
+                ForEach(contacts) { destination in
+                    Button(destination.displayName) {
+                        Task {
+                            do {
+                                guard let invite = try? Invitation.parse(destination.invitation, own: ""), invite.isCloud
+                                else { throw ImportError.transport }
+                                var outgoing: OutgoingFile?
+                                if let ref = line.attachment {
+                                    guard let data = try await cloud.store?.attachmentForPreview(eventID: line.attachmentEventID, reference: ref) else { throw MediaError.unavailable }
+                                    outgoing = OutgoingFile(name: ref.name, mime: ref.mime, bytes: data)
+                                }
+                                try cloud.queue(text: line.text, for: invite, forwarded: true, file: outgoing)
+                                forwarding = nil
+                            } catch { self.error = error.localizedDescription }
+                        }
+                    }.disabled(!connected)
+                }
+            }
+            .navigationTitle("Переслать")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Отмена") { forwarding = nil } } }
+        }
+    }
+
+    private func reactionSheet(_ line: ChatLine) -> some View {
+        NavigationStack {
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 46))], spacing: 8) {
+                    ForEach(ChatEvent.reactions, id: \.self) { emoji in
+                        Button {
+                            perform { try cloud.mutate(line, kind: "REACTION", text: emoji) }
+                            reacting = nil
+                        } label: {
+                            Text(emoji).font(.title2).frame(width: 44, height: 44)
+                                .background(colors.raised, in: RoundedRectangle(cornerRadius: 13))
+                        }.buttonStyle(.plain)
+                    }
+                }.padding(16)
+            }
+            .background(OceanBackground())
+            .navigationTitle("Реакции")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Готово") { reacting = nil } } }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func pickPhoto() async {
+        guard let photo else { return }
+        do {
+            guard let data = try await photo.loadTransferable(type: Data.self), !data.isEmpty,
+                  data.count <= ChatEvent.maxAttachment else { throw FileProblem.size }
+            let type = photo.supportedContentTypes.first {
+                $0.conforms(to: .image) && $0.preferredMIMEType != nil && $0.preferredFilenameExtension != nil
+            }
+            radiogram = false
+            file = OutgoingFile(name: "Фото." + (type?.preferredFilenameExtension ?? "jpg"),
+                                mime: type?.preferredMIMEType ?? "image/jpeg", bytes: data)
+        } catch is CancellationError {} catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func readFile(_ url: URL) throws -> OutgoingFile {
+        let active = url.startAccessingSecurityScopedResource()
+        defer { if active { url.stopAccessingSecurityScopedResource() } }
+        let info = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentTypeKey])
+        guard info.isRegularFile == true, (info.fileSize ?? 0) <= ChatEvent.maxAttachment else { throw FileProblem.size }
+        let input = try FileHandle(forReadingFrom: url)
+        defer { try? input.close() }
+        guard let bytes = try input.read(upToCount: ChatEvent.maxAttachment + 1),
+              !bytes.isEmpty, bytes.count <= ChatEvent.maxAttachment else { throw FileProblem.size }
+        return OutgoingFile(name: String(decoding: url.lastPathComponent.utf16.prefix(180), as: UTF16.self),
+                            mime: info.contentType?.preferredMIMEType ?? "application/octet-stream", bytes: bytes)
+    }
+
+    private func convertCircle(_ url: URL, sendImmediately: Bool = false) {
+        convertingMovie = true
+        Task {
+            defer {
+                try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+                convertingMovie = false
+            }
+            do {
+                file = try await MediaFile.circle(from: url)
+                radiogram = false
+                if sendImmediately { send(peer) }
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func preview(_ line: ChatLine) async throws {
+        guard let ref = line.attachment,
+              let bytes = try await cloud.store?.attachmentForPreview(eventID: line.attachmentEventID, reference: ref) else { throw FileProblem.missing }
+        try preview(ref, bytes: bytes, sourceID: line.id, outgoing: line.outgoing)
+    }
+
+    private func preview(_ ref: ChatEvent.AttachmentReference, bytes: Data,
+                         sourceID: String? = nil, outgoing: Bool = false) throws {
+        try preview(ref, sourceID: sourceID, outgoing: outgoing) { bytes }
+    }
+
+    private func preview(_ ref: ChatEvent.AttachmentReference, sourceID: String?, outgoing: Bool,
+                         load: () throws -> Data?) throws {
+        if ref.isGIF, let bytes = try load(), GIFLibrary.valid(bytes) {
+            gifPreview = bytes
+            return
+        }
+        let opened = try MediaPreviewCache.materialize(ref, load: load)
+        if ref.mime.hasPrefix("video/") {
+            composerFocused = false
+            closeCircle()
+            video?.player.pause()
+            video = ChatVideo(file: opened, sourceID: sourceID, outgoing: outgoing)
+        } else {
+            documentPreview = opened
+        }
+    }
+
+    private func playbackQueue() async -> [VoicePlayback.Item] {
+        let peer = contact.fingerprint
+        guard let store = cloud.store else { return [] }
+        var before = Int64.max
+        var entries: [VoicePlayback.Item] = []
+        while !Task.isCancelled {
+            guard let page = try? store.page(peer: peer, before: before, count: 100),
+                  let last = page.last else { break }
+            let audio = page.compactMap { line -> VoicePlayback.Item? in
+                guard !line.deleted, let attachment = line.attachment, attachment.mime.hasPrefix("audio/") else { return nil }
+                let id = line.attachmentEventID
+                let isVoiceMessage = attachment.mime == "audio/x-submarine-voice"
+                let title = isVoiceMessage ? "Голосовое сообщение" : attachment.name
+                return VoicePlayback.Item(id: id, title: title, isVoiceMessage: isVoiceMessage, load: { [weak store] in try await store?.attachmentForPreview(eventID: id, reference: attachment) })
+            }
+            entries.append(contentsOf: audio)
+            if page.count < 100 { break }
+            before = last.ordinal
+            await Task.yield()
+        }
+        return entries.reversed()
+    }
+
+    private func reload(keepingPosition: Bool = true) {
+        guard let store = cloud.store else { return }
+        let previous = lines.first
+        let followsIncoming = revealedSearchHit == nil && !circleScrollInProgress && (followingEnd || atExactChatEnd)
+        perform {
+            var newest = try store.page(peer: contact.fingerprint, before: historyBefore, count: pageLimit + 1)
+            if keepingPosition, let current = previous, let incoming = newest.first, historyBefore == .max,
+               !followsIncoming, !incoming.outgoing, incoming.ordinal > current.ordinal {
+                historyBefore = current.ordinal + 1
+                waitingForLatest = true
+                newest = try store.page(peer: contact.fingerprint, before: historyBefore, count: pageLimit + 1)
+            }
+            unreadJumpCount = saved ? 0 : try store.unread(peer: contact.fingerprint)
+            let pending = saved ? [] : try store.unseenReactionTargets(peer: contact.fingerprint)
+            if reactionTargets != pending { reactionTargets = pending }
+            hasOlder = newest.count > pageLimit
+            let updated = Array(newest.prefix(pageLimit))
+            if lines != updated {
+                let animateNewest = didLoadHistory && lines.first?.id != updated.first?.id
+                withAnimation(animateNewest ? .easeOut(duration: 0.20) : nil) { lines = updated }
+            }
+            if keepingPosition, pendingBookmark == nil, revealedSearchHit == nil, historyBefore == .max,
+               let latest = updated.first, previous.map({ latest.ordinal > $0.ordinal }) ?? true,
+               latest.outgoing || followsIncoming {
+                followEnd(animated: previous != nil)
+            }
+            didLoadHistory = true
+            let updatedPins = try store.pinned(peer: contact.fingerprint)
+            let updatedFavorites = try store.favorites(peer: contact.fingerprint)
+            if pinned != updatedPins { pinned = updatedPins }
+            if favorites != updatedFavorites { favorites = updatedFavorites }
+        }
+    }
+
+    private func appendOlder(_ older: [ChatLine]) {
+        hasOlder = older.count > 50
+        lines += older.prefix(50)
+        pageLimit = max(pageLimit, lines.count)
+    }
+
+    private func perform(_ action: () throws -> Void) {
+        do { try action() } catch { self.error = error.localizedDescription }
+    }
+}
+
+private struct AttachmentVideoPreviewLayout: Layout {
+    let maxHeight: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = min(maxHeight * 16 / 9, 248, proposal.width ?? 248)
+        return CGSize(width: width, height: width * 9 / 16)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: .init(bounds.size))
+    }
+}
+
+struct AttachmentTile: View {
+    private var colors = OceanColors()
+    let reference: ChatEvent.AttachmentReference
+    let thumbnailHeight: CGFloat?
+    var revision = 0
+    let imageOnly: Bool
+    @Environment(\.conversationMediaViewport) private var viewport
+    @State private var visible = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.preparesConversationMedia) private var preparesMedia
+    let load: () async throws -> Data?
+    @State private var thumbnail: UIImage?
+    @State private var unavailable = false
+
+    init(reference: ChatEvent.AttachmentReference, thumbnailHeight: CGFloat? = nil, revision: Int = 0, imageOnly: Bool = false,
+         load: @escaping () async throws -> Data?) {
+        self.reference = reference
+        self.thumbnailHeight = thumbnailHeight
+        self.revision = revision
+        self.imageOnly = imageOnly
+        self.load = load
+    }
+
+    var body: some View {
+        Group {
+            if reference.mime.hasPrefix("video/"), !reference.isVideoCircle {
+                videoPreview
+            } else {
+                filePreview
+            }
+        }
+        .onChange(of: reference.sha256) { thumbnail = nil; unavailable = false }
+        .onConversationMediaVisibility(0.35) { visible = $0 }
+    }
+
+    private var prepareVisibleMedia: Bool { preparesMedia && (viewport == nil || visible) }
+
+    private var videoPreview: some View {
+        AttachmentVideoPreviewLayout(maxHeight: thumbnailHeight ?? 145) {
+            GeometryReader { geometry in
+                ZStack {
+                    colors.avatarSurface
+                    if let thumbnail {
+                        Image(uiImage: thumbnail).resizable().scaledToFill()
+                            .frame(width: geometry.size.width, height: geometry.size.height)
+                            .transition(.opacity).accessibilityHidden(true)
+                    }
+                    if unavailable {
+                        Text("Не удалось загрузить. Нажмите повторно")
+                            .font(.caption2).multilineTextAlignment(.center).foregroundStyle(colors.secondary)
+                            .padding(8).frame(maxHeight: .infinity, alignment: .bottom)
+                    }
+                    Image(systemName: "play.fill").font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white).frame(width: 44, height: 44)
+                        .background(.black.opacity(0.50), in: Circle())
+                        .overlay { Circle().strokeBorder(.white.opacity(0.65)) }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 15))
+            }
+        }
+        .accessibilityLabel("Открыть видео")
+        .task(id: "\(prepareVisibleMedia):\(reference.sha256):\(revision)") {
+            guard prepareVisibleMedia, thumbnail == nil else { return }
+            if let url = MediaPreviewCache.cachedAttachmentURL(reference), let cached = ChatVideoPlayer.cachedPoster(url) {
+                thumbnail = cached
+                return
+            }
+            let file: OpenedAttachment
+            do {
+                file = try await MediaPreviewCache.materializePreview(reference, load: load)
+                unavailable = false
+            } catch {
+                if !Task.isCancelled { unavailable = true }
+                return
+            }
+            defer { withExtendedLifetime(file) {} }
+            guard let image = await ChatVideoPlayer.preparePoster(file.url), !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { thumbnail = image }
+        }
+    }
+
+    private var filePreview: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if let thumbnail {
+                Image(uiImage: thumbnail).resizable().scaledToFit()
+                    .frame(maxWidth: imageOnly ? 220 : nil, maxHeight: thumbnailHeight)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .accessibilityLabel("Фото")
+            } else if imageOnly {
+                Image(systemName: "photo").foregroundStyle(colors.secondary)
+                    .frame(width: 166, height: 110)
+                    .background(colors.avatarSurface, in: RoundedRectangle(cornerRadius: 12))
+                    .accessibilityLabel("Фото")
+            }
+            if !imageOnly { fileDetails }
+            if unavailable {
+                Text("Не удалось загрузить. Нажмите повторно")
+                    .font(.caption2).foregroundStyle(colors.secondary)
+            }
+        }
+        .task(id: "\(prepareVisibleMedia):\(reference.sha256):\(revision)") {
+            guard prepareVisibleMedia, thumbnail == nil, reference.mime.hasPrefix("image/") else { return }
+            let data: Data
+            do {
+                guard let loaded = try await load(), !Task.isCancelled else { return }
+                data = loaded
+                unavailable = false
+            } catch {
+                if !Task.isCancelled { unavailable = true }
+                return
+            }
+            let image = await ConversationImageThumbnail.decode(data, maximumSize: 700)
+            if let image, !Task.isCancelled { thumbnail = image }
+        }
+    }
+
+    private var fileDetails: some View {
+        HStack(spacing: 8) {
+            Image(systemName: reference.mime.hasPrefix("image/") ? "photo" : reference.mime.hasPrefix("video/") ? "play.circle" : "doc")
+            VStack(alignment: .leading, spacing: 2) {
+                Text(reference.name).lineLimit(2)
+                Text(ByteCountFormatter.string(fromByteCount: Int64(reference.size), countStyle: .file))
+                    .font(.caption2).foregroundStyle(colors.secondary)
+            }
+        }
+        .font(colors.font(.caption, weight: .semibold))
+        .padding(6)
+    }
+}
+
+enum ConversationImageThumbnail {
+    @MainActor
+    static func decode(_ data: Data, maximumSize: Int) async -> UIImage? {
+        let work = Task.detached(priority: .utility) {
+            guard !Task.isCancelled,
+                  let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil as CGImage? }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maximumSize
+            ]
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        }
+        let image = await withTaskCancellationHandler(operation: { await work.value }, onCancel: { work.cancel() })
+        guard let image, !Task.isCancelled else { return nil }
+        return UIImage(cgImage: image)
+    }
+}
+
+struct HistorySearchHit: Identifiable {
+    let id: String
+    let position: Int64
+    let timestamp: Int64
+    let text: String
+}
+
+extension View {
+    func historySearchHighlight(_ highlighted: Bool, tint: Color) -> some View {
+        background {
+            if highlighted {
+                RoundedRectangle(cornerRadius: 16)
+                    .fill(tint.opacity(0.20))
+                    .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(tint.opacity(0.68), lineWidth: 1.5) }
+                    .padding(.horizontal, -4)
+                    .padding(.vertical, -2)
+                    .transition(.opacity)
+            }
+        }
+    }
+}
+
+struct HistorySearch: View {
+    @Environment(\.dismiss) private var dismiss
+    let find: (String) async throws -> [HistorySearchHit]
+    let select: (HistorySearchHit) -> Void
+    @State private var text = ""
+    @State private var results: [HistorySearchHit] = []
+    @State private var issue = ""
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if !issue.isEmpty { Text(issue).foregroundStyle(.red) }
+                ForEach(results) { hit in
+                    Button {
+                        select(hit)
+                        dismiss()
+                    } label: {
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(hit.text).foregroundStyle(.primary)
+                                Text(Date(timeIntervalSince1970: Double(hit.timestamp) / 1000).formatted())
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right").font(.caption)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Перейти к сообщению")
+                }
+            }
+            .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "Текст сообщения")
+            .navigationTitle("Поиск по истории")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } } }
+        }
+        .task(id: text) {
+            let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            issue = ""
+            guard !query.isEmpty else { results = []; return }
+            do {
+                try await Task.sleep(for: .milliseconds(200))
+                let matches = try await find(query)
+                if !Task.isCancelled { results = matches }
+            } catch is CancellationError {} catch { issue = error.localizedDescription }
+        }
+    }
+}
+
+private struct HistoryDocument: FileDocument {
+    static let readableContentTypes: [UTType] = [.plainText]
+    let text: String
+
+    init(text: String) { self.text = text }
+
+    init(configuration: ReadConfiguration) throws {
+        text = String(decoding: configuration.file.regularFileContents ?? Data(), as: UTF8.self)
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: Data(text.utf8))
+    }
+}
+
+private enum FileProblem: LocalizedError {
+    case size, missing
+
+    var errorDescription: String? {
+        switch self {
+        case .size: "Выберите файл размером до 20 МБ."
+        case .missing: "Файл ещё не получен или повреждён."
+        }
+    }
+}
+
+
+struct MessageReplySwipe: ViewModifier {
+    let outgoing: Bool
+    let enabled: Bool
+    let onReply: () -> Void
+    @GestureState(resetTransaction: Transaction(animation: .easeOut(duration: 0.17))) private var displacement: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: displacement)
+            .simultaneousGesture(DragGesture(minimumDistance: 16)
+                .updating($displacement) { value, offset, _ in
+                    guard enabled, let translation = validTranslation(value.translation) else { return }
+                    offset = (outgoing ? -1 : 1) * min(72, translation)
+                }
+                .onEnded { value in
+                    guard enabled, let translation = validTranslation(value.translation), translation >= 28 else { return }
+                    onReply()
+                }, including: enabled ? .all : .none)
+    }
+
+    private func validTranslation(_ translation: CGSize) -> CGFloat? {
+        let distance = outgoing ? -translation.width : translation.width
+        guard distance > 0, distance > abs(translation.height) * 1.5 else { return nil }
+        return distance
+    }
+}

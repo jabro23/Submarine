@@ -193,7 +193,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
     if(publicInvitationOpen && storedGroup!=null && canReviewApplications) {
         GroupLinkAdminDialog(storedGroup,state.publicGroupLinks.filter { it.group==storedGroup.id },
             groupJoinClient,close={publicInvitationOpen=false},
-            receiverOrigin=state.publicGroupReceiverOrigins[storedGroup.id] ?: state.publicContactOrigin,
+            receiverOrigin=state.publicGroupReceiverOrigins[storedGroup.id] ?: state.invitationHosting?.takeIf { it.groupsEnabled }?.origin,
             renewalDays=state.publicGroupReceiverRenewalDays,provisionKeys=state.publicGroupReceiverProvisionKeys,
             signedOutHosting=state.publicGroupHostingSignedOut,decisions=state.invitationDecisions)
     }
@@ -1227,9 +1227,14 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                         if(!busy) attachments=attachments.filterNot { it.id==file.id }
                                     }
                                 }
+                                val delayedAttachments=rememberDelayedAttachments(group.id,selected.isEmpty() && !pins.listing,
+                                    isPresent={ it in timelineIndexes },
+                                    visibleIds={ scroll.layoutInfo.visibleItemsInfo.flatMap { item -> timeline.getOrNull(item.index).orEmpty().map { it.id } }.toSet() })
                                 ConversationJumpButtons(showLatest,pendingNew.size,compact=hasBanner,reactionCount=newReactions.size,
                                     showReactions=!leaving && !pins.listing && selected.isEmpty(),reactionsEnabled=pins.temporaryTarget==null,
-                                    modifier=Modifier.align(Alignment.BottomEnd),jumpToReaction={
+                                    modifier=Modifier.align(Alignment.BottomEnd),attachmentCount=delayedAttachments.size,jumpToAttachment={
+                                        delayedAttachments.firstOrNull()?.let { hint -> timelineIndexes[hint.id]?.let { pins.reveal(hint.id,it) } }
+                                    },jumpToReaction={
                                         newReactions.firstOrNull()?.let { reaction ->
                                             timelineIndexes[reaction.message]?.let { pins.reveal(reaction.message,it) }
                                         }

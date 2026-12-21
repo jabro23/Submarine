@@ -342,10 +342,12 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             Triple("general", stringResource(LocalizedStrings.close_voice_player_on_end), stringResource(LocalizedStrings.ui_general)),
             Triple("general", stringResource(LocalizedStrings.gif_library_title), stringResource(LocalizedStrings.ui_preserving_gifs)),
             Triple("security", stringResource(LocalizedStrings.ui_security), stringResource(LocalizedStrings.lock_privacy_settings)),
-            Triple("profile", stringResource(LocalizedStrings.profile_forget), stringResource(LocalizedStrings.ui_profile))
+            Triple("profile", stringResource(LocalizedStrings.profile_forget), stringResource(LocalizedStrings.ui_profile)),
+            Triple("hosting-search", INVITATION_HOSTING_TITLE, "Сервер приглашений, API-токен и продление"),
+            Triple("calls", "Диагностика WebRTC и Yggdrasil", "STUN, TURN, VK")
         )
-        val results = if (!searchOpen || query.isBlank()) sections else (sections + additional).filter { (_, title, subtitle) ->
-            searchMatches(query, title, subtitle)
+        val results = if (!searchOpen || query.isBlank()) sections else (sections + additional).filter { (id, title, subtitle) ->
+            settingsSearchMatches(query,id,title,subtitle)
         }
         AnimatedContent(results, label = "Settings search results", transitionSpec = {
             (fadeIn(tween(150)) togetherWith fadeOut(tween(100))).using(SizeTransform(clip = true) { _, _ ->
@@ -1193,7 +1195,9 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
     val context=LocalContext.current
     val invitations=(context.applicationContext as app.submarine.SubmarineApp).publicGroupJoin
     var contactInvitations by remember { mutableStateOf(false) }
+    var invitationHosting by remember { mutableStateOf(false) }
     if(contactInvitations) ContactInvitationsDialog(state,invitations,close={contactInvitations=false})
+    if(invitationHosting) InvitationHostingDialog(repo,invitations) { invitationHosting=false }
     val scroll=rememberScrollState()
     Column(Modifier.fillMaxSize().scrollDecoration(scroll).verticalScroll(scroll).padding(24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
         Text(stringResource(LocalizedStrings.ui_notifications),style=MaterialTheme.typography.headlineLarge)
@@ -1203,8 +1207,9 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         EconomyReceptionSettings()
         app.submarine.push.PushRelaySettings()
         MenuOption(Icons.Outlined.PersonAdd,"Быстрый обмен контактами",
-            "Одна ссылка для заявки в контакты. Нужен доступ к PythonAnywhere.",
+            "Двусторонние ссылки и заявки в контакты",
             {contactInvitations=true},true)
+        InvitationHostingMenuOption(state) { invitationHosting=true }
         PermissionSettings { MessageNotifications.update(context,repo) }
         SettingsHint(stringResource(LocalizedStrings.ui_if_you_re_permanently_disabled_or_android))
         SettingsHeading(stringResource(LocalizedStrings.ui_activity_and_background_exchange))

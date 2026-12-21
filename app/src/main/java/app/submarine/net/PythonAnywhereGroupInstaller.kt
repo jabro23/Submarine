@@ -34,7 +34,7 @@ internal class PythonAnywhereGroupInstaller(private val assets:AssetManager) {
         val existingSite=api.get(site)
         val existed=existingSite!=null
         val current=if(existed) api.get("files/path$wsgi") else null
-        val installed=current?.contentEquals(loader)==true
+        val installed=current?.let { compatibleHostingLoader(it,loader) }==true
         if(existed && !installed) {
             val saved=api.get("files/path$pending")?.decodeToString()
             require(current!=null && saved==digest(current)) {
@@ -73,7 +73,7 @@ internal class PythonAnywhereGroupInstaller(private val assets:AssetManager) {
             if(!installed) api.upload(wsgi,loader)
             api.post("${site}reload/","")
         }
-        val details=existingSite ?: api.get(site)
+        val details=api.get(site) ?: existingSite
         val renewalDay=details?.let { response ->
             runCatching {
                 val expiry=codec.parseToJsonElement(response.decodeToString()).jsonObject["expiry"]?.jsonPrimitive?.contentOrNull
@@ -137,3 +137,8 @@ internal class PythonAnywhereGroupInstaller(private val assets:AssetManager) {
         }
     }
 }
+
+/** Android and iOS ship the same WSGI source with different line endings. */
+internal fun compatibleHostingLoader(current:ByteArray,expected:ByteArray):Boolean =
+    current.decodeToString().replace("\r\n","\n").trimEnd('\n')==
+        expected.decodeToString().replace("\r\n","\n").trimEnd('\n')

@@ -1,0 +1,4 @@
+module SubmarineYgg {
+    header "SubmarineYgg.h"
+    export *
+}

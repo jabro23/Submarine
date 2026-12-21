@@ -1,0 +1,637 @@
+import UniformTypeIdentifiers
+import BackgroundTasks
+import SwiftUI
+import UserNotifications
+
+@MainActor
+enum NotificationPrivacy {
+    nonisolated static let previewKey = "notificationPreview"
+    nonisolated static let privateKey = "submarine_private"
+    nonisolated static let previewIncludedKey = "submarine_preview_included"
+    private static var unlocked = false
+    private static var deferredChat: String?
+
+    static var hidesDetails: Bool {
+        UserDefaults.standard.bool(forKey: "appLock")
+            && (!unlocked || UIApplication.shared.applicationState != .active)
+    }
+
+    static var showsPreviews: Bool {
+        UserDefaults.standard.bool(forKey: previewKey) && !hidesDetails
+    }
+
+    static func update(unlocked value: Bool) {
+        unlocked = value
+        if hidesDetails { removeDetails(messagesOnly: false) }
+        if value, let chat = deferredChat {
+            deferredChat = nil
+            if !UserDefaults.standard.bool(forKey: "profileSignedOut") { PushNotifications.shared.openChat = chat }
+        }
+    }
+
+    static func openChat(_ chat: String) {
+        guard !UserDefaults.standard.bool(forKey: "profileSignedOut") else { return }
+        if hidesDetails { deferredChat = chat }
+        else { PushNotifications.shared.openChat = chat }
+    }
+
+    static func removeMessagePreviews() {
+        removeDetails(messagesOnly: true)
+    }
+
+    private static func removeDetails(messagesOnly: Bool) {
+        let center = UNUserNotificationCenter.current()
+        Task {
+            let delivered = await center.deliveredNotifications()
+            let pending = await center.pendingNotificationRequests()
+            func privateContent(_ request: UNNotificationRequest) -> Bool {
+                let info = request.content.userInfo
+                guard info["submarine_chat"] != nil, info[privateKey] as? Bool != true else { return false }
+                guard messagesOnly else { return true }
+                return info[previewIncludedKey] as? Bool
+                    ?? (info[PushNotifications.messageNotificationKey] as? Bool == true)
+            }
+            center.removeDeliveredNotifications(withIdentifiers: delivered.map(\.request).filter(privateContent).map(\.identifier))
+            center.removePendingNotificationRequests(withIdentifiers: pending.filter(privateContent).map(\.identifier))
+        }
+    }
+}
+
+enum DiskBackgroundMode: String, CaseIterable {
+    case economical, noSchedule
+
+    var title: String {
+        switch self {
+        case .economical: "Экономный"
+        case .noSchedule: "Без фонового расписания"
+        }
+    }
+
+    static let intervals = [5, 10, 15, 20, 25, 30]
+    static let modeKey = "diskBackgroundMode"
+    static let intervalKey = "diskBackgroundInterval"
+
+    static var current: Self {
+        Self(rawValue: UserDefaults.standard.string(forKey: modeKey) ?? "") ?? .economical
+    }
+
+    static var minutes: Int {
+        let saved = UserDefaults.standard.integer(forKey: intervalKey)
+        return intervals.contains(saved) ? saved : 15
+    }
+}
+
+@MainActor
+final class PushNotifications: ObservableObject {
+    static let shared = PushNotifications()
+    nonisolated static let nativeAPNSEnabled = false
+    nonisolated static let refreshID = "app.submarine.refresh"
+    nonisolated static let foregroundMessageBannersKey = "foregroundMessageBanners"
+    nonisolated static let messageNotificationKey = "submarine_is_message"
+    private static let preference = "remoteWakeEnabled"
+
+    @Published private(set) var permission: UNAuthorizationStatus = .notDetermined
+    @Published private(set) var registration = "Не запрошена"
+    @Published private(set) var registrationInProgress = false
+    @Published private(set) var lastWake: Date?
+    @Published private(set) var lastDiskCheck: Date?
+    @Published private(set) var checkingDisk = false
+    @Published var openChat: String?
+    var refresh: (() async -> UIBackgroundFetchResult)?
+    var hostingMaintenanceNeeded: (() -> Bool)?
+    var refreshHosting: (() async -> Void)?
+    private var deviceToken: Data?
+    private var registrationTimeout: Task<Void, Never>?
+    private var wakeTask: Task<UIBackgroundFetchResult, Never>?
+    private var refreshingInBackground = false
+
+    static var enabled: Bool { UserDefaults.standard.bool(forKey: preference) }
+
+    func launch() {
+        IOSPushRelay.shared.configure()
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.refreshID, using: .main) { [weak self] task in
+            guard let task = task as? BGAppRefreshTask else { task.setTaskCompleted(success: false); return }
+            Task { @MainActor in
+                guard let self else { task.setTaskCompleted(success: false); return }
+                self.handleBackgroundTask(task)
+            }
+        }
+        if Self.enabled && !UserDefaults.standard.bool(forKey: "profileSignedOut") {
+            startRegistration()
+        }
+        scheduleRefresh()
+    }
+
+    func updatePermission() async {
+        permission = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+    }
+
+    func requestPermission() async {
+        do { _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) }
+        catch { registration = error.localizedDescription }
+        await updatePermission()
+        if Self.enabled { startRegistration() }
+    }
+
+    func setEnabled(_ enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: Self.preference)
+        if enabled {
+            startRegistration()
+            scheduleRefresh()
+        } else {
+            unregister()
+        }
+    }
+
+    func startRegistration() {
+        guard !UserDefaults.standard.bool(forKey: "profileSignedOut"),
+              !IOSPushRelay.shared.configurationRestartRequired else { return }
+        if IOSPushRelay.shared.webCompanion {
+            registrationTimeout?.cancel()
+            registrationInProgress = false
+            deviceToken = nil
+            UIApplication.shared.unregisterForRemoteNotifications()
+            registration = IOSPushRelay.shared.paired ? "Доставка через Submarine Push" : "Подписка Submarine Push получена. Подключите Relay."
+            IOSPushRelay.shared.submitIfReady(force: true)
+            return
+        }
+        guard Self.nativeAPNSEnabled else { return }
+        guard !registrationInProgress else { return }
+        if let deviceToken {
+            IOSPushRelay.shared.retryRegistration(apns: deviceToken)
+            return
+        }
+        registrationInProgress = true
+        registration = "Ожидается ответ APNs (до 15 секунд)"
+        registrationTimeout?.cancel()
+        registrationTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            guard let self, registrationInProgress else { return }
+            registrationInProgress = false
+            registration = "APNs не ответил. Проверьте сеть и право Push Notifications в подписи. Для Personal Team используйте Submarine Push."
+        }
+        UIApplication.shared.registerForRemoteNotifications()
+    }
+
+    func cancelRegistrationWait() {
+        registrationTimeout?.cancel()
+        registrationInProgress = false
+        registration = "Ожидание APNs отменено. Можно повторить регистрацию."
+    }
+
+    func retryRelayRegistration() {
+        guard Self.enabled else { return }
+        if IOSPushRelay.shared.webCompanion { IOSPushRelay.shared.submitIfReady(force: true); return }
+        guard Self.nativeAPNSEnabled else { return }
+        guard let deviceToken else { startRegistration(); return }
+        IOSPushRelay.shared.retryRegistration(apns: deviceToken)
+    }
+
+    func registered(_ token: Data) {
+        guard Self.nativeAPNSEnabled, Self.enabled, !IOSPushRelay.shared.webCompanion,
+              !UserDefaults.standard.bool(forKey: "profileSignedOut") else { return }
+        registrationTimeout?.cancel()
+        registrationInProgress = false
+        deviceToken = token
+        registration = "Устройство зарегистрировано в APNs"
+        IOSPushRelay.shared.setAPNS(token)
+    }
+
+    func registrationFailed(_ error: Error) {
+        guard Self.enabled, !IOSPushRelay.shared.webCompanion else { return }
+        registrationTimeout?.cancel()
+        registrationInProgress = false
+        deviceToken = nil
+        let failure = error as NSError
+        switch (failure.domain, failure.code) {
+        case ("NSCocoaErrorDomain", 3000):
+            registration = "Подпись сборки без разрешения Push Notifications (aps-environment)"
+        case ("NSCocoaErrorDomain", 3010):
+            registration = "Этот симулятор не может зарегистрироваться в APNs"
+        default:
+            registration = "Ошибка APNs (\(failure.domain) \(failure.code)). \(failure.localizedDescription)"
+        }
+    }
+
+    func unregister() {
+        registrationTimeout?.cancel()
+        registrationInProgress = false
+        IOSPushRelay.shared.stop()
+        UIApplication.shared.unregisterForRemoteNotifications()
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshID)
+        deviceToken = nil
+        registration = "Не запрошена"
+        wakeTask?.cancel()
+        wakeTask = nil
+        scheduleRefresh()
+    }
+
+    func handle(_ payload: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
+        guard Self.enabled, !UserDefaults.standard.bool(forKey: "profileSignedOut"),
+              let signal = IOSPushRelay.shared.acceptSignal(payload)
+        else { return .noData }
+        lastWake = .now
+        if signal == .test {
+            let notice = UNMutableNotificationContent()
+            notice.title = "Submarine"
+            notice.body = "Тестовый сигнал Relay получен"
+            let request = UNNotificationRequest(identifier: "submarine-relay-test", content: notice, trigger: nil)
+            try? await UNUserNotificationCenter.current().add(request)
+            return .newData
+        }
+        return await synchronize()
+    }
+
+    private var allowsScheduledDiskCheck: Bool {
+        DiskBackgroundMode.current == .economical &&
+            !UserDefaults.standard.bool(forKey: "profileSignedOut") &&
+            (try? DiskAccount.load()) != nil
+    }
+
+    func scheduleRefresh(replace: Bool = false) {
+        let checksDisk = allowsScheduledDiskCheck
+        guard checksDisk || MediaPreviewCache.retentionHours > 0 || AttachmentVaultCoordinator.shared.needsMaintenance || hostingMaintenanceNeeded?() == true else {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshID)
+            return
+        }
+        let deadline = Date().addingTimeInterval(checksDisk ? Double(DiskBackgroundMode.minutes * 60) : 3600)
+        if replace { BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshID) }
+        BGTaskScheduler.shared.getPendingTaskRequests { pending in
+            if !pending.contains(where: {
+                $0.identifier == Self.refreshID && ($0.earliestBeginDate ?? .distantPast) <= deadline
+            }) {
+                let request = BGAppRefreshTaskRequest(identifier: Self.refreshID)
+                request.earliestBeginDate = deadline
+                try? BGTaskScheduler.shared.submit(request)
+            }
+        }
+    }
+
+    func openCompanion() async {
+        guard !UserDefaults.standard.bool(forKey: "profileSignedOut") else { return }
+        _ = await synchronize()
+    }
+
+    func checkDiskNow() async {
+        guard !checkingDisk, !UserDefaults.standard.bool(forKey: "profileSignedOut"),
+              (try? DiskAccount.load()) != nil else { return }
+        checkingDisk = true
+        defer { checkingDisk = false }
+        let result = await synchronize()
+        if result != .failed { lastDiskCheck = .now }
+    }
+
+    private func synchronize() async -> UIBackgroundFetchResult {
+        if let wakeTask { return await wakeTask.value }
+        let job = Task {
+            for _ in 0..<10 {
+                if Task.isCancelled { return UIBackgroundFetchResult.failed }
+                if let refresh { return await refresh() }
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+            return UIBackgroundFetchResult.noData
+        }
+        wakeTask = job
+        let result = await job.value
+        wakeTask = nil
+        return result
+    }
+
+    private func handleBackgroundTask(_ task: BGAppRefreshTask) {
+        scheduleRefresh()
+        guard !refreshingInBackground else { task.setTaskCompleted(success: true); return }
+        refreshingInBackground = true
+        let cleanup = Task.detached(priority: .utility) { try? MediaPreviewCache.pruneIfDue() }
+        let attempt = Task {
+            _ = await cleanup.value
+            let checksDisk = allowsScheduledDiskCheck && !Task.isCancelled
+            let result: UIBackgroundFetchResult = checksDisk ? await synchronize() : .noData
+            if checksDisk, result != .failed { lastDiskCheck = .now }
+            if !Task.isCancelled { await AttachmentVaultCoordinator.shared.runInBackground() }
+            if !Task.isCancelled { await refreshHosting?() }
+            refreshingInBackground = false
+            task.setTaskCompleted(success: result != .failed)
+        }
+        task.expirationHandler = { [weak self] in
+            cleanup.cancel()
+            attempt.cancel()
+            Task { @MainActor in self?.wakeTask?.cancel() }
+        }
+    }
+
+    nonisolated static func chat(from info: [AnyHashable: Any]) -> String? {
+        guard let id = info["submarine_chat"] as? String,
+              ChatEvent.validID(id) || GroupWire.validMember(id) else { return nil }
+        return id
+    }
+}
+
+struct PushNotificationSettings: View {
+    let compact: Bool
+    let cloud: CloudSession?
+
+    init(compact: Bool = false, cloud: CloudSession? = nil) {
+        self.compact = compact
+        self.cloud = cloud
+    }
+    @ObservedObject private var push = PushNotifications.shared
+    @ObservedObject private var relay = IOSPushRelay.shared
+    @State private var importingFirebase = false
+    @State private var showPairing = false
+    @State private var showContactExchange = false
+    @State private var showSharedHosting = false
+    @State private var ticket = ""
+    @State private var issue = ""
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("remoteWakeEnabled") private var remoteWake = false
+    @AppStorage("messageNotifications") private var messages = true
+    @AppStorage(PushNotifications.foregroundMessageBannersKey) private var foregroundBanners = true
+    @AppStorage("callNotifications") private var calls = true
+
+    var body: some View {
+        OceanSettingsForm {
+            Section("Уведомления Submarine") {
+                if !compact {
+                    Toggle("Новые сообщения", isOn: $messages)
+                    Toggle("Баннеры сообщений в открытом приложении", isOn: $foregroundBanners)
+                        .disabled(!messages)
+                    Toggle("Входящие и пропущенные звонки", isOn: $calls)
+                }
+                if push.permission == .denied {
+                    Button("Разрешения iOS") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                    }
+                } else if push.permission == .notDetermined {
+                    Button("Разрешить уведомления") { Task { await push.requestPermission() } }
+                } else if compact {
+                    Label("Разрешение iOS получено", systemImage: "checkmark.circle")
+                }
+            }
+            if !compact, cloud != nil {
+                Section {
+                    Button("PythonAnywhere для групп и контактов", systemImage: "server.rack") { showSharedHosting = true }
+                        .disabled(cloud?.identityID == nil)
+                    Button("Быстрый обмен контактами", systemImage: "person.badge.plus") { showContactExchange = true }
+                } header: {
+                    Text("Серверы приглашений")
+                } footer: {
+                    Text("Одна ссылка для заявки в контакты. Настройте PythonAnywhere или собственный сервер.")
+                }
+            }
+            Section {
+                if relay.webCompanion || PushNotifications.nativeAPNSEnabled {
+                    Toggle("Фоновая доставка", isOn: Binding(get: { remoteWake }, set: { push.setEnabled($0) }))
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Регистрация").font(.subheadline.weight(.semibold))
+                        HStack(alignment: .top, spacing: 8) {
+                            if push.registrationInProgress { ProgressView().controlSize(.small) }
+                            Text(push.registration).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    if remoteWake {
+                        Button(relay.webCompanion ? "Повторить регистрацию Web Push" : "Повторить регистрацию в APNs", systemImage: "arrow.clockwise") {
+                            push.startRegistration()
+                        }
+                        .disabled(push.registrationInProgress)
+                        if push.registrationInProgress {
+                            Button("Отменить ожидание", role: .cancel) { push.cancelRegistrationWait() }
+                        }
+                    }
+                }
+                if !compact {
+                    NavigationLink {
+                        WebCompanionSettings().navigationTitle("Submarine Push").modifier(SettingsBackButton())
+                    } label: {
+                        Label("PWA-спутник на рабочем столе", systemImage: "plus.app")
+                    }
+                }
+                if let last = push.lastWake {
+                    LabeledContent("Последний сигнал", value: last.formatted(date: .numeric, time: .shortened))
+                }
+            } header: {
+                Text("Пуши")
+            } footer: {
+                Text(relay.webCompanion || !PushNotifications.nativeAPNSEnabled ? "Submarine Push показывает уведомления на экране «Домой». Нажмите на уведомление и откройте приложение для получения сообщений или ответа на звонок."
+                     : "Сигнал APNs запускает проверку подписанных пакетов. Для удалённой доставки нужен подключённый сервер пушей.")
+            }
+            Section("Firebase и Relay") {
+                Text(relay.paired && !relay.webCompanion && !PushNotifications.nativeAPNSEnabled ? "Relay подключён. Подключите Submarine Push." : relay.status).foregroundStyle(.secondary)
+                Button(relay.configured ? "Загрузить настройки Firebase" : "Подключить Firebase", systemImage: "doc.badge.plus") {
+                    importingFirebase = true
+                }
+                Button(relay.paired ? "Заменить билет Relay" : "Ввести билет Relay", systemImage: "link") {
+                    ticket = ""
+                    showPairing = true
+                }
+                .disabled(!relay.configured || relay.busy)
+                if !relay.paired, relay.configured {
+                    if relay.pairingWaiting {
+                        Button("Отменить заявку", role: .destructive) { relay.cancelPairing() }
+                            .disabled(relay.busy)
+                    } else {
+                        Button("Запросить подключение у оператора", systemImage: "person.badge.plus") {
+                            relay.requestPairing()
+                        }.disabled(!relay.canRequestPairing)
+                        if !relay.operatorAvailable {
+                            Text("Для заявки подключите Яндекс Диск и добавьте оператора Relay в контакты.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    if !relay.pairingStatus.isEmpty { Text(relay.pairingStatus).foregroundStyle(.secondary) }
+                }
+                if remoteWake && relay.paired && (relay.webCompanion || PushNotifications.nativeAPNSEnabled) {
+                    Button("Повторить подключение Firebase и Relay", systemImage: "arrow.clockwise") {
+                        push.retryRelayRegistration()
+                    }
+                    .disabled(relay.busy)
+                }
+                if !issue.isEmpty { Text(issue).foregroundStyle(.secondary) }
+            }
+            if !compact { DiskBackgroundSettings() }
+
+        }
+        .sheet(isPresented: $showContactExchange) {
+            if let cloud { PublicContactManagementView(cloud: cloud) }
+        }
+        .sheet(isPresented: $showSharedHosting) {
+            if let cloud {
+                GroupJoinHostingSettings(group: cloud.contactHostingKey, initial: cloud.prepareSharedHosting(), contact: true, shared: true)
+            }
+        }
+        .fileImporter(isPresented: $importingFirebase, allowedContentTypes: [.propertyList]) { result in
+            do {
+                let url = try result.get()
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                guard (1...65_536).contains(size) else { throw CocoaError(.fileReadCorruptFile) }
+                try relay.importConfiguration(Data(contentsOf: url))
+                issue = ""
+                if remoteWake && !relay.configurationRestartRequired { push.startRegistration() }
+            } catch {
+                issue = "Выберите GoogleService-Info.plist, скачанный для этого приложения iOS."
+            }
+        }
+        .sheet(isPresented: $showPairing) {
+            NavigationStack {
+                OceanSettingsForm {
+                    Section {
+                        SecureField("Билет подключения Relay", text: $ticket)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive()
+                        Button("Вставить билет", systemImage: "doc.on.clipboard") {
+                            if let value = UIPasteboard.general.string, value.utf8.count <= 4096 { ticket = value }
+                        }
+                        Button("Подключить Relay", systemImage: "link") {
+                            let code = ticket
+                            ticket = ""
+                            showPairing = false
+                            Task { await relay.pair(code) }
+                        }.disabled(!ticket.hasPrefix("submarine-push-v2:") || ticket.utf8.count > 4096)
+                    } footer: {
+                        Text("Вставьте билет подключения, выданный вашим администратором Relay.")
+                    }
+                }
+                .navigationTitle("Подключение Relay")
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Отмена") { showPairing = false; ticket = "" } } }
+            }
+        }
+        .task { await push.updatePermission() }
+        .onChange(of: scenePhase) { if scenePhase == .active { Task { await push.updatePermission() } } }
+    }
+}
+
+
+struct DiskBackgroundSettings: View {
+    @ObservedObject private var push = PushNotifications.shared
+    @AppStorage(DiskBackgroundMode.modeKey) private var mode = DiskBackgroundMode.economical.rawValue
+    @AppStorage(DiskBackgroundMode.intervalKey) private var minutes = 15
+
+    var body: some View {
+        Section {
+            SettingsChoices(nil, selection: $mode) {
+                ForEach(DiskBackgroundMode.allCases, id: \.rawValue) { option in
+                    Text(option.title).tag(option.rawValue)
+                }
+            }
+            if mode == DiskBackgroundMode.economical.rawValue {
+                Picker("Минимальная пауза", selection: $minutes) {
+                    ForEach(DiskBackgroundMode.intervals, id: \.self) { value in
+                        Text("\(value) мин").tag(value)
+                    }
+                }
+            }
+            Button("Проверить Диск сейчас", systemImage: "arrow.clockwise") {
+                Task { await push.checkDiskNow() }
+            }
+            .disabled(push.checkingDisk || (try? DiskAccount.load()) == nil)
+            if let date = push.lastDiskCheck {
+                LabeledContent("Последняя проверка", value: date.formatted(date: .numeric, time: .shortened))
+            }
+        } header: {
+            Text("Проверка Яндекс Диска")
+        } footer: {
+            Text(mode == DiskBackgroundMode.economical.rawValue
+                 ? "Submarine запрашивает проверку после выбранной паузы. Момент запуска определяет iOS."
+                 : "Проверка выполняется при открытии приложения, по кнопке или по входящему пуш-сигналу.")
+        }
+        .onChange(of: mode) { push.scheduleRefresh(replace: true) }
+        .onChange(of: minutes) { push.scheduleRefresh(replace: true) }
+    }
+}
+
+struct WebCompanionSettings: View {
+    @ObservedObject private var relay = IOSPushRelay.shared
+    @ObservedObject private var push = PushNotifications.shared
+    @Environment(\.openURL) private var openURL
+    @AppStorage("webPushSiteURL") private var site = Bundle.main.object(forInfoDictionaryKey: "SubmarinePushCompanionURL") as? String ?? ""
+    @State private var error = ""
+    @State private var companionCode = ""
+    @State private var codeExpires: Date?
+    @State private var showCode = true
+    @State private var showRelay = false
+
+    var body: some View {
+        OceanSettingsForm {
+            Section {
+                Label("Submarine Push", systemImage: "bell.badge.fill").font(.headline)
+                Text("Используйте спутник как главную иконку Submarine на экране «Домой». Он принимает уведомления о новых событиях и звонках без профиля Apple Developer. Нажатие открывает полноценное приложение для ответа.")
+                    .foregroundStyle(.secondary)
+                if relay.webCompanion {
+                    Label(relay.webSetupStatus, systemImage: relay.webConnected ? "checkmark.circle.fill" : "clock")
+                        .foregroundStyle(relay.webConnected ? Color.green : Color.secondary)
+                    Toggle("Получать уведомления", isOn: Binding(get: { PushNotifications.enabled }, set: { push.setEnabled($0) }))
+                        .id(push.registration)
+                }
+            }
+            Section("Установка на экран «Домой»") {
+                TextField("HTTPS-адрес спутника", text: $site)
+                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                Button {
+                    guard let address = IOSPushRelay.companionSite(site) else { return }
+                    do {
+                        let code = try relay.createCompanionCode(site: address)
+                        companionCode = code
+                        codeExpires = relay.pendingCompanionCode(site: address)?.expires
+                        showCode = true
+                        copyCompanionCode()
+                        error = ""
+                        openURL(address)
+                    } catch {
+                        self.error = "Не удалось подготовить код подключения. Проверьте профиль Submarine."
+                    }
+                } label: { Label("Создать PWA-спутник Submarine Push", systemImage: "plus.app.fill") }
+                .buttonStyle(OceanProminentActionStyle())
+                .disabled(IOSPushRelay.companionSite(site) == nil)
+                if IOSPushRelay.companionSite(site) == nil {
+                    Text("Вставьте адрес опубликованного сайта Submarine Push. Адрес задаётся один раз.").font(.footnote).foregroundStyle(.secondary)
+                }
+                if !companionCode.isEmpty {
+                    Text("Код скопирован в буфер обмена. Вставьте его в поле «Код подключения» спутника. Действует 20 минут.")
+                        .foregroundStyle(.green)
+                    Button("Скопировать код повторно", systemImage: "doc.on.clipboard", action: copyCompanionCode)
+                    DisclosureGroup("Код подключения", isExpanded: $showCode) {
+                        Text(companionCode).font(.system(.caption2, design: .monospaced))
+                            .textSelection(.enabled).privacySensitive()
+                    }
+                }
+                Text("1. В Safari нажмите «Поделиться» → «На экран „Домой“». В iOS 26 включите «Открыть как веб-приложение».\n2. Откройте Submarine Push на рабочем столе.\n3. Вставьте скопированный код и разрешите уведомления.\n4. Нажмите «Завершить подключение в Submarine».")
+                    .foregroundStyle(.secondary)
+                if !error.isEmpty { Text(error).foregroundStyle(.red) }
+            }
+            Section("Сервер уведомлений") {
+                Text(relay.status).foregroundStyle(.secondary)
+                if !relay.paired {
+                    Button("Подключить Firebase и Relay", systemImage: "link") { showRelay = true }
+                } else if relay.webCompanion {
+                    Button("Проверить регистрацию спутника", systemImage: "arrow.clockwise") { relay.submitIfReady(force: true) }
+                }
+            }
+        }
+        .onAppear { restoreCompanionCode() }
+        .onChange(of: site) { restoreCompanionCode() }
+        .onChange(of: relay.webSetupStatus) { restoreCompanionCode() }
+        .sheet(isPresented: $showRelay) {
+            NavigationStack {
+                PushNotificationSettings(compact: true)
+                    .navigationTitle("Firebase и Relay")
+                    .modifier(SettingsBackButton(close: { showRelay = false }))
+            }
+        }
+    }
+    private func restoreCompanionCode() {
+        let pending = IOSPushRelay.companionSite(site).flatMap { relay.pendingCompanionCode(site: $0) }
+        companionCode = pending?.code ?? ""
+        codeExpires = pending?.expires
+    }
+
+    private func copyCompanionCode() {
+        guard let codeExpires, codeExpires > .now, !companionCode.isEmpty else {
+            error = "Код истёк. Нажмите кнопку создания спутника, чтобы получить новый."
+            return
+        }
+        UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: companionCode]],
+                                       options: [.localOnly: true, .expirationDate: codeExpires])
+        error = ""
+    }
+}

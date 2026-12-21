@@ -15,6 +15,9 @@ import app.submarine.net.InternetMessages
 import app.submarine.net.DirectReadiness
 import app.submarine.net.ServiceReachability
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -168,9 +171,32 @@ class InternetMessagesTest {
             alice.send(bob.identity.id,"Direct attachment",attachment=attachment)
             val attachmentEvent=alice.state.value.events.last()
             val recipient=alice.state.value.peers.single { it.id==bob.identity.id }
-            assertTrue("Direct attachment transfer failed",one.sendAttachment(recipient,attachmentEvent))
+            assertEquals("Direct attachment transfer failed",app.submarine.net.DirectAttachmentAttempt.DELIVERED,one.sendAttachment(recipient,attachmentEvent))
             assertEquals(app.submarine.core.MessageRoute.WEBRTC,alice.state.value.messageRoutes[attachmentEvent.id])
             assertArrayEquals(fixture.readBytes(),bob.attachmentBytes(alice.identity.id,attachment))
+            val batch=(1..3).map { index ->
+                val next=alice.importFile(android.net.Uri.fromFile(fixture))
+                alice.send(bob.identity.id,"Queued attachment $index",attachment=next)
+                alice.state.value.events.last() to next
+            }
+            val busyCount=AtomicInteger()
+            coroutineScope {
+                batch.map { (event,_) -> async {
+                    withTimeout(25_000) {
+                        while(true) when(val result=one.sendAttachment(recipient,event)) {
+                            app.submarine.net.DirectAttachmentAttempt.DELIVERED -> break
+                            app.submarine.net.DirectAttachmentAttempt.BUSY,
+                            app.submarine.net.DirectAttachmentAttempt.IN_PROGRESS -> { busyCount.incrementAndGet();delay(100) }
+                            else -> error("Attachment queue failed: $result")
+                        }
+                    }
+                } }.awaitAll()
+            }
+            assertTrue("The test must exercise a busy attachment slot",busyCount.get()>0)
+            batch.forEach { (event,file) ->
+                assertEquals(app.submarine.core.MessageRoute.WEBRTC,alice.state.value.messageRoutes[event.id])
+                assertArrayEquals(fixture.readBytes(),bob.attachmentBytes(alice.identity.id,file))
+            }
             alice.send(bob.identity.id,"Receipt over direct route")
             val diskEvent=alice.state.value.events.last()
             assertEquals(diskEvent.id,bob.receive(alice.identity.id,Packet(name="Alice",status="",event=diskEvent)).acknowledgment)

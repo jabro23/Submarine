@@ -19,7 +19,9 @@ internal enum class GroupLinkDuration(val id:String) {
 
 @Serializable data class PublicGroupLink(
     val group:String,val url:String,val descriptor:String,val duration:String,
-    val expires:Long?=null,val creating:Boolean=false,val revoked:Boolean=false,val reviewUntil:Long?=null
+    val expires:Long?=null,val creating:Boolean=false,val revoked:Boolean=false,val reviewUntil:Long?=null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val autoApprove:Boolean=false,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val autoAccepted:Int=0
 ) {
     fun active(now:Long)=!creating && !revoked && (expires==null || expires>now)
 }

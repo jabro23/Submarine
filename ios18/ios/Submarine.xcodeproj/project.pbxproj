@@ -1,0 +1,908 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		F00AFA000000000000000001 /* AttachmentVault.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00AFA000000000000000002 /* AttachmentVault.swift */; };
+		037D1340437CB8AAEBFA3C28 /* PublicGroupJoin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C34BA78469D2CBE0A5E24C4 /* PublicGroupJoin.swift */; };
+		05DA0885A9FA756727A95B6C /* PythonAnywhereHosting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 574C7E5EE2A734A3B720F1AC /* PythonAnywhereHosting.swift */; };
+		0792FBC4B819A0B3AB6EA9FC /* ComposerMacros.swift in Sources */ = {isa = PBXBuildFile; fileRef = C177EAF90728F8E835D30559 /* ComposerMacros.swift */; };
+		09ACDC1D94BC7882036C9279 /* MacroWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B36B7436790F0DD930032C3A /* MacroWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		0B3841E4CE743211DB693CD2 /* WireEncoding.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDEAA26EA668E5DD086ABDFC /* WireEncoding.swift */; };
+		0D5FA8A3189F44ABE2C3CB43 /* HolidayDecoration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41F8ECB6594A601BC9D3971D /* HolidayDecoration.swift */; };
+		1EFBEB80209A223B0BA40E84 /* SubmarineXWing.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = AB232D0941CC99D9FA1DA2F2 /* SubmarineXWing.xcframework */; };
+		B9A602774BAE413C9FB3AD10 /* SubmarineYgg.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = B9A602774BAE413C9FB3AD11 /* SubmarineYgg.xcframework */; };
+		2054BB390791DEC476B84C1D /* WidgetFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42F43EE6937AE206311547D1 /* WidgetFeed.swift */; };
+		240E861EF7FD77CB9F8FB8ED /* NetworkStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3648838CA47944FC4CA0396B /* NetworkStatus.swift */; };
+		B9A602774BAE413C9FB3AD12 /* YggMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9A602774BAE413C9FB3AD13 /* YggMessages.swift */; };
+		25E9FD48753DA745DBBB4954 /* PortholeScene.swift in Sources */ = {isa = PBXBuildFile; fileRef = C35BE0CBB1CF2A1F90D43A37 /* PortholeScene.swift */; };
+		29466FC13F43C44D3B9F00F6 /* emoji-catalog.json in Resources */ = {isa = PBXBuildFile; fileRef = E5DD4A4BC27F3AF51FD13A76 /* emoji-catalog.json */; };
+		36A19653D2115BCE53AF2B90 /* DiskQuotaSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 444CBA04228C964BBE0ECB81 /* DiskQuotaSettings.swift */; };
+		382F844EBCAB9FEFE19C71DF /* GroupJoinResources in Resources */ = {isa = PBXBuildFile; fileRef = 7AD8E722AFC66863EB63E112 /* GroupJoinResources */; };
+		4324DD69B22963D72FFCA6FD /* GIFLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B547A291235A54D3B246CAC /* GIFLibrary.swift */; };
+		49EFD3B4581C4EA540358CBA /* SubmarineApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80DA234238172130B75371B6 /* SubmarineApp.swift */; };
+		55BC729A27CC2CA1943A3D33 /* SubmarineTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67AB7E103BB38C042B26BB50 /* SubmarineTheme.swift */; };
+		58B35EDDE26F0D01427EF77A /* STUNDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3760B694F91E6DC886E5A0E9 /* STUNDiagnostics.swift */; };
+		5DEF412B21168A7D2E95CC5D /* VKTurn.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A5905F48B648C46DD591EA0 /* VKTurn.swift */; };
+		62802732A7A938B027BF9B95 /* SecretAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96634D1A4A333AF47228AF93 /* SecretAppearance.swift */; };
+		634E8E2B8B81EE2B77B346B1 /* PublicGroupViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E8EE89E2810DBF00C48D6DF /* PublicGroupViews.swift */; };
+		647216CC22EEEC98658E8A90 /* OceanSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48BA085DF9F36BCBF35C9078 /* OceanSettings.swift */; };
+		672234163447E04C893D4D22 /* EmojiPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80C77A37217C9CF3AF56BA68 /* EmojiPanel.swift */; };
+		6CBB2F96E171E82BE4C112E7 /* CircleVideoPlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 064826558126B021014D750E /* CircleVideoPlayback.swift */; };
+		74EB9E38E69219CF3130213C /* WidgetFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42F43EE6937AE206311547D1 /* WidgetFeed.swift */; };
+		77DB7C29C5BB54D2E8E065DC /* DeliveryMarks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A79B3BE4E46002500EEBB28 /* DeliveryMarks.swift */; };
+		7A50287C31B9BCF3AD22D614 /* CallConference.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C0A37F24741E2AAAF2EB9C1 /* CallConference.swift */; };
+		809365BC0FD2517B1E63B4FE /* vk-call.js in Resources */ = {isa = PBXBuildFile; fileRef = 200B17D97FD723987D85936C /* vk-call.js */; };
+		83399B6827C656E4379CCB2D /* PushNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04C6957573825E888B3604B7 /* PushNotifications.swift */; };
+		86F33A2641AC55DB80709BC2 /* ConnectionBezel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CB19DE2FFC02D104D096EDD /* ConnectionBezel.swift */; };
+		87692F8C0936649648D015DB /* PushRelayIOS.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9186DF87D521DBC503FA2FDE /* PushRelayIOS.swift */; };
+		892557A059A6A5D9EE415745 /* DiskAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FA0CBD689037595DC3FC479 /* DiskAPI.swift */; };
+		893C15C359656335B85EC696 /* MacroWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 397B2D5FA71E6516F89274A3 /* MacroWidgets.swift */; };
+		8C6F30673E36505F32BC82A3 /* sonar_waiting.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = 4D4B984A2A35A4DE540BB97B /* sonar_waiting.mp3 */; };
+		916CFE68D67D5855F3798D16 /* FirebaseCore in Frameworks */ = {isa = PBXBuildFile; productRef = A6045776A50DD60B597F6D54 /* FirebaseCore */; };
+		A3497EA829728DE4137FF4B8 /* GroupViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 266ACEBC74A6A0145B47694E /* GroupViews.swift */; };
+		A45A16C585E0B6BF74B6FFBF /* vk-sign-in.js in Resources */ = {isa = PBXBuildFile; fileRef = 0B8D3A744F93F2F0AF3A2749 /* vk-sign-in.js */; };
+		A4A5F077233B78C315260646 /* ChatStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 246D5164BCD762801F339A71 /* ChatStore.swift */; };
+		ACD33C180A43C1CCE35FEDA3 /* DirectMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37E8FF196C91865E20711E45 /* DirectMessages.swift */; };
+		B0FD9A07D55AAA8692175E59 /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88A916E4579BD980E1FD337A /* ChatView.swift */; };
+		B16CAA9571EC87BB57886F40 /* CloudCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CB2E7FD625F444361C91F12 /* CloudCrypto.swift */; };
+		B519FD0CE66FB5F05107D518 /* Unicode-License.txt in Resources */ = {isa = PBXBuildFile; fileRef = 7B9C4F6C3AB7AC61DDC2912A /* Unicode-License.txt */; };
+		BB8330BA081335C20DDC27E2 /* CirclePorthole.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDF71B3C85F52DF1DFAE8937 /* CirclePorthole.swift */; };
+		BBE5B8F37D9EF99007672DA8 /* FirebaseMessaging in Frameworks */ = {isa = PBXBuildFile; productRef = E637C45A9BE9F40C2CDA12BF /* FirebaseMessaging */; };
+		BECA73075618F69211B7DD66 /* CircleCamera.swift in Sources */ = {isa = PBXBuildFile; fileRef = 486909A2F093A956155727B9 /* CircleCamera.swift */; };
+		C0AF07CA5B65F99B295E9162 /* InvitationQR.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68B3B65DA249DC92764A5A1D /* InvitationQR.swift */; };
+		C3A27C1482116B7A6ADAFE4D /* GroupWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2E0167E63FC1AB68AF6DF9E /* GroupWire.swift */; };
+		C3F8BA5F6ED4ECEA716D5CB0 /* ComposerAction.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C7EBD01CCEAD8F09014530E /* ComposerAction.swift */; };
+		C43A7E2E9702DB4E9309BAC9 /* RefractionResources in Resources */ = {isa = PBXBuildFile; fileRef = 44FC5A5A4BC0BDE649ED243A /* RefractionResources */; };
+		C91F05A584B2E7781CA8E8E9 /* Calls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4568C39812507CB7A74432E8 /* Calls.swift */; };
+		D426E2F2C29EBED767E68F89 /* OceanGlass.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9328B8BD9D328661A1F0DAC0 /* OceanGlass.swift */; };
+		D74CE9EC6AC771E52BDCFB9C /* ChatMedia.swift in Sources */ = {isa = PBXBuildFile; fileRef = 565EEB5472942A07BCA560DF /* ChatMedia.swift */; };
+		D9378633554E6B67081AD904 /* vk-guest.js in Resources */ = {isa = PBXBuildFile; fileRef = FA68CA41CDA62DDFC0A11163 /* vk-guest.js */; };
+		DA99E37D39C4A22054B9E9E1 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 71BBD616798EF393C1C56C75 /* Assets.xcassets */; };
+		DADA177908334BA5CCE24090 /* CallICEPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9463FB7EAF10D55FCB7ACAA6 /* CallICEPolicy.swift */; };
+		DDADCB0E32192E3BFE67C944 /* CloudSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39E032E970C79C0AB0F37E73 /* CloudSync.swift */; };
+		E2E576B5BB491A7D091F0814 /* vk-promo.js in Resources */ = {isa = PBXBuildFile; fileRef = 392B973245EDC3E53CD22C99 /* vk-promo.js */; };
+		E5188D44C0534B9D6F49609D /* Invitation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6078F378879346411A16C188 /* Invitation.swift */; };
+		E8456E78F6D01147B4269C54 /* FirebaseResources in Resources */ = {isa = PBXBuildFile; fileRef = 523398A50108A3621097F7A4 /* FirebaseResources */; };
+		E88D97CC884E7786EFD03AC7 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = 03439533E2192CAE88F83F23 /* WebRTC */; };
+		EA3235652BE6BF9400C5E54E /* CloudWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1174A2B63BA19E4ADEC3AF97 /* CloudWire.swift */; };
+		EC5A1B14EAF9ACAFEAE6D656 /* CallSonar.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7C051337892A20271C48CC9 /* CallSonar.swift */; };
+		F9997EEDD3DFB8698C808C91 /* ScreenRotation.swift in Sources */ = {isa = PBXBuildFile; fileRef = E020DED2B78CEAF584A013C4 /* ScreenRotation.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		2E4A490F7216D31F08B9D356 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 01A56A4300B776F2905CE403 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 135B5453DAA97BB173082B3E;
+			remoteInfo = MacroWidgets;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		32A64E3A76F536CC9EC1A192 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				09ACDC1D94BC7882036C9279 /* MacroWidgets.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		F00AFA000000000000000002 /* AttachmentVault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentVault.swift; sourceTree = "<group>"; };
+		04C6957573825E888B3604B7 /* PushNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushNotifications.swift; sourceTree = "<group>"; };
+		064826558126B021014D750E /* CircleVideoPlayback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CircleVideoPlayback.swift; sourceTree = "<group>"; };
+		0B8D3A744F93F2F0AF3A2749 /* vk-sign-in.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "vk-sign-in.js"; sourceTree = "<group>"; };
+		0C7EBD01CCEAD8F09014530E /* ComposerAction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerAction.swift; sourceTree = "<group>"; };
+		1174A2B63BA19E4ADEC3AF97 /* CloudWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudWire.swift; sourceTree = "<group>"; };
+		1C0A37F24741E2AAAF2EB9C1 /* CallConference.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallConference.swift; sourceTree = "<group>"; };
+		200B17D97FD723987D85936C /* vk-call.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "vk-call.js"; sourceTree = "<group>"; };
+		246D5164BCD762801F339A71 /* ChatStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatStore.swift; sourceTree = "<group>"; };
+		266ACEBC74A6A0145B47694E /* GroupViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupViews.swift; sourceTree = "<group>"; };
+		2FA0CBD689037595DC3FC479 /* DiskAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskAPI.swift; sourceTree = "<group>"; };
+		3648838CA47944FC4CA0396B /* NetworkStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkStatus.swift; sourceTree = "<group>"; };
+		B9A602774BAE413C9FB3AD13 /* YggMessages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YggMessages.swift; sourceTree = "<group>"; };
+		3760B694F91E6DC886E5A0E9 /* STUNDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = STUNDiagnostics.swift; sourceTree = "<group>"; };
+		37E8FF196C91865E20711E45 /* DirectMessages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectMessages.swift; sourceTree = "<group>"; };
+		392B973245EDC3E53CD22C99 /* vk-promo.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "vk-promo.js"; sourceTree = "<group>"; };
+		397B2D5FA71E6516F89274A3 /* MacroWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacroWidgets.swift; sourceTree = "<group>"; };
+		39E032E970C79C0AB0F37E73 /* CloudSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSync.swift; sourceTree = "<group>"; };
+		3B547A291235A54D3B246CAC /* GIFLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GIFLibrary.swift; sourceTree = "<group>"; };
+		41F8ECB6594A601BC9D3971D /* HolidayDecoration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HolidayDecoration.swift; sourceTree = "<group>"; };
+		42F43EE6937AE206311547D1 /* WidgetFeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetFeed.swift; sourceTree = "<group>"; };
+		444CBA04228C964BBE0ECB81 /* DiskQuotaSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskQuotaSettings.swift; sourceTree = "<group>"; };
+		44FC5A5A4BC0BDE649ED243A /* RefractionResources */ = {isa = PBXFileReference; lastKnownFileType = folder; name = RefractionResources; path = Submarine/RefractionResources; sourceTree = SOURCE_ROOT; };
+		4568C39812507CB7A74432E8 /* Calls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Calls.swift; sourceTree = "<group>"; };
+		486909A2F093A956155727B9 /* CircleCamera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CircleCamera.swift; sourceTree = "<group>"; };
+		48BA085DF9F36BCBF35C9078 /* OceanSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OceanSettings.swift; sourceTree = "<group>"; };
+		4CB19DE2FFC02D104D096EDD /* ConnectionBezel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionBezel.swift; sourceTree = "<group>"; };
+		4CB2E7FD625F444361C91F12 /* CloudCrypto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudCrypto.swift; sourceTree = "<group>"; };
+		4D4B984A2A35A4DE540BB97B /* sonar_waiting.mp3 */ = {isa = PBXFileReference; lastKnownFileType = audio.mp3; path = sonar_waiting.mp3; sourceTree = "<group>"; };
+		4E8EE89E2810DBF00C48D6DF /* PublicGroupViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PublicGroupViews.swift; sourceTree = "<group>"; };
+		523398A50108A3621097F7A4 /* FirebaseResources */ = {isa = PBXFileReference; lastKnownFileType = folder; name = FirebaseResources; path = Submarine/FirebaseResources; sourceTree = SOURCE_ROOT; };
+		565EEB5472942A07BCA560DF /* ChatMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatMedia.swift; sourceTree = "<group>"; };
+		574C7E5EE2A734A3B720F1AC /* PythonAnywhereHosting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PythonAnywhereHosting.swift; sourceTree = "<group>"; };
+		6078F378879346411A16C188 /* Invitation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Invitation.swift; sourceTree = "<group>"; };
+		67AB7E103BB38C042B26BB50 /* SubmarineTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubmarineTheme.swift; sourceTree = "<group>"; };
+		68B3B65DA249DC92764A5A1D /* InvitationQR.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InvitationQR.swift; sourceTree = "<group>"; };
+		6C34BA78469D2CBE0A5E24C4 /* PublicGroupJoin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PublicGroupJoin.swift; sourceTree = "<group>"; };
+		71BBD616798EF393C1C56C75 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		7A5905F48B648C46DD591EA0 /* VKTurn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VKTurn.swift; sourceTree = "<group>"; };
+		7AD8E722AFC66863EB63E112 /* GroupJoinResources */ = {isa = PBXFileReference; lastKnownFileType = folder; name = GroupJoinResources; path = Submarine/GroupJoinResources; sourceTree = SOURCE_ROOT; };
+		7B9C4F6C3AB7AC61DDC2912A /* Unicode-License.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Unicode-License.txt"; sourceTree = "<group>"; };
+		80C77A37217C9CF3AF56BA68 /* EmojiPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmojiPanel.swift; sourceTree = "<group>"; };
+		80DA234238172130B75371B6 /* SubmarineApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubmarineApp.swift; sourceTree = "<group>"; };
+		88A916E4579BD980E1FD337A /* ChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatView.swift; sourceTree = "<group>"; };
+		9186DF87D521DBC503FA2FDE /* PushRelayIOS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushRelayIOS.swift; sourceTree = "<group>"; };
+		9328B8BD9D328661A1F0DAC0 /* OceanGlass.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OceanGlass.swift; sourceTree = "<group>"; };
+		9463FB7EAF10D55FCB7ACAA6 /* CallICEPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallICEPolicy.swift; sourceTree = "<group>"; };
+		96634D1A4A333AF47228AF93 /* SecretAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecretAppearance.swift; sourceTree = "<group>"; };
+		9A79B3BE4E46002500EEBB28 /* DeliveryMarks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeliveryMarks.swift; sourceTree = "<group>"; };
+		AB232D0941CC99D9FA1DA2F2 /* SubmarineXWing.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = SubmarineXWing.xcframework; path = XWingBridge/SubmarineXWing.xcframework; sourceTree = "<group>"; };
+		B9A602774BAE413C9FB3AD11 /* SubmarineYgg.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = SubmarineYgg.xcframework; path = YggBridge/SubmarineYgg.xcframework; sourceTree = "<group>"; };
+		B2E0167E63FC1AB68AF6DF9E /* GroupWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupWire.swift; sourceTree = "<group>"; };
+		B36B7436790F0DD930032C3A /* MacroWidgets.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = MacroWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		C177EAF90728F8E835D30559 /* ComposerMacros.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerMacros.swift; sourceTree = "<group>"; };
+		C35BE0CBB1CF2A1F90D43A37 /* PortholeScene.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortholeScene.swift; sourceTree = "<group>"; };
+		CDEAA26EA668E5DD086ABDFC /* WireEncoding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WireEncoding.swift; sourceTree = "<group>"; };
+		DDF71B3C85F52DF1DFAE8937 /* CirclePorthole.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CirclePorthole.swift; sourceTree = "<group>"; };
+		E020DED2B78CEAF584A013C4 /* ScreenRotation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenRotation.swift; sourceTree = "<group>"; };
+		E2F926B6B87EBE6AA49EC6AB /* Submarine.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Submarine.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		E5DD4A4BC27F3AF51FD13A76 /* emoji-catalog.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "emoji-catalog.json"; sourceTree = "<group>"; };
+		F7C051337892A20271C48CC9 /* CallSonar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallSonar.swift; sourceTree = "<group>"; };
+		FA68CA41CDA62DDFC0A11163 /* vk-guest.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "vk-guest.js"; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		4FAA13E7807F780776C193F6 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E88D97CC884E7786EFD03AC7 /* WebRTC in Frameworks */,
+				916CFE68D67D5855F3798D16 /* FirebaseCore in Frameworks */,
+				BBE5B8F37D9EF99007672DA8 /* FirebaseMessaging in Frameworks */,
+				1EFBEB80209A223B0BA40E84 /* SubmarineXWing.xcframework in Frameworks */,
+				B9A602774BAE413C9FB3AD10 /* SubmarineYgg.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		1A67BF5BF4F1100C4F67E0D8 /* MacroWidgets */ = {
+			isa = PBXGroup;
+			children = (
+				397B2D5FA71E6516F89274A3 /* MacroWidgets.swift */,
+				42F43EE6937AE206311547D1 /* WidgetFeed.swift */,
+			);
+			path = MacroWidgets;
+			sourceTree = "<group>";
+		};
+		2553594424FCAAFEE7428E82 /* Submarine */ = {
+			isa = PBXGroup;
+			children = (
+				71BBD616798EF393C1C56C75 /* Assets.xcassets */,
+				1C0A37F24741E2AAAF2EB9C1 /* CallConference.swift */,
+				9463FB7EAF10D55FCB7ACAA6 /* CallICEPolicy.swift */,
+				4568C39812507CB7A74432E8 /* Calls.swift */,
+				F7C051337892A20271C48CC9 /* CallSonar.swift */,
+				565EEB5472942A07BCA560DF /* ChatMedia.swift */,
+				246D5164BCD762801F339A71 /* ChatStore.swift */,
+				F00AFA000000000000000002 /* AttachmentVault.swift */,
+				88A916E4579BD980E1FD337A /* ChatView.swift */,
+				486909A2F093A956155727B9 /* CircleCamera.swift */,
+				DDF71B3C85F52DF1DFAE8937 /* CirclePorthole.swift */,
+				064826558126B021014D750E /* CircleVideoPlayback.swift */,
+				4CB2E7FD625F444361C91F12 /* CloudCrypto.swift */,
+				39E032E970C79C0AB0F37E73 /* CloudSync.swift */,
+				1174A2B63BA19E4ADEC3AF97 /* CloudWire.swift */,
+				0C7EBD01CCEAD8F09014530E /* ComposerAction.swift */,
+				C177EAF90728F8E835D30559 /* ComposerMacros.swift */,
+				4CB19DE2FFC02D104D096EDD /* ConnectionBezel.swift */,
+				9A79B3BE4E46002500EEBB28 /* DeliveryMarks.swift */,
+				37E8FF196C91865E20711E45 /* DirectMessages.swift */,
+				2FA0CBD689037595DC3FC479 /* DiskAPI.swift */,
+				444CBA04228C964BBE0ECB81 /* DiskQuotaSettings.swift */,
+				80C77A37217C9CF3AF56BA68 /* EmojiPanel.swift */,
+				3B547A291235A54D3B246CAC /* GIFLibrary.swift */,
+				266ACEBC74A6A0145B47694E /* GroupViews.swift */,
+				B2E0167E63FC1AB68AF6DF9E /* GroupWire.swift */,
+				41F8ECB6594A601BC9D3971D /* HolidayDecoration.swift */,
+				6078F378879346411A16C188 /* Invitation.swift */,
+				68B3B65DA249DC92764A5A1D /* InvitationQR.swift */,
+				3648838CA47944FC4CA0396B /* NetworkStatus.swift */,
+				B9A602774BAE413C9FB3AD13 /* YggMessages.swift */,
+				9328B8BD9D328661A1F0DAC0 /* OceanGlass.swift */,
+				48BA085DF9F36BCBF35C9078 /* OceanSettings.swift */,
+				C35BE0CBB1CF2A1F90D43A37 /* PortholeScene.swift */,
+				6C34BA78469D2CBE0A5E24C4 /* PublicGroupJoin.swift */,
+				4E8EE89E2810DBF00C48D6DF /* PublicGroupViews.swift */,
+				04C6957573825E888B3604B7 /* PushNotifications.swift */,
+				9186DF87D521DBC503FA2FDE /* PushRelayIOS.swift */,
+				574C7E5EE2A734A3B720F1AC /* PythonAnywhereHosting.swift */,
+				E020DED2B78CEAF584A013C4 /* ScreenRotation.swift */,
+				96634D1A4A333AF47228AF93 /* SecretAppearance.swift */,
+				3760B694F91E6DC886E5A0E9 /* STUNDiagnostics.swift */,
+				80DA234238172130B75371B6 /* SubmarineApp.swift */,
+				67AB7E103BB38C042B26BB50 /* SubmarineTheme.swift */,
+				7A5905F48B648C46DD591EA0 /* VKTurn.swift */,
+				CDEAA26EA668E5DD086ABDFC /* WireEncoding.swift */,
+				4A7163F0A8B1D60A846A84D1 /* CallResources */,
+				35A2F6DB1D804B0ECFD52066 /* EmojiResources */,
+				94B47D31A9AB5142FC9AE7F4 /* VkResources */,
+			);
+			path = Submarine;
+			sourceTree = "<group>";
+		};
+		35A2F6DB1D804B0ECFD52066 /* EmojiResources */ = {
+			isa = PBXGroup;
+			children = (
+				E5DD4A4BC27F3AF51FD13A76 /* emoji-catalog.json */,
+				7B9C4F6C3AB7AC61DDC2912A /* Unicode-License.txt */,
+			);
+			path = EmojiResources;
+			sourceTree = "<group>";
+		};
+		4A7163F0A8B1D60A846A84D1 /* CallResources */ = {
+			isa = PBXGroup;
+			children = (
+				4D4B984A2A35A4DE540BB97B /* sonar_waiting.mp3 */,
+			);
+			path = CallResources;
+			sourceTree = "<group>";
+		};
+		94B47D31A9AB5142FC9AE7F4 /* VkResources */ = {
+			isa = PBXGroup;
+			children = (
+				200B17D97FD723987D85936C /* vk-call.js */,
+				FA68CA41CDA62DDFC0A11163 /* vk-guest.js */,
+				392B973245EDC3E53CD22C99 /* vk-promo.js */,
+				0B8D3A744F93F2F0AF3A2749 /* vk-sign-in.js */,
+			);
+			path = VkResources;
+			sourceTree = "<group>";
+		};
+		96C6540235C7257DD5FD3059 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				AB232D0941CC99D9FA1DA2F2 /* SubmarineXWing.xcframework */,
+				B9A602774BAE413C9FB3AD11 /* SubmarineYgg.xcframework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		A6FB547DC74B7FA67F16A777 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				B36B7436790F0DD930032C3A /* MacroWidgets.appex */,
+				E2F926B6B87EBE6AA49EC6AB /* Submarine.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		C8C7B4174E8F68041CF9EEAC = {
+			isa = PBXGroup;
+			children = (
+				523398A50108A3621097F7A4 /* FirebaseResources */,
+				7AD8E722AFC66863EB63E112 /* GroupJoinResources */,
+				44FC5A5A4BC0BDE649ED243A /* RefractionResources */,
+				1A67BF5BF4F1100C4F67E0D8 /* MacroWidgets */,
+				2553594424FCAAFEE7428E82 /* Submarine */,
+				96C6540235C7257DD5FD3059 /* Frameworks */,
+				A6FB547DC74B7FA67F16A777 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		135B5453DAA97BB173082B3E /* MacroWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 9E5D4AF67EE77AE5F478BC3E /* Build configuration list for PBXNativeTarget "MacroWidgets" */;
+			buildPhases = (
+				31D6345D0997A432566F9B51 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MacroWidgets;
+			packageProductDependencies = (
+			);
+			productName = MacroWidgets;
+			productReference = B36B7436790F0DD930032C3A /* MacroWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		8D183B5D8D400DCD5F6C8C3E /* Submarine */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E179EE2EEFB2B87143B07220 /* Build configuration list for PBXNativeTarget "Submarine" */;
+			buildPhases = (
+				56427C5A078D76D1501CA454 /* Build SubmarineShared for KMPDebug */,
+				0A5E1FA85CD48610E350336A /* Sources */,
+				042949C68659D54C950201DB /* Resources */,
+				4FAA13E7807F780776C193F6 /* Frameworks */,
+				32A64E3A76F536CC9EC1A192 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				3E0B16516C4CDB161A2C83CE /* PBXTargetDependency */,
+			);
+			name = Submarine;
+			packageProductDependencies = (
+				03439533E2192CAE88F83F23 /* WebRTC */,
+				A6045776A50DD60B597F6D54 /* FirebaseCore */,
+				E637C45A9BE9F40C2CDA12BF /* FirebaseMessaging */,
+			);
+			productName = Submarine;
+			productReference = E2F926B6B87EBE6AA49EC6AB /* Submarine.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		01A56A4300B776F2905CE403 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = C8DDB942E688F450618F7D70 /* Build configuration list for PBXProject "Submarine" */;
+			developmentRegion = ru;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				ru,
+			);
+			mainGroup = C8C7B4174E8F68041CF9EEAC;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				95B3EC159F5118F0EE5687BD /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */,
+				6B91C3E71AB8F71334418AFA /* XCRemoteSwiftPackageReference "WebRTC" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = A6FB547DC74B7FA67F16A777 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				8D183B5D8D400DCD5F6C8C3E /* Submarine */,
+				135B5453DAA97BB173082B3E /* MacroWidgets */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		042949C68659D54C950201DB /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DA99E37D39C4A22054B9E9E1 /* Assets.xcassets in Resources */,
+				E8456E78F6D01147B4269C54 /* FirebaseResources in Resources */,
+				382F844EBCAB9FEFE19C71DF /* GroupJoinResources in Resources */,
+				C43A7E2E9702DB4E9309BAC9 /* RefractionResources in Resources */,
+				B519FD0CE66FB5F05107D518 /* Unicode-License.txt in Resources */,
+				29466FC13F43C44D3B9F00F6 /* emoji-catalog.json in Resources */,
+				8C6F30673E36505F32BC82A3 /* sonar_waiting.mp3 in Resources */,
+				809365BC0FD2517B1E63B4FE /* vk-call.js in Resources */,
+				D9378633554E6B67081AD904 /* vk-guest.js in Resources */,
+				E2E576B5BB491A7D091F0814 /* vk-promo.js in Resources */,
+				A45A16C585E0B6BF74B6FFBF /* vk-sign-in.js in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		56427C5A078D76D1501CA454 /* Build SubmarineShared for KMPDebug */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build SubmarineShared for KMPDebug";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\n[ \"$CONFIGURATION\" = KMPDebug ] || exit 0\nif [ -z \"${JAVA_HOME:-}\" ]; then\n  if java_home=$(/usr/libexec/java_home -v 21 2>/dev/null); then\n    export JAVA_HOME=\"$java_home\"\n  elif [ -x \"$SRCROOT/../../work/tools/jdk/Contents/Home/bin/java\" ]; then\n    export JAVA_HOME=\"$SRCROOT/../../work/tools/jdk/Contents/Home\"\n  else\n    echo \"error: JDK 21 is required to build SubmarineShared.\"\n    exit 1\n  fi\nfi\nexport GRADLE_USER_HOME=\"${GRADLE_USER_HOME:-$SRCROOT/../.gradle-user}\"\nexport KONAN_DATA_DIR=\"${KONAN_DATA_DIR:-$SRCROOT/../.konan}\"\ncd \"$SRCROOT/../kmp-port\"\nsh ./gradlew :shared:embedAndSignAppleFrameworkForXcode\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		0A5E1FA85CD48610E350336A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7A50287C31B9BCF3AD22D614 /* CallConference.swift in Sources */,
+				DADA177908334BA5CCE24090 /* CallICEPolicy.swift in Sources */,
+				EC5A1B14EAF9ACAFEAE6D656 /* CallSonar.swift in Sources */,
+				C91F05A584B2E7781CA8E8E9 /* Calls.swift in Sources */,
+				D74CE9EC6AC771E52BDCFB9C /* ChatMedia.swift in Sources */,
+				A4A5F077233B78C315260646 /* ChatStore.swift in Sources */,
+				F00AFA000000000000000001 /* AttachmentVault.swift in Sources */,
+				B0FD9A07D55AAA8692175E59 /* ChatView.swift in Sources */,
+				BECA73075618F69211B7DD66 /* CircleCamera.swift in Sources */,
+				BB8330BA081335C20DDC27E2 /* CirclePorthole.swift in Sources */,
+				6CBB2F96E171E82BE4C112E7 /* CircleVideoPlayback.swift in Sources */,
+				B16CAA9571EC87BB57886F40 /* CloudCrypto.swift in Sources */,
+				DDADCB0E32192E3BFE67C944 /* CloudSync.swift in Sources */,
+				EA3235652BE6BF9400C5E54E /* CloudWire.swift in Sources */,
+				C3F8BA5F6ED4ECEA716D5CB0 /* ComposerAction.swift in Sources */,
+				0792FBC4B819A0B3AB6EA9FC /* ComposerMacros.swift in Sources */,
+				86F33A2641AC55DB80709BC2 /* ConnectionBezel.swift in Sources */,
+				77DB7C29C5BB54D2E8E065DC /* DeliveryMarks.swift in Sources */,
+				ACD33C180A43C1CCE35FEDA3 /* DirectMessages.swift in Sources */,
+				892557A059A6A5D9EE415745 /* DiskAPI.swift in Sources */,
+				36A19653D2115BCE53AF2B90 /* DiskQuotaSettings.swift in Sources */,
+				672234163447E04C893D4D22 /* EmojiPanel.swift in Sources */,
+				4324DD69B22963D72FFCA6FD /* GIFLibrary.swift in Sources */,
+				A3497EA829728DE4137FF4B8 /* GroupViews.swift in Sources */,
+				C3A27C1482116B7A6ADAFE4D /* GroupWire.swift in Sources */,
+				0D5FA8A3189F44ABE2C3CB43 /* HolidayDecoration.swift in Sources */,
+				E5188D44C0534B9D6F49609D /* Invitation.swift in Sources */,
+				C0AF07CA5B65F99B295E9162 /* InvitationQR.swift in Sources */,
+				240E861EF7FD77CB9F8FB8ED /* NetworkStatus.swift in Sources */,
+				B9A602774BAE413C9FB3AD12 /* YggMessages.swift in Sources */,
+				D426E2F2C29EBED767E68F89 /* OceanGlass.swift in Sources */,
+				647216CC22EEEC98658E8A90 /* OceanSettings.swift in Sources */,
+				25E9FD48753DA745DBBB4954 /* PortholeScene.swift in Sources */,
+				037D1340437CB8AAEBFA3C28 /* PublicGroupJoin.swift in Sources */,
+				634E8E2B8B81EE2B77B346B1 /* PublicGroupViews.swift in Sources */,
+				83399B6827C656E4379CCB2D /* PushNotifications.swift in Sources */,
+				87692F8C0936649648D015DB /* PushRelayIOS.swift in Sources */,
+				05DA0885A9FA756727A95B6C /* PythonAnywhereHosting.swift in Sources */,
+				58B35EDDE26F0D01427EF77A /* STUNDiagnostics.swift in Sources */,
+				F9997EEDD3DFB8698C808C91 /* ScreenRotation.swift in Sources */,
+				62802732A7A938B027BF9B95 /* SecretAppearance.swift in Sources */,
+				49EFD3B4581C4EA540358CBA /* SubmarineApp.swift in Sources */,
+				55BC729A27CC2CA1943A3D33 /* SubmarineTheme.swift in Sources */,
+				5DEF412B21168A7D2E95CC5D /* VKTurn.swift in Sources */,
+				2054BB390791DEC476B84C1D /* WidgetFeed.swift in Sources */,
+				0B3841E4CE743211DB693CD2 /* WireEncoding.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		31D6345D0997A432566F9B51 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				893C15C359656335B85EC696 /* MacroWidgets.swift in Sources */,
+				74EB9E38E69219CF3130213C /* WidgetFeed.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		3E0B16516C4CDB161A2C83CE /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 135B5453DAA97BB173082B3E /* MacroWidgets */;
+			targetProxy = 2E4A490F7216D31F08B9D356 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		44699D7AFBEB241D25DD3D48 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		5EDE087E767BD14FA873AD30 /* KMPDebug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(SUBMARINE_WIDGETS_ENTITLEMENTS)";
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = MacroWidgets/Entitlements.plist;
+				CURRENT_PROJECT_VERSION = 154;
+				INFOPLIST_FILE = MacroWidgets/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.3.154;
+				PRODUCT_BUNDLE_IDENTIFIER = app.submarine.ios.widgets;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = KMPDebug;
+		};
+		6649D5C49CE86D9EDFD57E3B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(SUBMARINE_WIDGETS_ENTITLEMENTS)";
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = MacroWidgets/Entitlements.plist;
+				CURRENT_PROJECT_VERSION = 154;
+				INFOPLIST_FILE = MacroWidgets/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.3.154;
+				PRODUCT_BUNDLE_IDENTIFIER = app.submarine.ios.widgets;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		7AE331749DD2513ADAF1F82A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(SUBMARINE_APNS_ENTITLEMENTS)";
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "Submarine-APNs-and-Widgets.entitlements";
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CURRENT_PROJECT_VERSION = 154;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\"XWingBridge\"",
+				);
+				INFOPLIST_FILE = "Submarine-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.3.154;
+				PRODUCT_BUNDLE_IDENTIFIER = app.submarine.ios;
+				SDKROOT = iphoneos;
+				SUBMARINE_APNS_ENVIRONMENT = production;
+				"SUBMARINE_APNS_ENVIRONMENT[sdk=iphonesimulator*]" = development;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		A6BC4062C77C209513E29A26 /* KMPDebug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(SUBMARINE_APNS_ENTITLEMENTS)";
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "Submarine-APNs-and-Widgets.entitlements";
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CURRENT_PROJECT_VERSION = 154;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited) $(SRCROOT)/../kmp-port/shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)",
+					"\"XWingBridge\"",
+				);
+				INFOPLIST_FILE = "Submarine-Info.plist";
+				KOTLIN_FRAMEWORK_BUILD_TYPE = Debug;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.3.154;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-framework",
+					SubmarineShared,
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.submarine.ios;
+				SDKROOT = iphoneos;
+				SUBMARINE_APNS_ENVIRONMENT = development;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) SUBMARINE_KMP";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = KMPDebug;
+		};
+		D0A653AEB212AE6AD1A35669 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(SUBMARINE_WIDGETS_ENTITLEMENTS)";
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = MacroWidgets/Entitlements.plist;
+				CURRENT_PROJECT_VERSION = 154;
+				INFOPLIST_FILE = MacroWidgets/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.3.154;
+				PRODUCT_BUNDLE_IDENTIFIER = app.submarine.ios.widgets;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		D906C916A815DF0B1F1370DC /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		F0CE04BD34BC5227B80E7BBB /* KMPDebug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = KMPDebug;
+		};
+		FBC9EEEBD9E8D7C7EA2EA670 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(SUBMARINE_APNS_ENTITLEMENTS)";
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "Submarine-APNs-and-Widgets.entitlements";
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CURRENT_PROJECT_VERSION = 154;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\"XWingBridge\"",
+				);
+				INFOPLIST_FILE = "Submarine-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.3.154;
+				PRODUCT_BUNDLE_IDENTIFIER = app.submarine.ios;
+				SDKROOT = iphoneos;
+				SUBMARINE_APNS_ENVIRONMENT = development;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		9E5D4AF67EE77AE5F478BC3E /* Build configuration list for PBXNativeTarget "MacroWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				6649D5C49CE86D9EDFD57E3B /* Debug */,
+				5EDE087E767BD14FA873AD30 /* KMPDebug */,
+				D0A653AEB212AE6AD1A35669 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		C8DDB942E688F450618F7D70 /* Build configuration list for PBXProject "Submarine" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D906C916A815DF0B1F1370DC /* Debug */,
+				F0CE04BD34BC5227B80E7BBB /* KMPDebug */,
+				44699D7AFBEB241D25DD3D48 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		E179EE2EEFB2B87143B07220 /* Build configuration list for PBXNativeTarget "Submarine" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FBC9EEEBD9E8D7C7EA2EA670 /* Debug */,
+				A6BC4062C77C209513E29A26 /* KMPDebug */,
+				7AE331749DD2513ADAF1F82A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		6B91C3E71AB8F71334418AFA /* XCRemoteSwiftPackageReference "WebRTC" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/stasel/WebRTC.git";
+			requirement = {
+				kind = exactVersion;
+				version = 158.0.0;
+			};
+		};
+		95B3EC159F5118F0EE5687BD /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/firebase/firebase-ios-sdk.git";
+			requirement = {
+				kind = exactVersion;
+				version = 13.3.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		03439533E2192CAE88F83F23 /* WebRTC */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 6B91C3E71AB8F71334418AFA /* XCRemoteSwiftPackageReference "WebRTC" */;
+			productName = WebRTC;
+		};
+		A6045776A50DD60B597F6D54 /* FirebaseCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 95B3EC159F5118F0EE5687BD /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseCore;
+		};
+		E637C45A9BE9F40C2CDA12BF /* FirebaseMessaging */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 95B3EC159F5118F0EE5687BD /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseMessaging;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 01A56A4300B776F2905CE403 /* Project object */;
+}

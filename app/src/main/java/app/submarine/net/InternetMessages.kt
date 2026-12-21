@@ -280,20 +280,27 @@ internal class InternetMessages(
         session.sendEvent(event)
     }
 
-    suspend fun sendAttachment(peer:Peer,event:Event):Boolean = withContext(Dispatchers.Main.immediate) {
-        val file=event.attachment ?: return@withContext false
-        val session=sessions[peer.id]?.takeIf { it.canTransferAttachments() } ?: return@withContext false
+    internal suspend fun attachmentRouteToken(peer:String):String?=withContext(Dispatchers.Main.immediate) {
+        sessions[peer]?.takeIf { it.canTransferAttachments() }?.id
+    }
+
+    internal suspend fun sendAttachment(peer:Peer,event:Event):DirectAttachmentAttempt = withContext(Dispatchers.Main.immediate) {
+        val file=event.attachment ?: return@withContext DirectAttachmentAttempt.UNAVAILABLE
+        val session=sessions[peer.id]?.takeIf { it.canTransferAttachments() } ?: return@withContext DirectAttachmentAttempt.UNAVAILABLE
         val snapshot=repo.state.value
+        if(event.id in snapshot.delivered) return@withContext DirectAttachmentAttempt.DELIVERED
         if(event.kind !in setOf(Kind.MESSAGE,Kind.EDIT) || event.chatId!=peer.id || event.id !in snapshot.outbox ||
-            snapshot.peers.none { it.id==peer.id } || file.size !in 1..MAX_ATTACHMENT || !attachmentSending.tryAcquire()) return@withContext false
+            snapshot.peers.none { it.id==peer.id } || file.size !in 1..MAX_ATTACHMENT) return@withContext DirectAttachmentAttempt.UNAVAILABLE
+        if(!attachmentSending.tryAcquire()) return@withContext DirectAttachmentAttempt.BUSY
         try {
             val sealed=withContext(Dispatchers.IO) {
                 val bytes=repo.attachmentBytes(repo.identity.id,file)
                 val packet=Packet(name=snapshot.name,status=snapshot.publishedStatus(),event=event,data=Base64.encodeToString(bytes,Base64.NO_WRAP))
                 repo.cloudCrypto.encrypt(peer,codec.encodeToString(packet).encodeToByteArray())
             }
-            session.sendAttachment(event,sealed)
-        } catch(e:CancellationException) { throw e } catch(_:Exception) { false }
+            if(session.sendAttachment(event,sealed) || event.id in repo.state.value.delivered) DirectAttachmentAttempt.DELIVERED
+            else DirectAttachmentAttempt.FAILED
+        } catch(e:CancellationException) { throw e } catch(_:Exception) { DirectAttachmentAttempt.FAILED }
         finally { attachmentSending.release() }
     }
 
@@ -514,6 +521,7 @@ internal class InternetMessages(
         private var routeConfirmed=false
         private var remoteAttachments=false
         private var attachmentStream:DirectAttachmentStream?=null
+        private var attachmentReceiveJob:Job?=null
         private var attachmentReceipt:Pair<String,CompletableDeferred<Boolean>>?=null
         private var attachmentReady:CompletableDeferred<Boolean>?=null
         private val waitingDiskReceipts=mutableMapOf<String,CompletableDeferred<Boolean>>()
@@ -794,9 +802,9 @@ internal class InternetMessages(
             sentReceipts.record(event.id,elapsedNow())
             sending.value=sending.value+event.id
             try {
-                return withTimeoutOrNull(ATTACHMENT_STREAM_TIMEOUT) {
+                return withTimeoutOrNull(ATTACHMENT_STREAM_TIMEOUT+35_000L) {
                     if(!send(InternetFrame(id,attachmentStart=DirectAttachmentStart(event.id,sealed.size)))) return@withTimeoutOrNull false
-                    if(withTimeoutOrNull(2_000L) { ready.await() }!=true) return@withTimeoutOrNull false
+                    if(withTimeoutOrNull(35_000L) { ready.await() }!=true) return@withTimeoutOrNull false
                     var offset=0
                     while(offset<sealed.size) {
                         if(!canTransferAttachments() || event.id !in repo.state.value.outbox) return@withTimeoutOrNull false
@@ -845,6 +853,8 @@ internal class InternetMessages(
             try {
                 val packet=withContext(Dispatchers.IO) { codec.decodeFromString<Packet>(repo.cloudCrypto.decrypt(recipient,stream.bytes).decodeToString()) }
                 val event=packet.event?.takeIf { it.id==stream.event && it.origin==peer && it.attachment!=null && it.kind in setOf(Kind.MESSAGE,Kind.EDIT) } ?: return
+                if(event.kind==Kind.MESSAGE) repo.expectIncomingAttachment(peer,event.id,text=event.text)
+                else repo.dismissIncomingAttachment(peer,event.id)
                 if(!live || !enabled(peer) || repo.state.value.peers.none { it.id==peer }) return
                 val ack=repo.receive(peer,packet).acknowledgment
                 if(live && ack==event.id) send(InternetFrame(id,receipt=ack))
@@ -885,12 +895,25 @@ internal class InternetMessages(
                 activityAt=elapsedNow()
                 if(frame.attachmentCapability==true) remoteAttachments=true
                 frame.attachmentStart?.let { start ->
-                    if(personal && !usesRelay && validId(start.event) && start.size in 1..MAX_ENVELOPE && attachmentStream==null && attachmentReceiving.tryAcquire()) {
-                        try {
-                            attachmentStream=DirectAttachmentStream(start.event,ByteArray(start.size),activityAt)
-                            if(!send(InternetFrame(id,attachmentReady=start.event))) discardAttachmentStream()
+                    if(personal && !usesRelay && validId(start.event) && start.size in 1..MAX_ENVELOPE &&
+                        attachmentStream==null && attachmentReceiveJob==null) {
+                        repo.expectIncomingAttachment(peer,start.event)
+                        val worker=scope.launch(start=CoroutineStart.LAZY) {
+                            var acquired=false
+                            var streamOwnsPermit=false
+                            try {
+                                val ready=withTimeoutOrNull(30_000L) { attachmentReceiving.acquire();acquired=true;true }==true
+                                if(!ready || !live || !open || usesRelay || attachmentStream!=null) return@launch
+                                attachmentStream=DirectAttachmentStream(start.event,ByteArray(start.size),elapsedNow())
+                                streamOwnsPermit=true
+                                if(!send(InternetFrame(id,attachmentReady=start.event))) discardAttachmentStream()
+                            } finally {
+                                if(acquired && !streamOwnsPermit) attachmentReceiving.release()
+                                attachmentReceiveJob=null
+                            }
                         }
-                        catch(e:Throwable) { attachmentReceiving.release();throw e }
+                        attachmentReceiveJob=worker
+                        worker.start()
                     }
                 }
                 frame.attachmentReady?.takeIf { it==attachmentReceipt?.first }?.let { attachmentReady?.complete(true) }
@@ -946,6 +969,8 @@ internal class InternetMessages(
             waitingDiskReceipts.values.forEach { it.complete(false) }
             attachmentReceipt?.second?.complete(false)
             attachmentReady?.complete(false)
+            attachmentReceiveJob?.cancel()
+            attachmentReceiveJob=null
             discardAttachmentStream()
             if(sessions[peer]===this) {
                 sessions.remove(peer)

@@ -837,6 +837,8 @@ class MainActivity : ComponentActivity() {
             val pairing by submarine.pushPairing.state.collectAsStateWithLifecycle()
             val pairingCount=maxOf(pairing.queued,pairing.relayQueued)
             val contactApplications by submarine.publicGroupJoin.pendingContacts.collectAsStateWithLifecycle()
+            val groupApplications by submarine.publicGroupJoin.pending.collectAsStateWithLifecycle()
+            val invitationCount=contactApplications.size+groupApplications.values.sumOf { it.size }
             val disk=submarine.disk
             val restoreProgress by disk.historyRestoreProgress.collectAsStateWithLifecycle()
             val showHistory = screenId==null && groupPage==null && forwarding==null
@@ -863,9 +865,9 @@ class MainActivity : ComponentActivity() {
                 if(screenId==null && (splitLayout || shownChat==null)) {
                     CompositionLocalProvider(LocalScrolledBackdrop provides listContentBackdrop.takeIf { screenRadius>0f }) {
                         Column(Modifier.padding(bottom=playerInset),horizontalAlignment=Alignment.End) {
-                            FloatingControlVisibility(showHelm && (splitLayout || groupPage==null) && contactApplications.isNotEmpty(),
+                            FloatingControlVisibility(showHelm && (splitLayout || groupPage==null) && invitationCount>0,
                                 modifier=Modifier.offset(x=5.dp)) {
-                                HomeFloatingBadge(contactApplications.size,red=false) {
+                                HomeFloatingBadge(invitationCount,red=false) {
                                     HomeFloatingButton(listWallpaperBackdrop,listContentBackdrop,homeBlur,
                                         onClick={ reviewContactApplications=true }) {
                                         Icon(Icons.Outlined.PersonAdd,"Заявки в контакты")
@@ -1006,6 +1008,7 @@ class MainActivity : ComponentActivity() {
                     "network" -> NetworkScreen(repo,transport,state,links,add = { invite = true },edit = { editHost = it },dive = { dive = true })
                     "settings" -> SettingsHome { tab = it }
                     "quick" -> SettingsFeedbackHost { QuickSetup(repo) }
+                    "hosting-search" -> SettingsFeedbackHost { InvitationHostingDialog(repo,submarineApp.publicGroupJoin) { tab="settings" } }
                     "appearance" -> SettingsFeedbackHost { GeneralSettings(repo,state,true,openRadiograms={tab="appearance-radiograms"}) }
                     "notifications" -> SettingsFeedbackHost { NotificationSettings(repo) }
                     "push-requests" -> app.submarine.push.PushPairingScreen()
@@ -2321,6 +2324,15 @@ private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val
     val diskAccount=remember(inviteShareContext) { app.submarine.net.YandexAccount(inviteShareContext) }
     var diskWarning by remember { mutableStateOf<Int?>(null) }
     val inviteState by repo.state.collectAsStateWithLifecycle()
+    var showBidirectionalInvitation by remember { mutableStateOf(false) }
+    val inviteClient=(LocalContext.current.applicationContext as SubmarineApp).publicGroupJoin
+    val hosting=inviteState.invitationHosting
+    val bidirectionalAvailable by produceState(false,hosting?.origin,hosting?.contactsEnabled) {
+        value=hosting?.takeIf { it.contactsEnabled && it.origin.isNotBlank() }?.let {
+            runCatching { inviteClient.checkContactReceiver(it.origin) }.isSuccess
+        }==true
+    }
+    if(showBidirectionalInvitation) ContactInvitationsDialog(inviteState,inviteClient,close={showBidirectionalInvitation=false})
     var input by remember { mutableStateOf(initialInvitation.orEmpty()) }
     var parsed by remember { mutableStateOf<Invitation?>(null) }
     var host by remember { mutableStateOf("") }
@@ -2459,6 +2471,10 @@ private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val
                     }
                 }
             }
+            if(!shareTab && feedback==LocalizedStrings.invitation_contact_added && !BuildConfig.GROUP_BOT) {
+                SettingsHint("Если собеседник ещё не добавил вас, ожидаем ответного приглашения. Покажите свою облачную ссылку для двусторонней связи.")
+                FilledTonalButton(onClick={shareTab=true},modifier=Modifier.fillMaxWidth()) { Text("Показать своё приглашение") }
+            }
             if(shareTab && !showingQr) {
                 Icon(Icons.Outlined.CloudQueue,null,Modifier.size(56.dp),tint = MaterialTheme.colorScheme.primary)
                 Text(stringResource(LocalizedStrings.ui_first_connect_the_exchange_via_disk),style = MaterialTheme.typography.titleMedium)
@@ -2485,6 +2501,13 @@ private data class InvitationQrFrame(val link:String,val postQuantum:Boolean,val
                     Text(stringResource(LocalizedStrings.ui_open_qr_full_screen))
                 }
                 Text(stringResource(LocalizedStrings.ui_share_your_contact_by_qr_or_link),modifier=controlsPadding,style = MaterialTheme.typography.bodyMedium,color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Для двусторонней связи по обычной ссылке обменяйтесь ответными приглашениями.",
+                    modifier=controlsPadding,style=MaterialTheme.typography.bodySmall)
+                if(bidirectionalAvailable && inviteState.diskUrl.isNotEmpty() && !BuildConfig.GROUP_BOT) {
+                    FilledTonalButton(onClick={showBidirectionalInvitation=true},modifier=Modifier.fillMaxWidth().then(controlsPadding)) {
+                        Text("Создать двустороннее облачное приглашение")
+                    }
+                }
                 if (!BuildConfig.GROUP_BOT && inviteState.diskUrl.isNotEmpty()) {
                     Toggle(stringResource(LocalizedStrings.invite_direct_offline), directInvitation, !generatingSecure) {
                         secureInvitation = null

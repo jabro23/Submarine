@@ -1,0 +1,42 @@
+name: SubmarineKmp
+options:
+  deploymentTarget:
+    iOS: "18.0"
+targets:
+  SubmarineKmp:
+    type: application
+    platform: iOS
+    sources:
+      - SubmarineIosApp.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.submarine.ios.kmp.dev
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "0.3.106"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Submarine KMP
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_CADisableMinimumFrameDurationOnPhone: YES
+        ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+        FRAMEWORK_SEARCH_PATHS: "$(inherited) $(SRCROOT)/../shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-framework"
+          - SubmarineShared
+    preBuildScripts:
+      - name: Build SubmarineShared
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          if [ "${OVERRIDE_KOTLIN_BUILD_IDE_SUPPORTED:-}" = "YES" ]; then
+            exit 0
+          fi
+          cd "$SRCROOT/.."
+          sh ./gradlew :shared:embedAndSignAppleFrameworkForXcode
+schemes:
+  SubmarineKmp:
+    build:
+      targets:
+        SubmarineKmp: all
+    run:
+      config: Debug

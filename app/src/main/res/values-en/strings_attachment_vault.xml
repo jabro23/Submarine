@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="attachment_vault_usage">Originals on device: %1$s\nPrivate Disk archive: %2$s</string>
+    <string name="attachment_vault_auto">Automatically archive originals</string>
+    <string name="attachment_vault_auto_hint">Old originals are removed after the selected interval or storage limit is exceeded, once their encrypted Disk copies have been verified. Messages and calls take priority.</string>
+    <string name="attachment_vault_limit">Originals limit: %1$s</string>
+    <string name="attachment_vault_unlimited">Unlimited</string>
+    <string name="attachment_vault_progress">Checked %1$d of %2$d · freed %3$s</string>
+    <string name="attachment_vault_cleaned">Originals freed: %1$s. Kept locally: %2$d.</string>
+    <string name="attachment_vault_partial">Originals freed: %1$s. Kept locally: %2$d. Cleanup will resume when Disk is available.</string>
+    <string name="attachment_vault_pending">Original cleanup is waiting to resume. Unverified copies are kept locally. Cleanup resumes automatically when Disk is available.</string>
+    <string name="attachment_vault_clear_hint">Originals are removed from the device after their encrypted copies in your private Yandex Disk archive are verified. Messages remain and files are restored when viewed. Pending sends, pinned group files and unverified copies are kept. Unreferenced archive objects are collected after 7 days.</string>
+    <string name="attachment_vault_countdown">Clear in %1$d s</string>
+</resources>

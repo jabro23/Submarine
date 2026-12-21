@@ -469,6 +469,10 @@ import java.util.Locale
                         textAlign=androidx.compose.ui.text.style.TextAlign.Center)
                     Text(stringResource(explanation),style=MaterialTheme.typography.bodySmall,
                         textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                    if(peer.diskUrl.isNotBlank() && (deliveryState.contactPresence[peer.id] ?: 0L)<=0L) {
+                        Text("Если собеседник ещё не импортировал ваше приглашение, ожидаем ответного обмена.",
+                            style=MaterialTheme.typography.bodySmall,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                    }
                 }
             }
         }
@@ -697,7 +701,8 @@ import java.util.Locale
                     val receivingAttachment by remember(submarineApp,chat) {
                         submarineApp.transport.receivingLargeAttachments.map { chat in it }.distinctUntilChanged()
                     }.collectAsStateWithLifecycle(false)
-                    IncomingAttachmentProgress(readingVisible && !hideHistoryBadge,receivingAttachment,backdrop=scrolledBackdrop)
+                    val anonymous by submarineApp.pendingIncoming.anonymousTransfers.collectAsStateWithLifecycle()
+                    IncomingAttachmentProgress(readingVisible && !hideHistoryBadge,receivingAttachment || chat in anonymous,backdrop=scrolledBackdrop)
                 }
                 HistoryScrollDate(list,hidden=autoScrolling || hideHistoryBadge) { timeline.getOrNull(it)?.timestamp }
             }
@@ -716,9 +721,17 @@ import java.util.Locale
             DraftAttachmentsOverlay(repo,files,clearAll=clearAttachments,busy=busy,inline=true,preparing=preparing,
                 modifier=Modifier.heightIn(min=48.dp)) { if(!busy) discardAttachment(it) }
         }
+        val delayedAttachments=rememberDelayedAttachments(chat,readingVisible && !pins.listing && selected.isEmpty(),
+            isPresent={ id -> messages.any { it.base.id==id && !it.deleted } },
+            visibleIds={ list.layoutInfo.visibleItemsInfo.flatMap { item -> timeline.getOrNull(item.index)?.messages.orEmpty().map { it.base.id } }.toSet() })
         ConversationJumpButtons(showScroll,pendingNew.size,compact=hasBadge,reactionCount=newReactions.size,
             showReactions=readingVisible && !pins.listing && selected.isEmpty(),reactionsEnabled=pins.temporaryTarget==null,
-            modifier=Modifier.align(Alignment.BottomEnd),jumpToReaction={
+            modifier=Modifier.align(Alignment.BottomEnd),attachmentCount=delayedAttachments.size,jumpToAttachment={
+                delayedAttachments.firstOrNull()?.let { hint ->
+                    val index=fullTimeline.indexOfFirst { row -> row.messages.any { it.base.id==hint.id } }
+                    if(index>=0) pins.reveal(hint.id,index)
+                }
+            },jumpToReaction={
                 newReactions.firstOrNull()?.let { reactionTargets[it.message] }?.let { pins.reveal(it.first,it.second) }
             }) {
                 if(!autoScrolling) chatScope.launch {

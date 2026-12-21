@@ -209,11 +209,13 @@ class PublicGroupJoinDeviceTest {
             assertEquals(contactReview,owner.pendingContacts.value.single())
             assertTrue(admin.state.value.invitationDecisions.single().approved)
             online.set(true)
-            owner.refreshContacts()
-            withTimeout(8_000) {
+            // The offline attempt reserves a 30-second retry slot. Reconnection
+            // must keep polling until the durable decision becomes due again.
+            withTimeout(40_000) {
                 while(guest.state.value.peers.none { it.id==admin.identity.id }) {
+                    owner.refreshContacts()
                     applicant.refreshContacts()
-                    delay(150)
+                    delay(500)
                 }
             }
             assertTrue(admin.state.value.peers.any { it.id==guest.identity.id })
@@ -221,6 +223,30 @@ class PublicGroupJoinDeviceTest {
             assertTrue(owner.pendingContacts.value.isEmpty())
             assertTrue(guest.state.value.outgoingContactJoins.isEmpty())
             assertEquals(link.url,admin.state.value.publicGroupLinks.single().url)
+
+            // An ordinary one-sided invitation must not block a verified reverse application.
+            declined.addPeer(declined.parseInvitation(admin.invitation()),"")
+            val alreadyKnown=PublicGroupJoinClient(declined)
+            alreadyKnown.apply(alreadyKnown.preview(contactUrl))
+            owner.refreshContacts()
+            val reverse=owner.pendingContacts.value.single()
+            assertEquals(declined.identity.id,reverse.guest.fingerprint)
+            owner.decideContact(reverse,true)
+            alreadyKnown.refreshContacts()
+            assertEquals(1,declined.state.value.peers.count { it.id==admin.identity.id })
+            assertTrue(admin.state.value.peers.any { it.id==declined.identity.id })
+            assertTrue(declined.state.value.outgoingContactJoins.isEmpty())
+
+            val autoGuest=client("AutoGuest")
+            val autoApplicant=PublicGroupJoinClient(autoGuest)
+            owner.canAutoApprove={true}
+            val autoLink=owner.createContactLink(origin,GroupLinkDuration.DAY,provision,autoApprove=true)
+            autoApplicant.apply(autoApplicant.preview(autoLink.url))
+            owner.refreshContacts()
+            autoApplicant.refreshContacts()
+            assertTrue(admin.state.value.peers.any { it.id==autoGuest.identity.id })
+            assertTrue(autoGuest.state.value.peers.any { it.id==admin.identity.id })
+            assertEquals(1,admin.state.value.publicContactLinks.first { it.url==autoLink.url }.autoAccepted)
         } finally {
             check(root.canonicalFile.parentFile==context.cacheDir.canonicalFile)
             root.deleteRecursively()

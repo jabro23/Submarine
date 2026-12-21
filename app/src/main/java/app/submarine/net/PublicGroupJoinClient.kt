@@ -39,11 +39,13 @@ internal class PublicGroupJoinClient(
     private val reviews=MutableStateFlow<Map<String,List<GroupJoinReview>>>(emptyMap())
     val pending=reviews.asStateFlow()
     private val contactPolling=Mutex()
+    private val hostingMaintenance=Mutex()
     private var contactCursor=0
     private var contactApplicantCursor=0
     private val contactReviews=MutableStateFlow<List<GroupJoinReview>>(emptyList())
     val pendingContacts=contactReviews.asStateFlow()
     var notifyContacts:(List<GroupJoinReview>)->Unit={}
+    var canAutoApprove:()->Boolean={false}
     private fun now()=System.currentTimeMillis()/1000
 
     suspend fun configureReceiver(group:String,origin:String,provision:String?=null,renewalDay:Long?=null):String {
@@ -62,6 +64,75 @@ internal class PublicGroupJoinClient(
         val server=checkContactReceiver(checkReceiver(origin))
         repo.savePublicContactHosting(server,provision,renewalDay)
         return server
+    }
+
+    suspend fun configureSharedHosting(origin:String,provision:String,token:String="",renewalDay:Long?=null):String {
+        for(attempt in 0..3) {
+            try {
+                val server=checkContactReceiver(checkReceiver(origin))
+                repo.configureSharedInvitationHosting(server,provision,token,renewalDay)
+                return server
+            }
+            catch(e:CancellationException) { throw e }
+            catch(e:Exception) {
+                if(attempt==3) throw e
+                kotlinx.coroutines.delay(1800)
+            }
+        }
+        error("Сервер приглашений не отвечает")
+    }
+
+    suspend fun refreshHosting(force:Boolean=false) = hostingMaintenance.withLock {
+        val settings=repo.state.value.invitationHosting ?: return@withLock
+        val account=PythonAnywhereAccount.from(settings.origin) ?: return@withLock
+        if(settings.token.isBlank()) return@withLock
+        val time=System.currentTimeMillis()
+        if(force || (settings.lastExpiryCheck==0L || time-settings.lastExpiryCheck>=86_400_000L) &&
+            (settings.lastExpiryAttempt==0L || time-settings.lastExpiryAttempt>=86_400_000L)) {
+            repo.updateInvitationHosting(settings.origin) { it.copy(lastExpiryAttempt=time) }
+            val expiry=account.expiry(settings.token)
+            repo.updateHostingExpiry(settings.origin,expiry,time)
+        }
+        val current=repo.state.value.invitationHosting ?: return@withLock
+        if(current.origin==settings.origin && current.renewalDue(java.time.LocalDate.now().toEpochDay(),
+                repo.state.value.publicGroupReceiverRenewalDays[current.origin],time))
+            renewHostingLocked(current)
+    }
+
+    suspend fun confirmHostingSession(origin:String,cookie:String) = hostingMaintenance.withLock {
+        val current=repo.state.value.invitationHosting?.takeIf { it.origin==origin } ?: error("Аккаунт изменился")
+        require(current.token.isNotBlank())
+        val account=requireNotNull(PythonAnywhereAccount.from(origin))
+        val verified=account.verify(cookie)
+        repo.updateInvitationHosting(origin) { it.copy(webCookie=verified,webVerified=true) }
+    }
+
+    suspend fun renewHosting()=hostingMaintenance.withLock {
+        val current=repo.state.value.invitationHosting ?: error("Подключите аккаунт")
+        renewHostingLocked(current)
+    }
+
+    private suspend fun renewHostingLocked(current:InvitationHosting) {
+        val account=requireNotNull(PythonAnywhereAccount.from(current.origin))
+        require(current.webVerified && current.webCookie.isNotBlank()) { "Войдите для автопродления" }
+        repo.updateInvitationHosting(current.origin) { it.copy(lastRenewalAttempt=System.currentTimeMillis()) }
+        val before=account.expiry(current.token) ?: error("Сайт не имеет даты истечения")
+        val verified=try { account.verify(current.webCookie) }
+        catch(e:CancellationException) { throw e }
+        catch(e:PythonAnywhereSessionExpired) {
+            repo.updateInvitationHosting(current.origin) { it.copy(webVerified=false,webCookie="") }
+            throw e
+        }
+        if(repo.state.value.invitationHosting?.origin!=current.origin) return
+        val refreshed=try { account.extend(verified) }
+        catch(e:PythonAnywhereSessionExpired) {
+            repo.updateInvitationHosting(current.origin) { it.copy(webVerified=false,webCookie="") }
+            throw e
+        }
+        repo.updateInvitationHosting(current.origin) { it.copy(webCookie=refreshed) }
+        val after=account.expiry(current.token)
+        repo.updateHostingExpiry(current.origin,after,System.currentTimeMillis(),renewed=after!=null && after>before)
+        check(after!=null && after>before) { "PythonAnywhere не подтвердил продление срока" }
     }
 
     suspend fun checkContactReceiver(origin:String):String {
@@ -94,19 +165,21 @@ internal class PublicGroupJoinClient(
         val state=repo.state.value
         val stored=state.groups.firstOrNull { it.id==group }
         require(stored?.admin==repo.identity.id && !stored.closed && !stored.invited) { "Ссылку создаёт администратор группы" }
+        require(state.invitationHosting?.let { it.origin!=groupJoinOrigin(origin) || it.groupsEnabled }!=false) { "Включите использование общего сервера для групп" }
         createLink(group,stored.title,origin,duration,provision,contact=false)
     }
 
-    suspend fun createContactLink(origin:String,duration:GroupLinkDuration,provision:String):PublicGroupLink = mutation.withLock {
+    suspend fun createContactLink(origin:String,duration:GroupLinkDuration,provision:String,autoApprove:Boolean=false):PublicGroupLink = mutation.withLock {
         require(repo.state.value.publicContactOrigin==groupJoinOrigin(origin)) { "Подключите сервер приглашений" }
-        createLink(repo.identity.id.take(32),repo.state.value.name,origin,duration,provision,contact=true)
+        require(!autoApprove || duration!=GroupLinkDuration.UNLIMITED)
+        createLink(repo.identity.id.take(32),repo.state.value.name,origin,duration,provision,contact=true,autoApprove=autoApprove)
     }
 
     private suspend fun saveLink(link:PublicGroupLink,contact:Boolean) {
         if(contact) repo.savePublicContactLink(link) else repo.savePublicGroupLink(link)
     }
 
-    private suspend fun createLink(group:String,title:String,origin:String,duration:GroupLinkDuration,provision:String,contact:Boolean):PublicGroupLink {
+    private suspend fun createLink(group:String,title:String,origin:String,duration:GroupLinkDuration,provision:String,contact:Boolean,autoApprove:Boolean=false):PublicGroupLink {
         val state=repo.state.value
         val server=groupJoinOrigin(origin)
         val links=if(contact) state.publicContactLinks else state.publicGroupLinks
@@ -117,7 +190,7 @@ internal class PublicGroupJoinClient(
         require(provision.length in 32..256 && provision.all { it in '!'..'~' }) { "Введите ключ создания ссылок" }
         val draft=links.lastOrNull { it.group==group && it.creating }
         val link=if(draft!=null) {
-            require(groupJoinAddress(draft.url,contact=contact)?.origin==server && draft.duration==duration.id) {
+            require(groupJoinAddress(draft.url,contact=contact)?.origin==server && draft.duration==duration.id && draft.autoApprove==autoApprove) {
                 "Сначала повторите создание ссылки с прежним сроком и адресом"
             }
             draft
@@ -126,7 +199,7 @@ internal class PublicGroupJoinClient(
             val admin=repo.cloudCrypto.invitation(state.name,state.diskUrl)
             val bytes=codec.encodeToString(PublicGroupDescriptor(group,id,title,server,admin,contact)).encodeToByteArray()
             val signed=wrap(SignedGroupDescriptor(groupJoinBase64(bytes),signature(bytes)))
-            PublicGroupLink(group,GroupJoinAddress(server,id,contact).url,signed,duration.id,creating=true).also {
+            PublicGroupLink(group,GroupJoinAddress(server,id,contact).url,signed,duration.id,creating=true,autoApprove=autoApprove).also {
                 saveLink(it,contact)
             }
         }
@@ -255,7 +328,20 @@ internal class PublicGroupJoinClient(
         val batch=if(reportErrors || links.size<=4) links else List(4) { links[(contactCursor+it)%links.size] }
         contactCursor=if(links.isEmpty()) 0 else (contactCursor+batch.size)%links.size
         for(link in batch) {
-            try { repo.saveInvitationReviews(link.url,fetch(link,contact=true)) }
+            try {
+                val fetched=fetch(link,contact=true)
+                repo.saveInvitationReviews(link.url,fetched)
+                if(canAutoApprove() && repo.state.value.invitationHosting?.let {
+                    it.contactsEnabled && contactJoinAddress(link.url)?.origin==it.origin
+                }==true && link.active(now()) && link.autoApprove && link.expires!=null && link.autoAccepted<8) {
+                    val next=fetched.firstOrNull { review -> repo.state.value.invitationDecisions.none { it.review==review } }
+                    if(next!=null) {
+                        val choice=InvitationDecision(next,true)
+                        repo.queueInvitationDecision(choice,automatic=true)
+                        attempt { sendDecision(choice) }
+                    }
+                }
+            }
             catch(e:CancellationException) { throw e }
             catch(e:Exception) { if(failure==null) failure=e }
         }

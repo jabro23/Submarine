@@ -1,0 +1,1359 @@
+import Foundation
+import Security
+import SwiftData
+
+enum DirectAttachmentState {
+    case unavailable, ready, busy, inFlight, failed
+}
+
+@MainActor
+protocol DirectMessageTransport: AnyObject {
+    func request(_ peer: String)
+    func focus(_ peer: String?)
+    func send(_ event: ChatEvent, to peer: Invitation) -> Bool
+    func exchange(peer: Invitation, crypto: CloudCrypto, store: ChatStore, files: Set<String>,
+                  read: (String) async throws -> CloudPayload,
+                  write: (String, CloudPayload) async throws -> Void) async
+    func stop()
+    func canTransferAttachments(peer: String) -> Bool
+    func attachmentState(eventID: String, peer: String) -> DirectAttachmentState
+    func sendDiskReceipts(peer: String, ids: [String]) async -> Bool
+    func sendCallOffer(_ signal: CallSignal, to peer: Invitation) async -> Bool
+}
+
+extension DirectMessageTransport {
+    func focus(_ peer: String?) {}
+    func canTransferAttachments(peer: String) -> Bool { false }
+    func attachmentState(eventID: String, peer: String) -> DirectAttachmentState {
+        canTransferAttachments(peer: peer) ? .ready : .unavailable
+    }
+    func sendDiskReceipts(peer: String, ids: [String]) async -> Bool { false }
+    func sendCallOffer(_ signal: CallSignal, to peer: Invitation) async -> Bool { false }
+}
+
+struct PendingIncomingAttachment: Identifiable, Equatable {
+    let id: String
+    var caption: String
+    var progress: Double?
+    var awaitingRetry = false
+}
+
+@MainActor
+final class IncomingAttachmentTransfers: ObservableObject {
+    static let shared = IncomingAttachmentTransfers()
+    @Published private(set) var pending: [String: [PendingIncomingAttachment]] = [:]
+    @Published private(set) var completed: [String: [ChatJumpTarget]] = [:]
+    private var expiry: [String: Task<Void, Never>] = [:]
+
+    func begin(chat: String, token: String, caption: String = "") {
+        let key = chat + "/" + token
+        expiry.removeValue(forKey: key)?.cancel()
+        var items = pending[chat] ?? []
+        if let index = items.firstIndex(where: { $0.id == token }) {
+            if !caption.isEmpty { items[index].caption = caption }
+            items[index].awaitingRetry = false
+            items[index].progress = nil
+        } else {
+            items.append(.init(id: token, caption: caption, progress: nil))
+        }
+        pending[chat] = items
+    }
+
+    func progress(chat: String, token: String, fraction: Double) {
+        guard var items = pending[chat], let index = items.firstIndex(where: { $0.id == token }),
+              fraction - (items[index].progress ?? 0) >= 0.05 else { return }
+        items[index].progress = fraction
+        pending[chat] = items
+    }
+
+    func retry(chat: String, token: String) {
+        guard var items = pending[chat], let index = items.firstIndex(where: { $0.id == token }) else { return }
+        items[index].awaitingRetry = true
+        items[index].progress = nil
+        pending[chat] = items
+        let key = chat + "/" + token
+        expiry.removeValue(forKey: key)?.cancel()
+        expiry[key] = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(120)) } catch { return }
+            self?.end(chat: chat, token: token)
+        }
+    }
+
+    func end(chat: String, token: String) {
+        expiry.removeValue(forKey: chat + "/" + token)?.cancel()
+        guard let items = pending[chat], items.contains(where: { $0.id == token }) else { return }
+        pending[chat] = items.filter { $0.id != token }
+    }
+
+    func finish(chat: String, target: ChatJumpTarget) {
+        end(chat: chat, token: target.reaction)
+        var targets = completed[chat] ?? []
+        targets.removeAll { $0.id == target.id }
+        targets.append(target)
+        completed[chat] = Array(targets.suffix(64))
+    }
+
+    func seen(chat: String, id: String) {
+        guard let targets = completed[chat], targets.contains(where: { $0.id == id }) else { return }
+        completed[chat] = targets.filter { $0.id != id }
+    }
+}
+
+@MainActor
+final class CloudSync {
+    private let mailbox: any CloudMailbox
+    private let store: ChatStore
+    private let crypto: CloudCrypto
+    private let account: DiskAccount
+    private let now: () -> Date
+    private var knownRoots = Set<String>()
+    private var olderOffsets: [String: Int] = [:]
+    private var fetchBackoff: [String: Date] = [:]
+    private var nextPresencePoll: [String: Date] = [:]
+    private var nextPresencePublish: [String: Date] = [:]
+    private var remoteControls: [String: Set<String>] = [:]
+    private var readProfiles: [String: String] = [:]
+    private var publishedProfiles: [String: String] = [:]
+    private var publishedNicknames: [String: Int64] = [:]
+    weak var direct: (any DirectMessageTransport)?
+
+    init(mailbox: any CloudMailbox, store: ChatStore, crypto: CloudCrypto, account: DiskAccount,
+         now: @escaping () -> Date = Date.init) {
+        self.mailbox = mailbox
+        self.store = store
+        self.crypto = crypto
+        self.account = account
+        self.now = now
+    }
+
+    func sync(peer: Invitation, name: String, status: String = "",
+              onSending: (String, Bool) -> Void = { _, _ in },
+              onCall: (CallSignal) -> Void = { _ in }, publishPresence: Bool = false,
+              avatar: String? = nil, statusChanged: Date? = nil, nickname: NicknameAnnouncement? = nil,
+              onProfile: (CloudPacket, Date?) -> Void = { _, _ in },
+              onMessage: (ChatEvent) -> Void = { _ in }, groupScope: Set<String>? = nil,
+              onPublished: (String) -> Void = { _ in }, onChange: () -> Void) async throws {
+        let own = crypto.id
+        let inbound = "/" + CloudPayload.mailbox(sender: peer.id, recipient: own)
+        let outbound = account.path + "/" + CloudPayload.mailbox(sender: own, recipient: peer.id)
+        let scope = peer.id + ":" + Invitation.digest(Data(peer.diskUrl.utf8))
+        var sentDirect = Set<String>()
+        let personalRows = groupScope == nil ? try store.directOutbox(peer: peer.id, includingAttachments: true) : []
+        let groupRows = try store.directMeshOutbox(peer: peer.id, scope: groupScope, own: own)
+        for row in personalRows + groupRows {
+            try Task.checkCancellation()
+            let event = try store.decode(row)
+            if groupScope == nil, event.attachment != nil, event.kind == "MESSAGE" || event.kind == "EDIT" {
+                if dispatchDirectAttachment(event, to: peer) { sentDirect.insert(event.id) }
+                continue
+            }
+            func webRTC() -> Bool { groupScope == nil && !peer.isPostQuantum && direct?.send(event, to: peer) == true }
+            #if os(iOS)
+            let accepted = YggMessages.priority == .yggdrasil
+                ? (YggMessages.shared.dispatch(event, to: peer) || webRTC())
+                : (webRTC() || YggMessages.shared.dispatch(event, to: peer))
+            #else
+            let accepted = webRTC()
+            #endif
+            if accepted { sentDirect.insert(event.id) }
+        }
+        var failure: Error?
+        do {
+            try await receive(peer: peer, remote: inbound, scope: scope, onCall: onCall, onProfile: onProfile,
+                              onMessage: onMessage, groupScope: groupScope, onChange: onChange)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            failure = error
+        }
+
+        try Task.checkCancellation()
+        if !knownRoots.contains(outbound) {
+            try await mailbox.ensure(outbound)
+            knownRoots.insert(outbound)
+        }
+        for receipt in try store.receipts(peer: peer.id) {
+            let ids = Array(receipt.remaining)
+            if groupScope == nil, !ids.isEmpty {
+                if await direct?.sendDiskReceipts(peer: peer.id, ids: ids) == true {
+                    try store.acknowledged(receipt, count: ids.count)
+                    continue
+                }
+                #if os(iOS)
+                if await YggMessages.shared.sendDiskReceipts(ids, to: peer, name: name) {
+                    try store.acknowledged(receipt, count: ids.count)
+                    continue
+                }
+                #endif
+            }
+            for id in receipt.remaining {
+                try Task.checkCancellation()
+                let object = "ack-" + CloudPayload.stableID("\(receipt.marker):\(id)")
+                try await upload(.init(ack: id), to: peer, path: "\(outbound)/\(object).bin")
+                try store.acknowledged(receipt)
+            }
+        }
+        for row in try store.outbox(peer: peer.id, now: now()) {
+            try Task.checkCancellation()
+            guard row.pending, !row.delivered else { continue }
+            let event = try store.decode(row)
+            if let groupScope {
+                guard let group = row.wireGroup, groupScope.contains(group) else { continue }
+            }
+            if sentDirect.contains(event.id) { continue }
+            if groupScope == nil, event.attachment != nil, event.kind == "MESSAGE" || event.kind == "EDIT",
+               dispatchDirectAttachment(event, to: peer) { continue }
+            onSending(row.eventID, true)
+            defer { onSending(row.eventID, false) }
+            let attachment: Data?
+            #if os(iOS)
+            if let ref = event.attachment {
+                attachment = try await store.attachmentForPreview(eventID: event.id, reference: ref)
+            } else { attachment = nil }
+            #else
+            attachment = try store.attachment(eventID: event.id, usePreviewCache: false)
+            #endif
+            if event.attachment != nil, attachment == nil { continue }
+            guard row.pending, !row.delivered else { continue }
+            if groupScope == nil, event.attachment != nil, event.kind == "MESSAGE" || event.kind == "EDIT",
+               dispatchDirectAttachment(event, to: peer) { continue }
+            let object = row.attempt == 0 ? event.id : CloudPayload.stableID("retry:\(event.id):\(row.attempt)")
+            try await upload(.init(packet: CloudPacket(name: name, event: event, status: groupScope == nil ? status : "", attachment: attachment)),
+                             to: peer, path: "\(outbound)/\(object).bin")
+            try store.uploaded(row, at: now())
+            onPublished(peer.id)
+            onChange()
+        }
+        try Task.checkCancellation()
+        if groupScope == nil, let direct, !peer.isPostQuantum {
+            await direct.exchange(peer: peer, crypto: crypto, store: store, files: remoteControls[scope] ?? []) { file in
+                let envelope = try await mailbox.download(publicURL: peer.diskUrl, path: "\(inbound)/\(file)")
+                return try CloudPayload.decode(crypto.open(envelope, from: peer))
+            } write: { file, payload in
+                try await upload(payload, to: peer, path: "\(outbound)/\(file)")
+            }
+        }
+        #if os(iOS)
+        await YggMessages.shared.exchangeCapability(peer: peer, files: remoteControls[scope] ?? []) {
+            let envelope = try await mailbox.download(publicURL: peer.diskUrl, path: "\(inbound)/\(CloudPayload.yggCapabilityFile)")
+            return try CloudPayload.decodeYggAdvertisement(crypto.open(envelope, from: peer))
+        } write: { payload in
+            try await upload(payload, to: peer, path: "\(outbound)/\(CloudPayload.yggCapabilityFile)")
+        }
+        #endif
+        if groupScope != nil {
+            if let failure { throw failure }
+            return
+        }
+        try Task.checkCancellation()
+        let currentDate = now()
+        let live = CloudPayload.liveProfileName
+        let profileHash = Invitation.digest(Data("\(name)\n\(status)\n\(avatar ?? "")".utf8))
+        if publishedProfiles[scope] != profileHash {
+            let hash = profileHash
+            let identifier = "00000000-\(hash.prefix(4))-\(hash.dropFirst(4).prefix(4))-\(hash.dropFirst(8).prefix(4))-\(hash.dropFirst(12).prefix(12))"
+            var profile = CloudPacket(name: name, status: status, pulse: statusChanged)
+            profile.avatar = avatar ?? ""
+            if (try? await upload(.init(packet: profile), to: peer, path: "\(outbound)/\(identifier).bin")) != nil {
+                publishedProfiles[scope] = profileHash
+            }
+        }
+        if let nickname, publishedNicknames[scope] != nickname.revision {
+            let id = CloudPayload.stableID("nick/\(own)/\(nickname.wireValue)")
+            try await upload(.init(packet: CloudPacket(name: name, status: status, nickname: nickname)),
+                             to: peer, path: "\(outbound)/\(id).bin")
+            publishedNicknames[scope] = nickname.revision
+        }
+        if publishPresence, currentDate >= (nextPresencePublish[scope] ?? .distantPast) {
+            nextPresencePublish[scope] = currentDate.addingTimeInterval(60)
+            var profile = CloudPacket(name: name, status: status, pulse: currentDate)
+            profile.avatar = avatar ?? ""
+            try? await upload(.init(packet: profile), to: peer, path: "\(outbound)/\(live)")
+        }
+        try Task.checkCancellation()
+        if currentDate >= (nextPresencePoll[scope] ?? .distantPast) {
+            nextPresencePoll[scope] = currentDate.addingTimeInterval(60)
+            if let envelope = try? await mailbox.download(publicURL: peer.diskUrl, path: "\(inbound)/\(live)"),
+               let payload = try? CloudPayload.decode(crypto.open(envelope, from: peer)),
+               let profile = payload.packet, let presence = profile.presence, !Task.isCancelled {
+                onProfile(profile, min(presence, currentDate))
+            }
+        }
+        if let failure { throw failure }
+    }
+
+    // A busy direct channel owns its queue until it can send or reports a failure.
+    private func dispatchDirectAttachment(_ event: ChatEvent, to peer: Invitation) -> Bool {
+        let rtcState = peer.isPostQuantum ? .unavailable : direct?.attachmentState(eventID: event.id, peer: peer.id) ?? .unavailable
+        #if os(iOS)
+        let ygg = YggMessages.shared
+        let yggState = ygg.attachmentState(eventID: event.id, peer: peer.id)
+        if rtcState == .inFlight || yggState == .inFlight { return true }
+        if YggMessages.priority == .yggdrasil {
+            if yggState == .busy { return true }
+            if yggState == .ready, ygg.dispatch(event, to: peer) { return true }
+            if rtcState == .busy { return true }
+            if rtcState == .ready, direct?.send(event, to: peer) == true { return true }
+        } else {
+            if rtcState == .busy { return true }
+            if rtcState == .ready, direct?.send(event, to: peer) == true { return true }
+            if yggState == .busy { return true }
+            if yggState == .ready, ygg.dispatch(event, to: peer) { return true }
+        }
+        #else
+        if rtcState == .busy || rtcState == .inFlight { return true }
+        if rtcState == .ready, direct?.send(event, to: peer) == true { return true }
+        #endif
+        return false
+    }
+
+    #if os(iOS)
+    func exchangePushPairing(peer: Invitation, name: String) async {
+        let relay = IOSPushRelay.shared
+        let inbound = "/" + CloudPayload.mailbox(sender: peer.id, recipient: crypto.id)
+        let outbound = account.path + "/" + CloudPayload.mailbox(sender: crypto.id, recipient: peer.id)
+        if let request = relay.pairingOutbound(peer: peer.id) {
+            do {
+                if !knownRoots.contains(outbound) {
+                    try await mailbox.ensure(outbound)
+                    knownRoots.insert(outbound)
+                }
+                let packet = CloudPayload(packet: CloudPacket(name: name, controlData: request.data))
+                let regular: Void? = try? await upload(packet, to: peer, path: "\(outbound)/push-pair-request.bin")
+                let metadata: Void? = try? await upload(packet, to: peer, path: "\(outbound)/push-pair-request-\(request.nonce).bin")
+                if regular != nil || metadata != nil { relay.pairingSent(request.nonce) }
+            } catch { return }
+        }
+        guard relay.shouldPollPairing(peer: peer.id), let nonce = relay.pairingNonce else { return }
+        for file in ["push-pair-reply-\(nonce).meta", "push-pair-reply.bin"] {
+            guard !Task.isCancelled, relay.pairingNonce == nonce else { return }
+            if let envelope = try? await mailbox.download(publicURL: peer.diskUrl, path: "\(inbound)/\(file)"),
+               let payload = try? CloudPayload.decode(crypto.open(envelope, from: peer)),
+               let packet = payload.packet, packet.event == nil, packet.call == nil, packet.status.isEmpty,
+               let data = packet.data {
+                await relay.acceptPairingReply(data, from: peer.id)
+            }
+        }
+    }
+    #endif
+
+    func sendCall(_ signal: CallSignal, to peer: Invitation, name: String, status: String) async throws {
+        guard signal.isValid(at: now()) else { throw ImportError.invalid }
+        let outbound = account.path + "/" + CloudPayload.mailbox(sender: crypto.id, recipient: peer.id)
+        if !knownRoots.contains(outbound) {
+            try await mailbox.ensure(outbound)
+            knownRoots.insert(outbound)
+        }
+        try await upload(.init(packet: CloudPacket(name: name, status: status, call: signal)),
+                         to: peer, path: "\(outbound)/\(signal.fileName)")
+    }
+
+    private func receive(peer: Invitation, remote: String, scope: String,
+                         onCall: (CallSignal) -> Void, onProfile: (CloudPacket, Date?) -> Void,
+                         onMessage: (ChatEvent) -> Void, groupScope: Set<String>?, onChange: () -> Void) async throws {
+        let first = try await page(peer: peer, remote: remote, offset: 0)
+        remoteControls[scope] = Set(first.map(\.name)).intersection(CloudPayload.directFiles)
+        if groupScope == nil, let latest = first.first(where: { $0.name.hasPrefix("00000000-") })?.name, readProfiles[scope] != latest,
+           let envelope = try? await mailbox.download(publicURL: peer.diskUrl, path: "\(remote)/\(latest)"),
+           let payload = try? CloudPayload.decode(crypto.open(envelope, from: peer)),
+           let profile = payload.packet, profile.event == nil, profile.call == nil, !Task.isCancelled {
+            readProfiles[scope] = latest
+            onProfile(profile, nil)
+        }
+        var pages = [first]
+        if first.count == DiskAPI.pageSize {
+            let offset = olderOffsets[scope] ?? DiskAPI.pageSize
+            let older = try await page(peer: peer, remote: remote, offset: offset)
+            pages.append(older)
+            olderOffsets[scope] = older.count == DiskAPI.pageSize && offset < 9900
+                ? offset + DiskAPI.pageSize : DiskAPI.pageSize
+        } else {
+            olderOffsets[scope] = nil
+        }
+
+        let now = now()
+        fetchBackoff = fetchBackoff.filter { $0.value > now }
+        var pending: [(name: String, marker: String, size: Int?)] = []
+        var visited = Set<String>()
+        for names in pages {
+            for entry in names.reversed() {
+                let name = entry.name
+                guard !name.isEmpty, !name.hasPrefix("00000000-"), !CloudPayload.directFiles.contains(name),
+                      groupScope == nil || !name.hasPrefix("call-"), visited.insert(name).inserted else { continue }
+                let marker = scope + ":" + name
+                if fetchBackoff[marker] == nil, try !store.hasReceipt(marker) {
+                    pending.append((name, marker, entry.size))
+                }
+            }
+        }
+        var failure: Error?
+        let ordered = pending.filter { $0.name.hasPrefix("call-0-") }
+            + pending.filter { $0.name.hasPrefix("call-") && !$0.name.hasPrefix("call-0-") }
+            + pending.filter { $0.name.hasPrefix("ack-") }
+            + pending.filter { !$0.name.hasPrefix("call-") && !$0.name.hasPrefix("ack-") }
+        for item in ordered.prefix(32) {
+            try Task.checkCancellation()
+            let transfers = IncomingAttachmentTransfers.shared
+            let personalNotice = groupScope == nil && (item.size ?? 0) > 16_384
+                && !item.name.hasPrefix("ack-") && !item.name.hasPrefix("call-")
+            if personalNotice { transfers.begin(chat: peer.id, token: item.name) }
+            var groupNotice: (chat: String, event: String)?
+            do {
+                let envelope = try await mailbox.download(publicURL: peer.diskUrl, path: remote + "/" + item.name)
+                var payload = try await Task.detached(priority: .utility) { [crypto] in
+                    try CloudPayload.decode(crypto.open(envelope, from: peer))
+                }.value
+                if let key = payload.groupBlob {
+                    guard var packet = payload.packet, let event = packet.event, let wire = event.meshWire,
+                          wire.op == "meshLine", let line = wire.line, let file = event.attachment,
+                          packet.data == nil, line.author == peer.id, line.attachment == file else { throw ImportError.invalid }
+                    try event.validate(from: peer.id, to: crypto.id)
+                    if try !store.hasStoredEvent(event, from: peer.id) {
+                        guard let group = try store.group(wire.group), !group.closed, !group.invited,
+                              group.members.contains(peer.id), group.members.contains(crypto.id) else { throw ImportError.transport }
+                        transfers.begin(chat: wire.group, token: event.id, caption: line.text)
+                        groupNotice = (wire.group, event.id)
+                        let encrypted = try await mailbox.download(publicURL: peer.diskUrl, path: "/group-media/\(line.id).bin")
+                        let bytes = try await Task.detached(priority: .utility) {
+                            try key.decrypt(encrypted, group: wire.group, line: line.id, author: peer.id, file: file)
+                        }.value
+                        packet.data = bytes.base64EncodedString()
+                        payload.packet = packet
+                    }
+                }
+                try store.importPacket(payload, peer: peer.id, own: crypto.id, marker: item.marker, groupScope: groupScope, onMessage: onMessage)
+                for packet in payload.events {
+                    if groupScope == nil, packet.nickname != nil { onProfile(packet, nil) }
+                    if let call = packet.call, packet.event == nil, call.isValid(at: now),
+                       item.name == call.fileName || item.name == String(call.fileName.dropLast(4)) + ".meta" {
+                        onCall(call)
+                    }
+                }
+                if !payload.events.isEmpty || !payload.acknowledgements.isEmpty { onChange() }
+                if personalNotice { transfers.end(chat: peer.id, token: item.name) }
+                if let groupNotice { transfers.end(chat: groupNotice.chat, token: groupNotice.event) }
+            } catch {
+                if personalNotice { transfers.retry(chat: peer.id, token: item.name) }
+                if let groupNotice { transfers.retry(chat: groupNotice.chat, token: groupNotice.event) }
+                if error is CancellationError { throw CancellationError() }
+                if let diskError = error as? DiskError, [429, 401, 403].contains(diskError.status) { throw diskError }
+                fetchBackoff[item.marker] = now.addingTimeInterval(10)
+                if (error as? DiskError)?.status != 404 { failure = error }
+            }
+        }
+        if let failure { throw failure }
+    }
+
+    private func page(peer: Invitation, remote: String, offset: Int) async throws -> [CloudMailboxEntry] {
+        do { return try await mailbox.listEntries(publicURL: peer.diskUrl, path: remote, offset: offset) }
+        catch let error as DiskError where error.status == 404 { return [] }
+    }
+
+    private func upload(_ payload: CloudPayload, to peer: Invitation, path: String) async throws {
+        let bytes = try crypto.seal(payload.encoded(), to: peer)
+        do { try await mailbox.upload(path: path, bytes: bytes) }
+        catch let error as DiskError where error.status == 404 {
+            if let folder = path.lastIndex(of: "/") { knownRoots.remove(String(path[..<folder])) }
+            throw error
+        }
+    }
+}
+
+@MainActor
+final class CloudSession: ObservableObject {
+    @Published private(set) var account: DiskAccount?
+    @Published private(set) var version = 0
+    @Published private(set) var diskSending = Set<String>()
+    @Published private(set) var lastIssue = ""
+    @Published private(set) var peerIssues: [String: String] = [:]
+    @Published private(set) var settingsVersion = 0
+    @Published private(set) var diskNeedsSignIn = false
+    @Published private(set) var groupJoinReviewCounts: [String: Int] = [:]
+    @Published private(set) var contactInvitations = PublicContactInvitations()
+    @Published private(set) var contactInvitationIssue = ""
+    private var nextContactBrokerPoll = Date.distantPast
+    private var nextContactExpiryPoll = Date.distantPast
+    private var nextHostingRenewalPoll = Date.distantPast
+    private var contactExpiryBusy = false
+    private var contactBrokerBusy = false
+    private var contactReviewCursor = 0
+    private var contactApplicantCursor = 0
+
+    var diskSignedIn: Bool { account?.publicURL.isEmpty == false && !diskNeedsSignIn }
+
+    private(set) var store: ChatStore?
+    private var crypto: CloudCrypto?
+    var identityID: String? { crypto?.id }
+    private var sync: CloudSync?
+    private var syncing = false
+    private var cleaningDisk = false
+    private var nextQuotaCheck = Date.distantPast
+    private var nextGroupBrokerPoll = Date.distantPast
+    private var groupBrokerCursor = 0
+    private var groupReviewCursor = 0
+    private var groupBrokerBusy = Set<String>()
+    var onCall: ((Invitation, CallSignal) -> Void)?
+    private var receivedCallSignals: [String: Date] = [:]
+    var onMessage: ((String, ChatEvent) -> Void)?
+    var onPublished: ((String) -> Void)?
+    weak var direct: (any DirectMessageTransport)? {
+        didSet { sync?.direct = direct }
+    }
+
+    func acceptCall(_ peer: Invitation, signal: CallSignal) -> Bool {
+        guard signal.isValid(at: .now), let onCall else { return false }
+        let now = Date()
+        receivedCallSignals = receivedCallSignals.filter { $0.value > now }
+        let key = peer.id + ":" + signal.id
+        if receivedCallSignals[key] == nil {
+            receivedCallSignals[key] = now.addingTimeInterval(180)
+            onCall(peer, signal)
+        }
+        return true
+    }
+
+    func sendCall(_ signal: CallSignal, to peer: Invitation) async throws {
+        guard let sync, peer.version >= 2 else { throw ImportError.transport }
+        let name = UserDefaults.standard.string(forKey: "profileName") ?? ""
+        let status = UserDefaults.standard.string(forKey: "profileStatus") ?? ""
+        guard (1...32).contains(name.utf16.count), signal.isValid(at: .now) else { throw ImportError.invalid }
+        if signal.kind == .offer, !peer.isPostQuantum, await direct?.sendCallOffer(signal, to: peer) == true { return }
+        let publishedStatus = String(decoding: status.utf16.prefix(80), as: UTF16.self)
+        #if os(iOS)
+        // A slow overlay exchange must not stall normal Disk signaling. Both routes use the same signal ID.
+        var yggResult: Bool?
+        let overlay = Task { @MainActor in
+            yggResult = await YggMessages.shared.sendCall(signal, to: peer, name: name, status: publishedStatus)
+        }
+        if signal.kind != .ice {
+            let deadline = Date.now.addingTimeInterval(1.5)
+            while yggResult == nil, !Task.isCancelled, Date.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+            if yggResult == true { return }
+        }
+        if Task.isCancelled { overlay.cancel(); throw CancellationError() }
+        #endif
+        try await sync.sendCall(signal, to: peer, name: name, status: publishedStatus)
+        #if os(iOS)
+        if signal.kind == .offer { IOSPushRelay.shared.wake(peer.id, forCall: true) }
+        #endif
+    }
+
+    func start(container: ModelContainer) {
+        guard store == nil else { return }
+        do {
+            store = try ChatStore(container: container)
+            crypto = try CloudCrypto.load()
+            if let own = crypto?.id {
+                do { contactInvitations = try PublicContactInvitations.load(own: own) }
+                catch { contactInvitationIssue = error.localizedDescription }
+            }
+            account = try DiskAccount.load()
+            rebuildSync()
+            if let store, let crypto {
+                do {
+                    if try store.importSavedNotes(own: crypto.id) > 0 { version += 1 }
+                } catch { lastIssue = error.localizedDescription }
+            }
+        } catch {
+            store = nil
+            lastIssue = error.localizedDescription
+        }
+    }
+
+    #if os(iOS)
+    func configureAttachmentVault(canMaintain: @escaping () -> Bool) {
+        guard let store, let crypto else { return }
+        AttachmentVaultCoordinator.shared.configure(store: store, crypto: crypto) { [weak self] in
+            guard let self, !self.syncing, !self.cleaningDisk, self.diskSending.isEmpty,
+                  (self.direct as? DirectMessages)?.hasActiveAttachmentTransfer != true,
+                  YggMessages.shared.sending.isEmpty else { return false }
+            return canMaintain()
+        }
+    }
+    #endif
+
+    func prepare(token input: String) async throws {
+        let token = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard token.count <= 4096, token.utf8.allSatisfy({ (33...126).contains($0) }),
+              !token.isEmpty, crypto != nil else { throw ImportError.invalid }
+        let api = DiskAPI(token: token)
+        let current = account
+        var path = "app:/submarine-\(ChatEvent.identifier())"
+        if let existing = try current?.path ?? DiskAccount.previousPath() {
+            do {
+                try await api.verifyFolder(existing)
+                path = existing
+            } catch let error as DiskError where error.status == 404 {
+                if current?.publicURL.isEmpty == true { path = existing }
+            }
+        }
+        var next = DiskAccount(token: token, path: path, publicURL: "")
+        next.publicURL = try await api.prepare(next)
+        try Task.checkCancellation()
+        try next.save()
+        account = next
+        diskNeedsSignIn = false
+        rebuildSync()
+        settingsVersion += 1
+        lastIssue = ""
+    }
+
+    func checkDiskSignIn() async {
+        guard let account, !account.publicURL.isEmpty else { return }
+        do {
+            try await DiskAPI(token: account.token).verifyFolder(account.path)
+            if self.account == account, !Task.isCancelled { diskNeedsSignIn = false }
+        } catch let error as DiskError where [401, 403, 404].contains(error.status) {
+            if self.account == account, !Task.isCancelled { diskNeedsSignIn = true }
+        } catch {}
+    }
+
+    func signOutOfDisk() throws {
+        guard let account else { return }
+        try account.signOut()
+        sync = nil
+        direct?.stop()
+        self.account = nil
+        diskNeedsSignIn = false
+        diskSending.removeAll()
+        lastIssue = ""
+        peerIssues.removeAll()
+        nextQuotaCheck = .distantPast
+        settingsVersion += 1
+    }
+
+    func makeInvitation(name: String, postQuantum: Bool = false) async throws -> String {
+        guard let crypto, let url = account?.publicURL, !url.isEmpty else { throw ImportError.transport }
+        let signing = crypto.signing
+        let encryption = crypto.publicKey
+        return try await Task.detached(priority: .userInitiated) {
+            if postQuantum {
+                return try Invitation.create(name: name, hosts: [], key: signing, compact: true,
+                                             postQuantum: (url, CloudXWing.makePublicKey()))
+            }
+            return try Invitation.create(name: name, hosts: [], key: signing, cloud: (url, encryption), compact: true)
+        }.value
+    }
+
+    func queue(text: String, for peer: Invitation, reply: ChatEvent.ReplyReference? = nil,
+               forwarded: Bool = false, file: OutgoingFile? = nil) throws {
+        let (crypto, store) = try sendingContext()
+        guard peer.isCloud else { throw ImportError.transport }
+        let event = ChatEvent(peer: peer.id, own: crypto.id, text: text, reply: reply,
+                              forwarded: forwarded, attachment: file?.reference)
+        try store.queue(event, file: file?.bytes)
+        if !peer.isPostQuantum { direct?.request(peer.id) }
+        version += 1
+    }
+
+    func saveLocally(text: String, reply: ChatEvent.ReplyReference? = nil,
+                     forwarded: Bool = false, file: OutgoingFile? = nil) throws {
+        guard let crypto, let store else { throw ImportError.invalid }
+        let event = ChatEvent(peer: ChatStore.savedPeer, own: crypto.id, text: text,
+                              reply: reply, forwarded: forwarded, attachment: file?.reference)
+        try store.queue(event, file: file?.bytes)
+        version += 1
+    }
+
+    func forwardBatch(_ messages: [(text: String, file: OutgoingFile?)], to peer: Invitation?) throws {
+        guard let crypto, let store, !messages.isEmpty else { throw ImportError.invalid }
+        if let peer {
+            guard peer.isCloud, account?.publicURL.isEmpty == false else { throw ImportError.transport }
+        }
+        let target = peer?.id ?? ChatStore.savedPeer
+        let batch = messages.map { item in
+            (ChatEvent(peer: target, own: crypto.id, text: item.text, forwarded: true,
+                       attachment: item.file?.reference), item.file?.bytes)
+        }
+        try store.queueBatch(batch)
+        if let peer, !peer.isPostQuantum { direct?.request(peer.id) }
+        version += 1
+    }
+
+    func deleteBatch(_ messages: [ChatLine]) throws {
+        guard let crypto, let store, account?.publicURL.isEmpty == false else { throw ImportError.transport }
+        try store.deleteMessages(messages, own: crypto.id)
+        version += 1
+    }
+
+    func mutate(_ line: ChatLine, kind: String, text: String = "", file: OutgoingFile? = nil) throws {
+        guard let crypto, let store else { throw ImportError.invalid }
+        if line.event.chatId != ChatStore.savedPeer, account?.publicURL.isEmpty != false { throw ImportError.transport }
+        try store.mutate(line, own: crypto.id, kind: kind, text: text, file: file)
+        version += 1
+    }
+
+    func recordCall(_ log: CallHistoryEntry, id: String, peer: String, at date: Date) {
+        guard let own = crypto?.id else { return }
+        do { try localChange { try $0.recordCall(log, id: id, peer: peer, own: own, at: date) } }
+        catch { lastIssue = error.localizedDescription }
+    }
+
+    func localChange(_ action: (ChatStore) throws -> Void) throws {
+        guard let store else { throw ImportError.invalid }
+        try action(store)
+        version += 1
+    }
+
+    private func sendingContext() throws -> (CloudCrypto, ChatStore) {
+        guard let crypto, let store, account?.publicURL.isEmpty == false else { throw ImportError.transport }
+        return (crypto, store)
+    }
+
+    func markRead(_ line: ChatLine) throws {
+        guard let crypto, let store, !line.read, !line.outgoing else { return }
+        try store.markRead(line, own: crypto.id, report: UserDefaults.standard.object(forKey: "sendReadReceipts") as? Bool ?? true)
+        version += 1
+    }
+
+    func markVisibleHistory(_ lines: [ChatLine], peer: String) throws {
+        guard let crypto, let store else { return }
+        let report = UserDefaults.standard.object(forKey: "sendReadReceipts") as? Bool ?? true
+        if try store.markVisibleHistory(lines, peer: peer, own: crypto.id, report: report) { version += 1 }
+    }
+
+    func markVisibleGroupHistory(_ group: String, messages: [String]) throws {
+        if try store?.seeGroupMessages(group, messages: messages) == true { version += 1 }
+    }
+
+    func tick(contacts: [String], name: String, status: String = "", focusedPeer: String? = nil,
+              onProfile: @escaping (String, CloudPacket, Date?) -> Void = { _, _, _ in }) async {
+        direct?.focus(focusedPeer)
+        #if os(iOS)
+        YggMessages.shared.setFocus(focusedPeer)
+        #endif
+        guard !syncing, let sync, let own = crypto?.id, (1...32).contains(name.utf16.count) else { return }
+        syncing = true
+        defer { syncing = false }
+        var issues: [String: String] = [:]
+        var temporaryIssue: String?
+        let defaults = UserDefaults.standard
+        let nickname = defaults.string(forKey: NicknameAnnouncement.ownerKey) == own
+            ? NicknameAnnouncement.parse(defaults.string(forKey: NicknameAnnouncement.storageKey))
+            : nil
+        let picture = UserDefaults.standard.data(forKey: "profileAvatar")
+        let updatedAt = UserDefaults.standard.object(forKey: "profileStatusChangedAt") as? Date
+        let avatar = picture.flatMap { $0.count <= 49_152 ? $0.base64EncodedString() : nil }
+        var known = Set<String>()
+        var peers: [(Invitation, Set<String>?)] = contacts.compactMap { link in
+            guard let peer = try? Invitation.parse(link, own: own), peer.isCloud, known.insert(peer.id).inserted else { return nil }
+            return (peer, nil)
+        }
+        for (fingerprint, route) in (try? store?.scopedGroupCredentials()) ?? [:] where !known.contains(fingerprint) {
+            guard let peer = try? Invitation.parse(route.raw, own: own), peer.isCloud else { continue }
+            peers.append((peer, route.groups))
+        }
+        if let store {
+            try? store.prepareProgressiveGroupRoutes(own: own, knownPeers: Set(peers.map { $0.0.id }))
+        }
+        #if os(iOS)
+        IOSPushRelay.shared.updatePairingAvailability(contacts: known, diskReady: diskSignedIn)
+        if let crypto, let store {
+            let ygg = YggMessages.shared
+            ygg.onChange = { [weak self] in self?.version += 1 }
+            ygg.onMessage = { [weak self] peer, event in self?.onMessage?(peer, event) }
+            ygg.onCall = { [weak self] peer, signal in self?.acceptCall(peer, signal: signal) == true }
+            let scopes = Dictionary(uniqueKeysWithValues: peers.compactMap { invite, scope in scope.map { (invite.id, $0) } })
+            ygg.configure(crypto: crypto, store: store, contacts: peers.map(\.0), groupScopes: scopes)
+        }
+        #endif
+        @MainActor func exchange(_ peer: Invitation, scope: Set<String>?) async {
+            guard !Task.isCancelled, self.sync === sync else { return }
+            #if os(iOS)
+            if scope == nil, peer.id == IOSPushRelay.shared.operatorID, IOSPushRelay.shared.pairingWaiting {
+                await sync.exchangePushPairing(peer: peer, name: name)
+            }
+            #endif
+            do {
+                try await sync.sync(peer: peer, name: name, status: status, onSending: { id, sending in
+                    if sending { diskSending.insert(id) }
+                    else { diskSending.remove(id) }
+                }, onCall: { _ = acceptCall(peer, signal: $0) },
+                   publishPresence: UserDefaults.standard.object(forKey: "publishOnlinePresence") as? Bool ?? true,
+                   avatar: avatar, statusChanged: updatedAt, nickname: nickname, onProfile: { packet, date in
+                       if scope == nil { try? self.store?.confirmMutualContact(peer.id) }
+                       onProfile(peer.id, packet, date)
+                   },
+                   onMessage: { event in
+                       if scope == nil { try? self.store?.confirmMutualContact(peer.id) }
+                       onMessage?(peer.id, event)
+                   }, groupScope: scope,
+                   onPublished: { onPublished?($0) }) { version += 1 }
+            }
+            catch is CancellationError { return }
+            catch {
+                if let retry = DiskError.backgroundRetryNotice(for: error) {
+                    temporaryIssue = retry
+                } else {
+                    issues[peer.id] = error.localizedDescription
+                }
+                return
+            }
+            issues.removeValue(forKey: peer.id)
+        }
+        let preferred = peers.first { $0.0.id == focusedPeer }
+        let background = peers.filter { $0.0.id != focusedPeer }
+        await withTaskGroup(of: Void.self) { workers in
+            if let preferred, !background.isEmpty {
+                var backgroundFinished = false
+                workers.addTask { @MainActor in
+                    defer { backgroundFinished = true }
+                    for (peer, scope) in background { await exchange(peer, scope: scope) }
+                }
+                await exchange(preferred.0, scope: preferred.1)
+                while !backgroundFinished, !Task.isCancelled, self.sync === sync {
+                    do { try await Task.sleep(for: .milliseconds(1500)) } catch { break }
+                    guard !backgroundFinished else { break }
+                    await exchange(preferred.0, scope: preferred.1)
+                }
+            } else {
+                for lane in 0..<2 {
+                    let assigned = peers.enumerated().filter { $0.offset % 2 == lane }.map(\.element)
+                    workers.addTask { @MainActor in
+                        for (peer, scope) in assigned { await exchange(peer, scope: scope) }
+                    }
+                }
+            }
+        }
+        guard !Task.isCancelled, self.sync === sync else { return }
+        if peerIssues != issues { peerIssues = issues }
+        let issue = issues.values.sorted().first ?? temporaryIssue ?? ""
+        if lastIssue != issue { lastIssue = issue }
+        if UserDefaults.standard.bool(forKey: "autoCleanDeliveredDiskCopies"), Date() >= nextQuotaCheck, let account {
+            nextQuotaCheck = .now.addingTimeInterval(900)
+            let api = DiskAPI(token: account.token)
+            if let space = try? await api.space(), space.critical, self.account == account, !Task.isCancelled {
+                _ = try? await cleanDiskCopies()
+            }
+        }
+    }
+
+    func cleanDiskCopies() async throws -> Int {
+        guard !cleaningDisk else { return 0 }
+        guard let account, let store, let own = crypto?.id else { throw ImportError.transport }
+        cleaningDisk = true
+        defer { cleaningDisk = false }
+        let api = DiskAPI(token: account.token)
+        let candidates = try store.diskCleanupCandidates(own: own, now: .now)
+        var removed = 0
+        for row in candidates {
+            let folder = CloudPayload.mailbox(sender: own, recipient: row.peer)
+            let count = max(1, row.attempt)
+            guard count <= 16 else { continue }
+            for attempt in 0..<count {
+                try Task.checkCancellation()
+                guard self.account == account, removed < 4 else { return removed }
+                let id = attempt == 0 ? row.eventID : CloudPayload.stableID("retry:\(row.eventID):\(attempt)")
+                if try await api.removeDeliveredCopy(account: account, mailbox: folder, packetID: id) { removed += 1 }
+            }
+            try store.markDiskCopyPruned(row)
+        }
+        return removed
+    }
+
+    private func rebuildSync() {
+        guard let account, !account.publicURL.isEmpty, let crypto, let store else { return }
+        sync = CloudSync(mailbox: DiskAPI(token: account.token), store: store, crypto: crypto, account: account)
+        sync?.direct = direct
+    }
+}
+
+
+extension CloudSession {
+    private func groupJoinIdentity(name: String) throws -> (CloudCrypto, Invitation) {
+        guard diskSignedIn, let account, let crypto else { throw GroupJoinError.disk }
+        let raw = try Invitation.create(name: name, hosts: [], key: crypto.signing,
+                                        cloud: (account.publicURL, crypto.publicKey))
+        return (crypto, try Invitation.parse(raw, own: ""))
+    }
+
+    #if os(iOS)
+    var contactHostingKey: String {
+        "contacts/" + (identityID ?? "")
+    }
+
+    private var legacyGroupHostingKey: String { "groups/" + (identityID ?? "") }
+
+    var sharedHosting: GroupJoinHostingRecord? {
+        guard identityID != nil else { return nil }
+        return GroupJoinHostingRecord.load(group: contactHostingKey)
+    }
+
+    var defaultGroupHostingKey: String {
+        sharedHosting?.useForGroups == true ? contactHostingKey : legacyGroupHostingKey
+    }
+
+    var defaultGroupHosting: GroupJoinHostingRecord? {
+        guard identityID != nil else { return nil }
+        return GroupJoinHostingRecord.load(group: defaultGroupHostingKey)
+    }
+
+    func groupHostingKey(for group: String) -> String {
+        if let separate = GroupJoinHostingRecord.load(group: group) {
+            if let shared = sharedHosting, shared.useForGroups == true, shared.origin == separate.origin { return contactHostingKey }
+            return group
+        }
+        return defaultGroupHostingKey
+    }
+
+    func groupHosting(for group: String) -> GroupJoinHostingRecord? {
+        GroupJoinHostingRecord.load(group: groupHostingKey(for: group))
+    }
+
+    var contactHosting: GroupJoinHostingRecord? {
+        guard identityID != nil else { return nil }
+        guard let record = sharedHosting, record.useForContacts != false,
+              (try? GroupJoinAddress.server(record.origin)) == record.origin,
+              (32...256).contains(record.provision.utf8.count) else { return nil }
+        return record
+    }
+
+    private var existingGroupHostingKey: String? {
+        if GroupJoinHostingRecord.load(group: legacyGroupHostingKey) != nil { return legacyGroupHostingKey }
+        guard let own = identityID, let groups = try? store?.groups() else { return nil }
+        return groups.first { $0.owner == own && GroupJoinHostingRecord.load(group: $0.id) != nil }?.id
+    }
+
+    // Keep already issued links and separately configured group servers usable. Only common settings migrate.
+    func prepareSharedHosting() -> GroupJoinHostingRecord? {
+        guard let own = identityID else { return nil }
+        let migratedKey = "sharedHostingMigrated/" + own
+        let legacyKey = existingGroupHostingKey
+        let legacy = legacyKey.flatMap { GroupJoinHostingRecord.load(group: $0) }
+        if var record = sharedHosting {
+            if record.useForContacts == nil || record.useForGroups == nil {
+                record.useForContacts = record.useForContacts ?? true
+                record.useForGroups = record.useForGroups ?? (legacy == nil || legacy?.origin == record.origin)
+            }
+            if record.useForGroups == true { consolidateGroupHosting(record: &record, own: own) }
+            try? record.save(group: contactHostingKey)
+            UserDefaults.standard.set(true, forKey: migratedKey)
+            return record
+        }
+        guard !UserDefaults.standard.bool(forKey: migratedKey) else { return nil }
+        guard var record = legacy, let legacyKey else { return nil }
+        record.useForContacts = false
+        record.useForGroups = true
+        do {
+            if let session = try ProfileKey.read("pythonanywhere-web-session:" + legacyKey) {
+                try ProfileKey.replace(session, account: "pythonanywhere-web-session:" + contactHostingKey,
+                                       accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
+            }
+            try record.save(group: contactHostingKey)
+            consolidateGroupHosting(record: &record, own: own)
+            UserDefaults.standard.set(true, forKey: migratedKey)
+        } catch { return nil }
+        return record
+    }
+
+    private func consolidateGroupHosting(record: inout GroupJoinHostingRecord, own: String) {
+        let groups = (try? store?.groups()) ?? []
+        let keys = [legacyGroupHostingKey] + groups.filter { $0.owner == own }.map(\.id)
+        let destination = "pythonanywhere-web-session:" + contactHostingKey
+        for key in keys {
+            guard let duplicate = GroupJoinHostingRecord.load(group: key), duplicate.origin == record.origin,
+                  duplicate.provision == record.provision, duplicate.user == record.user,
+                  duplicate.token == record.token else { continue }
+            if record.automaticRenewalDays == nil, duplicate.automaticRenewalDays != nil {
+                record.automaticRenewalDays = duplicate.automaticRenewalDays
+                record.nextRenewal = duplicate.nextRenewal
+                record.lastRenewalAttempt = duplicate.lastRenewalAttempt
+                record.renewalIssue = duplicate.renewalIssue
+                record.webSessionConfirmedAt = duplicate.webSessionConfirmedAt
+            }
+            do {
+                if try ProfileKey.read(destination) == nil,
+                   let session = try ProfileKey.read("pythonanywhere-web-session:" + key) {
+                    try ProfileKey.replace(session, account: destination, accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
+                }
+                try record.save(group: contactHostingKey)
+                try GroupJoinHostingRecord.remove(group: key)
+            } catch { continue }
+        }
+    }
+
+    var pendingContactReviews: [PublicGroupReview] {
+        let deciding = Set(contactInvitations.decisions.map(\.id))
+        return contactInvitations.reviews.filter { !deciding.contains($0.id) }
+    }
+
+    var hasContactInvitationsToManage: Bool {
+        contactInvitations.links.contains(where: \.reviewable) ||
+            !pendingContactReviews.isEmpty || !contactInvitations.decisions.isEmpty
+    }
+
+    private var hostingRenewalKeys: [String] {
+        guard let own = identityID else { return [] }
+        let groups = (try? store?.groups()) ?? []
+        return Array(Set([contactHostingKey, defaultGroupHostingKey] + groups.filter { $0.owner == own && !$0.closed }.map { groupHostingKey(for: $0.id) })).filter {
+            guard let record = GroupJoinHostingRecord.load(group: $0) else { return false }
+            return record.user != nil && record.token != nil && record.webURL != nil
+        }
+    }
+
+    var hasHostingRenewals: Bool { !hostingRenewalKeys.isEmpty }
+
+    func tickHostingRenewals() async {
+        guard identityID != nil, .now >= nextHostingRenewalPoll else { return }
+        nextHostingRenewalPoll = .now.addingTimeInterval(3600)
+        for key in hostingRenewalKeys {
+            guard !Task.isCancelled else { return }
+            await PythonAnywhereAutoRenewal.check(group: key)
+            await PythonAnywhereAutoRenewal.refreshStatus(group: key)
+        }
+    }
+
+    private func persistContactInvitations(_ state: PublicContactInvitations, own: String) throws {
+        guard identityID == own else { throw GroupJoinError.access }
+        try state.save(own: own)
+        contactInvitations = state
+    }
+
+    func refreshContactHostingExpiry(force: Bool = true, interval: TimeInterval = 24 * 3600) async throws -> GroupJoinHostingRecord {
+        guard let record = sharedHosting, record.user != nil, record.token != nil else { throw GroupJoinError.server }
+        guard !contactExpiryBusy else { return record }
+        contactExpiryBusy = true
+        defer { contactExpiryBusy = false }
+        let key = contactHostingKey
+        let updated = try await record.refreshedExpiry(force: force, interval: interval)
+        guard key == contactHostingKey, var current = sharedHosting,
+              current.origin == record.origin, current.user == record.user,
+              current.token == record.token, current.provision == record.provision else { throw GroupJoinError.conflict }
+        current.expiry = updated.expiry
+        current.lastExpiryCheck = updated.lastExpiryCheck
+        try current.save(group: key)
+        return current
+    }
+
+    func createContactLink(duration: GroupJoinDuration, name: String) async throws -> PublicGroupLink {
+        let (crypto, admin) = try groupJoinIdentity(name: name)
+        guard let hosting = contactHosting else { throw GroupJoinError.server }
+        guard !contactBrokerBusy else { throw GroupJoinError.conflict }
+        contactBrokerBusy = true
+        defer { contactBrokerBusy = false }
+        let client = PublicGroupJoinClient()
+        if let active = contactInvitations.links.first(where: \.active) { return active }
+        try await PythonAnywhereHosting.check(hosting.origin, contact: true)
+        let draft: PublicGroupLink
+        if let saved = contactInvitations.links.first(where: \.creating) {
+            guard try GroupJoinAddress.parse(saved.url).origin == hosting.origin, saved.duration == duration.rawValue else {
+                throw GroupJoinError.conflict
+            }
+            draft = saved
+        } else {
+            draft = try client.draftContact(origin: hosting.origin, admin: admin, duration: duration, crypto: crypto)
+            var state = contactInvitations
+            state.links.removeAll { !$0.creating && !$0.reviewable }
+            guard state.links.count < 64 else { throw GroupJoinError.capacity }
+            state.links.append(draft)
+            try persistContactInvitations(state, own: crypto.id)
+        }
+        do {
+            let link = try await client.create(draft, group: String(crypto.id.prefix(32)), provision: hosting.provision, crypto: crypto)
+            var state = contactInvitations
+            state.links = state.links.map { $0.url == link.url ? link : $0 }
+            if link.expires == nil { state.automatic = false }
+            try persistContactInvitations(state, own: crypto.id)
+            return link
+        } catch GroupJoinError.http(403, _) {
+            var state = contactInvitations
+            state.links.removeAll { $0.url == draft.url && $0.creating }
+            try persistContactInvitations(state, own: crypto.id)
+            throw GroupJoinError.http(403, "provisioning_required")
+        }
+    }
+
+    func revokeContactLink(_ link: PublicGroupLink) async throws {
+        guard let crypto, contactInvitations.links.contains(link), !contactBrokerBusy else { throw GroupJoinError.access }
+        contactBrokerBusy = true
+        defer { contactBrokerBusy = false }
+        let revoked = try await PublicGroupJoinClient().revoke(link, crypto: crypto)
+        var state = contactInvitations
+        state.links = state.links.map { $0.url == revoked.url ? revoked : $0 }
+        state.automatic = false
+        try persistContactInvitations(state, own: crypto.id)
+    }
+
+    func setAutomaticContactApproval(_ enabled: Bool) throws {
+        guard let own = identityID, !enabled || contactInvitations.links.contains(where: {
+            $0.active && $0.expires != nil
+        }) else { throw GroupJoinError.access }
+        var state = contactInvitations
+        state.automatic = enabled
+        try persistContactInvitations(state, own: own)
+    }
+
+    func saveContactInvitation(_ invite: Invitation, mutual: Bool = false) throws {
+        guard let own = identityID else { throw ImportError.invalid }
+        try localChange { try $0.saveVerifiedContact(invite, own: own, mutual: mutual) }
+        if mutual && !invite.isPostQuantum { direct?.request(invite.id) }
+    }
+
+    func applyToContact(_ preview: PublicGroupPreview, name: String) async throws {
+        let (crypto, guest) = try groupJoinIdentity(name: name)
+        guard preview.address.contact, preview.descriptor.contact == true, !contactBrokerBusy else { throw GroupJoinError.conflict }
+        contactBrokerBusy = true
+        defer { contactBrokerBusy = false }
+        let outgoing: PublicContactApplication
+        if let prior = contactInvitations.applications.first(where: {
+            $0.descriptor.admin.id == preview.descriptor.admin.id && ["unsent", "pending"].contains($0.application.state)
+        }) {
+            guard prior.descriptor.admin.signingKey == preview.descriptor.admin.signingKey else { throw GroupJoinError.link }
+            outgoing = prior
+        } else {
+            let client = PublicGroupJoinClient()
+            let application = try client.application(for: preview, guest: guest, crypto: crypto)
+            outgoing = .init(descriptor: preview.descriptor, application: application, created: .now)
+            var state = contactInvitations
+            state.applications.removeAll { $0.application.state == "approved" || $0.created.addingTimeInterval(30 * 86400) < .now }
+            guard state.applications.count < 64 else { throw GroupJoinError.capacity }
+            state.applications.append(outgoing)
+            try persistContactInvitations(state, own: crypto.id)
+        }
+        try await updateContactApplication(outgoing, crypto: crypto)
+    }
+
+    func decideContactApplication(_ review: PublicGroupReview, approve: Bool) async throws {
+        guard let crypto, !contactBrokerBusy,
+              contactInvitations.reviews.contains(review) else { throw GroupJoinError.conflict }
+        if approve && !diskSignedIn { throw GroupJoinError.disk }
+        contactBrokerBusy = true
+        defer { contactBrokerBusy = false }
+        let decision = PublicGroupDecision(review: review, approve: approve)
+        try queueContactDecision(decision, own: crypto.id)
+        try await sendContactDecision(decision, crypto: crypto)
+    }
+
+    private func queueContactDecision(_ decision: PublicGroupDecision, own: String) throws {
+        var state = contactInvitations
+        if let prior = state.decisions.first(where: { $0.id == decision.id }) {
+            guard prior == decision else { throw GroupJoinError.conflict }
+        } else { state.decisions.append(decision) }
+        try persistContactInvitations(state, own: own)
+    }
+
+    private func sendContactDecision(_ decision: PublicGroupDecision, crypto: CloudCrypto) async throws {
+        guard contactInvitations.decisions.contains(decision), identityID == crypto.id else { throw GroupJoinError.access }
+        if decision.approve {
+            guard diskSignedIn else { throw GroupJoinError.disk }
+            try saveContactInvitation(decision.review.guest)
+        }
+        do {
+            try await PublicGroupJoinClient().decide(decision, crypto: crypto)
+        } catch GroupJoinError.http(let code, let reason) where ["application_not_found", "link_not_found", "link_inactive", "decision_conflict", "owner_required"].contains(reason) {
+            var state = contactInvitations
+            state.decisions.removeAll { $0.id == decision.id }
+            state.reviews.removeAll { $0.id == decision.id }
+            try persistContactInvitations(state, own: crypto.id)
+            throw GroupJoinError.http(code, reason)
+        }
+        if decision.approve { try saveContactInvitation(decision.review.guest, mutual: true) }
+        var state = contactInvitations
+        state.decisions.removeAll { $0.id == decision.id }
+        state.reviews.removeAll { $0.id == decision.id }
+        try persistContactInvitations(state, own: crypto.id)
+    }
+
+    private func updateContactApplication(_ outgoing: PublicContactApplication, crypto: CloudCrypto) async throws {
+        var result: String
+        do {
+            result = try await PublicGroupJoinClient().updateContact(outgoing, crypto: crypto)
+        } catch GroupJoinError.http(let code, let reason) where code == 410 || (code == 409 && reason == "application_exists") {
+            result = "closed"
+        }
+        if result == "approved" { try saveContactInvitation(outgoing.descriptor.admin, mutual: true) }
+        var state = contactInvitations
+        guard let index = state.applications.firstIndex(where: { $0.id == outgoing.id }) else { return }
+        state.applications[index].application.state = result
+        try persistContactInvitations(state, own: crypto.id)
+    }
+
+    func refreshContactInvitations() async {
+        guard let crypto, diskSignedIn, !contactBrokerBusy else { return }
+        contactBrokerBusy = true
+        defer { contactBrokerBusy = false }
+        var issue = ""
+        for decision in contactInvitations.decisions.prefix(4) {
+            do { try await sendContactDecision(decision, crypto: crypto) }
+            catch { issue = error.localizedDescription }
+        }
+        let pending = contactInvitations.applications.filter { ["unsent", "pending"].contains($0.application.state) }
+        if !pending.isEmpty {
+            let batch = (0..<min(4, pending.count)).map { pending[(contactApplicantCursor + $0) % pending.count] }
+            contactApplicantCursor = (contactApplicantCursor + batch.count) % pending.count
+            for outgoing in batch {
+                do { try await updateContactApplication(outgoing, crypto: crypto) }
+                catch { issue = error.localizedDescription }
+            }
+        }
+        let links = contactInvitations.links.filter(\.reviewable)
+        if !links.isEmpty {
+            let batch = (0..<min(4, links.count)).map { links[(contactReviewCursor + $0) % links.count] }
+            contactReviewCursor = (contactReviewCursor + batch.count) % links.count
+            for link in batch {
+                do {
+                    let reviews = try await PublicGroupJoinClient().reviews(link, group: String(crypto.id.prefix(32)), crypto: crypto)
+                    var state = contactInvitations
+                    state.reviews.removeAll { $0.url == link.url }
+                    state.reviews += reviews
+                    try persistContactInvitations(state, own: crypto.id)
+                    if state.automatic, contactHosting != nil, link.active, link.expires != nil {
+                        for review in reviews.prefix(4) where !state.decisions.contains(where: { $0.id == review.id }) {
+                            let decision = PublicGroupDecision(review: review, approve: true)
+                            try queueContactDecision(decision, own: crypto.id)
+                            try await sendContactDecision(decision, crypto: crypto)
+                        }
+                    }
+                } catch { issue = error.localizedDescription }
+            }
+        }
+        contactInvitationIssue = issue
+    }
+
+    func tickContactInvitations() async {
+        guard .now >= nextContactBrokerPoll else { return }
+        nextContactBrokerPoll = .now.addingTimeInterval(15)
+        if .now >= nextContactExpiryPoll, let record = sharedHosting, record.user != nil, record.token != nil,
+           record.lastExpiryCheck.map({ Date.now.timeIntervalSince($0) >= 24 * 3600 }) ?? true {
+            nextContactExpiryPoll = .now.addingTimeInterval(24 * 3600)
+            _ = try? await refreshContactHostingExpiry(force: false, interval: 24 * 3600)
+        }
+        guard !contactInvitations.links.isEmpty || !contactInvitations.applications.isEmpty ||
+              !contactInvitations.decisions.isEmpty else { return }
+        await refreshContactInvitations()
+    }
+
+    #endif
+
+    func createGroupLink(group id: String, origin: String, duration: GroupJoinDuration, provision: String,
+                         name: String) async throws -> PublicGroupLink {
+        let (crypto, admin) = try groupJoinIdentity(name: name)
+        guard let group = try store?.group(id), group.owner == crypto.id, !group.closed, !group.invited else {
+            throw GroupJoinError.access
+        }
+        guard groupBrokerBusy.insert(id).inserted else { throw GroupJoinError.conflict }
+        defer { groupBrokerBusy.remove(id) }
+        let client = PublicGroupJoinClient()
+        let server = try GroupJoinAddress.server(origin)
+        if let active = group.publicLinks?.first(where: \.active) { return active }
+        let draft: PublicGroupLink
+        if let previous = group.publicLinks?.first(where: \.creating) {
+            guard try GroupJoinAddress.parse(previous.url).origin == server, previous.duration == duration.rawValue else {
+                throw GroupJoinError.conflict
+            }
+            draft = previous
+        } else {
+            draft = try client.draft(group: group, origin: server, admin: admin, duration: duration, crypto: crypto)
+            try localChange { try $0.savePublicLink(draft, group: id, own: crypto.id) }
+        }
+        do {
+            let link = try await client.create(draft, group: id, provision: provision, crypto: crypto)
+            try localChange { try $0.savePublicLink(link, group: id, own: crypto.id) }
+            return link
+        } catch GroupJoinError.http(403, "provisioning_required") {
+            try localChange { try $0.discardPublicLinkDraft(draft.url, group: id, own: crypto.id) }
+            throw GroupJoinError.http(403, "provisioning_required")
+        }
+    }
+
+    func revokeGroupLink(_ link: PublicGroupLink, group id: String) async throws {
+        guard let crypto, try store?.group(id)?.owner == crypto.id else { throw GroupJoinError.access }
+        guard groupBrokerBusy.insert(id).inserted else { throw GroupJoinError.conflict }
+        defer { groupBrokerBusy.remove(id) }
+        let result = try await PublicGroupJoinClient().revoke(link, crypto: crypto)
+        try localChange { try $0.savePublicLink(result, group: id, own: crypto.id) }
+    }
+
+    func applyToGroup(_ preview: PublicGroupPreview, name: String) async throws {
+        let (crypto, guest) = try groupJoinIdentity(name: name)
+        guard !preview.address.contact else { throw GroupJoinError.link }
+        let id = preview.descriptor.group
+        guard groupBrokerBusy.insert(id).inserted else { throw GroupJoinError.conflict }
+        defer { groupBrokerBusy.remove(id) }
+        let client = PublicGroupJoinClient()
+        let application: PublicGroupApplication
+        if let current = try store?.group(id), let queued = current.publicApplication,
+           queued.url == preview.address.link, queued.state != "declined", queued.state != "closed" {
+            application = queued
+        } else {
+            application = try client.application(for: preview, guest: guest, crypto: crypto)
+            try localChange { try $0.preparePublicApplication(application, preview: preview, own: crypto.id) }
+        }
+        try await updateGroupApplication(application, group: id, crypto: crypto)
+    }
+
+    func groupJoinReviews(group id: String) async throws -> [PublicGroupReview] {
+        guard let crypto, let group = try store?.group(id), group.owner == crypto.id, !group.closed else {
+            throw GroupJoinError.access
+        }
+        let client = PublicGroupJoinClient()
+        var result: [PublicGroupReview] = []
+        for link in (group.publicLinks ?? []).filter(\.reviewable) {
+            do {
+                result += try await client.reviews(link, group: id, crypto: crypto)
+            } catch GroupJoinError.http(404, _) where !link.active {}
+        }
+        let count = result.count
+        if groupJoinReviewCounts[id] != count { groupJoinReviewCounts[id] = count }
+        return result
+    }
+
+    func decideGroupApplication(_ review: PublicGroupReview, group id: String, approve: Bool) async throws {
+        guard let crypto else { throw GroupJoinError.access }
+        if approve && !diskSignedIn { throw GroupJoinError.disk }
+        guard groupBrokerBusy.insert(id).inserted else { throw GroupJoinError.conflict }
+        defer { groupBrokerBusy.remove(id) }
+        let decision = PublicGroupDecision(review: review, approve: approve)
+        try localChange { try $0.queuePublicDecision(decision, group: id, own: crypto.id) }
+        try await sendGroupDecision(decision, group: id, crypto: crypto)
+        if let count = groupJoinReviewCounts[id], count > 0 { groupJoinReviewCounts[id] = count - 1 }
+    }
+
+    func tickGroupInvitations() async {
+        guard let crypto, diskSignedIn, .now >= nextGroupBrokerPoll else { return }
+        nextGroupBrokerPoll = .now.addingTimeInterval(20)
+        let groups = (try? store?.groups()) ?? []
+        let reviewable = groups.filter { $0.owner == crypto.id && $0.publicLinks?.contains(where: \.reviewable) == true }
+        if !reviewable.isEmpty {
+            let group = reviewable[groupReviewCursor % reviewable.count]
+            groupReviewCursor = (groupReviewCursor + 1) % reviewable.count
+            if !groupBrokerBusy.contains(group.id) { _ = try? await groupJoinReviews(group: group.id) }
+        }
+        let pending = groups.filter {
+            if let application = $0.publicApplication, ["unsent", "pending"].contains(application.state) { return true }
+            return $0.owner == crypto.id && !$0.closed && $0.publicDecisions?.isEmpty == false
+        }
+        guard !pending.isEmpty else { return }
+        let group = pending[groupBrokerCursor % pending.count]
+        groupBrokerCursor = (groupBrokerCursor + 1) % pending.count
+        guard groupBrokerBusy.insert(group.id).inserted else { return }
+        defer { groupBrokerBusy.remove(group.id) }
+        if let application = group.publicApplication {
+            try? await updateGroupApplication(application, group: group.id, crypto: crypto)
+        } else if let decision = group.publicDecisions?.first {
+            try? await sendGroupDecision(decision, group: group.id, crypto: crypto)
+        }
+    }
+
+    private func updateGroupApplication(_ application: PublicGroupApplication, group: String, crypto: CloudCrypto) async throws {
+        do {
+            let state = try await PublicGroupJoinClient().update(application, crypto: crypto)
+            if application.state != state {
+                try localChange { try $0.updatePublicApplication(group, request: application.id, state: state) }
+            }
+        } catch GroupJoinError.http(let code, let reason) where code == 410 || (code == 409 && reason == "application_exists") {
+            try localChange { try $0.updatePublicApplication(group, request: application.id, state: "closed") }
+            throw GroupJoinError.http(code, reason)
+        }
+    }
+
+    private func sendGroupDecision(_ decision: PublicGroupDecision, group: String, crypto: CloudCrypto) async throws {
+        do {
+            try await PublicGroupJoinClient().decide(decision, crypto: crypto)
+        } catch GroupJoinError.http(let code, let reason) where [404, 409].contains(code) {
+            try localChange { try $0.finishPublicDecision(decision, group: group, own: crypto.id, accepted: false) }
+            throw GroupJoinError.http(code, reason)
+        }
+        try localChange { try $0.finishPublicDecision(decision, group: group, own: crypto.id) }
+    }
+}

@@ -1,0 +1,4 @@
+module SubmarineXWing {
+    header "SubmarineXWing.h"
+    export *
+}

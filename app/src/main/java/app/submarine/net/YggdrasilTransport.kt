@@ -7,6 +7,7 @@ import app.submarine.core.MAX_ATTACHMENT
 import app.submarine.core.MAX_ENVELOPE
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import app.submarine.BackgroundConnection
 import app.submarine.core.ChatIdlePolicy
 import app.submarine.core.CallSignal
@@ -375,25 +376,35 @@ internal class YggdrasilTransport(
         } finally { sending.remove(event.id) }
     }
 
-    suspend fun sendAttachment(peer:Peer,event:Event):Boolean = withContext(Dispatchers.IO) {
-        val file=event.attachment ?: return@withContext false
+    internal fun attachmentRouteToken(peer:String):String? {
+        if(!hasActiveRoute(peer)) return null
+        val endpoint=peers[peer]?.takeIf { it.attachments && it.expiresAt>SystemClock.elapsedRealtime() } ?: return null
+        val connected=active.value[peer] ?: return null
+        return "${endpoint.destination}:${connected.since}"
+    }
+
+    internal suspend fun sendAttachment(peer:Peer,event:Event):DirectAttachmentAttempt = withContext(Dispatchers.IO) {
+        val file=event.attachment ?: return@withContext DirectAttachmentAttempt.UNAVAILABLE
         val state=repo.state.value
+        if(event.id in state.delivered) return@withContext DirectAttachmentAttempt.DELIVERED
         if(event.kind !in setOf(Kind.MESSAGE,Kind.EDIT) || file.size !in 1..MAX_ATTACHMENT ||
             state.peers.none { it.id==peer.id } || event.chatId!=peer.id || event.id !in state.outbox ||
-            !hasActiveRoute(peer.id) || peers[peer.id]?.takeIf { it.expiresAt>SystemClock.elapsedRealtime() }?.attachments!=true ||
-            !sendingAttachment.tryAcquire()) return@withContext false
+            !hasActiveRoute(peer.id) || peers[peer.id]?.takeIf { it.expiresAt>SystemClock.elapsedRealtime() }?.attachments!=true)
+            return@withContext DirectAttachmentAttempt.UNAVAILABLE
+        if(event.id in attachmentTransfers.value) return@withContext DirectAttachmentAttempt.IN_PROGRESS
+        if(!sendingAttachment.tryAcquire()) return@withContext DirectAttachmentAttempt.BUSY
         attachmentTransfers.update { it+event.id }
         try {
-            val source=local ?: return@withContext false
-            val target=destination(peer,SystemClock.elapsedRealtime()) ?: return@withContext false
+            val source=local ?: return@withContext DirectAttachmentAttempt.UNAVAILABLE
+            val target=destination(peer,SystemClock.elapsedRealtime()) ?: return@withContext DirectAttachmentAttempt.UNAVAILABLE
             val bytes=repo.attachmentBytes(repo.identity.id,file)
             val packet=Packet(name=state.name,status=state.publishedStatus(),event=event,data=Base64.encodeToString(bytes,Base64.NO_WRAP))
             val sealed=repo.cloudCrypto.encrypt(peer,codec.encodeToString(Packet.serializer(),packet).encodeToByteArray())
             val sent=sealed.size<=MAX_ENVELOPE && transmit(peer,source,target,waitForRoute=false,sealed=sealed,id=event.id,
                 maySend={ event.id in repo.state.value.outbox },isolated=true,onFlushed={ flushedAttachments.update { it+event.id } })
             if(sent) repo.acknowledge(event,MessageRoute.YGGDRASIL)
-            sent
-        } catch(e:CancellationException) { throw e } catch(_:Exception) { false }
+            if(sent || event.id in repo.state.value.delivered) DirectAttachmentAttempt.DELIVERED else DirectAttachmentAttempt.FAILED
+        } catch(e:CancellationException) { throw e } catch(_:Exception) { DirectAttachmentAttempt.FAILED }
         finally {
             attachmentTransfers.update { it-event.id };flushedAttachments.update { it-event.id }
             sendingAttachment.release()
@@ -439,7 +450,7 @@ internal class YggdrasilTransport(
             val connection=openSocket(peer.id,destination,source,waitForRoute) ?: return false
             return coroutineScope {
                 val timeout=launch(Dispatchers.IO) {
-                    delay(30_000)
+                    delay(75_000)
                     runCatching { connection.socket.close() }
                 }
                 try { if(eligible()) exchange(connection,source,sealed,id,cache=false,onFlushed=onFlushed) else false }
@@ -508,7 +519,7 @@ internal class YggdrasilTransport(
         try {
             if(connection.idle.expired(SystemClock.elapsedRealtime(),focusedPeer==connection.peer,connection.remoteOpen,
                     repo.state.value.chatIdlePolicy,connection.remotePolicy)) return false
-            socket.soTimeout=if(sealed.size>MAX_YGG_PACKET) 15_000 else 2_500
+            socket.soTimeout=if(sealed.size>MAX_YGG_PACKET) 45_000 else 2_500
             DataOutputStream(socket.outputStream).apply {
                 writeInt(sealed.size)
                 write(sealed)
@@ -738,8 +749,11 @@ internal class YggdrasilTransport(
             }
             require(size in 1..(if(personal) MAX_ENVELOPE else MAX_YGG_PACKET))
             val large=size>MAX_YGG_PACKET
-            if(large && !receivingAttachment.tryAcquire()) return
+            val transferStarted=SystemClock.elapsedRealtime()
+            if(large) repo.anonymousIncomingAttachment(identity,true)
+            var acquired=false
             try {
+            if(large && withTimeoutOrNull(30_000L) { receivingAttachment.acquire();acquired=true;true }!=true) return
             val sealed=ByteArray(size).also { input.readFully(it) }
             val packet=codec.decodeFromString(Packet.serializer(),repo.cloudCrypto.decrypt(peer,sealed).decodeToString())
             if(!enabled() || packet.macros!=null) return
@@ -766,6 +780,8 @@ internal class YggdrasilTransport(
                 if(attachment!=null) {
                     if(!personal || event.kind !in setOf(Kind.MESSAGE,Kind.EDIT) || packet.data==null ||
                         attachment.size !in 1..MAX_ATTACHMENT) return
+                    if(event.kind==Kind.MESSAGE) repo.expectIncomingAttachment(identity,event.id,text=event.text,
+                        immediate=SystemClock.elapsedRealtime()-transferStarted>=700)
                 } else if(large || packet.data!=null || !event.canUseInternetMessages() || (!personal && !event.isDirectGroupTraffic())) return
                 repo.receive(peer.id,packet).acknowledgment
             } ?: return
@@ -779,7 +795,10 @@ internal class YggdrasilTransport(
                 writeIdlePolicy(localPolicy)
                 flush()
             }
-            } finally { if(large) receivingAttachment.release() }
+            } finally {
+                if(large) repo.anonymousIncomingAttachment(identity,false)
+                if(acquired) receivingAttachment.release()
+            }
         }
     }
 

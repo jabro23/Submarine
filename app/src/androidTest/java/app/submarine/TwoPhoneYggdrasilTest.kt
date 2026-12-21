@@ -16,6 +16,7 @@ import app.submarine.core.newId
 import app.submarine.core.messages
 import app.submarine.data.Repository
 import app.submarine.net.EmbeddedYggdrasil
+import app.submarine.net.DirectAttachmentAttempt
 import app.submarine.net.Identity
 import app.submarine.net.YggdrasilTransport
 import app.submarine.net.isYggNode
@@ -162,7 +163,7 @@ class TwoPhoneYggdrasilTest {
                 repo.send(peer,"yggdrasil-attachment-$role",attachment=attachment)
                 val event=repo.state.value.events.last()
                 withTimeout(25_000) {
-                    while(!transport.sendAttachment(remote,event)) delay(500)
+                    while(transport.sendAttachment(remote,event)!=DirectAttachmentAttempt.DELIVERED) delay(500)
                 }
                 val incoming=withTimeout(35_000) {
                     repo.state.first { state -> state.events.any { it.origin==peer && it.attachment!=null } }

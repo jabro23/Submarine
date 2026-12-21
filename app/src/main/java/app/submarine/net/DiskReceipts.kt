@@ -78,6 +78,22 @@ internal class DiskReceipts(context:Context,name:String="disk-receipts.db") : SQ
         known.put(key,true)
     }
 
+    /** One repair per mailbox event, retained even if the package needs repeated download attempts. */
+    @Synchronized fun reopenMissingEvent(peer:String,id:String):Boolean {
+        val repair=packetKey("repair:$peer:$id")
+        val names=listOf("$peer:$id.bin","$peer:$id.meta").map(::packetKey)
+        val db=writableDatabase
+        db.beginTransaction()
+        try {
+            if(!insert(db,repair)) { db.setTransactionSuccessful(); return false }
+            names.forEach { key -> db.delete("receipts","mailbox=? AND packet=?",arrayOf(mailbox,key)) }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        names.forEach(known::remove)
+        revision++
+        return true
+    }
+
     @Synchronized fun clear() {
         if(mailbox.isEmpty()) return
         writableDatabase.delete("receipts","mailbox=?",arrayOf(mailbox))

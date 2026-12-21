@@ -41,6 +41,12 @@ class EncryptedFiles(context: Context) {
     fun delete(name: String) { file(name).delete() }
     fun exists(name: String) = file(name).baseFile.exists() || File(file(name).baseFile.path + ".bak").exists()
     internal fun lastModified(name:String):Long = file(name).baseFile.lastModified()
+    internal fun recordSize(name:String):Long = file(name).baseFile.length()
+    internal fun touch(name:String) {
+        val target=file(name).baseFile
+        val now=System.currentTimeMillis()
+        if(target.isFile && now-target.lastModified()>60_000L) target.setLastModified(now)
+    }
     fun write(name: String, bytes: ByteArray) {
         require(bytes.size <= if(name.startsWith("file-")) MAX_ATTACHMENT else 8 * 1024 * 1024) { "Превышен лимит записи: $MAX_ATTACHMENT_MIB МБ вложения или 8 МБ истории" }
         val data = encrypt(name, bytes)

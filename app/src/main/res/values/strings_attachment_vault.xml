@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="attachment_vault_usage">Оригиналы на устройстве: %1$s\nПриватный архив на Диске: %2$s</string>
+    <string name="attachment_vault_auto">Автоматически переносить оригиналы в архив</string>
+    <string name="attachment_vault_auto_hint">После выбранного срока или при превышении лимита старые вложения освобождаются по мере подтверждения их зашифрованных копий на Диске. Отправка сообщений и звонки имеют приоритет.</string>
+    <string name="attachment_vault_limit">Лимит оригиналов: %1$s</string>
+    <string name="attachment_vault_unlimited">Без ограничения</string>
+    <string name="attachment_vault_progress">Проверено %1$d из %2$d · освобождено %3$s</string>
+    <string name="attachment_vault_cleaned">Освобождено оригиналов: %1$s. Сохранено локально: %2$d.</string>
+    <string name="attachment_vault_partial">Освобождено оригиналов: %1$s. Сохранено локально: %2$d. Очистка продолжится, когда Диск будет доступен.</string>
+    <string name="attachment_vault_pending">Очистка оригиналов ожидает продолжения. Неподтверждённые копии сохранены. При доступе к Диску операция возобновится автоматически.</string>
+    <string name="attachment_vault_clear_hint">Оригиналы удаляются с устройства после подтверждения зашифрованной копии в приватном архиве Яндекс Диска. Сообщения остаются, файлы подгружаются при просмотре. Незавершённые отправки, закреплённые групповые файлы и неподтверждённые копии сохраняются. Ненужные архивные объекты очищаются спустя 7 дней без ссылок.</string>
+    <string name="attachment_vault_countdown">Очистить через %1$d с</string>
+</resources>
