@@ -3,6 +3,7 @@ package app.submarine.ui
 import android.content.Context
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -189,13 +190,13 @@ private val weatherRefreshIntervals=listOf(0,5,10,15,30,60)
                         WeatherView.DAY -> {
                             displayedForecast?.current?.let { current -> item { WeatherCurrent(current) } }
                             days.firstOrNull { it.date==today }?.let { day -> item { WeatherDaily(day,"Сегодня") } }
-                            val todayHours=hours.filter { it.time.toLocalDate()==today }.take(8)
+                            val todayHours=hours.filter { it.time.toLocalDate()==today }
                             if(todayHours.isNotEmpty()) item {
                                 Text("Ближайшие часы",style=MaterialTheme.typography.titleSmall,modifier=Modifier.padding(top=4.dp))
                             }
-                            items(todayHours) { WeatherHourly(it,false) }
+                            if(todayHours.isNotEmpty()) item { WeatherHourlyRibbon(todayHours,false) }
                         }
-                        WeatherView.HOURS -> items(hours.take(48)) { WeatherHourly(it,true) }
+                        WeatherView.HOURS -> item { WeatherHourlyRibbon(hours.take(48),true) }
                         WeatherView.WEEK -> items(days.take(7),key={it.date.toString()}) { WeatherDaily(it) }
                         WeatherView.MONTH -> {
                             val detail=days.take(7)
@@ -330,19 +331,25 @@ private val weatherRefreshIntervals=listOf(0,5,10,15,30,60)
     }
 }
 
-@Composable private fun WeatherHourly(hour:WeatherHour,withDate:Boolean) {
-    WeatherCard {
-        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+@Composable private fun WeatherHourlyRibbon(hours:List<WeatherHour>,withDate:Boolean) {
+    val scroll=rememberLazyListState()
+    val colors=MaterialTheme.colorScheme
+    val fill=macroResultColor(false)
+    LazyRow(Modifier.fillMaxWidth().horizontalEdgeFade(scroll),state=scroll,
+        horizontalArrangement=Arrangement.spacedBy(6.dp),contentPadding=PaddingValues(horizontal=2.dp,vertical=4.dp)) {
+        items(hours,key={it.time.toString()}) { hour ->
             val (icon,label)=weatherCondition(hour.code,hour.daylight)
-            Icon(icon,null,Modifier.size(24.dp))
-            Column(Modifier.weight(1f)) {
-                val time=hour.time.format(weatherClock)
-                Text(if(withDate) "${hour.time.format(weatherDate)} · $time" else time,
-                    style=MaterialTheme.typography.titleSmall)
-                Text(listOfNotNull(label,hour.chance?.let { "Осадки $it%" }).joinToString(" · "),
-                    style=MaterialTheme.typography.labelSmall)
+            Surface(shape=RoundedCornerShape(14.dp),color=fill,contentColor=colors.onSurface,
+                border=BorderStroke(1.dp,lerp(fill.copy(alpha=1f),colors.onSurface,.15f))) {
+                Column(Modifier.widthIn(min=62.dp).padding(horizontal=8.dp,vertical=10.dp),
+                    horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                    if(withDate) Text(hour.time.format(DateTimeFormatter.ofPattern("dd.MM")),style=MaterialTheme.typography.labelSmall)
+                    Text(hour.time.format(weatherClock),style=MaterialTheme.typography.labelMedium)
+                    Text(weatherDegrees(hour.temperature),style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
+                    Icon(icon,label,Modifier.size(24.dp))
+                    Text(hour.chance?.let { "$it%" } ?: "—",style=MaterialTheme.typography.labelSmall)
+                }
             }
-            Text(weatherDegrees(hour.temperature),style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
         }
     }
 }

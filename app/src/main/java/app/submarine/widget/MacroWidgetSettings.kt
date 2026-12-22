@@ -146,7 +146,7 @@ open class MacroWidgetSettings:ComponentActivity() {
                                     WidgetSwitch("Объём осадков",options.rainAmount) { options=options.copy(rainAmount=it) }
                                 if(options.weatherMode!=WeatherWidgetMode.DAYS)
                                     WidgetSwitch("Вероятность осадков",options.precipitation) { options=options.copy(precipitation=it) }
-                                else Text("На широком виджете прогноз размещается в двух колонках. При небольшом размере доступна прокрутка.",style=MaterialTheme.typography.bodySmall)
+                                else Text("Все семь дней в одной строке. Для крупного текста увеличьте ширину виджета.",style=MaterialTheme.typography.bodySmall)
                             } else {
                                 Text(listOfNotNull(train.from?.name,train.to?.name.takeUnless { train.stationMode })
                                     .joinToString(" → ").ifBlank { "Выберите маршрут для этого виджета" })
@@ -159,8 +159,11 @@ open class MacroWidgetSettings:ComponentActivity() {
                                 WidgetSwitch("Платформа",options.trainPlatform) { options=options.copy(trainPlatform=it) }
                                 WidgetSwitch("Время в пути",options.trainDuration) { options=options.copy(trainDuration=it) }
                             }
-                            if(kind==MacroWidgetKind.TRAINS || options.weatherMode in listOf(WeatherWidgetMode.HOURS,WeatherWidgetMode.TODAY))
-                                WidgetOptions(if(kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.HOURS) "Количество часов" else "Строки",if(kind==MacroWidgetKind.TRAINS) listOf("1","2","3") else (1..4).map(Int::toString),
+                            if(kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.HOURS) {
+                                WidgetOptions("Часов в строке",(3..6).map(Int::toString),options.rowCount.coerceIn(3,6)-3) { options=options.copy(rowCount=it+3) }
+                                Text("Прогноз на 24 часа. Прокручивайте строки вверх и вниз.",style=MaterialTheme.typography.bodySmall)
+                            } else if(kind==MacroWidgetKind.TRAINS || options.weatherMode==WeatherWidgetMode.TODAY)
+                                WidgetOptions("Строки",if(kind==MacroWidgetKind.TRAINS) listOf("1","2","3") else (1..4).map(Int::toString),
                                     (options.rowCount-1).coerceIn(0,if(kind==MacroWidgetKind.TRAINS) 2 else 3)) { options=options.copy(rowCount=it+1) }
                             WidgetOptions("Автообновление",macroWidgetIntervals.map { if(it==0) "Вручную" else "$it мин" },
                                 macroWidgetIntervals.indexOf(options.minutes)) { options=options.copy(minutes=macroWidgetIntervals[it]) }
@@ -281,19 +284,20 @@ open class MacroWidgetSettings:ComponentActivity() {
                     if(options.humidity) add(MacroWidgetRow("Влажность","78%"))
                     if(options.dayRange) add(MacroWidgetRow("Мин. / макс.","1° / 5°"))
                     if(options.rainAmount) add(MacroWidgetRow("Осадки за день","1,2 мм"))
-                    if(options.precipitation) add(MacroWidgetRow("Осадки 20%",""))
+                    if(options.precipitation) add(MacroWidgetRow("Вероятность осадков","20%"))
                 }
-                WeatherWidgetMode.HOURS -> (0..3).map { hour ->
-                    val temp=if(options.fahrenheit) "${37+hour}°F" else "+${3+hour}°C"
+                WeatherWidgetMode.HOURS -> (0..23).map { hour ->
+                    val temp=if(options.fahrenheit) "${37+hour%8}°F" else "+${3+hour%5}°C"
                     val first=when(dayPart) {
                         WeatherDayPart.DAWN -> 6
                         WeatherDayPart.DAY -> 12
                         WeatherDayPart.DUSK -> 18
                         WeatherDayPart.NIGHT -> 0
                     }
-                    val daylight=dayPart!=WeatherDayPart.NIGHT
-                    MacroWidgetRow("%02d:00".format((first+hour)%24),if(options.precipitation) "$temp · Осадки ${hour*5}%" else temp,
-                        rightTemperature=temp,rightWeather=widgetWeatherIcon(listOf(0,2,3,61)[hour],daylight))
+                    val clock=(first+hour)%24
+                    val daylight=clock in 8..17
+                    MacroWidgetRow("%02d:00".format(clock),if(options.precipitation) "$temp · Осадки ${hour*5%100}%" else temp,
+                        rightTemperature=temp,rightWeather=widgetWeatherIcon(listOf(0,2,3,61)[hour%4],daylight))
                 }
                 WeatherWidgetMode.TODAY -> buildList {
                     val range=if(options.fahrenheit) "41° / 34°F" else "+5° / +1°C"
@@ -309,24 +313,49 @@ open class MacroWidgetSettings:ComponentActivity() {
                     }
                 }
             }
-            MacroWidgetCard((options.city?.name ?: "Город") + if(options.weatherMode==WeatherWidgetMode.HOURS) " · $unit" else "",rows,0,weather=previewWeather,dayPart=dayPart)
+            val suffix=when(options.weatherMode) {
+                WeatherWidgetMode.DAYS -> " · $temperature"
+                WeatherWidgetMode.HOURS -> " · $unit"
+                else -> ""
+            }
+            MacroWidgetCard((options.city?.name ?: "Город")+suffix,rows,0,weather=previewWeather,dayPart=dayPart)
         }
     }
     val views=remember(options,id,kind,weatherPreview,dayPart) { MacroWidgetState.views(context,id,kind,options,preview=sample) }
     AndroidView(factory={ host -> FrameLayout(host) },update={ host ->
         host.removeAllViews()
-        host.addView(views.apply(host.context,host),FrameLayout.LayoutParams(-1,-1))
+        val view=views.apply(host.context,host)
+        host.addView(view,FrameLayout.LayoutParams(-1,-1))
+        wrapMacroWidgetPreviewRows(view)
     },modifier=Modifier.fillMaxWidth().height(macroWidgetPreviewHeight(kind,options).dp).clip(RoundedCornerShape(20.dp))
         .background(Brush.linearGradient(listOf(Color(0xff466f84),Color(0xff243d58)))).padding(8.dp))
 }
 
+internal fun wrapMacroWidgetPreviewRows(view:android.view.View):android.widget.ScrollView? {
+    val rows=view.findViewById<android.widget.LinearLayout>(app.submarine.R.id.macro_widget_preview_rows)
+    if(rows.visibility!=android.view.View.VISIBLE) return null
+    val parent=rows.parent as android.widget.LinearLayout
+    val index=parent.indexOfChild(rows)
+    val params=rows.layoutParams
+    parent.removeView(rows)
+    val scroll=android.widget.ScrollView(view.context).apply {
+        isVerticalFadingEdgeEnabled=true
+        isVerticalScrollBarEnabled=false
+        setFadingEdgeLength((10*resources.displayMetrics.density).toInt())
+        isNestedScrollingEnabled=true
+        addView(rows,android.widget.FrameLayout.LayoutParams(-1,-2))
+    }
+    parent.addView(scroll,index,params)
+    return scroll
+}
+
 internal fun macroWidgetPreviewHeight(kind:MacroWidgetKind,options:MacroWidgetOptions):Int =
     when {
-        kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.HOURS -> 180
-        kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.DAYS -> 220
+        kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.HOURS -> 200
+        kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.DAYS -> 210
         kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.NOW -> {
-            val rows=1+listOf(options.feelsLike,options.wind,options.humidity,options.dayRange,options.rainAmount,options.precipitation).count { it }
-            maxOf(200,100+rows*28)
+            val facts=listOf(options.feelsLike,options.wind,options.humidity,options.dayRange,options.rainAmount,options.precipitation).count { it }
+            if(facts<=3) 180 else 150+(facts+2)/3*66
         }
         kind==MacroWidgetKind.WEATHER -> maxOf(200,100+options.rowCount.coerceIn(1,4)*28)
         options.trainDirection || options.trainPlatform || options.trainDuration -> 245

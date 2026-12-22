@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/macro_widget_hour" android:layout_width="0dp" android:layout_weight="1"
-    android:layout_height="match_parent" android:orientation="vertical" android:gravity="center"
+    android:layout_height="wrap_content" android:orientation="vertical" android:gravity="center"
+    android:layout_marginHorizontal="2dp" android:background="@drawable/widget_forecast_tile_dark"
     android:paddingTop="2dp" android:paddingBottom="2dp">
     <TextView android:id="@+id/macro_widget_hour_time" android:layout_width="match_parent"
         android:layout_height="wrap_content" android:gravity="center" android:maxLines="1"

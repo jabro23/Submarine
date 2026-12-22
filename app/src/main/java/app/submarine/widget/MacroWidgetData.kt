@@ -95,7 +95,8 @@ internal fun macroWidgetIdentity(context:Context,kind:MacroWidgetKind,profile:St
     return when(kind) {
         MacroWidgetKind.TRAINS -> (options.train ?: state.trainMacro).let { "$profile/${it.from?.code}/${it.to?.code}/${it.stationMode}/${it.transfers}/${options.trainDirection}/${options.trainPlatform}/${options.trainDuration}" }
         MacroWidgetKind.WEATHER -> {
-            val format="weather-8/${options.humidity}/${options.dayRange}/${options.rainAmount}"
+            val version=if(options.weatherMode==WeatherWidgetMode.DAYS) "weather-10" else "weather-9"
+            val format="$version/${options.humidity}/${options.dayRange}/${options.rainAmount}"
             "$format/$profile/${(options.city ?: macroWeatherCity(context,profile))?.id}/${options.weatherMode}/${options.fahrenheit}/${options.feelsLike}/${options.wind}/${options.precipitation}"
         }
     }
@@ -171,9 +172,9 @@ internal suspend fun weatherWidgetCard(app:SubmarineApp,profile:String,options:M
                 if(options.dayRange && today!=null) add(MacroWidgetRow("Мин. / макс.","${degrees(today.low,"°")} / ${degrees(today.high)}"))
                 if(options.rainAmount && today?.rain!=null) add(MacroWidgetRow("Осадки за день","${today.rain} мм"))
             }
-            falls(today?.chance)?.let { add(MacroWidgetRow(it,"")) }
+            today?.chance?.takeIf { options.precipitation }?.let { add(MacroWidgetRow("Вероятность осадков","$it%")) }
         }
-        WeatherWidgetMode.HOURS -> data.hours.asSequence().filter { it.time>=local.withMinute(0).withSecond(0).withNano(0) }.take(4).map { hour ->
+        WeatherWidgetMode.HOURS -> data.hours.asSequence().filter { it.time>=local.withMinute(0).withSecond(0).withNano(0) }.take(24).map { hour ->
             val temperature=degrees(hour.temperature)
             MacroWidgetRow(hour.time.format(DateTimeFormatter.ofPattern("HH:mm")),
                 listOfNotNull(temperature,falls(hour.chance)).joinToString(" · "),rightTemperature=temperature,
@@ -188,7 +189,11 @@ internal suspend fun weatherWidgetCard(app:SubmarineApp,profile:String,options:M
         }.orEmpty()
         WeatherWidgetMode.DAYS -> weatherWidgetWeek(data.days,local.toLocalDate()) { degrees(it,"°") }
     }
-    val title=if(options.weatherMode in listOf(WeatherWidgetMode.DAYS,WeatherWidgetMode.HOURS)) "${city.name} · $units" else city.name
+    val title=when(options.weatherMode) {
+        WeatherWidgetMode.DAYS -> data.current?.temperature?.let { "${city.name} · ${degrees(it)}" } ?: city.name
+        WeatherWidgetMode.HOURS -> "${city.name} · $units"
+        else -> city.name
+    }
     val period=weatherDayPart(local,data.hours,data.current?.daylight)
     val nextChange=(1..30).asSequence().map { local.withMinute(0).withSecond(0).withNano(0).plusHours(it.toLong()) }
         .firstOrNull { weatherDayPart(it,data.hours)!=period }
@@ -202,7 +207,8 @@ internal fun weatherWidgetWeek(days:List<app.submarine.net.WeatherDay>,today:Loc
     val dates=DateTimeFormatter.ofPattern("EE",java.util.Locale.getDefault())
     return days.filter { it.date>=today }.take(7).map { day ->
         val temperature="${degrees(day.high)} / ${degrees(day.low)}"
-        MacroWidgetRow(dates.format(day.date),temperature,rightTemperature=temperature,rightWeather=widgetWeatherIcon(day.code))
+        MacroWidgetRow(dates.format(day.date),temperature,rightTemperature=temperature,rightWeather=widgetWeatherIcon(day.code),
+            detail=day.date.format(DateTimeFormatter.ofPattern("dd.MM")))
     }
 }
 

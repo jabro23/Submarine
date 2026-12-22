@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@id/macro_widget_item" android:layout_width="0dp" android:layout_weight="1" android:layout_height="62dp"
+    android:orientation="vertical" android:gravity="center_vertical" android:paddingHorizontal="7dp" android:paddingVertical="5dp"
+    android:layout_marginHorizontal="8dp" android:background="@drawable/widget_forecast_tile_dark">
+    <TextView android:id="@id/macro_widget_item_left" android:layout_width="match_parent" android:layout_height="17dp"
+        android:includeFontPadding="false" android:maxLines="1" android:autoSizeTextType="uniform"
+        android:autoSizeMinTextSize="8sp" android:autoSizeMaxTextSize="12sp" android:autoSizeStepGranularity="1sp" />
+    <TextView android:id="@id/macro_widget_item_right" android:layout_width="match_parent" android:layout_height="24dp"
+        android:includeFontPadding="false" android:maxLines="1" android:textStyle="bold" android:layout_marginTop="4dp"
+        android:autoSizeTextType="uniform" android:autoSizeMinTextSize="10sp" android:autoSizeMaxTextSize="19sp" android:autoSizeStepGranularity="1sp" />
+</LinearLayout>

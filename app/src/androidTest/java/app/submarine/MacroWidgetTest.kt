@@ -5,8 +5,6 @@ import androidx.core.content.res.use
 import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetManager
 import android.accessibilityservice.AccessibilityService
-import android.text.Spanned
-import android.text.style.RelativeSizeSpan
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -291,32 +289,132 @@ class MacroWidgetTest {
         val ins=InstrumentationRegistry.getInstrumentation()
         val context=ins.targetContext
         ins.runOnMainSync {
-            val rows=(0..3).map { hour -> MacroWidgetRow("${10+hour}:00","+3°C · Осадки 20%",
+            val rows=(0..23).map { hour -> MacroWidgetRow("%02d:00".format((10+hour)%24),"+3°C · Осадки 20%",
                 rightTemperature="+3°C",rightWeather=WidgetWeatherIcon.PARTLY) }
             val view=MacroWidgetState.views(context,AppWidgetManager.INVALID_APPWIDGET_ID,MacroWidgetKind.WEATHER,
                 MacroWidgetOptions(weatherMode=WeatherWidgetMode.HOURS,rowCount=4),
                 preview=MacroWidgetCard("Город · °C",rows,0)).apply(context,FrameLayout(context))
+            val scroll=checkNotNull(wrapMacroWidgetPreviewRows(view))
             val density=context.resources.displayMetrics.density
             val width=(270*density).toInt()
             val height=(166*density).toInt()
             view.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY))
             view.layout(0,0,width,height)
-            val hours=view.findViewById<android.widget.LinearLayout>(R.id.macro_widget_hours)
+            val hours=view.findViewById<android.widget.LinearLayout>(R.id.macro_widget_preview_rows)
             assertEquals(View.VISIBLE,hours.visibility)
-            assertEquals(android.widget.LinearLayout.HORIZONTAL,hours.orientation)
-            assertTrue(hours.childCount>=2)
-            assertEquals(View.GONE,view.findViewById<View>(R.id.macro_widget_list).visibility)
-            for(index in 0 until hours.childCount) {
-                val cell=hours.getChildAt(index)
+            assertEquals(android.widget.LinearLayout.VERTICAL,hours.orientation)
+            assertTrue(hours.childCount>1)
+            assertTrue(view.findViewById<View>(R.id.macro_widget_list).isVerticalFadingEdgeEnabled)
+            val cells=(0 until hours.childCount).flatMap { row ->
+                val line=hours.getChildAt(row) as android.widget.LinearLayout
+                assertEquals(android.widget.LinearLayout.HORIZONTAL,line.orientation)
+                (0 until line.childCount).map(line::getChildAt).filter { it.findViewById<View>(R.id.macro_widget_hour_time)!=null }
+            }
+            assertEquals(24,cells.size)
+            cells.forEachIndexed { index,cell ->
                 val time=cell.findViewById<TextView>(R.id.macro_widget_hour_time)
                 val temp=cell.findViewById<TextView>(R.id.macro_widget_hour_temperature)
-                assertEquals("${10+index}:00",time.text.toString())
+                val chance=cell.findViewById<TextView>(R.id.macro_widget_hour_precipitation)
+                assertEquals(rows[index].left,time.text.toString())
                 assertEquals("+3°",temp.text.toString())
                 assertTrue(temp.top>=time.bottom)
                 assertTrue(cell.width>0)
-                if(index>0) assertTrue(cell.left>=hours.getChildAt(index-1).right)
+                assertTrue(chance.bottom<=cell.height)
             }
+            assertTrue("First complete row must fit in the standard widget",hours.getChildAt(0).bottom<=scroll.height)
+            assertTrue(scroll.canScrollVertically(1))
+            scroll.scrollTo(0,hours.height)
+            assertTrue(scroll.canScrollVertically(-1))
+            assertFalse(scroll.canScrollVertically(1))
+        }
+    }
+
+    @Test fun refreshingForecastRowsDoesNotDuplicateCellsInTheLauncher() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val context=ins.targetContext
+        ins.runOnMainSync {
+            fun cells(count:Int)=List(count) { index ->
+                android.widget.RemoteViews(context.packageName,R.layout.macro_widget_weather_fact).apply {
+                    setTextViewText(R.id.macro_widget_item_left,"Показатель $index")
+                    setTextViewText(R.id.macro_widget_item_right,"$index")
+                }
+            }
+            val row=MacroWidgetState.forecastRows(context,cells(3),3).single()
+            val view=row.apply(context,FrameLayout(context)) as android.widget.LinearLayout
+            assertEquals(3,view.childCount)
+            repeat(3) { row.reapply(context,view); assertEquals(3,view.childCount) }
+            val updated=MacroWidgetState.forecastRows(context,cells(1),3).single()
+            updated.reapply(context,view)
+            assertEquals(3,view.childCount)
+            assertEquals(1,(0 until view.childCount).count { view.getChildAt(it).findViewById<View>(R.id.macro_widget_item_right)!=null })
+        }
+    }
+
+    @Test fun currentWeatherGroupsLabelsWithValuesAndExportsPreview() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val context=ins.targetContext
+        ins.runOnMainSync {
+            val now=listOf(weatherWidgetSummaryRow("−2°C",WidgetWeatherIcon.SNOW),
+                MacroWidgetRow("Ощущается","−6°C"),MacroWidgetRow("Ветер","12 км/ч"),MacroWidgetRow("Влажность","83%"),
+                MacroWidgetRow("Мин. / макс.","−5° / +1°"),MacroWidgetRow("Осадки за день","1,2 мм"),MacroWidgetRow("Вероятность осадков","64%"))
+            val hours=(0..23).map { hour -> MacroWidgetRow("%02d:00".format((12+hour)%24),"+3°C · Осадки 20%",
+                rightTemperature="+3°C",rightWeather=WidgetWeatherIcon.PARTLY) }
+            val date=java.time.LocalDate.now()
+            val days=weatherWidgetWeek(listOf(0,2,3,61,71,45,95).mapIndexed { index,code ->
+                app.submarine.net.WeatherDay(date.plusDays(index.toLong()),4.0+index,-2.0+index,code,null,null)
+            },date) { "${it?.toInt()}°" }
+            val options=MacroWidgetOptions(theme=MacroWidgetTheme.DARK,artwork=WidgetArtwork.WEATHER,rowCount=5,
+                humidity=true,dayRange=true,rainAmount=true)
+            val host=android.widget.LinearLayout(context).apply { orientation=android.widget.LinearLayout.VERTICAL; setBackgroundColor(0xff172832.toInt()) }
+            val density=context.resources.displayMetrics.density
+            val width=(292*density).toInt()
+            fun add(mode:WeatherWidgetMode,rows:List<MacroWidgetRow>,height:Int):View {
+                val data=MacroWidgetCard(if(mode==WeatherWidgetMode.DAYS) "Воронеж · −2°C" else "Воронеж",rows,0,weather=WidgetWeatherIcon.PARTLY)
+                val view=MacroWidgetState.views(context,AppWidgetManager.INVALID_APPWIDGET_ID,MacroWidgetKind.WEATHER,
+                    options.copy(weatherMode=mode),preview=data).apply(context,host)
+                wrapMacroWidgetPreviewRows(view)
+                host.addView(view,android.widget.LinearLayout.LayoutParams(width,(height*density).toInt()).apply { bottomMargin=(8*density).toInt() })
+                return view
+            }
+            val current=add(WeatherWidgetMode.NOW,now,280)
+            val defaultRows=listOf(now[0],now[1],now[2],now[6])
+            val compact=MacroWidgetState.views(context,AppWidgetManager.INVALID_APPWIDGET_ID,MacroWidgetKind.WEATHER,
+                options.copy(weatherMode=WeatherWidgetMode.NOW,humidity=false,dayRange=false,rainAmount=false),
+                preview=MacroWidgetCard("Воронеж",defaultRows,0,weather=WidgetWeatherIcon.PARTLY)).apply(context,host)
+            val compactScroll=checkNotNull(wrapMacroWidgetPreviewRows(compact))
+            host.addView(compact,android.widget.LinearLayout.LayoutParams(width,(166*density).toInt()).apply { bottomMargin=(8*density).toInt() })
+            add(WeatherWidgetMode.HOURS,hours,166)
+            add(WeatherWidgetMode.DAYS,days,210)
+            host.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
+            host.layout(0,0,width,host.measuredHeight)
+            val compactTitle=compact.findViewById<TextView>(R.id.macro_widget_title)
+            assertTrue(compactTitle.text.toString().startsWith("−2°C"))
+            val compactRows=compact.findViewById<android.widget.LinearLayout>(R.id.macro_widget_preview_rows)
+            assertEquals(1,compactRows.childCount)
+            val compactLine=compactRows.getChildAt(0) as android.widget.LinearLayout
+            assertEquals(3,compactLine.childCount)
+            assertTrue(compactLine.bottom<=compactScroll.height)
+            assertEquals("64%",compactLine.getChildAt(2).findViewById<TextView>(R.id.macro_widget_item_right).text.toString())
+            val groups=current.findViewById<android.widget.LinearLayout>(R.id.macro_widget_preview_rows)
+            val facts=(1 until groups.childCount).flatMap { index ->
+                val group=groups.getChildAt(index) as android.widget.LinearLayout
+                (0 until group.childCount).map(group::getChildAt).filter { it.findViewById<View>(R.id.macro_widget_item_right)!=null }
+            }
+            assertEquals(6,facts.size)
+            facts.forEachIndexed { index,fact ->
+                val label=fact.findViewById<TextView>(R.id.macro_widget_item_left)
+                val value=fact.findViewById<TextView>(R.id.macro_widget_item_right)
+                assertEquals(if(now[index+1].left=="Вероятность осадков") "Осадки" else now[index+1].left,label.text.toString())
+                assertEquals(now[index+1].right,value.text.toString())
+                assertEquals(label.left,value.left)
+                assertTrue(value.top>=label.bottom)
+            }
+            val scale=720f/width
+            val bitmap=android.graphics.Bitmap.createBitmap(720,(host.height*scale).toInt(),android.graphics.Bitmap.Config.ARGB_8888)
+            android.graphics.Canvas(bitmap).apply { scale(scale,scale); host.draw(this) }
+            java.io.File(context.cacheDir,"weather163-widget-preview.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) }
+            bitmap.recycle()
         }
     }
 
@@ -380,26 +478,27 @@ class MacroWidgetTest {
                         assertEquals((0..6).map { "$it° / 0°" },week.map { it.rightTemperature })
                         val view=MacroWidgetState.views(context,id,kind,MacroWidgetOptions(weatherMode=WeatherWidgetMode.DAYS),
                             preview=sample.copy(rows=week)).apply(context,FrameLayout(context))
-                        val weekRows=view.findViewById<android.widget.LinearLayout>(R.id.macro_widget_preview_rows)
-                        val dayCells=(0 until weekRows.childCount).flatMap { index ->
-                            val row=weekRows.getChildAt(index)
-                            val left=row.findViewById<android.widget.FrameLayout>(R.id.macro_widget_week_left)
-                            val right=row.findViewById<android.widget.FrameLayout>(R.id.macro_widget_week_right)
-                            if(left==null) listOf(row) else listOfNotNull(left.getChildAt(0),right?.getChildAt(0))
-                        }
-                        assertEquals(7,dayCells.size)
-                        val availableWidth=context.resources.configuration.screenWidthDp-56
-                        val scale=context.resources.configuration.fontScale.coerceAtLeast(1f)
-                        if(availableWidth-19>=220*scale) assertEquals(4,weekRows.childCount)
+                        val weekRows=view.findViewById<android.widget.LinearLayout>(R.id.macro_widget_week_days)
+                        assertEquals(7,weekRows.childCount)
+                        assertEquals(android.widget.LinearLayout.HORIZONTAL,weekRows.orientation)
+                        val density=context.resources.displayMetrics.density
+                        val width=(292*density).toInt()
+                        val height=(166*density).toInt()
+                        view.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY))
+                        view.layout(0,0,width,height)
                         week.forEachIndexed { index, day ->
-                            val dayRow=dayCells[index]
+                            val dayRow=weekRows.getChildAt(index)
                             assertEquals(day.left,dayRow.findViewById<TextView>(R.id.macro_widget_item_left).text.toString())
-                            val temperature=dayRow.findViewById<TextView>(R.id.macro_widget_item_right).text as Spanned
-                            assertEquals(day.right,temperature.toString())
-                            assertEquals(1,temperature.getSpans(0,temperature.length,RelativeSizeSpan::class.java).size)
+                            assertEquals(day.detail,dayRow.findViewById<TextView>(R.id.macro_widget_week_date).text.toString())
+                            assertEquals(day.right.substringBefore(" / "),dayRow.findViewById<TextView>(R.id.macro_widget_item_right).text.toString())
+                            assertEquals(day.right.substringAfter(" / "),dayRow.findViewById<TextView>(R.id.macro_widget_week_low).text.toString())
+                            val low=dayRow.findViewById<TextView>(R.id.macro_widget_week_low)
+                            assertTrue("The low temperature must fit inside the cell",low.height>0 && low.bottom<=dayRow.height)
+                            assertTrue("The complete day cell must fit inside the weekly strip",dayRow.top>=0 && dayRow.bottom<=weekRows.height)
+                            assertTrue(dayRow.width>0)
+                            if(index>0) assertTrue(dayRow.left>=weekRows.getChildAt(index-1).right)
                             val dayIcon=dayRow.findViewById<ImageView>(R.id.macro_widget_weather_right)
                             assertEquals(View.VISIBLE,dayIcon.visibility)
-                            assertEquals((18*context.resources.displayMetrics.density+0.5f).toInt(),dayIcon.layoutParams.width)
                         }
                     }
                 }

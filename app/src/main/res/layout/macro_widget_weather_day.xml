@@ -1,13 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@id/macro_widget_item" android:layout_width="match_parent" android:layout_height="wrap_content"
-    android:gravity="center_vertical" android:orientation="horizontal" android:minHeight="20dp">
-    <TextView android:id="@id/macro_widget_item_left" android:layout_width="wrap_content"
-        android:layout_height="wrap_content" android:minWidth="26dp" android:layout_marginEnd="3dp"
-        android:includeFontPadding="false" android:maxLines="1" android:textStyle="bold" />
-    <ImageView android:id="@id/macro_widget_weather_right" android:layout_width="18dp" android:layout_height="18dp"
-        android:layout_marginEnd="4dp" android:scaleType="fitCenter" android:visibility="invisible" />
-    <TextView android:id="@id/macro_widget_item_right" android:layout_width="0dp" android:layout_weight="1"
-        android:layout_height="wrap_content" android:gravity="end" android:includeFontPadding="false"
-        android:maxLines="1" android:ellipsize="end" />
+    android:id="@id/macro_widget_item" android:layout_width="0dp" android:layout_weight="1"
+    android:layout_height="wrap_content" android:layout_marginHorizontal="1dp"
+    android:gravity="center" android:orientation="vertical" android:paddingTop="3dp" android:paddingBottom="3dp"
+    android:background="@drawable/widget_forecast_tile_dark">
+    <TextView android:id="@id/macro_widget_item_left" android:layout_width="match_parent" android:layout_height="14dp"
+        android:gravity="center" android:includeFontPadding="false" android:maxLines="1" android:textStyle="bold"
+        android:autoSizeTextType="uniform" android:autoSizeMinTextSize="8sp" android:autoSizeMaxTextSize="12sp" android:autoSizeStepGranularity="1sp" />
+    <TextView android:id="@+id/macro_widget_week_date" android:layout_width="match_parent" android:layout_height="12dp"
+        android:gravity="center" android:includeFontPadding="false" android:maxLines="1"
+        android:autoSizeTextType="uniform" android:autoSizeMinTextSize="7sp" android:autoSizeMaxTextSize="10sp" android:autoSizeStepGranularity="1sp" />
+    <ImageView android:id="@id/macro_widget_weather_right" android:layout_width="match_parent" android:layout_height="18dp"
+        android:layout_marginTop="2dp" android:layout_marginBottom="2dp" android:scaleType="fitCenter" />
+    <TextView android:id="@id/macro_widget_item_right" android:layout_width="match_parent" android:layout_height="16dp"
+        android:gravity="center" android:includeFontPadding="false" android:maxLines="1" android:textStyle="bold"
+        android:autoSizeTextType="uniform" android:autoSizeMinTextSize="8sp" android:autoSizeMaxTextSize="15sp" android:autoSizeStepGranularity="1sp" />
+    <TextView android:id="@+id/macro_widget_week_low" android:layout_width="match_parent" android:layout_height="14dp"
+        android:gravity="center" android:includeFontPadding="false" android:maxLines="1"
+        android:autoSizeTextType="uniform" android:autoSizeMinTextSize="8sp" android:autoSizeMaxTextSize="12sp" android:autoSizeStepGranularity="1sp" />
 </LinearLayout>

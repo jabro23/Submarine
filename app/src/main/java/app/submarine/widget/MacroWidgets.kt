@@ -82,7 +82,7 @@ internal object MacroWidgetState {
         val scheduler=context.getSystemService(JobScheduler::class.java)
         val edit=prefs(context).edit()
         for(id in ids) {
-            for(prefix in listOf("options","card","key","checked")) edit.remove("$prefix-$id")
+            for(prefix in listOf("options","card","key","checked","hour-page")) edit.remove("$prefix-$id")
             scheduler.cancel(manualId(id))
             scheduler.cancel(backgroundId(id))
             manualRequests.remove(id)
@@ -250,6 +250,7 @@ internal object MacroWidgetState {
         val now=System.currentTimeMillis()
         val limit=when {
             kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.DAYS -> 7
+            kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.HOURS -> 24
             kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.NOW -> 8
             else -> options.rowCount.coerceIn(1,if(kind==MacroWidgetKind.TRAINS) 3 else 4)
         }
@@ -271,14 +272,14 @@ internal object MacroWidgetState {
         return (extra*context.resources.displayMetrics.density).toInt()
     }
 
-    private fun rowView(context:Context,options:MacroWidgetOptions,kind:MacroWidgetKind,row:MacroWidgetRow,index:Int,pad:Int):RemoteViews {
-        val weekly=kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.DAYS
+    private fun rowView(context:Context,options:MacroWidgetOptions,kind:MacroWidgetKind,row:MacroWidgetRow,index:Int,pad:Int,
+        compactFact:Boolean=false):RemoteViews {
         fun emphasizeTemperature(text:String,temperature:String?):CharSequence {
             val start=temperature?.let { text.indexOf(it) } ?: -1
             if(start<0 || temperature.isNullOrEmpty()) return text
             return SpannableString(text).apply {
                 val end=start+temperature.length
-                setSpan(RelativeSizeSpan(if(weekly) 1.18f else 1.36f),start,end,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                setSpan(RelativeSizeSpan(1.36f),start,end,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 setSpan(StyleSpan(android.graphics.Typeface.BOLD),start,end,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
         }
@@ -307,12 +308,21 @@ internal object MacroWidgetState {
                 setContentDescription(R.id.macro_widget_weather_left,icon.description)
             }
         }
-        val layout=if(weekly) R.layout.macro_widget_weather_day else R.layout.macro_widget_item
-        return RemoteViews(context.packageName,layout).apply {
+        if(kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.NOW && row.leftWeather==null && row.rightWeather==null) {
+            return RemoteViews(context.packageName,if(compactFact) R.layout.macro_widget_weather_fact_compact else R.layout.macro_widget_weather_fact).apply {
+                setInt(R.id.macro_widget_item,"setBackgroundResource",tileBackground(light))
+                setTextViewText(R.id.macro_widget_item_left,if(row.left=="Вероятность осадков") "Осадки" else row.left)
+                setContentDescription(R.id.macro_widget_item,"${row.left}: ${row.right}")
+                setTextViewText(R.id.macro_widget_item_right,row.right)
+                setTextColor(R.id.macro_widget_item_left,if(light) 0xff28545d.toInt() else 0xffb7d4da.toInt())
+                setTextColor(R.id.macro_widget_item_right,ink)
+                setViewVisibility(R.id.macro_widget_item_right,if(row.right.isBlank()) View.GONE else View.VISIBLE)
+            }
+        }
+        return RemoteViews(context.packageName,R.layout.macro_widget_item).apply {
             fun weatherIcon(view:Int,icon:WidgetWeatherIcon?) {
                 setViewVisibility(view,when {
                     icon!=null -> View.VISIBLE
-                    weekly -> View.INVISIBLE
                     else -> View.GONE
                 })
                 if(icon!=null) {
@@ -321,26 +331,52 @@ internal object MacroWidgetState {
                     setContentDescription(view,icon.description)
                 }
             }
-            if(!weekly) weatherIcon(R.id.macro_widget_weather_left,row.leftWeather)
+            weatherIcon(R.id.macro_widget_weather_left,row.leftWeather)
             weatherIcon(R.id.macro_widget_weather_right,row.rightWeather)
             val density=context.resources.displayMetrics.density
-            setViewPadding(R.id.macro_widget_item,if(weekly) (3*density).toInt() else 0,pad,(5*density).toInt(),pad)
-            setTextViewTextSize(R.id.macro_widget_item_left,TypedValue.COMPLEX_UNIT_SP,(if(weekly) 11+extra/2 else 13+extra).toFloat())
-            setTextViewTextSize(R.id.macro_widget_item_right,TypedValue.COMPLEX_UNIT_SP,(if(weekly) 11+extra/2 else 12+extra).toFloat())
+            setViewPadding(R.id.macro_widget_item,0,pad,(5*density).toInt(),pad)
+            setTextViewTextSize(R.id.macro_widget_item_left,TypedValue.COMPLEX_UNIT_SP,(13+extra).toFloat())
+            setTextViewTextSize(R.id.macro_widget_item_right,TypedValue.COMPLEX_UNIT_SP,(12+extra).toFloat())
             setTextViewText(R.id.macro_widget_item_left,emphasizeTemperature(row.left,row.leftTemperature))
             setTextViewText(R.id.macro_widget_item_right,emphasizeTemperature(row.right,row.rightTemperature))
             setTextColor(R.id.macro_widget_item_left,if(index==0) accent else ink)
             setTextColor(R.id.macro_widget_item_right,ink)
-            if(!weekly) {
-                setTextViewText(R.id.macro_widget_item_detail,row.detail.orEmpty())
-                setTextColor(R.id.macro_widget_item_detail,ink)
-                setViewVisibility(R.id.macro_widget_item_detail,if(row.detail.isNullOrBlank()) View.GONE else View.VISIBLE)
+            setTextViewText(R.id.macro_widget_item_detail,row.detail.orEmpty())
+            setTextColor(R.id.macro_widget_item_detail,ink)
+            setViewVisibility(R.id.macro_widget_item_detail,if(row.detail.isNullOrBlank()) View.GONE else View.VISIBLE)
+        }
+    }
+
+    private fun tileBackground(light:Boolean)=if(light) R.drawable.widget_forecast_tile_light else R.drawable.widget_forecast_tile_dark
+
+    private fun weekView(context:Context,options:MacroWidgetOptions,row:MacroWidgetRow,index:Int,height:Int):RemoteViews {
+        val light=lightTheme(context,options)
+        val ink=if(light) 0xff102931.toInt() else 0xfff0f8fc.toInt()
+        val secondary=if(light) 0xff28545d.toInt() else 0xffb7d4da.toInt()
+        val accent=if(light) options.accent.light else options.accent.dark
+        val range=row.rightTemperature ?: row.right
+        return RemoteViews(context.packageName,R.layout.macro_widget_weather_day).apply {
+            setInt(R.id.macro_widget_item,"setBackgroundResource",tileBackground(light))
+            setTextViewText(R.id.macro_widget_item_left,row.left)
+            setTextViewText(R.id.macro_widget_week_date,row.detail.orEmpty())
+            setViewVisibility(R.id.macro_widget_week_date,if(height>=150 && !row.detail.isNullOrBlank()) View.VISIBLE else View.GONE)
+            setTextViewText(R.id.macro_widget_item_right,range.substringBefore(" / "))
+            setTextViewText(R.id.macro_widget_week_low,range.substringAfter(" / ","—"))
+            setTextColor(R.id.macro_widget_item_left,if(index==0) accent else ink)
+            setTextColor(R.id.macro_widget_week_date,secondary)
+            setTextColor(R.id.macro_widget_item_right,ink)
+            setTextColor(R.id.macro_widget_week_low,secondary)
+            val icon=row.rightWeather
+            setViewVisibility(R.id.macro_widget_weather_right,if(height<135) View.GONE else if(icon==null) View.INVISIBLE else View.VISIBLE)
+            if(icon!=null) {
+                setImageViewIcon(R.id.macro_widget_weather_right,android.graphics.drawable.Icon.createWithResource(context,icon.drawable)
+                    .setTint(if(light) icon.lightTint else icon.darkTint))
+                setContentDescription(R.id.macro_widget_weather_right,icon.description)
             }
         }
     }
 
-    private fun hourView(context:Context,options:MacroWidgetOptions,row:MacroWidgetRow,index:Int,
-        height:Int):RemoteViews {
+    private fun hourView(context:Context,options:MacroWidgetOptions,row:MacroWidgetRow,index:Int):RemoteViews {
         val light=lightTheme(context,options)
         val ink=if(light) 0xff102931.toInt() else 0xfff0f8fc.toInt()
         val secondary=if(light) 0xff28545d.toInt() else 0xffb7d4da.toInt()
@@ -349,6 +385,7 @@ internal object MacroWidgetState {
         val chance=row.right.substringAfter(" · ","").removePrefix("Осадки ")
         val extra=options.textSize.extraSp
         return RemoteViews(context.packageName,R.layout.macro_widget_hour).apply {
+            setInt(R.id.macro_widget_hour,"setBackgroundResource",tileBackground(light))
             setTextViewText(R.id.macro_widget_hour_time,row.left)
             setTextViewText(R.id.macro_widget_hour_temperature,temperature)
             setTextColor(R.id.macro_widget_hour_time,if(index==0) accent else secondary)
@@ -356,7 +393,7 @@ internal object MacroWidgetState {
             setTextViewTextSize(R.id.macro_widget_hour_time,TypedValue.COMPLEX_UNIT_SP,(11+extra/2).toFloat())
             setTextViewTextSize(R.id.macro_widget_hour_temperature,TypedValue.COMPLEX_UNIT_SP,(16+extra).toFloat())
             val icon=row.rightWeather
-            setViewVisibility(R.id.macro_widget_hour_icon,if(icon!=null && height>=130) View.VISIBLE else View.GONE)
+            setViewVisibility(R.id.macro_widget_hour_icon,if(icon!=null) View.VISIBLE else View.GONE)
             if(icon!=null) {
                 setImageViewIcon(R.id.macro_widget_hour_icon,android.graphics.drawable.Icon.createWithResource(context,icon.drawable)
                     .setTint(if(light) icon.lightTint else icon.darkTint))
@@ -365,29 +402,44 @@ internal object MacroWidgetState {
             setTextColor(R.id.macro_widget_hour_precipitation,secondary)
             setTextViewText(R.id.macro_widget_hour_precipitation,chance)
             setViewVisibility(R.id.macro_widget_hour_precipitation,
-                if(options.precipitation && chance.isNotBlank() && height>=150) View.VISIBLE else View.GONE)
+                if(options.precipitation && chance.isNotBlank()) View.VISIBLE else View.GONE)
         }
     }
 
-    private fun weekColumns(context:Context,width:Int,options:MacroWidgetOptions):Int {
-        val scale=context.resources.configuration.fontScale.coerceAtLeast(1f)
-        return if(width-19 >= (104+options.textSize.extraSp*3)*2*scale) 2 else 1
-    }
+    private fun compactNow(kind:MacroWidgetKind,options:MacroWidgetOptions,rows:List<MacroWidgetRow>,height:Int)=
+        kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.NOW &&
+            rows.firstOrNull()?.leftTemperature!=null && height<215
 
-    private fun widgetRows(context:Context,id:Int,kind:MacroWidgetKind,options:MacroWidgetOptions,
-        rows:List<MacroWidgetRow>,width:Int,preview:Boolean):List<RemoteViews> {
-        val columns=if(kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.DAYS)
-            weekColumns(context,width,options) else 1
-        val chunks=rows.chunked(columns)
-        val pad=if(preview) 0 else rowPadding(context,id,kind,options,chunks.size)
-        return chunks.mapIndexed { index,chunk ->
-            if(columns==1) rowView(context,options,kind,chunk.single(),index,pad)
-            else RemoteViews(context.packageName,R.layout.macro_widget_week_row).apply {
-                addView(R.id.macro_widget_week_left,rowView(context,options,kind,chunk.first(),index*2,pad))
-                setViewVisibility(R.id.macro_widget_week_right,if(chunk.size>1) View.VISIBLE else View.GONE)
-                if(chunk.size>1) addView(R.id.macro_widget_week_right,rowView(context,options,kind,chunk[1],index*2+1,pad))
+    internal fun forecastRows(context:Context,cells:List<RemoteViews>,columns:Int,
+        emptyLayout:Int=R.layout.macro_widget_forecast_empty):List<RemoteViews> =
+        cells.chunked(columns).map { chunk ->
+            RemoteViews(context.packageName,R.layout.macro_widget_forecast_row).apply {
+                removeAllViews(R.id.macro_widget_item)
+                chunk.forEach { addView(R.id.macro_widget_item,it) }
+                repeat(columns-chunk.size) { addView(R.id.macro_widget_item,RemoteViews(context.packageName,emptyLayout)) }
             }
         }
+
+    private fun widgetRows(context:Context,id:Int,kind:MacroWidgetKind,options:MacroWidgetOptions,
+        rows:List<MacroWidgetRow>,width:Int,height:Int,preview:Boolean):List<RemoteViews> {
+        val scale=context.resources.configuration.fontScale.coerceAtLeast(1f)
+        if(kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.HOURS) {
+            val columns=((width-19)/((48+options.textSize.extraSp*2)*scale)).toInt().coerceIn(1,options.rowCount.coerceIn(3,6))
+            return forecastRows(context,rows.mapIndexed { index,row -> hourView(context,options,row,index) },columns)
+        }
+        if(kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.DAYS) return emptyList()
+        val now=kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.NOW
+        if(now && (rows.firstOrNull()?.leftTemperature!=null || rows.all { it.leftWeather==null && it.rightWeather==null })) {
+            val compact=compactNow(kind,options,rows,height)
+            val columns=if(width>=200*scale) 3 else 2
+            val hasSummary=rows.firstOrNull()?.leftTemperature!=null
+            val compactFact=width<250*scale || height<125
+            val facts=forecastRows(context,(if(hasSummary) rows.drop(1) else rows).map { rowView(context,options,kind,it,1,0,compactFact) },columns,
+                if(compactFact) R.layout.macro_widget_forecast_empty else R.layout.macro_widget_forecast_empty_fact)
+            return if(compact || !hasSummary) facts else listOf(rowView(context,options,kind,rows.first(),0,0))+facts
+        }
+        val pad=if(preview || now) 0 else rowPadding(context,id,kind,options,rows.size)
+        return rows.mapIndexed { index,row -> rowView(context,options,kind,row,index,pad) }
     }
 
     fun legacyRows(context:Context,id:Int):List<RemoteViews> {
@@ -395,9 +447,10 @@ internal object MacroWidgetState {
         val options=options(context,id)
         val rows=visibleRows(kind,options,card(context,id,kind))
         val landscape=context.resources.configuration.orientation==Configuration.ORIENTATION_LANDSCAPE
-        val width=manager(context).getAppWidgetOptions(id).getInt(
-            if(landscape) AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH else AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,220)
-        return widgetRows(context,id,kind,options,rows,width,false).map { view ->
+        val dimensions=manager(context).getAppWidgetOptions(id)
+        val width=dimensions.getInt(if(landscape) AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH else AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,220)
+        val height=dimensions.getInt(if(landscape) AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT else AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,166)
+        return widgetRows(context,id,kind,options,rows,width,height,false).map { view ->
             view.apply { setOnClickFillInIntent(R.id.macro_widget_item,Intent()) }
         }
     }
@@ -448,34 +501,34 @@ internal object MacroWidgetState {
             }
         }
         views.setViewVisibility(R.id.widget_weather_effect,if(animate) View.VISIBLE else View.GONE)
-        views.setTextViewText(R.id.macro_widget_title,kind.title)
-        views.setTextViewText(R.id.macro_widget_place,if(!enabled) "Включите макрос в Submarine" else data?.place ?: "Готово к обновлению")
+        val rows=visibleRows(kind,options,data)
+        val compact=compactNow(kind,options,rows,height)
+        val shortHourly=kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.HOURS && height<155
+        val place=if(!enabled) "Включите макрос в Submarine" else data?.place ?: "Готово к обновлению"
+        views.setTextViewText(R.id.macro_widget_title,if(compact) "${rows.first().leftTemperature} · $place" else if(shortHourly) place else kind.title)
+        views.setTextViewText(R.id.macro_widget_place,if(compact) rows.first().right else place)
+        views.setViewVisibility(R.id.macro_widget_place,if(shortHourly || compact && height<120) View.GONE else View.VISIBLE)
         views.setTextColor(R.id.macro_widget_title,ink)
         views.setTextColor(R.id.macro_widget_place,secondary)
         val extra=options.textSize.extraSp
         views.setTextViewTextSize(R.id.macro_widget_title,TypedValue.COMPLEX_UNIT_SP,(14+extra).toFloat())
         views.setTextViewTextSize(R.id.macro_widget_place,TypedValue.COMPLEX_UNIT_SP,(12+extra).toFloat())
         views.setTextViewTextSize(R.id.macro_widget_status,TypedValue.COMPLEX_UNIT_SP,(10+extra).toFloat())
-        val rows=visibleRows(kind,options,data)
-        val hourly=kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.HOURS
-        val showList=!hourly && preview==null && rows.isNotEmpty()
+        val weekly=kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.DAYS
+        val content=widgetRows(context,id,kind,options,rows,width,height,preview!=null)
+        val showList=!weekly && preview==null && content.isNotEmpty()
         views.setViewVisibility(R.id.macro_widget_list,if(showList) View.VISIBLE else View.GONE)
-        views.setViewVisibility(R.id.macro_widget_preview_rows,if(!hourly && preview!=null) View.VISIBLE else View.GONE)
-        views.removeAllViews(R.id.macro_widget_hours)
-        views.setViewVisibility(R.id.macro_widget_hours,if(hourly && rows.isNotEmpty()) View.VISIBLE else View.GONE)
-        if(hourly) {
-            val scale=configuration.fontScale.coerceAtLeast(1f)
-            val columns=((width-19)/((36+extra*3)*scale)).toInt().coerceIn(1,4)
-            rows.take(columns).forEachIndexed { index,row ->
-                views.addView(R.id.macro_widget_hours,hourView(context,options,row,index,height))
-            }
+        views.setViewVisibility(R.id.macro_widget_preview_rows,if(!weekly && preview!=null && content.isNotEmpty()) View.VISIBLE else View.GONE)
+        views.removeAllViews(R.id.macro_widget_preview_rows)
+        views.removeAllViews(R.id.macro_widget_week_days)
+        views.setViewVisibility(R.id.macro_widget_week_days,if(weekly && rows.isNotEmpty()) View.VISIBLE else View.GONE)
+        if(weekly) {
+            rows.forEachIndexed { index,row -> views.addView(R.id.macro_widget_week_days,weekView(context,options,row,index,height)) }
         } else if(preview!=null) {
-            widgetRows(context,id,kind,options,rows,width,true).forEach { row ->
-                views.addView(R.id.macro_widget_preview_rows,row)
-            }
+            content.forEach { row -> views.addView(R.id.macro_widget_preview_rows,row) }
         } else if(Build.VERSION.SDK_INT>=31) {
-            val items=RemoteViews.RemoteCollectionItems.Builder().setViewTypeCount(if(kind==MacroWidgetKind.WEATHER) 2 else 1)
-            widgetRows(context,id,kind,options,rows,width,false).forEachIndexed { index,row ->
+            val items=RemoteViews.RemoteCollectionItems.Builder().setViewTypeCount(if(kind==MacroWidgetKind.WEATHER) 3 else 1)
+            content.forEachIndexed { index,row ->
                 items.addItem(index.toLong(),row.apply { setOnClickFillInIntent(R.id.macro_widget_item,Intent()) })
             }
             views.setRemoteAdapter(R.id.macro_widget_list,items.build())
@@ -504,6 +557,7 @@ internal object MacroWidgetState {
             else -> "Нажмите «Обновить»"
         }
         views.setTextViewText(R.id.macro_widget_status,status)
+        views.setViewVisibility(R.id.macro_widget_status,if((compact || shortHourly) && height<145 && !refreshing && data?.failed!=true && !options.buttonsAtBottom) View.GONE else View.VISIBLE)
         views.setTextColor(R.id.macro_widget_status,secondary)
         val actions=RemoteViews(context.packageName,R.layout.macro_widget_actions)
         actions.setImageViewIcon(R.id.widget_refresh,android.graphics.drawable.Icon.createWithResource(context,R.drawable.widget_refresh_icon).setTint(accent))
@@ -557,7 +611,7 @@ class MacroWidgetRowsService:RemoteViewsService() {
             override fun getCount()=rows.size
             override fun getViewAt(position:Int)=rows.getOrNull(position)
             override fun getLoadingView():RemoteViews?=null
-            override fun getViewTypeCount()=2
+            override fun getViewTypeCount()=3
             override fun getItemId(position:Int)=position.toLong()
             override fun hasStableIds()=false
         }
