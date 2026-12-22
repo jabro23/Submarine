@@ -33,16 +33,17 @@ data class LinkState(val connected: Boolean = false, val detail: String = "Ож�
 data class InternetLinkDetails(val protocol:String?,val relayed:Boolean?,val rttMs:Int?)
 
 internal const val DIRECT_TYPING_TTL_MS = 5_500L
-private const val LARGE_INCOMING_ATTACHMENT = 2 * 1024 * 1024
+internal const val LARGE_INCOMING_ATTACHMENT = 2 * 1024 * 1024
 
-internal fun isLargeDirectAttachmentFrame(bytes:ByteArray,prefixSize:Int):Boolean {
+internal fun isLargeDirectAttachmentFrame(bytes:ByteArray,prefixSize:Int,alreadyReceived:(String)->Boolean={false}):Boolean {
     if(bytes.size<LARGE_INCOMING_ATTACHMENT*4/3 || prefixSize>=bytes.size) return false
     val prefix=bytes.decodeToString(endIndex=prefixSize)
     // The TLS packet puts attachment metadata ahead of its Base64 body.
     val data=prefix.indexOf(",\"data\":\"")
     if(data<0) return false
     val event=runCatching { codec.decodeFromString<Packet>(prefix.substring(0,data)+"}").event }.getOrNull()
-    return event?.kind in setOf(Kind.MESSAGE,Kind.EDIT) && (event?.attachment?.size ?: 0)>=LARGE_INCOMING_ATTACHMENT
+    return event!=null && event.kind in setOf(Kind.MESSAGE,Kind.EDIT) &&
+        (event.attachment?.size ?: 0)>=LARGE_INCOMING_ATTACHMENT && !alreadyReceived(event.id)
 }
 internal fun Peer.usesConfiguredTls(ownDiskConfigured:Boolean):Boolean =
     host.isNotBlank() && (!ownDiskConfigured || diskUrl.isEmpty() || encryptionKey.isEmpty())
@@ -359,7 +360,9 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
                             check(!BackgroundConnection.directRestrictedNow() &&
                                 known.peers.any { p -> p.id==peer && p.usesConfiguredTls(known.diskUrl.isNotEmpty()) })
                             val packet = codec.decodeFromString<Packet>(readFrame(DataInputStream(it.inputStream)) { bytes,prefix ->
-                                if(isLargeDirectAttachmentFrame(bytes,prefix)) {
+                                if(isLargeDirectAttachmentFrame(bytes,prefix) { id ->
+                                        repo.state.value.events.eventById(id)?.let { it.chatId==peer && it.origin==peer }==true
+                                    }) {
                                     receivingFrom=peer
                                     incomingLargeAttachments.update { transfers -> transfers+(peer to ((transfers[peer] ?: 0)+1)) }
                                 }

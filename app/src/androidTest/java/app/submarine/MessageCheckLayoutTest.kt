@@ -48,6 +48,24 @@ class MessageCheckLayoutTest {
         }
     }
 
+    @Test fun groupedOutgoingBubbleKeepsSizeWhenRouteAppears() {
+        val marker=mutableStateOf<app.submarine.ui.MessageTransportMarker?>(null)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                MessageBubbleContent(Modifier.semantics { contentDescription="joined-transport-bubble" },3.dp,"12:34",
+                    "доставлено","Пузырьки",mine=true,showFooterTime=false,transport=marker.value) {
+                    Text("тест")
+                }
+            } } }
+            val before=bounds("joined-transport-bubble")
+            scenario.onActivity { marker.value=app.submarine.ui.MessageTransportMarker.YGGDRASIL }
+            Thread.sleep(400)
+            val after=bounds("joined-transport-bubble")
+            assertEquals(before.width(),after.width())
+            assertEquals(before.height(),after.height())
+        }
+    }
+
     @Test fun routeIconStaysAtLeadingEdgeOfWideBubble() {
         val edited=mutableStateOf(false)
         val mode=mutableStateOf("Расширенный")

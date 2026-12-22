@@ -54,6 +54,31 @@ class InvitationHostingUiTest {
         }
     }
 
+    @Test fun vpnWarningIsNotRepeatedAfterReopeningGroup() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val open=androidx.compose.runtime.mutableStateOf(true)
+        val group=java.util.UUID.randomUUID().toString()
+        val title=ins.targetContext.getString(R.string.call_vpn_title)
+        fun hasTitle(node:AccessibilityNodeInfo?):Boolean {
+            if(node==null) return false
+            if(node.text?.toString()==title && node.isVisibleToUser) return true
+            return (0 until node.childCount).any { hasTitle(node.getChild(it)) }
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { screen ->
+            screen.onActivity { activity -> activity.setContent { MaterialTheme {
+                if(open.value) app.submarine.ui.VpnNotice(group,true,null,vpnActive={true})
+            } } }
+            val until=SystemClock.elapsedRealtime()+5000
+            while(!hasTitle(ins.uiAutomation.rootInActiveWindow) && SystemClock.elapsedRealtime()<until) SystemClock.sleep(80)
+            assertTrue(hasTitle(ins.uiAutomation.rootInActiveWindow))
+            screen.onActivity { open.value=false }
+            SystemClock.sleep(350)
+            screen.onActivity { open.value=true }
+            SystemClock.sleep(1100)
+            assertTrue("The warning must not replay when reentering the group",!hasTitle(ins.uiAutomation.rootInActiveWindow))
+        }
+    }
+
     @Test fun loginTokenAndSharedHostingEntryAreVisible() {
         val ins=InstrumentationRegistry.getInstrumentation()
         fun contains(node:AccessibilityNodeInfo?,label:String):Boolean {

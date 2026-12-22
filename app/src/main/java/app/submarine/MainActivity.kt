@@ -595,6 +595,7 @@ class MainActivity : ComponentActivity() {
     }
     val dark = resolvedDark(state)
     val contactHistories=rememberContactHistorySummaries(state,if(ready) repo.identity.id else "",ready,recentChatHistories)
+    val groupPacketHistory=rememberGroupPacketHistory(state.events,if(ready) repo.identity.id else "")
     val summaries=contactHistories.value
     val unreadPersonal=remember(summaries,state.peers) { state.peers.associate { it.id to (summaries?.get(it.id)?.unread ?: 0) } }
     val unreadGroups=remember(state.groups,state.groupUnread) {
@@ -701,6 +702,7 @@ class MainActivity : ComponentActivity() {
         val splitLayout=wideLandscape && forwarding==null && groupPage!=""
         val groupPanel:@Composable (String,Boolean,Boolean)->Unit={ groupId,embedded,active ->
             GroupPage(repo,state,groupId.ifEmpty { null },open={media=it},save=::requestSave,forward=::beginForward,
+                preparedPackets=groupPacketHistory,
                 shareLarge=::shareLarge,chooseLarge={ publicChat=it; publicWarning=true },videoOverlay=chatVideo,
                 openDiskSignIn=::openDiskSignIn,sharedWallpaper={chatWallpaper},composer=groupComposers.getOrPut(groupId,::GroupComposeState),
                 openLibraryPhoto=::openLibraryPhoto,libraryViewerOpen=mediaLibraryPhotos.isNotEmpty(),

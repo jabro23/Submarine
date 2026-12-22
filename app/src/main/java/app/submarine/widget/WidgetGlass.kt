@@ -56,8 +56,9 @@ internal object WidgetGlass {
 
     fun hasWeatherEffect(weather:WidgetWeatherIcon?)=weather!=null
 
-    @Synchronized fun weatherEffect(weather:WidgetWeatherIcon,frame:Int,width:Int,height:Int,light:Boolean,maxSide:Int=144):Bitmap {
-        val key="$weather/$frame/$width/$height/$light/$maxSide"
+    @Synchronized fun weatherEffect(weather:WidgetWeatherIcon,frame:Int,width:Int,height:Int,light:Boolean,maxSide:Int=144,
+        dayPart:WeatherDayPart=WeatherDayPart.DAY):Bitmap {
+        val key="$weather/$frame/$width/$height/$light/$maxSide/$dayPart"
         weatherFrames.get(key)?.let { return it }
         // Keep the entire animation within the launcher's RemoteViews bitmap budget.
         val scale=maxSide.toFloat()/maxOf(width,height).coerceAtLeast(1)
@@ -74,20 +75,22 @@ internal object WidgetGlass {
         when(weather) {
             WidgetWeatherIcon.RAIN,WidgetWeatherIcon.STORM,WidgetWeatherIcon.SNOW -> {
                 val snow=weather==WidgetWeatherIcon.SNOW
-                repeat(if(snow) 46 else 54) {
+                val storm=weather==WidgetWeatherIcon.STORM
+                val slope=if(storm) .34f else .18f
+                repeat(if(snow) 46 else if(storm) 64 else 26) {
                     val depth=random.nextFloat()
                     val originalX=random.nextFloat()*w
                     val originalY=random.nextFloat()*(h+28)
                     val phaseOffset=random.nextFloat()*2*Math.PI
-                    val cycle=if(snow) { if(depth>.72f) 2 else 1 } else 3+(depth*3).toInt()
+                    val cycle=if(snow) { if(depth>.72f) 2 else 1 } else if(storm) 4+(depth*3).toInt() else 2+(depth*2).toInt()
                     val y=wrap(originalY+phase*(h+28)*cycle,h+28f)-14f
                     val drift=if(snow) {
                         val wind=kotlin.math.sin(phase*2*Math.PI+phaseOffset).toFloat()*(2f+depth*4f)
                         val flutter=kotlin.math.sin(phase*4*Math.PI+phaseOffset*2).toFloat()*1.4f
                         -(y+14f)*.10f+wind+flutter
-                    } else -(y+14f)*.27f
+                    } else -(y+14f)*slope
                     val x=wrap(originalX+drift,w.toFloat())
-                    val alpha=(if(snow) 95+depth*115 else 65+depth*105).toInt()
+                    val alpha=(if(snow) 95+depth*115 else if(storm) 75+depth*110 else 45+depth*80).toInt()
                     val color=if(light) Color.argb(alpha,80,113,139) else Color.argb(alpha,222,239,252)
                     if(snow) {
                         val radius=.55f+depth*1.5f
@@ -95,8 +98,8 @@ internal object WidgetGlass {
                             intArrayOf(color,color,Color.TRANSPARENT),floatArrayOf(0f,.45f,1f),Shader.TileMode.CLAMP)
                         canvas.drawCircle(x,y,radius*1.45f,paint)
                     } else {
-                        val length=5f+depth*13f
-                        val tailX=x+length*.27f
+                        val length=if(storm) 8f+depth*12f else 4f+depth*8f
+                        val tailX=x+length*slope
                         val tailY=y-length
                         paint.strokeWidth=.45f+depth*.55f
                         paint.shader=LinearGradient(tailX,tailY,x,y,
@@ -133,20 +136,21 @@ internal object WidgetGlass {
                 paint.shader=null
             }
             WidgetWeatherIcon.SUN,WidgetWeatherIcon.MOON -> {
-                // Reflected light shimmers gently on the water. Keep the sky and
-                // the base illustration completely steady throughout the loop.
-                paint.strokeWidth=.65f
-                repeat(13) {
-                    val seed=random.nextFloat()
-                    val sw=2f+random.nextFloat()*4f
-                    val wave=kotlin.math.sin(phase*2*Math.PI+seed*6.28).toFloat()
-                    val x=w*(.24f+.66f*random.nextFloat())+wave*3f
-                    val y=h*(.68f+.29f*seed)
-                    val alpha=(65+(wave+1f)*22f).toInt()
-                    paint.color=if(light) Color.argb(alpha,255,255,255) else
-                        if(weather==WidgetWeatherIcon.SUN) Color.argb(alpha,255,232,174) else Color.argb(alpha,185,217,255)
-                    canvas.drawLine(x-sw/2,y,x+sw/2,y,paint)
-                }
+                // A local, diffuse halo around the light source. No artificial
+                // horizontal streaks or changes to the overall scene brightness.
+                val moon=weather==WidgetWeatherIcon.MOON
+                val twilight=dayPart==WeatherDayPart.DAWN || dayPart==WeatherDayPart.DUSK
+                val angle=phase*2*Math.PI
+                val x=w*.83f+kotlin.math.sin(angle).toFloat()*w*.012f
+                val y=h*(if(twilight) .66f else .18f)+kotlin.math.cos(angle).toFloat()*h*.012f
+                val radius=maxOf(2f,minOf(w,h)*(.33f+.025f*kotlin.math.sin(angle).toFloat()))
+                val color=if(moon) Color.argb(38,185,217,255) else
+                    Color.argb(if(light) 42 else 56,255,231,173)
+                paint.shader=RadialGradient(x,y,radius,
+                    intArrayOf(color,Color.argb(Color.alpha(color)/2,Color.red(color),Color.green(color),Color.blue(color)),Color.TRANSPARENT),
+                    floatArrayOf(0f,.26f,1f),Shader.TileMode.CLAMP)
+                canvas.drawCircle(x,y,radius,paint)
+                paint.shader=null
             }
         }
         weatherFrames.put(key,image)

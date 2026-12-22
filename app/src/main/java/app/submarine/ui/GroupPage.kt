@@ -59,8 +59,6 @@ import app.submarine.data.Repository
 import app.submarine.data.GroupRouteNotReady
 import app.submarine.net.PublicGroupJoinClient
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 private enum class GroupSection { Chat, Info, Members, Appearance }
 
@@ -150,7 +148,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
     attachmentJump:String?=null,onAttachmentJump:()->Unit={},
     openApplications:Boolean=false,onApplicationsOpened:()->Unit={},onInvitationPresented:(()->Unit)?=null,
     groupJoinClient:PublicGroupJoinClient=(androidx.compose.ui.platform.LocalContext.current.applicationContext as app.submarine.SubmarineApp).publicGroupJoin,
-    embedded:Boolean=false,active:Boolean=true,otherUnread:Int=0,close:()->Unit) {
+    embedded:Boolean=false,active:Boolean=true,otherUnread:Int=0,preparedPackets:State<GroupPacketHistory?>?=null,close:()->Unit) {
     val scope=rememberCoroutineScope()
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -171,11 +169,9 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
     val directLinks by submarineApp.transport.links.collectAsState()
     val diskInTransit by cloud.diskInTransit.collectAsState()
     val attachmentProgress by cloud.attachmentProgress.collectAsState()
-    val packets by key(id,repo.identity.id) {
-        produceState(emptyMap<String,List<String>>(),state.events) {
-            if(id!=null) value=withContext(Dispatchers.Default) { groupLinePackets(state.events,id,repo.identity.id) }
-        }
-    }
+    val packetHistory by (preparedPackets ?: rememberGroupPacketHistory(state.events,repo.identity.id))
+    val packets=id?.let { packetHistory?.index?.get(it) }.orEmpty()
+    val packetsReady=packetHistory!=null
     val deliveryPackets=remember(packets,state.outbox,state.delivered) {
         val pending=state.outbox.toHashSet()
         packets.mapValues { (_,ids) -> groupStatusPacketIds(ids,pending,state.delivered) }
@@ -254,8 +250,8 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
         else -> rememberLoadedWallpaper(repo,wallpaper,customGroupWallpaper,wallpaperGroup?.admin.orEmpty())
     }
     val groupCanEnter=rememberWallpaperEntryReady(id,!leaving,!groupHasWallpaper || loadedWallpaper!=null)
-    LaunchedEffect(id,leaving,groupCanEnter){
-        if(!leaving && !groupCanEnter) return@LaunchedEffect
+    LaunchedEffect(id,leaving,groupCanEnter,packetsReady){
+        if(!leaving && (!groupCanEnter || !packetsReady)) return@LaunchedEffect
         pageProgress.animateTo(if(leaving) 0f else 1f,tween(if(leaving) 210 else 260))
         if(leaving) close()
     }
@@ -333,7 +329,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                 anchor.copy(screenPosition=audioTravel?.lastPosition ?: anchor.screenPosition)
             })
         }
-        val groupEntered by remember(pageProgress) { derivedStateOf { pageProgress.value==1f } }
+        val groupEntered by remember(pageProgress,packetsReady) { derivedStateOf { packetsReady && pageProgress.value==1f } }
         CompositionLocalProvider(LocalCardBackdrop provides groupRegions,LocalBlurRadius provides groupRadius,
             LocalBlurMessageBubbles provides state.blurMessageBubbles,LocalGlassStyle provides state.glassStyle.forDevice(),
             LocalHistoryMediaReady provides (active && groupEntered && !leaving),LocalAudioMiniPlayerOverlay provides audioPlayerOverlay) {
@@ -341,7 +337,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
             (customGroupWallpaper!=null || state.chatWallpaper.isNotEmpty()),dark) {
         Box(Modifier.fillMaxSize().captureScrolledBackdrop(updateBackdrop)) {
         Surface(Modifier.fillMaxSize().graphicsLayer {
-            alpha=pageProgress.value
+            alpha=if(packetsReady) pageProgress.value else 0f
             translationX=size.width*(1f-pageProgress.value)*0.1f
         }) {
             SettingsFeedbackHost(noticeModifier=Modifier.statusBarsPadding(),captureContentBackdrop=true) {

@@ -29,6 +29,7 @@ import app.submarine.net.TextHistoryEntry
 import app.submarine.net.digest
 import app.submarine.ui.GroupPage
 import app.submarine.ui.GroupComposeState
+import app.submarine.ui.rememberGroupPacketHistory
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
@@ -38,6 +39,67 @@ import org.junit.Test
 import java.io.File
 
 class GroupExchangeTest {
+    @Test fun knownGroupRouteIsAvailableOnRepeatedEntry() = runBlocking {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val app=ins.targetContext
+        val root=kotlin.io.path.createTempDirectory(app.cacheDir.toPath(),"group-route-entry-").toFile()
+        val alias="group-route-entry-${newId()}"
+        val context=object:ContextWrapper(app) {
+            override fun getFilesDir()=root
+            override fun getDatabasePath(name:String)=File(root,name)
+        }
+        try {
+            val repo=Repository(context,Identity(alias)).also { it.load(); it.finishProfile("Reader","",null) }
+            val self=repo.identity.id
+            val peer="a".repeat(64)
+            val groupId=newId()
+            val line=GroupLine(newId(),self,"Reader","Есть",1_000L)
+            val packet=Event(chatId=peer,origin=self,kind=Kind.GROUP,text=codec.encodeToString(GroupWire.serializer(),
+                GroupWire("meshLine",groupId,line=line)))
+            val state=VaultState(groups=listOf(SubGroup(groupId,self,"Route entry",setOf(self,peer),lines=listOf(line))),
+                events=listOf(packet),delivered=setOf(packet.id),messageRoutes=mapOf(packet.id to MessageRoute.DISK))
+            val open=mutableStateOf(false)
+            val prepared=java.util.concurrent.CountDownLatch(1)
+            val routeLabel=app.getString(R.string.through_yandex_disk)
+            fun find(node:android.view.accessibility.AccessibilityNodeInfo?,label:String):android.view.accessibility.AccessibilityNodeInfo? {
+                if(node==null) return null
+                if(node.isVisibleToUser && (node.text?.toString()==label || node.contentDescription?.toString()==label)) return node
+                for(i in 0 until node.childCount) find(node.getChild(i),label)?.let { return it }
+                return null
+            }
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                    val packets=rememberGroupPacketHistory(state.events,self)
+                    if(packets.value!=null) androidx.compose.runtime.SideEffect { prepared.countDown() }
+                    if(open.value) GroupPage(repo,state,groupId,open={},save={},forward={},embedded=true,
+                        preparedPackets=packets,close={})
+                } } }
+                assertTrue(prepared.await(5,java.util.concurrent.TimeUnit.SECONDS))
+                repeat(3) {
+                    scenario.onActivity { open.value=true }
+                    var appeared=false
+                    for(attempt in 0 until 80) {
+                        if(android.os.Build.VERSION.SDK_INT>=33) ins.uiAutomation.clearCache()
+                        val rootNode=ins.uiAutomation.rootInActiveWindow
+                        if(find(rootNode,line.text)!=null) {
+                            assertNotNull("The saved transport must already be visible when the message appears",find(rootNode,routeLabel))
+                            appeared=true
+                            break
+                        }
+                        android.os.SystemClock.sleep(25)
+                    }
+                    assertTrue("Group history did not appear",appeared)
+                    scenario.onActivity { open.value=false }
+                    ins.waitForIdleSync()
+                }
+            }
+        } finally {
+            check(root.canonicalFile.parentFile==app.cacheDir.canonicalFile)
+            root.deleteRecursively()
+            java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(alias) }
+        }
+    }
+
     @Test fun inactiveGroupPreservesUnreadUntilOpeningAndKeepsHistoryInPlace() = runBlocking {
         val instrumentation=InstrumentationRegistry.getInstrumentation()
         val app=instrumentation.targetContext

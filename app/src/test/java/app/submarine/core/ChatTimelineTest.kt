@@ -34,6 +34,28 @@ class ChatTimelineTest {
         assertNull(groupDelivery(emptyList(),emptySet(),emptySet()))
     }
 
+    @Test fun groupPacketHistoryKeepsKnownRoutesBetweenGroupVisitsAndNewEvents() {
+        fun packet(group:String,line:String)=Event(chatId="peer",origin="me",kind=Kind.GROUP,
+            text=codec.encodeToString(GroupWire.serializer(),GroupWire("meshLine",group,
+                line=GroupLine(line,"me","Me","Text",0L))))
+        val family=packet("family","first")
+        val aquarium=packet("aquarium","first")
+        val events=listOf(family,aquarium)
+        val previous=GroupPacketHistory(emptyList(),emptyMap()).update(events,"me")
+        assertEquals(listOf(family.id),previous.index["family"]?.get("first"))
+        assertEquals(listOf(aquarium.id),previous.index["aquarium"]?.get("first"))
+        val ordinary=Event(chatId="peer",origin="me",text="Hello")
+        val updated=previous.update(events+ordinary,"me")
+        assertSame(previous.index,updated.index)
+        val extra=packet("family","first")
+        val appended=updated.update(events+ordinary+extra,"me")
+        assertEquals(listOf(family.id,extra.id),appended.index["family"]?.get("first"))
+        assertSame(previous.index["aquarium"],appended.index["aquarium"])
+        val removed=appended.update(listOf(aquarium),"me")
+        assertNull(removed.index["family"])
+        assertEquals(listOf(aquarium.id),removed.index["aquarium"]?.get("first"))
+    }
+
     @Test fun groupedStatusFollowsLeastAdvancedItem() {
         val event=Event(chatId="peer",origin="me",text="first")
         val read=Message(event,event.text,false,false,true,true)

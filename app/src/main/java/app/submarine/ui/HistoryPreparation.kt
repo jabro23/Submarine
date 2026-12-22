@@ -8,6 +8,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import app.submarine.core.ChatTimelineEntry
 import app.submarine.core.Event
+import app.submarine.core.GroupPacketHistory
 import app.submarine.core.Message
 import app.submarine.core.MessagePages
 import app.submarine.core.TimelinePages
@@ -22,6 +23,15 @@ import java.lang.ref.WeakReference
 internal val LocalHistoryMediaReady=compositionLocalOf { true }
 private val historyWorker=Dispatchers.Default.limitedParallelism(1)
 private val contactsWorker=Dispatchers.Default.limitedParallelism(1)
+
+/** Prepare group delivery metadata independently of opening the conversation. */
+@Composable internal fun rememberGroupPacketHistory(events:List<Event>,self:String) = key(self) {
+    produceState<GroupPacketHistory?>(null,events) {
+        if(self.isEmpty()) return@produceState
+        val previous=value ?: GroupPacketHistory(emptyList(),emptyMap())
+        value=withContext(Dispatchers.Default) { previous.update(events,self) }
+    }
+}
 
 internal data class ContactHistorySummary(val last:Message?,val unread:Int)
 internal data class PreparedChatHistory(val messages:List<Message>,val timeline:List<ChatTimelineEntry>) {

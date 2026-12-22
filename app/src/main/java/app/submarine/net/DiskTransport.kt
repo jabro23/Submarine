@@ -1630,15 +1630,15 @@ class DiskTransport internal constructor(
                 if(!profile && !isDiskControlFile(name) && marker in receipts) continue
                 if(name==LIVE_PROFILE && modified.isEmpty() && (profileReadAt[peer.id] ?: 0L) > android.os.SystemClock.elapsedRealtime()) continue
                 val transferStarted=android.os.SystemClock.elapsedRealtime()
-                val neutral=!historyOnly && contact && validId(name.removeSuffix(".bin")) && name.endsWith(".bin")
+                // A Disk envelope may be text, metadata or a replay. It is not
+                // evidence of an active direct attachment transfer.
                 val bytes = prefetched[name] ?: if(historyOnly) error("Пакет истории не загружен") else try {
-                    if(neutral) repo.anonymousIncomingAttachment(peer.id,true)
                     mailbox.download(peer.diskUrl,"$remote/$name")
                 } catch(e:Exception) {
                     if(name.endsWith(".bin") && (e is java.net.UnknownHostException || e is java.net.SocketTimeoutException))
                         binaryDownloadRetryAt=android.os.SystemClock.elapsedRealtime()+300_000L
                     throw e
-                } finally { if(neutral) repo.anonymousIncomingAttachment(peer.id,false) }
+                }
                 val payload=decodeMailboxPayload(peer,bytes)
                 if(!historyOnly) payload.regularSmallFiles?.let { readable ->
                     val publishedAt=runCatching { OffsetDateTime.parse(timestamps[name].orEmpty().substringBefore('/')).toInstant().toEpochMilli() }.getOrNull()

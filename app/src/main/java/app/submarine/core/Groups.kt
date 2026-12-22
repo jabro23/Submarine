@@ -279,17 +279,37 @@ internal fun GroupWire.relayRecipients():Set<String>? =
         }
 
 /** Each admin fan-out packet has its own cloud upload and recipient acknowledgement. */
-internal fun groupLinePackets(events:List<Event>,group:String,self:String):Map<String,List<String>> = buildMap {
+internal fun groupLinePackets(events:List<Event>,group:String,self:String):Map<String,List<String>> =
+    groupPacketIndex(events,self)[group].orEmpty()
+
+internal typealias GroupPacketIndex = Map<String,Map<String,List<String>>>
+
+internal fun groupPacketIndex(events:List<Event>,self:String,previous:GroupPacketIndex=emptyMap()):GroupPacketIndex {
+    val groups=previous.toMutableMap()
+    val changed=mutableMapOf<String,MutableMap<String,List<String>>>()
     for(event in events) {
         if(event.kind!=Kind.GROUP || event.origin!=self) continue
         val wire=runCatching { codec.decodeFromString(GroupWire.serializer(),event.text) }.getOrNull() ?: continue
-        if(wire.group!=group) continue
         val line=when(wire.op) {
             "say" -> groupLineId(event)
             "line","meshLine" -> wire.line?.takeIf { it.author==self }?.id ?: continue
             else -> continue
         }
-        put(line,get(line).orEmpty()+event.id)
+        val packets=changed.getOrPut(wire.group) { groups[wire.group].orEmpty().toMutableMap() }
+        packets[line]=packets[line].orEmpty()+event.id
+    }
+    groups.putAll(changed)
+    return if(changed.isEmpty()) previous else groups
+}
+
+internal class GroupPacketHistory(private val events:List<Event>,val index:GroupPacketIndex) {
+    fun update(next:List<Event>,self:String):GroupPacketHistory {
+        if(next===events) return this
+        val appended=if(next is EventLog) next.extends(events) else
+            next.size>=events.size && next.subList(0,events.size)==events
+        val result=if(appended) groupPacketIndex(next.subList(events.size,next.size),self,index)
+            else groupPacketIndex(next,self)
+        return GroupPacketHistory(next,result)
     }
 }
 

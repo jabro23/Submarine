@@ -20,6 +20,8 @@ class DirectAttachmentNoticeTest {
         assertFalse(isLarge(packet.copy(event = event.copy(attachment = null))))
         assertFalse(isLarge(packet.copy(event = event.copy(attachment = attachment.copy(size = 1024)))))
         assertFalse(isLarge(packet.copy(data = null)))
+        val encoded=codec.encodeToString(Packet.serializer(),packet).encodeToByteArray()
+        assertFalse(isLargeDirectAttachmentFrame(encoded,minOf(encoded.size,48*1024)) { it==event.id })
     }
 
     private fun isLarge(packet: Packet): Boolean {

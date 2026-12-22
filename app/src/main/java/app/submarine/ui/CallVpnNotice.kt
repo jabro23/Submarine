@@ -23,6 +23,15 @@ import androidx.compose.ui.zIndex
 import app.submarine.R.string as Strings
 import kotlinx.coroutines.*
 
+// The lifetime of this set matches the running app. Chat/group screens can
+// leave composition and return without replaying an already displayed warning.
+internal class VpnNoticeHistory {
+    private val shown=mutableSetOf<String>()
+    @Synchronized fun wasShown(id:String)=id in shown
+    @Synchronized fun markShown(id:String)=shown.add(id)
+}
+private val conversationVpnNotices=VpnNoticeHistory()
+
 private fun Context.vpnPrefs()=getSharedPreferences("connection-notices",Context.MODE_PRIVATE)
 
 @Composable internal fun VpnNoticeSetting() {
@@ -58,17 +67,21 @@ internal fun CallVpnNoticePane(callId:String,enabled:Boolean,modifier:Modifier=M
     LaunchedEffect(id,enabled) {
         remaining=0
         if(!enabled || deadline<0 || !context.vpnPrefs().getBoolean("warn-vpn",true)) return@LaunchedEffect
+        if(!call && conversationVpnNotices.wasShown(id)) return@LaunchedEffect
         val manager=context.getSystemService(ConnectivityManager::class.java) ?: return@LaunchedEffect
         while(deadline>=0 && withContext(Dispatchers.IO) { vpnActive(manager) }) {
             val now=SystemClock.elapsedRealtime()
-            if(deadline==0L) deadline=now+5_000L
+            if(deadline==0L) {
+                if(!call && !conversationVpnNotices.markShown(id)) return@LaunchedEffect
+                deadline=now+5_000L
+            }
             val left=deadline-now
             if(left<=0) break
             remaining=((left+999)/1000).toInt()
             delay(left.coerceAtMost(1000L))
         }
         remaining=0
-        deadline=-1L
+        if(deadline>0) deadline=-1L
     }
     val visible=enabled && remaining>0 && deadline>0
     val currentCapture by rememberUpdatedState(onCapture)

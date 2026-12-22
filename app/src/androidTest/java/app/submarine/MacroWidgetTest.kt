@@ -136,6 +136,14 @@ class MacroWidgetTest {
                 assertFalse("Weather motion must actually change: $weather",first.sameAs(next))
                 assertTrue("Loop must close: $weather",first.sameAs(WidgetGlass.weatherEffect(weather,WidgetGlass.WEATHER_FRAME_COUNT,220,166,false)))
             }
+            val rain=WidgetGlass.weatherEffect(WidgetWeatherIcon.RAIN,0,260,166,false)
+            val storm=WidgetGlass.weatherEffect(WidgetWeatherIcon.STORM,0,260,166,false)
+            fun coverage(bitmap:android.graphics.Bitmap):Int {
+                val pixels=IntArray(bitmap.width*bitmap.height)
+                bitmap.getPixels(pixels,0,bitmap.width,0,0,bitmap.width,bitmap.height)
+                return pixels.count { android.graphics.Color.alpha(it)>20 }
+            }
+            assertTrue("Storm should have denser rain than normal rain",coverage(storm)>coverage(rain))
             val staticView=MacroWidgetState.views(context,android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID,
                 MacroWidgetKind.WEATHER,options.copy(liveWeather=false),preview=sample).apply(context,FrameLayout(context))
             assertEquals(View.GONE,staticView.findViewById<View>(R.id.widget_weather_effect).visibility)
@@ -196,6 +204,15 @@ class MacroWidgetTest {
                     options.copy(weatherMode=WeatherWidgetMode.HOURS,rowCount=4,liveWeather=false),
                     preview=MacroWidgetCard("Воронеж · °C",hours,0,weather=WidgetWeatherIcon.SUN,dayPart=WeatherDayPart.DAY))
                 host.addView(hourly.apply(activity,host),params())
+                val today=java.time.LocalDate.now()
+                val codes=listOf(0,2,3,61,71,45,95)
+                val week=weatherWidgetWeek(codes.mapIndexed { index,code ->
+                    app.submarine.net.WeatherDay(today.plusDays(index.toLong()),4.0+index,-2.0+index,code,null,null)
+                },today) { value -> "${value?.toInt()}°" }
+                val weekly=MacroWidgetState.views(activity,AppWidgetManager.INVALID_APPWIDGET_ID,MacroWidgetKind.WEATHER,
+                    options.copy(weatherMode=WeatherWidgetMode.DAYS,liveWeather=false),
+                    preview=MacroWidgetCard("Воронеж · °C",week,0,weather=WidgetWeatherIcon.PARTLY,dayPart=WeatherDayPart.DAY))
+                host.addView(weekly.apply(activity,host),params())
                 assertEquals(WidgetGlass.WEATHER_FRAME_COUNT,flipper.childCount)
             }
             ins.waitForIdleSync()
@@ -364,16 +381,25 @@ class MacroWidgetTest {
                         val view=MacroWidgetState.views(context,id,kind,MacroWidgetOptions(weatherMode=WeatherWidgetMode.DAYS),
                             preview=sample.copy(rows=week)).apply(context,FrameLayout(context))
                         val weekRows=view.findViewById<android.widget.LinearLayout>(R.id.macro_widget_preview_rows)
-                        assertEquals(7,weekRows.childCount)
+                        val dayCells=(0 until weekRows.childCount).flatMap { index ->
+                            val row=weekRows.getChildAt(index)
+                            val left=row.findViewById<android.widget.FrameLayout>(R.id.macro_widget_week_left)
+                            val right=row.findViewById<android.widget.FrameLayout>(R.id.macro_widget_week_right)
+                            if(left==null) listOf(row) else listOfNotNull(left.getChildAt(0),right?.getChildAt(0))
+                        }
+                        assertEquals(7,dayCells.size)
+                        val availableWidth=context.resources.configuration.screenWidthDp-56
+                        val scale=context.resources.configuration.fontScale.coerceAtLeast(1f)
+                        if(availableWidth-19>=220*scale) assertEquals(4,weekRows.childCount)
                         week.forEachIndexed { index, day ->
-                            val dayRow=weekRows.getChildAt(index)
-                            assertEquals(day.left,row(view,index).text.toString())
+                            val dayRow=dayCells[index]
+                            assertEquals(day.left,dayRow.findViewById<TextView>(R.id.macro_widget_item_left).text.toString())
                             val temperature=dayRow.findViewById<TextView>(R.id.macro_widget_item_right).text as Spanned
                             assertEquals(day.right,temperature.toString())
                             assertEquals(1,temperature.getSpans(0,temperature.length,RelativeSizeSpan::class.java).size)
                             val dayIcon=dayRow.findViewById<ImageView>(R.id.macro_widget_weather_right)
                             assertEquals(View.VISIBLE,dayIcon.visibility)
-                            assertEquals(iconSize,dayIcon.layoutParams.width)
+                            assertEquals((18*context.resources.displayMetrics.density+0.5f).toInt(),dayIcon.layoutParams.width)
                         }
                     }
                 }

@@ -146,7 +146,7 @@ open class MacroWidgetSettings:ComponentActivity() {
                                     WidgetSwitch("Объём осадков",options.rainAmount) { options=options.copy(rainAmount=it) }
                                 if(options.weatherMode!=WeatherWidgetMode.DAYS)
                                     WidgetSwitch("Вероятность осадков",options.precipitation) { options=options.copy(precipitation=it) }
-                                else Text("Если семь дней не помещаются, прокрутите прогноз внутри виджета.",style=MaterialTheme.typography.bodySmall)
+                                else Text("На широком виджете прогноз размещается в двух колонках. При небольшом размере доступна прокрутка.",style=MaterialTheme.typography.bodySmall)
                             } else {
                                 Text(listOfNotNull(train.from?.name,train.to?.name.takeUnless { train.stationMode })
                                     .joinToString(" → ").ifBlank { "Выберите маршрут для этого виджета" })
@@ -323,7 +323,7 @@ open class MacroWidgetSettings:ComponentActivity() {
 internal fun macroWidgetPreviewHeight(kind:MacroWidgetKind,options:MacroWidgetOptions):Int =
     when {
         kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.HOURS -> 180
-        kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.DAYS -> 290
+        kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.DAYS -> 220
         kind==MacroWidgetKind.WEATHER && options.weatherMode==WeatherWidgetMode.NOW -> {
             val rows=1+listOf(options.feelsLike,options.wind,options.humidity,options.dayRange,options.rainAmount,options.precipitation).count { it }
             maxOf(200,100+rows*28)

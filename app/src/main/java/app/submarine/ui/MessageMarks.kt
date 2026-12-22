@@ -502,7 +502,9 @@ internal fun outgoingTransportMarker(route:MessageRoute?,uploaded:Boolean,direct
     val editY=remember { DeferredTargetAnimation(Int.VectorConverter) }
     val actionsY=remember { DeferredTargetAnimation(Int.VectorConverter) }
     val hasActions=saveGif!=null || reactions!=null
-    val showTime=showFooterTime || edited || transport!=null || hasActions
+    // Reserve both width and footer height before a receipt determines the route.
+    // In a joined run, receiving the route must not move any existing bubble.
+    val showTime=showFooterTime || edited || reserveTransport || transport!=null || hasActions
     val footerFraction by animateFloatAsState(if(showTime) 1f else 0f,tween(220),label="messageFooter")
     val alignRight=LocalMessageTextRight.current
     androidx.compose.ui.layout.Layout(modifier=modifier.clipToBounds(),content={
