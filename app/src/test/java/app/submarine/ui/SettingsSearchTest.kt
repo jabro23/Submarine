@@ -10,6 +10,10 @@ class SettingsSearchTest {
         assertTrue(settingsSearchMatches("PythonAnywhere","hosting-search","Сервер приглашений","Продление"))
         assertTrue(settingsSearchMatches("firebase","notifications","Уведомления","Фоновая работа"))
         assertTrue(settingsSearchMatches("gif","general","Основные","Чаты"))
+        assertTrue(settingsSearchMatches("DEBUG","debug-search","Debug-режим","Диагностика"))
+        assertTrue(settingsSearchMatches("log","debug-search","Debug-режим","Диагностика"))
+        assertTrue(settingsSearchMatches("отладка","debug-search","Debug-режим","Диагностика"))
+        assertTrue(settingsSearchMatches("diagnostika","debug-search","Debug-режим","Диагностика"))
         assertFalse(settingsSearchMatches("pythonanywhere","appearance","Оформление","Шрифты"))
     }
 

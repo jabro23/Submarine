@@ -59,6 +59,8 @@ import app.submarine.ui.captureScrolledBackdrop
 import app.submarine.ui.drawScrolledBackdrop
 import app.submarine.ui.overlap
 import app.submarine.ui.rememberScrolledBackdrop
+import app.submarine.ui.replySwipeHistory
+import app.submarine.core.asMessage
 import app.submarine.ui.scrollDecoration
 import app.submarine.ui.underlapScrollPanels
 import app.submarine.ui.videoCircleBubbles
@@ -650,6 +652,114 @@ class ConversationToolsUiTest {
                     gesture(lines[2].text,-threshold-24)
                     assertEquals(lines[2].id,composer.reply.value?.id)
                     scenario.onActivity { composer.reply.value=null }
+                }
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun replyPhotoReservesSpaceBeforeItsThumbnailIsAvailable() = runBlocking {
+        val context=instrumentation.targetContext
+        val root=java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(),"reply-photo-").toFile()
+        val repo=Repository(object:ContextWrapper(context){override fun getFilesDir()=root})
+        try {
+            repo.load()
+            val file=root.resolve("photo.png")
+            val bitmap=android.graphics.Bitmap.createBitmap(32,32,android.graphics.Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(android.graphics.Color.RED)
+            file.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) }
+            bitmap.recycle()
+            val attachment=repo.importFile(android.net.Uri.fromFile(file)).copy(name="photo.png",mime="image/png")
+            val missing=attachment.copy(id=newId(),sha256="0".repeat(64))
+            val photo=mutableStateOf<app.submarine.ui.ReplyDraftPhoto?>(app.submarine.ui.ReplyDraftPhoto(repo,repo.identity.id,missing))
+            val replyLabel=context.getString(R.string.ui_answer)+attachment.name
+            fun labelBounds()=Rect().also(checkNotNull(await { it.text?.toString()==replyLabel })::getBoundsInScreen)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent { SubmarineTheme(dark=true) {
+                    Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
+                        app.submarine.ui.ReplyDraftOverlay(attachment.name,true,inline=true,
+                            modifier=Modifier.width(310.dp),photo=photo.value,cancel={})
+                    }
+                } } }
+                assertNotNull(await { it.text?.toString()==replyLabel })
+                Thread.sleep(450)
+                val before=labelBounds()
+                assertNull(find { it.contentDescription?.toString()=="Превью фотографии" })
+                scenario.onActivity { photo.value=app.submarine.ui.ReplyDraftPhoto(repo,repo.identity.id,attachment) }
+                val image=checkNotNull(await { it.contentDescription?.toString()=="Превью фотографии" })
+                Thread.sleep(300)
+                val thumbnail=Rect().also(image::getBoundsInScreen)
+                val after=labelBounds()
+                assertEquals("Text moved when the preview loaded",before.left,after.left)
+                val close=Rect().also(checkNotNull(await { it.contentDescription?.toString()==context.getString(R.string.ui_cancel_reply) })::getBoundsInScreen)
+                val expectedSize=(32*context.resources.displayMetrics.density).toInt()
+                assertTrue("Thumbnail must be 32dp tall: $thumbnail",kotlin.math.abs(thumbnail.height()-expectedSize)<=2)
+                assertTrue("Thumbnail and close icon must be vertically centered",kotlin.math.abs(thumbnail.centerY()-close.centerY())<=2)
+                scenario.onActivity { photo.value=null }
+                assertNotNull("Removing the photo should release the reserved space",await { node ->
+                    node.text?.toString()==replyLabel && node.refresh() && Rect().also(node::getBoundsInScreen).left<after.left
+                })
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun groupAlbumHeaderCanStartReplySwipe() = runBlocking {
+        val context=instrumentation.targetContext
+        val root=java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(),"album-reply-").toFile()
+        val repo=Repository(object:ContextWrapper(context){override fun getFilesDir()=root})
+        val peer=Peer("a".repeat(64),"Проверка","")
+        val time=System.currentTimeMillis()
+        try {
+            repo.load()
+            val source=root.resolve("album.png")
+            val bitmap=android.graphics.Bitmap.createBitmap(180,80,android.graphics.Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(android.graphics.Color.BLUE)
+            source.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) }
+            bitmap.recycle()
+            val bytes=source.readBytes()
+            val photos=List(2) { index ->
+                repo.importFile(android.net.Uri.fromFile(source)).copy(name="photo$index.png",mime="image/png").also {
+                    repo.attachmentCache.indexImageHeader(repo.identity.id,it,bytes)
+                }
+            }
+            for(mine in listOf(false,true)) {
+                val albumId=newId()
+                val author=if(mine) repo.identity.id else peer.id
+                val lines=List(2) { index ->
+                    app.submarine.core.GroupLine(newId(),author,"Проверка","",time+index,photos[index],
+                        album=app.submarine.core.GroupAlbumPart(albumId,index))
+                }
+                val group=SubGroup(newId(),repo.identity.id,"Проверка альбома",setOf(repo.identity.id,peer.id),lines=lines)
+                val chosen=AtomicReference<String?>(null)
+                ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                    scenario.onActivity { activity -> activity.setContent { SubmarineTheme(dark=true) {
+                        val motion=androidx.compose.runtime.remember { app.submarine.ui.ReplySwipeMotion(historyManaged=true) }
+                        Box(Modifier.fillMaxSize().replySwipeHistory(motion),contentAlignment=Alignment.Center) {
+                            app.submarine.ui.AlbumBubble(repo,lines.map { it.asMessage(group) },true,{},{},{},{},mine=mine,
+                                swipeReply={ chosen.set(it.base.id) },replyMotion=motion)
+                        }
+                    } } }
+                    val label=context.getString(R.string.ui_album_1_s_photo,2)
+                    assertNotNull(await { it.text?.toString()==label })
+                    Thread.sleep(600)
+                    val node=checkNotNull(await { it.text?.toString()==label })
+                    val bounds=Rect().also(node::getBoundsInScreen)
+                    val x=bounds.exactCenterX()
+                    val y=bounds.exactCenterY()
+                    val distance=(context.resources.displayMetrics.xdpi/25.4f*5f+28f)*(if(mine) -1 else 1)
+                    val down=android.os.SystemClock.uptimeMillis()
+                    fun send(action:Int,position:Float) {
+                        val event=android.view.MotionEvent.obtain(down,android.os.SystemClock.uptimeMillis(),action,position,y,0)
+                        try { instrumentation.sendPointerSync(event) } finally { event.recycle() }
+                    }
+                    send(android.view.MotionEvent.ACTION_DOWN,x)
+                    repeat(8) { step ->
+                        send(android.view.MotionEvent.ACTION_MOVE,x+distance*(step+1)/8)
+                        Thread.sleep(25)
+                    }
+                    assertNull(chosen.get())
+                    send(android.view.MotionEvent.ACTION_UP,x+distance)
+                    instrumentation.waitForIdleSync()
+                    assertEquals(lines.first().id,chosen.get())
                 }
             }
         } finally { root.deleteRecursively() }

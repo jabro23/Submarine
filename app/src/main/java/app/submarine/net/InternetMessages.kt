@@ -20,6 +20,7 @@ internal const val INTERNET_SIGNAL_FILE="direct-link.bin"
 internal const val INTERNET_PROBE_FILE="capabilities-direct-probe.bin"
 internal const val INTERNET_PROOF_FILE="capabilities-direct-proof.bin"
 internal const val DIRECT_READINESS_TTL=35_000L
+internal const val DIRECT_CLOCK_SKEW=60_000L
 private const val SIGNAL_LIFETIME=90_000L
 private const val ACTIVE_PROBE_INTERVAL=5*60_000L
 private const val IDLE_PROBE_INTERVAL=10*60_000L
@@ -35,6 +36,12 @@ private const val DIRECT_KEEPALIVE=45_000L
 private const val MAX_DIRECT_FRAME=30_000
 private const val ATTACHMENT_CHUNK_BYTES=16*1024
 private const val ATTACHMENT_STREAM_TIMEOUT=45_000L
+
+@Serializable internal data class YggRtcControl(val readiness:DirectReadiness?=null,val signal:InternetSignal?=null) {
+    val id:String? get()=readiness?.nonce ?: signal?.session
+    fun validRemote():Boolean = (readiness!=null) != (signal!=null) &&
+        (readiness?.validRemote() ?: signal?.validRemote() ?: false)
+}
 
 @Serializable private data class DirectAttachmentStart(val event:String,val size:Int)
 @Serializable private data class DirectDiskReceipts(val nonce:String,val events:List<String>)
@@ -54,8 +61,12 @@ internal fun directProbeDue(last:Long?,now:Long,active:Boolean,focusedRecovery:B
     val session:String,val offer:Boolean,val createdAt:Long,val sdp:String,
     val readinessNonce:String=""
 ) {
-    fun valid(now:Long=System.currentTimeMillis()):Boolean =
-        validId(session) && validId(readinessNonce) && createdAt in (now-SIGNAL_LIFETIME)..(now+15_000) &&
+    fun valid(now:Long=System.currentTimeMillis()):Boolean = validWithin(now,0)
+
+    fun validRemote(now:Long=System.currentTimeMillis()):Boolean = validWithin(now,DIRECT_CLOCK_SKEW)
+
+    private fun validWithin(now:Long,clockSkew:Long):Boolean =
+        validId(session) && validId(readinessNonce) && createdAt in (now-SIGNAL_LIFETIME-clockSkew)..(now+maxOf(15_000L,clockSkew)) &&
             sdp.length in 1..24_000 && sdp.lineSequence().filter { it.startsWith("m=") }
                 .toList().let { it.size==1 && it.single().startsWith("m=application ") }
 }
@@ -63,11 +74,15 @@ internal fun directProbeDue(last:Long?,now:Long,active:Boolean,focusedRecovery:B
 @Serializable internal data class DirectReadiness(
     val nonce:String,val createdAt:Long,val available:Boolean?=null
 ) {
-    fun valid(now:Long=System.currentTimeMillis()):Boolean =
-        validId(nonce) && createdAt in (now-DIRECT_READINESS_TTL)..(now+10_000)
+    fun valid(now:Long=System.currentTimeMillis()):Boolean = validWithin(now,0)
+
+    fun validRemote(now:Long=System.currentTimeMillis()):Boolean = validWithin(now,DIRECT_CLOCK_SKEW)
+
+    private fun validWithin(now:Long,clockSkew:Long):Boolean =
+        validId(nonce) && createdAt in (now-DIRECT_READINESS_TTL-clockSkew)..(now+maxOf(10_000L,clockSkew))
 
     fun confirms(probe:DirectReadiness,now:Long=System.currentTimeMillis()):Boolean =
-        available==true && nonce==probe.nonce && valid(now) && probe.available==null && probe.valid(now)
+        available==true && nonce==probe.nonce && validRemote(now) && probe.available==null && probe.valid(now)
 
     fun canAcceptOffer(now:Long=System.currentTimeMillis()):Boolean =
         available==true && createdAt in (now-SIGNAL_LIFETIME)..(now+10_000)
@@ -108,7 +123,10 @@ internal class InternetMessages(
     private val elapsedNow:()->Long=SystemClock::elapsedRealtime,
     private val onGroupDiskReady:(String)->Unit={},
     private val retainBackgroundLink:()->Boolean={ BackgroundConnection.active.value || BackgroundConnection.directServiceActive.value },
-    private val allowProbe:(String)->Boolean={ true }
+    private val allowProbe:(String)->Boolean={ true },
+    private val claims:DirectMessageClaims=DirectMessageClaims(),
+    private val reportDeliveryFailure:(String)->Unit={},
+    private val probeAlternative:(String)->Boolean={ false }
 ) {
     private val context=context.applicationContext
     private val servers=RtcServers(context)
@@ -201,7 +219,7 @@ internal class InternetMessages(
     }
 
     suspend fun answerProbe(peer:String,probe:DirectReadiness):DirectReadiness? = withContext(Dispatchers.Main.immediate) {
-        if(probe.available!=null || !probe.valid()) return@withContext null
+        if(probe.available!=null || !probe.validRemote()) return@withContext null
         val available=if(BackgroundConnection.visible && configured(peer)) localReadiness() ?: return@withContext null else false
         val answer=DirectReadiness(probe.nonce,System.currentTimeMillis(),available)
         if(answer.available==true) {
@@ -216,7 +234,7 @@ internal class InternetMessages(
 
     suspend fun acceptProof(peer:String,proof:DirectReadiness) = withContext(Dispatchers.Main.immediate) {
         val probe=pendingProbes.value[peer] ?: return@withContext
-        if(!proof.valid() || proof.available==null || proof.nonce!=probe.nonce) return@withContext
+        if(!proof.validRemote() || proof.available==null || proof.nonce!=probe.nonce) return@withContext
         pendingProbes.value-=peer
         if(proof.confirms(probe) && canStart(peer)) {
             val session=create(peer,newId(),true,probe.nonce) ?: run { deferProbe(peer); return@withContext }
@@ -230,7 +248,7 @@ internal class InternetMessages(
     /** A signal fetched during a pause should be fetched again on return. */
     suspend fun accept(peer:String,signal:InternetSignal):Boolean = withContext(Dispatchers.Main.immediate) {
         if(!BackgroundConnection.visible || localReadiness()!=true) return@withContext false
-        if(!enabled(peer) || !signal.valid()) return@withContext true
+        if(!enabled(peer) || !signal.validRemote()) return@withContext true
         Diagnostics.info { "direct messages: received ${if(signal.offer) "offer" else "answer"}" }
         val current=sessions[peer]
         if(!signal.offer) {
@@ -378,7 +396,7 @@ internal class InternetMessages(
             val session=directSessions[event.chatId]
             if(session!=null) {
                 session.sendEvent(event)
-            } else if(BackgroundConnection.visible && event.id !in uploaded && groupProbe==null && !app.submarine.BuildConfig.GROUP_BOT && sessions.isEmpty() &&
+            } else if(BackgroundConnection.visible && event.id !in uploaded && groupProbe==null && !app.submarine.BuildConfig.GROUP_BOT && sessions.size<2 &&
                 (focus==null || focus==event.chatId) && event.isGroupWire("meshLine") &&
                 groupDirectAttemptIsFresh(event,System.currentTimeMillis()) && canProbe(event.chatId,now)) groupProbe=event.chatId
         }
@@ -451,7 +469,8 @@ internal class InternetMessages(
         val peer=focus ?: return
         observeFocusedMessage(peer)
         val active=(recoveryPeers[peer] ?: 0L)>elapsedNow()
-        if(!active && !reconnectFocused && peer !in attempts && (!focusProbePending || !repo.state.value.directProbeOnOpen)) return
+        if(!active && !reconnectFocused && peer !in attempts && !probeAlternative(peer) &&
+            (!focusProbePending || !repo.state.value.directProbeOnOpen)) return
         if(peer in sessions || pendingProbes.value[peer]?.valid()==true) {
             focusProbePending=false
             reconnectFocused=false
@@ -524,6 +543,8 @@ internal class InternetMessages(
         private val chatIdle=ChatIdleWindow(elapsedNow())
         private var usesRelay:Boolean=false
         private var routeConfirmed=false
+        private var routeStatsAt=0L
+        private var lastRouteDetails:InternetLinkDetails?=null
         private var remoteAttachments=false
         private var attachmentStream:DirectAttachmentStream?=null
         private var attachmentReceiveJob:Job?=null
@@ -546,9 +567,16 @@ internal class InternetMessages(
                     post {
                         when(state) {
                             PeerConnection.IceConnectionState.DISCONNECTED -> {
-                                if(disconnectedAt==null) disconnectedAt=elapsedNow()
+                                if(disconnectedAt==null) {
+                                    disconnectedAt=elapsedNow()
+                                    if(open) reportRoute(peer,(lastRouteDetails ?: InternetLinkDetails(null,null,null)).copy(usable=false))
+                                }
                             }
-                            PeerConnection.IceConnectionState.CONNECTED,PeerConnection.IceConnectionState.COMPLETED -> disconnectedAt=null
+                            PeerConnection.IceConnectionState.CONNECTED,PeerConnection.IceConnectionState.COMPLETED -> {
+                                val recovering=disconnectedAt!=null
+                                disconnectedAt=null
+                                if(recovering && open) reportSelectedRoute()
+                            }
                             PeerConnection.IceConnectionState.FAILED,PeerConnection.IceConnectionState.CLOSED -> close(reconnect=true)
                             else -> Unit
                         }
@@ -586,7 +614,8 @@ internal class InternetMessages(
         private fun post(action:()->Unit) { scope.launch { if(live) action() } }
 
         fun reportSelectedRoute() {
-            if(!live || !open) return
+            if(!live || !open || disconnectedAt!=null) return
+            routeStatsAt=elapsedNow()
             connection.getStats { report ->
                 val stats=report.statsMap
                 val selected=stats.values.firstOrNull { it.type=="transport" }?.members?.get("selectedCandidatePairId") as? String
@@ -602,9 +631,13 @@ internal class InternetMessages(
                     ?.takeIf { it.isFinite() && it>=0.0 && it<=120.0 }?.let { kotlin.math.round(it*1000).toInt() }
                 val relayed=if(localType==null || remoteType==null) null else localType=="relay" || remoteType=="relay"
                 post {
-                    Diagnostics.info { "direct messages: selected route local=$localType remote=$remoteType" }
+                    if(disconnectedAt!=null) return@post
+                    val details=InternetLinkDetails(protocol,relayed,rtt)
+                    if(lastRouteDetails?.protocol!=details.protocol || lastRouteDetails?.relayed!=details.relayed)
+                        Diagnostics.info { "direct messages: selected route local=$localType remote=$remoteType" }
                     if(relayed!=null) { usesRelay=relayed;routeConfirmed=true }
-                    reportRoute(peer,InternetLinkDetails(protocol,relayed,rtt))
+                    lastRouteDetails=details
+                    reportRoute(peer,details)
                 }
             }
         }
@@ -706,7 +739,7 @@ internal class InternetMessages(
         }
 
         fun sendEvent(event:Event):Boolean {
-            if(!open) return false
+            if(!open || disconnectedAt!=null) return false
             val state=repo.state.value
             if(event.id in state.delivered) return true
             if(event.id !in state.outbox || event.id in diskFallback || event.kind==Kind.GROUP &&
@@ -715,12 +748,19 @@ internal class InternetMessages(
             waiting[event.id]?.let { sentAt ->
                 if(now-sentAt<3_000) return true
                 waiting.remove(event.id)
+                claims.release(event.id,DirectRoute.WEBRTC)
                 sending.value=sending.value-event.id
                 diskFallback[event.id]=now+15_000
+                reportDeliveryFailure(peer)
                 return false
             }
             if(waiting.size>=8) return false
-            if(!send(InternetFrame(id,event=event))) return false
+            if(!claims.acquire(peer,event.id,DirectRoute.WEBRTC)) return true
+            if(!send(InternetFrame(id,event=event))) {
+                claims.release(event.id,DirectRoute.WEBRTC)
+                reportDeliveryFailure(peer)
+                return false
+            }
             waiting[event.id]=now
             sentReceipts.record(event.id,now)
             sending.value=sending.value+event.id
@@ -733,10 +773,16 @@ internal class InternetMessages(
             sentReceipts.expire(now)
             val finished=waiting.filter { (id,sentAt) -> id !in outbox || now-sentAt>=3_000 }.keys
             if(finished.isEmpty()) return
+            var timedOut=false
             for(id in finished) {
                 waiting.remove(id)
-                if(id in outbox) diskFallback[id]=now+15_000
+                claims.release(id,DirectRoute.WEBRTC)
+                if(id in outbox) {
+                    diskFallback[id]=now+15_000
+                    timedOut=true
+                }
             }
+            if(timedOut) reportDeliveryFailure(peer)
             sending.value=sending.value-finished
         }
 
@@ -769,6 +815,8 @@ internal class InternetMessages(
         fun keepAlive(now:Long) {
             val interval=if(localChatOpen() || remoteChatOpen) 10_000L else DIRECT_KEEPALIVE
             if(now-keepAliveAt>=interval || announcedIdlePolicy!=repo.state.value.chatIdlePolicy.normalized()) announceFocus(now)
+            val statsInterval=if(!routeConfirmed) 2_000L else interval
+            if(now-routeStatsAt>=statsInterval) reportSelectedRoute()
         }
 
         suspend fun sendCallOffer(signal:CallSignal):Boolean {
@@ -796,7 +844,7 @@ internal class InternetMessages(
             } finally { waitingDiskReceipts.remove(nonce) }
         }
 
-        fun canTransferAttachments()=live && open && routeConfirmed && !usesRelay && remoteAttachments
+        fun canTransferAttachments()=live && open && disconnectedAt==null && routeConfirmed && !usesRelay && remoteAttachments
 
         suspend fun sendAttachment(event:Event,sealed:ByteArray):Boolean {
             if(!canTransferAttachments() || sealed.size !in 1..MAX_ENVELOPE || attachmentReceipt!=null) return false
@@ -958,6 +1006,7 @@ internal class InternetMessages(
                     attachmentReceipt?.takeIf { it.first==receipt }?.second?.complete(true)
                     sentReceipts.remove(receipt)
                     waiting.remove(receipt)
+                    claims.release(receipt,DirectRoute.WEBRTC)
                     diskFallback.remove(receipt)
                     sending.value=sending.value-receipt
                 }
@@ -990,6 +1039,7 @@ internal class InternetMessages(
             }
             waiting.keys.forEach { diskFallback[it]=elapsedNow()+15_000 }
             sending.value=sending.value-waiting.keys
+            waiting.keys.forEach { claims.release(it,DirectRoute.WEBRTC) }
             waiting.clear()
             control.close()
             connection.close()

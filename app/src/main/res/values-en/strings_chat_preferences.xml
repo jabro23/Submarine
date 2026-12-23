@@ -127,7 +127,7 @@
     <string name="direct_message_priority_auto">Auto</string>
     <string name="direct_message_priority_webrtc">WebRTC first</string>
     <string name="direct_message_priority_yggdrasil">Yggdrasil first</string>
-    <string name="direct_message_priority_hint">Auto uses an established direct WebRTC connection. Otherwise, it tries Yggdrasil first. When a priority is selected manually, the sender sets the order.</string>
+    <string name="direct_message_priority_hint">Auto checks WebRTC and Yggdrasil and compares latency, stability, and delivery success. It switches to a better available route when quality is consistently lower. When a priority is selected manually, the sender sets the order.</string>
     <string name="direct_chat_idle_title">WebRTC and Yggdrasil idle timeouts</string>
     <string name="direct_chat_idle_closed">Chat closed on both devices</string>
     <string name="direct_chat_idle_open">Chat open on either device</string>

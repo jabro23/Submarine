@@ -22,6 +22,7 @@ private val settingsAliases=mapOf(
     "calls" to "call calls video audio VK TURN STUN WebRTC Yggdrasil diagnostics VPN ping ICE server",
     "network" to "network Yandex Disk WebRTC Yggdrasil STUN TURN VPN direct connection",
     "attachment-storage-search" to "storage cache attachments original archive GIF Yandex Disk",
+    "debug-search" to "debug debug mode diagnostics diagnostic log logs журнал логи отладка",
     "about" to "about version update release GitHub",
     "hosting-search" to "PythonAnywhere web hosting server contact group invitation API token renewal",
 )

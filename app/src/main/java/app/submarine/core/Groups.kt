@@ -111,7 +111,9 @@ val id:String,val admin:String,val title:String,val members:Set<String>,val pend
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val relayRequest:String?=null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val relayExpiresAt:Long=0,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val relayAccepted:Boolean=false,
-    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val noAdminRelay:Boolean=false
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val noAdminRelay:Boolean=false,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val pendingRemovals:Set<String> = emptySet(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val resolvedContactRequests:Map<String,String> = emptyMap()
 )
 @Serializable data class GroupWire(val op:String,val group:String,val value:String="",val line:GroupLine?=null,val members:Set<String> = emptySet(),val version:Long=0,val author:String="")
 
@@ -166,6 +168,17 @@ internal fun SubGroup.scopedInvitationPeer(self:String,id:String):Peer? {
     return Peer(id,key.name,"",diskUrl=key.diskUrl,signingKey=key.signingKey,encryptionKey=key.encryptionKey)
 }
 
+internal val groupContactOps=setOf("contactAsk","contactAccept","contactDecline")
+
+internal fun VaultState.canSendGroupContactDirect(group:SubGroup,self:String,target:String):Boolean {
+    if(diskUrl.isEmpty() || group.closed || group.invited || self==group.admin || target==group.admin || self==target ||
+        self !in group.members || target !in group.members) return false
+    val ready=target in group.progressivePeers || group.deliveryRoster?.let {
+        it.active && it.members==group.members && self in it.ready && target in it.ready
+    }==true
+    return ready && (peers.any { it.id==target && it.hasGroupDiskKeys() } || group.groupDiskPeer(self,target)?.hasGroupDiskKeys()==true)
+}
+
 internal fun VaultState.groupDirectPeer(self:String,peer:String):Peer? =
     groups.firstNotNullOfOrNull { it.groupDiskPeer(self,peer)?.takeIf(Peer::hasGroupDiskKeys) }
 
@@ -190,6 +203,8 @@ internal fun VaultState.allowsScopedGroupEvent(self:String,peer:String,event:Eve
     val group=groups.find { it.id==wire.group } ?: return false
     if(wire.op in setOf("meshLine","meshReaction")) return group.groupDiskPeer(self,peer)!=null
     if((wire.op=="meshMembership" || wire.op=="meshRouteAck") && group.groupDiskPeer(self,peer)!=null) return true
+    if(wire.op in groupContactOps && self!=group.admin && peer!=group.admin && wire.author==event.origin &&
+        event.origin in setOf(self,peer) && group.groupDiskPeer(self,peer)?.hasGroupDiskKeys()==true) return true
     if(group.scopedInvitationPeer(self,peer)==null) return false
     if(self==group.admin) {
         if(event.origin==self) return wire.op in groupAdminScopedOps

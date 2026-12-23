@@ -21,6 +21,8 @@ import app.submarine.net.EmbeddedYggdrasil
 import app.submarine.net.DirectAttachmentAttempt
 import app.submarine.net.Identity
 import app.submarine.net.YggdrasilTransport
+import app.submarine.net.YggRtcControl
+import app.submarine.net.DirectReadiness
 import app.submarine.net.isYggNode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -76,10 +78,11 @@ class TwoPhoneYggdrasilTest {
         val bootstrap=InstrumentationRegistry.getArguments().getString("rtcBootstrap")?.toInt()
             ?.let { EmbeddedYggdrasil.bootstrap.lines()[it] } ?: EmbeddedYggdrasil.bootstrap
         val signals=Channel<CallSignal>(8)
+        val rtcControls=Channel<YggRtcControl>(8)
         val seen=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         val transport=YggdrasilTransport(repo,bootstrap,acceptCall={ _,signal ->
             if(!seen.add(signal.id) || signals.trySend(signal).isSuccess) signal.id else null
-        }) {
+        },acceptRtcControl={ _,control -> rtcControls.trySend(control).isSuccess }) {
             connectivity.getNetworkCapabilities(connectivity.activeNetwork)
                 ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)==true
         }
@@ -125,6 +128,11 @@ class TwoPhoneYggdrasilTest {
             val oppositeRole=if(offer) "answer" else "offer"
             check(repo.state.value.events.none { it.origin==peer && it.text=="warm-confirmed-$oppositeRole" })
             stage("focused-route-opened-without-resending-confirmed-event")
+            val readiness=DirectReadiness(newId(),System.currentTimeMillis())
+            check(transport.sendRtcControl(repo.state.value.peers.first { it.id==peer },YggRtcControl(readiness=readiness)) { true })
+            val incoming=withTimeout(10_000) { rtcControls.receive() }
+            check(incoming.readiness?.available==null && incoming.id!=readiness.nonce)
+            stage("authenticated-webrtc-readiness-exchanged-over-yggdrasil")
             if(burst.isNotEmpty()) {
                 withTimeout(60_000) {
                     repo.state.first { state ->

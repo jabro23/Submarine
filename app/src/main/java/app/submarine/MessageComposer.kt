@@ -130,7 +130,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
         trainLaunch=command
     }
     fun sendOrOpenMacro() {
-        if(busy) return
+        if(busy || preparing) return
         if(sendRadio && radioAvailable) { send(true); sendRadio=false; return }
         val settings=recordingSettings
         val train=settings?.trainMacro?.takeIf { option ->
@@ -198,7 +198,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
             val enableTrains=recordingSettings?.trainMacro?.enabled==true || trainCountdownActive
             val enableWeather=recordingSettings?.weatherMacroEnabled==true
             val pixelPet=LocalPixelPetMacro.current.takeIf { macrosEnabled }
-            val showMacros=radioMacroAvailable || macrosEnabled && (enableTrains || enableWeather || pixelPet!=null ||
+            val showMacros=macrosEnabled && (radioMacroAvailable || enableTrains || enableWeather || pixelPet!=null ||
                 commands.isNotEmpty() || !serviceMacros?.localMacroValues().isNullOrEmpty())
             val toolsCount=1+(if(separateAttachment) 1 else 0)+(if(showMacros) 1 else 0)
             val baseline=with(density) {(maxWidth-48.dp*toolsCount-86.dp).roundToPx().coerceAtLeast(1)}
@@ -291,7 +291,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
                     .hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY)
                 val canSend=(draft.isNotBlank() || files.isNotEmpty()) &&
                     (!sendRadio || draft.length<=limit-RADIOGRAM_PREFIX.length)
-                val canRecord=!editing && voice==null && files.none { it.isVideoCircle } && files.size<10
+                val canRecord=!preparing && !editing && voice==null && files.none { it.isVideoCircle } && files.size<10
                 ConversationPanelIndication(floating) {
                 if(editing) {
                     val colors=MaterialTheme.colorScheme
@@ -299,7 +299,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
                         .padding(end=2.dp,bottom=ComposerActionBottomInset+2.dp),
                         contentAlignment=Alignment.BottomEnd) {
                         FilledIconButton(
-                            onClick=::sendOrOpenMacro,enabled=!showBusy && canSend,
+                            onClick=::sendOrOpenMacro,enabled=!showBusy && canSend && !preparing,
                             modifier=Modifier.size(44.dp),
                             colors=IconButtonDefaults.filledIconButtonColors(
                                 containerColor=colors.primary,contentColor=colors.onPrimary,
@@ -312,9 +312,9 @@ import kotlinx.coroutines.flow.MutableSharedFlow
                         }
                     }
                 } else if(repo!=null && (allowVoice || allowCircle) && onGif!=null)
-                    key(chat) { VoiceRecordButton(repo,allowVoice,allowCircle,canSend,::sendOrOpenMacro,onGif,extraWidth,inputHeight,
+                    key(chat) { VoiceRecordButton(repo,allowVoice,allowCircle,canSend || preparing,::sendOrOpenMacro,onGif,extraWidth,inputHeight,
                         sendCircle=sendCircle,onVideoRecording=onVideoRecordingChanged,
-                        enabled=!busy && (canSend || canRecord),visualEnabled=!showBusy && (canSend || canRecord),
+                        enabled=!busy && !preparing && (canSend || canRecord),visualEnabled=!showBusy && !preparing && (canSend || canRecord),
                         canRecord=canRecord,floating=floating,
                         allowRadio=radioAvailable,radioSelected=sendRadio,
                         focusText={editorFocus.requestFocus(); keyboard?.show()},
@@ -326,7 +326,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
                     } }
                 else Box(Modifier.padding(start=6.dp).width(ComposerActionTargetSize+extraWidth).height(inputHeight)
                     .padding(bottom=ComposerActionBottomInset),contentAlignment=Alignment.BottomEnd) {
-                    val enabled=!showBusy && canSend
+                    val enabled=!showBusy && canSend && !preparing
                     val interaction=remember { MutableInteractionSource() }
                     val pressed by interaction.collectIsPressedAsState()
                     IconButton(onClick=::sendOrOpenMacro,enabled=enabled,modifier=Modifier.size(ComposerActionTargetSize),

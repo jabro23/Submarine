@@ -61,8 +61,9 @@ internal fun prioritizedDiskReceiveBatch(ordered:List<String>,limit:Int):List<St
     val firstText=remaining.firstOrNull()?.takeUnless { isDiskControlFile(it) || it.startsWith("ack-") || it.startsWith("00000000-") }
     val directControls=remaining.filter { isDirectDiskHandshakeFile(it) || it==YGG_CAPABILITY_FILE }
         .sortedBy { when(it) { INTERNET_SIGNAL_FILE -> 0; INTERNET_PROOF_FILE -> 1; INTERNET_PROBE_FILE -> 2; else -> 3 } }.take(2)
+    val yggControl=remaining.filter { it==YGG_CAPABILITY_FILE }
     val pairingControls=remaining.filter(::isPairingFile)
-    return (calls+listOfNotNull(firstText)+directControls+pairingControls+remaining).distinct().take(limit)
+    return (calls+listOfNotNull(firstText)+directControls+yggControl+pairingControls+remaining).distinct().take(limit)
 }
 private fun recentDiskPublication(modified:String,cutoff:Long):Boolean =
     runCatching { OffsetDateTime.parse(modified).toInstant().toEpochMilli()>=cutoff }.getOrDefault(false)
@@ -176,6 +177,9 @@ class DiskTransport internal constructor(
     private val internetProbes=ConcurrentHashMap<String,DirectReadiness>()
     private val internetProofRequests=ConcurrentHashMap<String,DirectReadiness>()
     private val internetRetryAt=ConcurrentHashMap<String,Long>()
+    private val directControlLocks=List(16) { Mutex() }
+    private val directReadLocks=List(16) { Mutex() }
+    private val lastFocusedControlScan=ConcurrentHashMap<String,Long>()
     private val internet=if(app.submarine.BuildConfig.GROUP_BOT) null else InternetMessages(context,repo,announce={ peer,signal ->
         if(!app.submarine.BackgroundConnection.directRestrictedNow()) {
             internetSignals[peer]=signal
@@ -186,7 +190,9 @@ class DiskTransport internal constructor(
         wake.trySend(Unit)
     },online=direct::internetLink,connecting=direct::internetConnecting,callOffer=direct::acceptCloudSignal,reportRoute=direct::internetRoute,onGroupDiskReady=::wakeForGroupDiskNotice,
         allowProbe={ peer -> !callHandshakeInProgress() &&
-            (!repo.state.value.directMessagePriority.prefersYggdrasil(direct.hasDirectWebRtc(peer)) || !direct.yggdrasil.hasActiveRoute(peer)) })
+            (repo.state.value.directMessagePriority!=DirectMessagePriority.YGGDRASIL || !direct.yggdrasil.hasActiveRoute(peer)) },
+        claims=direct.messageClaims,reportDeliveryFailure=direct::internetDeliveryFailed,
+        probeAlternative={ peer -> repo.state.value.directMessagePriority==DirectMessagePriority.AUTO && direct.yggdrasil.hasActiveRoute(peer) })
     private val rtcInTransit=internet?.inTransit ?: MutableStateFlow(emptySet())
     internal val directInTransit=combine(rtcInTransit,direct.yggdrasil.attachmentsInTransit) { rtc,ygg -> rtc+ygg }
         .stateIn(scope,SharingStarted.Eagerly,emptySet())
@@ -233,7 +239,7 @@ class DiskTransport internal constructor(
         if(focusedInternetPeer!=peer) {
             focusedInternetPeer=peer
             focusedInternetSince=android.os.SystemClock.elapsedRealtime()
-            if(peer!=null) receiveWake.trySend(Unit)
+            if(peer!=null) { wake.trySend(Unit); receiveWake.trySend(Unit) }
         }
         internet?.focus(peer)
     }
@@ -612,12 +618,59 @@ class DiskTransport internal constructor(
                             }
                             while(isActive) {
                                 internet?.tick(progress?.uploaded.orEmpty(),allowGroupTraffic=!callHandshakeInProgress()) { peer ->
-                                    !repo.state.value.directMessagePriority.prefersYggdrasil(direct.hasDirectWebRtc(peer.id)) ||
-                                        !direct.yggdrasil.canDispatch(peer)
+                                    direct.preferredMessageRoute(peer.id)==DirectRoute.WEBRTC || !direct.yggdrasil.canDispatch(peer)
                                 }
                                 delay(if(rtcInTransit.value.isNotEmpty()) 250L else 1_000L)
                             }
                         }
+                    }
+                }
+                // Keep the focused handshake moving even while the normal sender is uploading
+                // a message or retrying another mailbox. Calls retain priority.
+                launch {
+                    while(isActive) {
+                        val state=repo.state.value
+                        val peer=state.peers.firstOrNull { it.id==focusedInternetPeer && it.diskUrl.isNotEmpty() }
+                        if(peer!=null && repo.ready.value && state.diskUrl.isNotEmpty() &&
+                            app.submarine.BackgroundConnection.visible && !callHandshakeInProgress() &&
+                            (api.rateLimitRemainingMillis()==0L || direct.yggdrasil.hasActiveRoute(peer.id)) && focusedControlsDue(peer)) {
+                            try {
+                                publishDirectControls(peer,advertiseYgg=true)
+                            } catch(e:CancellationException) { throw e }
+                            catch(e:Exception) { app.submarine.Diagnostics.warning { "direct messages: focused signaling failed (${e.javaClass.simpleName})" } }
+                        }
+                        delay(1_500L)
+                    }
+                }
+                // A long inventory scan or an unfinished old attachment must not delay
+                // the open chat's readiness proof. Reuse normal packet decoding and deduplication.
+                launch {
+                    while(isActive) {
+                        val state=repo.state.value
+                        val peer=state.peers.firstOrNull { it.id==focusedInternetPeer && it.diskUrl.isNotEmpty() }
+                        val now=android.os.SystemClock.elapsedRealtime()
+                        if(peer!=null && repo.ready.value && state.diskUrl.isNotEmpty() &&
+                            app.submarine.BackgroundConnection.visible && !callHandshakeInProgress() &&
+                            !app.submarine.BackgroundConnection.directRestrictedNow() && api.rateLimitRemainingMillis()==0L &&
+                            (state.internetMessages && !direct.hasDirectWebRtc(peer.id) ||
+                                state.yggdrasilEnabled && !direct.yggdrasil.hasActiveRoute(peer.id)) &&
+                            now-(lastFocusedControlScan[peer.id] ?: 0L)>=3_000L) {
+                            try {
+                                val remote="/"+pair(peer.id,repo.identity.id)
+                                val controls=buildMap {
+                                    mailbox.listRecentMessages(peer.diskUrl,remote,System.currentTimeMillis()-180_000L) { name,revision ->
+                                        if(isDirectDiskHandshakeFile(name) || name==YGG_CAPABILITY_FILE) put(name,revision)
+                                    }
+                                }
+                                if(!callHandshakeInProgress() && focusedInternetPeer==peer.id)
+                                    receivePeer(peer,inventory=controls,focusedControls=true)
+                            } catch(e:CancellationException) { throw e }
+                            catch(e:Exception) {
+                                if(e !is DiskHttpException || e.status!=404)
+                                    app.submarine.Diagnostics.warning { "direct messages: focused signaling poll failed (${e.javaClass.simpleName})" }
+                            } finally { lastFocusedControlScan[peer.id]=android.os.SystemClock.elapsedRealtime() }
+                        }
+                        delay(3_000L)
                     }
                 }
                 val receiver = launch {
@@ -1517,14 +1570,14 @@ class DiskTransport internal constructor(
         }.awaitAll().filterNotNull().toMap()
     }
 
-    private suspend fun receivePeer(peer:Peer,inventory:Map<String,String>?=null,onlyCalls:Boolean=false,stored:(Boolean)->Unit={}) {
+    private suspend fun receivePeer(peer:Peer,inventory:Map<String,String>?=null,onlyCalls:Boolean=false,focusedControls:Boolean=false,stored:(Boolean)->Unit={}) {
         val remote = "/"+pair(peer.id,repo.identity.id)
         val state=repo.state.value
         val contact=state.peers.any { it.id==peer.id }
         val directPeer=contact || state.groupDirectPeer(repo.identity.id,peer.id)!=null
         val selected=state.diskHistoryContacts[peer.id]
         val cutoff=selected ?: state.diskHistoryCutoff
-        val historyOnly=inventory!=null
+        val historyOnly=inventory!=null && !focusedControls
         val timestamps=try {
             inventory ?: if(onlyCalls) buildMap {
                 mailbox.listRecentCalls(peer.diskUrl,remote,System.currentTimeMillis()-CALL_SIGNAL_TTL_MS) { name,modified ->
@@ -1545,7 +1598,7 @@ class DiskTransport internal constructor(
         val modified=timestamps[LIVE_PROFILE].orEmpty()
         var recorded=receipts.recordedNames(peer.id,names)
         val repairNow=android.os.SystemClock.elapsedRealtime()
-        if(!historyOnly && !onlyCalls && contact && (receiptRepairNext[peer.id] ?: 0L)<=repairNow) {
+        if(!historyOnly && !onlyCalls && !focusedControls && contact && (receiptRepairNext[peer.id] ?: 0L)<=repairNow) {
             receiptRepairNext[peer.id]=repairNow+60_000
             val latest=repo.state.value
             val repair=recorded.asSequence().filter { it.endsWith(".bin") || it.endsWith(".meta") }
@@ -1623,9 +1676,20 @@ class DiskTransport internal constructor(
         val batch=if(historyOnly) historicalBatch else pendingNames+if(fastFocus) historicalBatch.take(1) else historicalBatch
         val prefetched=if(historyOnly && batch.isNotEmpty()) prefetchHistory(peer,remote,batch) else emptyMap()
         for(name in batch) {
+            val directControl=isDirectDiskHandshakeFile(name) || name==YGG_CAPABILITY_FILE
+            val readLock=if(directControl) directReadLocks[Math.floorMod(peer.id.hashCode(),directReadLocks.size)] else null
+            if(readLock!=null && !readLock.tryLock()) continue
             readingPackets.incrementAndGet()
             try {
                 val marker = peer.id+":"+name
+                if(directControl) {
+                    val revision=timestamps[name].orEmpty()
+                    val last=macroRead[marker]
+                    if(last!=null && (if(revision.isEmpty()) last.second>android.os.SystemClock.elapsedRealtime() else
+                        last.first==revision || runCatching {
+                            OffsetDateTime.parse(last.first.substringBefore('/')).isAfter(OffsetDateTime.parse(revision.substringBefore('/')))
+                        }.getOrDefault(false))) continue
+                }
                 val profile = name.startsWith("00000000-")
                 if(!profile && !isDiskControlFile(name) && marker in receipts) continue
                 if(name==LIVE_PROFILE && modified.isEmpty() && (profileReadAt[peer.id] ?: 0L) > android.os.SystemClock.elapsedRealtime()) continue
@@ -1649,7 +1713,10 @@ class DiskTransport internal constructor(
                 }
                 if(onlyCalls && payload.packet?.call==null) continue
                 if(name==YGG_CAPABILITY_FILE) {
-                    payload.packet?.data?.let { direct.yggdrasil.observe(peer.id,it,payload.packet.status==YGG_ATTACHMENT_CAPABILITY) }
+                    payload.packet?.data?.let {
+                        direct.yggdrasil.observe(peer.id,it,payload.packet.status==YGG_ATTACHMENT_CAPABILITY)
+                        app.submarine.Diagnostics.info { "direct messages: Yggdrasil address received" }
+                    }
                     macroRead[marker]=timestamps[name].orEmpty() to (android.os.SystemClock.elapsedRealtime()+60_000)
                     packetFailures.remove(marker)
                     packetRetryAfter.remove(marker)
@@ -1663,10 +1730,14 @@ class DiskTransport internal constructor(
                 }
                 if(name==INTERNET_PROBE_FILE || name==INTERNET_PROOF_FILE) {
                     if(!historyOnly && directPeer) payload.directReadiness?.let { readiness ->
-                        if(name==INTERNET_PROBE_FILE && readiness.available==null && readiness.valid()) {
+                        if(name==INTERNET_PROBE_FILE && readiness.available==null && readiness.validRemote()) {
                             internetProofRequests[peer.id]=readiness
+                            app.submarine.Diagnostics.info { "direct messages: readiness probe received ageMs=${System.currentTimeMillis()-readiness.createdAt}" }
                             wake.trySend(Unit)
-                        } else if(name==INTERNET_PROOF_FILE) internet?.acceptProof(peer.id,readiness)
+                        } else if(name==INTERNET_PROOF_FILE) {
+                            app.submarine.Diagnostics.info { "direct messages: readiness proof received available=${readiness.available}" }
+                            internet?.acceptProof(peer.id,readiness)
+                        }
                     }
                     macroRead[marker]=timestamps[name].orEmpty() to (android.os.SystemClock.elapsedRealtime()+60_000)
                     packetFailures.remove(marker)
@@ -1806,8 +1877,13 @@ class DiskTransport internal constructor(
                     else maxOf(1000L shl attempt,incompleteDelay)
                 packetRetryAfter[key]=android.os.SystemClock.elapsedRealtime()+delayMs+Random.nextLong(0L,250L)
                 status.value="Один из пакетов ещё не подтверждён; остальные сообщения продолжают обрабатываться"
-            } finally { readingPackets.decrementAndGet() }
+            } finally {
+                readingPackets.decrementAndGet()
+                readLock?.unlock()
+            }
         }
+        if(!historyOnly && !onlyCalls && peer.id==focusedInternetPeer)
+            lastFocusedControlScan[peer.id]=android.os.SystemClock.elapsedRealtime()
     }
     private suspend fun ensurePeerMailbox(peer:Peer,own:VaultState):String {
         val root = own.diskPath+"/"+pair(repo.identity.id,peer.id)
@@ -1825,6 +1901,63 @@ class DiskTransport internal constructor(
         }
     }
 
+    internal suspend fun acceptYggRtcControl(peer:String,control:YggRtcControl):Boolean {
+        val link=internet ?: return false
+        if(!control.validRemote() || !repo.state.value.peers.any { it.id==peer }) return false
+        val readiness=control.readiness
+        if(readiness!=null) {
+            if(readiness.available==null) {
+                internetProofRequests.compute(peer) { _,previous ->
+                    if(previous==null || readiness.createdAt>=previous.createdAt) readiness else previous
+                }
+                wake.trySend(Unit)
+            } else link.acceptProof(peer,readiness)
+            app.submarine.Diagnostics.info { "direct messages: readiness received via Yggdrasil available=${readiness.available}" }
+            return true
+        }
+        return link.accept(peer,control.signal ?: return false)
+    }
+
+    private suspend fun publishRtcControl(peer:Peer,name:String,control:YggRtcControl):String {
+        if(direct.yggdrasil.sendRtcControl(peer,control) { !callHandshakeInProgress() }) return "Yggdrasil"
+        ensurePeerMailbox(peer,repo.state.value)
+        upload(peer,name,CloudPayload(internet=control.signal,directReadiness=control.readiness))
+        return "Disk"
+    }
+
+    private fun focusedControlsDue(peer:Peer):Boolean {
+        val now=android.os.SystemClock.elapsedRealtime()
+        return (internetRetryAt[peer.id] ?: 0L)<=now &&
+            (internetSignals.containsKey(peer.id) || internetProofRequests.containsKey(peer.id) || internetProbes.containsKey(peer.id)) ||
+            direct.yggdrasil.localAddress()?.let { address ->
+                yggAdvertised[peer.id]?.let { it.first==address && it.second>now }!=true
+            }==true
+    }
+
+    private suspend fun publishDirectControls(peer:Peer,advertiseYgg:Boolean) {
+        val lock=directControlLocks[Math.floorMod(peer.id.hashCode(),directControlLocks.size)]
+        if(!lock.tryLock()) return
+        try {
+            if(callHandshakeInProgress()) return
+            internetSignals[peer.id]?.let { signal ->
+                if(!repo.state.value.internetMessages || app.submarine.BackgroundConnection.directRestrictedNow() || !signal.valid())
+                    internetSignals.remove(peer.id,signal)
+                else if((internetRetryAt[peer.id] ?: 0L)<=android.os.SystemClock.elapsedRealtime()) try {
+                    val route=publishRtcControl(peer,INTERNET_SIGNAL_FILE,YggRtcControl(signal=signal))
+                    app.submarine.Diagnostics.info { "direct messages: sent ${if(signal.offer) "offer" else "answer"} via $route" }
+                    internetSignals.remove(peer.id,signal)
+                    internetRetryAt.remove(peer.id)
+                } catch(e:CancellationException) { throw e }
+                catch(e:Exception) {
+                    app.submarine.Diagnostics.warning { "direct messages: signaling upload failed (${(e as? DiskHttpException)?.status ?: e.javaClass.simpleName})" }
+                    internetRetryAt[peer.id]=android.os.SystemClock.elapsedRealtime()+15_000
+                }
+            }
+            if(!callHandshakeInProgress()) publishDirectReadiness(peer)
+            if(advertiseYgg && !callHandshakeInProgress()) publishYggAddress(peer,android.os.SystemClock.elapsedRealtime())
+        } finally { lock.unlock() }
+    }
+
     private suspend fun publishDirectReadiness(peer:Peer) {
         val now=android.os.SystemClock.elapsedRealtime()
         if((internetRetryAt[peer.id] ?: 0L)>now) return
@@ -1832,14 +1965,17 @@ class DiskTransport internal constructor(
             internetProofRequests[peer.id]?.let { probe ->
                 val proof=internet?.answerProbe(peer.id,probe)
                 if(proof!=null) {
-                    upload(peer,INTERNET_PROOF_FILE,CloudPayload(directReadiness=proof))
+                    val route=publishRtcControl(peer,INTERNET_PROOF_FILE,YggRtcControl(readiness=proof))
                     internetProofRequests.remove(peer.id,probe)
-                } else if(!probe.valid()) internetProofRequests.remove(peer.id,probe)
+                    app.submarine.Diagnostics.info { "direct messages: readiness proof published via $route available=${proof.available}" }
+                } else if(!probe.validRemote()) internetProofRequests.remove(peer.id,probe)
             }
             internetProbes[peer.id]?.let { probe ->
                 if(probe.valid() && repo.state.value.internetMessages &&
-                    app.submarine.BackgroundConnection.visible && !app.submarine.BackgroundConnection.directRestrictedNow())
-                    upload(peer,INTERNET_PROBE_FILE,CloudPayload(directReadiness=probe))
+                    app.submarine.BackgroundConnection.visible && !app.submarine.BackgroundConnection.directRestrictedNow()) {
+                    val route=publishRtcControl(peer,INTERNET_PROBE_FILE,YggRtcControl(readiness=probe))
+                    app.submarine.Diagnostics.info { "direct messages: readiness probe published via $route ageMs=${System.currentTimeMillis()-probe.createdAt}" }
+                }
                 internetProbes.remove(peer.id,probe)
             }
         } catch(e:CancellationException) { throw e }
@@ -1850,9 +1986,9 @@ class DiskTransport internal constructor(
     }
 
     private suspend fun sendDirectText(peer:Peer,event:Event,webRtc:Boolean):Boolean {
-        if(sendPreferredDirectMessage(repo.state.value.directMessagePriority,
+        if(sendPreferredDirectMessage(direct.preferredMessageRoute(peer.id),
             webRtc={ webRtc && internet?.dispatch(peer.id,event)==true },
-            yggdrasil={ direct.yggdrasil.sendPendingText(peer,event) },directWebRtc=webRtc && direct.hasDirectWebRtc(peer.id))) return true
+            yggdrasil={ direct.yggdrasil.sendPendingText(peer,event) })) return true
         // Allow the ordered direct workers one bounded window to free an ACK slot.
         val state=repo.state.value
         return event.id !in state.outbox || event.id in state.delivered ||
@@ -1865,9 +2001,12 @@ class DiskTransport internal constructor(
         val address=direct.yggdrasil.localAddress() ?: return
         if(yggAdvertised[peer.id]?.let { it.first==address && it.second>now }==true) return
         try {
+            if(api.rateLimitRemainingMillis()>0L) return
+            ensurePeerMailbox(peer,repo.state.value)
             val advertisement="$address|${System.currentTimeMillis()}"
             upload(peer,YGG_CAPABILITY_FILE,CloudPayload(packet=Packet(name="",status=YGG_ATTACHMENT_CAPABILITY,data=advertisement)))
             yggAdvertised[peer.id]=address to (now+YGG_CAPABILITY_INTERVAL)
+            app.submarine.Diagnostics.info { "direct messages: Yggdrasil address published" }
         } catch(e:CancellationException) { throw e }
         catch(_:Exception) { yggAdvertised[peer.id]=address to (now+30_000) }
     }
@@ -1875,7 +2014,7 @@ class DiskTransport internal constructor(
     private suspend fun preferredAttachmentRoute(peer:Peer,event:Event,priority:DirectMessagePriority):DirectAttachmentAttempt {
         if(event.id in repo.state.value.delivered) return DirectAttachmentAttempt.DELIVERED
         if(callHandshakeInProgress()) return DirectAttachmentAttempt.BUSY
-        val rtcFirst=!priority.prefersYggdrasil(direct.hasDirectWebRtc(peer.id))
+        val rtcFirst=direct.preferredMessageRoute(peer.id,priority)==DirectRoute.WEBRTC
         val rtc:suspend ()->DirectAttachmentAttempt={ internet?.sendAttachment(peer,event) ?: DirectAttachmentAttempt.UNAVAILABLE }
         val ygg:suspend ()->DirectAttachmentAttempt={ direct.yggdrasil.sendAttachment(peer,event) }
         return if(rtcFirst) attemptDirectAttachment(rtc,ygg) else attemptDirectAttachment(ygg,rtc)
@@ -1951,22 +2090,7 @@ class DiskTransport internal constructor(
             contact && workBeforeText && event.kind==Kind.MESSAGE && event.attachment==null && !event.isGroupInvitationNotice() &&
                 event.timestamp>=cutoff && (attachmentRetry[event.id] ?: 0L)<=now
         }?.takeIf { event -> signalQueue.none { it.first==peer.id } && event.id in repo.state.value.outbox }
-        if(directPeer && (contact || !callHandshakeInProgress())) internetSignals[peer.id]?.let { signal ->
-            if(!own.internetMessages || app.submarine.BackgroundConnection.directRestrictedNow() || !signal.valid())
-                internetSignals.remove(peer.id,signal)
-            else if((internetRetryAt[peer.id] ?: 0L)<=android.os.SystemClock.elapsedRealtime()) try {
-                upload(peer,INTERNET_SIGNAL_FILE,CloudPayload(internet=signal))
-                app.submarine.Diagnostics.info { "direct messages: sent ${if(signal.offer) "offer" else "answer"} via Disk" }
-                internetSignals.remove(peer.id,signal)
-                internetRetryAt.remove(peer.id)
-            } catch(e:CancellationException) { throw e }
-            catch(e:Exception) {
-                app.submarine.Diagnostics.warning { "direct messages: signaling upload failed (${(e as? DiskHttpException)?.status ?: e.javaClass.simpleName})" }
-                internetRetryAt[peer.id]=android.os.SystemClock.elapsedRealtime()+15_000
-            }
-        }
-        if(directPeer && (contact || !callHandshakeInProgress())) publishDirectReadiness(peer)
-        if(!callHandshakeInProgress() && (contact && peer.id==focusedInternetPeer || publishGroupAddress)) publishYggAddress(peer,now)
+        if(directPeer) publishDirectControls(peer,advertiseYgg=contact && peer.id==focusedInternetPeer || publishGroupAddress)
         if(priorityText!=null && !sendDirectText(peer,priorityText,own.internetMessages)) {
             uploadTextBatch(peer,listOf(Packet(name=own.name,status=publishedStatus,event=priorityText)))
         }
@@ -2136,9 +2260,8 @@ class DiskTransport internal constructor(
                 worker.start()
             } else worker.cancel()
         }
-        if(publishGroupAddress && !callHandshakeInProgress()) publishYggAddress(peer,now)
         if(!contact) return
-        if(signalQueue.none { it.first==peer.id }) publishYggAddress(peer,now)
+        if(!callHandshakeInProgress()) publishDirectControls(peer,advertiseYgg=true)
         val statusTime=own.statusActivity[repo.identity.id]?.toString()
         val pulse=repo.onlineAt
         val needsPulse=own.keepOnline && pulse>(sentOnline[peer.id] ?: 0L) && System.currentTimeMillis()-pulse in 0L..180_000L

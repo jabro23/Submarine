@@ -339,6 +339,7 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         val additional = listOf(
             Triple("appearance", stringResource(LocalizedStrings.message_bubble_colors), stringResource(LocalizedStrings.ui_appearance)),
             Triple("attachment-storage-search", stringResource(LocalizedStrings.attachment_storage_settings), stringResource(LocalizedStrings.attachment_cache_plaintext)),
+            Triple("debug-search", stringResource(LocalizedStrings.ui_debug_mode), stringResource(LocalizedStrings.ui_diagnostics)),
             Triple("general", stringResource(LocalizedStrings.close_voice_player_on_end), stringResource(LocalizedStrings.ui_general)),
             Triple("general", stringResource(LocalizedStrings.gif_library_title), stringResource(LocalizedStrings.ui_preserving_gifs)),
             Triple("security", stringResource(LocalizedStrings.ui_security), stringResource(LocalizedStrings.lock_privacy_settings)),
@@ -484,14 +485,14 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable fun GeneralSettings(repo: Repository,state: VaultState,appearance:Boolean=false,openMacros:()->Unit={},openRadiograms:()->Unit={},focusAttachmentStorage:Boolean=false) {
+@Composable fun GeneralSettings(repo: Repository,state: VaultState,appearance:Boolean=false,openMacros:()->Unit={},openRadiograms:()->Unit={},focusAttachmentStorage:Boolean=false,focusDiagnostics:Boolean=false) {
     val context = LocalContext.current; val scope = rememberCoroutineScope(); val scroll = rememberScrollState()
     val feedback=LocalSettingsFeedback.current; var busy by remember { mutableStateOf(false) }
     var targetList by rememberSaveable { mutableStateOf(true) }
-    var attachmentStorageOffset by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(focusAttachmentStorage) {
-        if (focusAttachmentStorage) {
-            val offset = snapshotFlow { attachmentStorageOffset }.filterNotNull().first()
+    var requestedSectionOffset by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(focusAttachmentStorage, focusDiagnostics) {
+        if (focusAttachmentStorage || focusDiagnostics) {
+            val offset = snapshotFlow { requestedSectionOffset }.filterNotNull().first()
             scroll.animateScrollTo(offset)
         }
     }
@@ -1110,6 +1111,10 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             RadioSetting(stringResource(label),state.scrollMediaMode==mode) { action { repo.scrollMediaMode(mode) } }
         }
         SettingsHint(stringResource(LocalizedStrings.ui_scroll_media_hint))
+        Toggle("Повторять GIF и видеокружки в истории",state.loopHistoryMedia) { enabled ->
+            action { repo.loopHistoryMedia(enabled) }
+        }
+        SettingsHint("GIF повторяются в видимой части истории, видеокружок — пока он в фокусе.")
         Toggle(stringResource(LocalizedStrings.ui_close_floating_video_on_end),state.closeFloatingVideoOnEnd) { enabled ->
             action { repo.closeFloatingVideoOnEnd(enabled) }
         }
@@ -1120,7 +1125,7 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         SettingsHint(stringResource(LocalizedStrings.ui_cache_gifs_are_available_for_quick_selection))
         GifLibrarySettings(repo)
         val attachmentStorageModifier = if (focusAttachmentStorage) {
-            Modifier.onPlaced { attachmentStorageOffset = it.positionInParent().y.roundToInt() }
+            Modifier.onPlaced { requestedSectionOffset = it.positionInParent().y.roundToInt() }
         } else Modifier
         AttachmentCacheSettings(repo, modifier = attachmentStorageModifier)
         SharedDiskSettings(repo)
@@ -1132,7 +1137,9 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             Toggle(stringResource(LocalizedStrings.rotation_force),state.forceAutoRotateScreen) { enabled -> action { repo.forceAutoRotateScreen(enabled) } }
             SettingsHint(stringResource(LocalizedStrings.rotation_force_hint))
         }
-        SettingsHeading(stringResource(LocalizedStrings.ui_diagnostics))
+        Box(if (focusDiagnostics) Modifier.onPlaced { requestedSectionOffset = it.positionInParent().y.roundToInt() } else Modifier) {
+            SettingsHeading(stringResource(LocalizedStrings.ui_diagnostics))
+        }
         val debug by app.submarine.Diagnostics.enabled.collectAsState()
         ExpandableSetting(debug,header={
             Toggle(stringResource(LocalizedStrings.ui_debug_mode),debug) { app.submarine.Diagnostics.setEnabled(context,it) }
@@ -1600,7 +1607,7 @@ private val LocalSelectionActionLabels=compositionLocalOf { true }
         Surface(modifier=Modifier.padding(horizontal=4.dp).onGloballyPositioned {
             obstacles?.selectionBounds=it.boundsInWindow()
         }.shadow(panelShadow,panelShape,clip=false).cardBackdrop(panelShape),shape=panelShape,
-            color=frostedTint(panelColor)) {
+            color=frostedTint(panelColor).copy(alpha=(frostedTint(panelColor).alpha+.12f).coerceAtMost(1f))) {
             BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal=4.dp)) {
                 val endGap by animateDpAsState(
                     targetValue=if(visibleCount>1) 0.dp else 4.dp,

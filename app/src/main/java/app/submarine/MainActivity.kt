@@ -1031,6 +1031,7 @@ class MainActivity : ComponentActivity() {
                     "about" -> SettingsFeedbackHost(lowerNotice=true) { AboutScreen(repo, checkUpdate = { updateRequest++ },details = { tab = "details" },security = { tab = "security" }) }
                     "security" -> SettingsFeedbackHost { SecurityScreen { tab = "attachment-storage" } }
                     "attachment-storage", "attachment-storage-search", "attachment-storage-privacy" -> SettingsFeedbackHost { GeneralSettings(repo,state,focusAttachmentStorage=true) }
+                    "debug-search" -> SettingsFeedbackHost { GeneralSettings(repo,state,openMacros={ tab="macros" },focusDiagnostics=true) }
                     "privacy" -> SettingsFeedbackHost { PrivacySettings(repo) { tab = "attachment-storage-privacy" } }
                     "details" -> FeatureDetailsScreen()
                     "profile" -> SettingsFeedbackHost { ProfileScreen(repo,state,invite = { invite = true },

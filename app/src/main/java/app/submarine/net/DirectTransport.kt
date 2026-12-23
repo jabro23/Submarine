@@ -29,8 +29,8 @@ import javax.net.ssl.SSLSocket
 
 data class LinkState(val connected: Boolean = false, val detail: String = "Ожидаем соединение", val typingUntil: Long = 0,
     val connecting:Boolean=false,val connectedSince:Long=0,val internetDetails:InternetLinkDetails?=null,val viaYggdrasil:Boolean=false,
-    val lastLanActivity:Long=0)
-data class InternetLinkDetails(val protocol:String?,val relayed:Boolean?,val rttMs:Int?)
+    val lastLanActivity:Long=0,val quality:DirectRouteQuality?=null)
+data class InternetLinkDetails(val protocol:String?,val relayed:Boolean?,val rttMs:Int?,val usable:Boolean=true)
 
 internal const val DIRECT_TYPING_TTL_MS = 5_500L
 internal const val LARGE_INCOMING_ATTACHMENT = 2 * 1024 * 1024
@@ -49,7 +49,10 @@ internal fun Peer.usesConfiguredTls(ownDiskConfigured:Boolean):Boolean =
     host.isNotBlank() && (!ownDiskConfigured || diskUrl.isEmpty() || encryptionKey.isEmpty())
 /** Foreground-only direct TLS transport. No central service and no implicit trust on first use. */
 class DirectTransport(private val repo: Repository,private val listenPort:Int=DEFAULT_PORT) {
-    internal val yggdrasil=YggdrasilTransport(repo,acceptCall=::receiveSignal,onGroupDiskReady={ peer -> disk?.wakeForGroupDiskNotice(peer) })
+    internal val messageClaims=DirectMessageClaims()
+    private val autoRoutes=AutoDirectRouteSelector()
+    internal val yggdrasil=YggdrasilTransport(repo,acceptCall=::receiveSignal,onGroupDiskReady={ peer -> disk?.wakeForGroupDiskNotice(peer) },claims=messageClaims,
+        acceptRtcControl={ peer,control -> disk?.acceptYggRtcControl(peer,control)==true })
     // Short-lived call signaling only. Never replay a ringing invitation from the message outbox.
     var disk: DiskTransport? = null
     fun acceptCloudSignal(peer: String,signal: CallSignal):String? = receiveSignal(peer,signal)
@@ -153,23 +156,46 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
         return signal.id
     }
     val links = MutableStateFlow<Map<String, LinkState>>(emptyMap())
-    internal val visibleLinks=combine(links,yggdrasil.activePeers,yggdrasil.connectingPeers,
-        repo.state.map { it.directMessagePriority to it.yggdrasilEnabled }.distinctUntilChanged()) { regular, overlay, connecting, (priority,enabled) ->
-        if(!enabled) return@combine regular
-        val pending=connecting.filterNot { regular[it]?.connected==true }
-            .associateWith { LinkState(connecting=true,viaYggdrasil=true) }
-        regular+pending+overlay.mapNotNull { (peer,verified) ->
-            val existing=regular[peer]
-            if(existing?.connected==true && !priority.prefersYggdrasil(existing.internetDetails?.relayed!=true)) {
-                peer to existing.copy(typingUntil=maxOf(existing.typingUntil,verified.typingUntil))
-            }
-            else peer to LinkState(connected=true,detail="Yggdrasil · TLS 1.3",
-                typingUntil=maxOf(existing?.typingUntil ?: 0L,verified.typingUntil),connectedSince=verified.since,viaYggdrasil=true)
-        }.toMap()
+    private fun confirmedWebRtc(link:LinkState?) = link?.connected==true &&
+        link.internetDetails?.relayed==false && link.internetDetails.usable
+
+    private fun preferredRoute(peer:String,priority:DirectMessagePriority,regular:LinkState?,overlay:YggdrasilTransport.ActivePeer?,
+        rtcEnabled:Boolean,yggEnabled:Boolean):DirectRoute {
+        return priority.manualRoute() ?: autoRoutes.choose(peer,
+            DirectRouteObservation(rtcEnabled && confirmedWebRtc(regular),regular?.quality),
+            DirectRouteObservation(yggEnabled && overlay!=null && yggdrasil.hasActiveRoute(peer),overlay?.quality),
+            SystemClock.elapsedRealtime()) ?: DirectRoute.WEBRTC
     }
-    internal fun hasDirectWebRtc(peer:String):Boolean = links.value[peer]?.let {
-        it.connected && it.internetDetails?.relayed==false
-    }==true
+
+    internal fun preferredMessageRoute(peer:String,priority:DirectMessagePriority=repo.state.value.directMessagePriority):DirectRoute {
+        val state=repo.state.value
+        return preferredRoute(peer,priority,links.value[peer],yggdrasil.activePeers.value[peer],state.internetMessages,state.yggdrasilEnabled)
+    }
+
+    internal val visibleLinks=combine(links,yggdrasil.activePeers,yggdrasil.connectingPeers,
+        repo.state.map { Triple(it.directMessagePriority,it.internetMessages,it.yggdrasilEnabled) }.distinctUntilChanged()) { regular, overlay, connecting, (priority,rtcEnabled,yggEnabled) ->
+        val result=regular.mapValues { (_,link) ->
+            if(link.internetDetails?.usable==false) link.copy(connected=false,connecting=true) else link
+        }.toMutableMap()
+        for(peer in regular.keys+overlay.keys+connecting) {
+            val existing=result[peer]
+            val verified=overlay[peer].takeIf { yggEnabled && yggdrasil.hasActiveRoute(peer) }
+            val preferred=preferredRoute(peer,priority,regular[peer],verified,rtcEnabled,yggEnabled)
+            if(verified!=null) {
+                if(existing?.connected==true && (existing.lastLanActivity>0 || preferred==DirectRoute.WEBRTC)) {
+                    result[peer]=existing.copy(typingUntil=maxOf(existing.typingUntil,verified.typingUntil))
+                } else {
+                    result[peer]=LinkState(connected=true,detail="Yggdrasil · TLS 1.3",
+                        typingUntil=maxOf(existing?.typingUntil ?: 0L,verified.typingUntil),connectedSince=verified.since,viaYggdrasil=true,
+                        internetDetails=InternetLinkDetails("tls",false,verified.quality?.rttMs?.toInt()),quality=verified.quality)
+                }
+            } else if(yggEnabled && peer in connecting && existing?.connected!=true) {
+                result[peer]=LinkState(connecting=true,viaYggdrasil=true)
+            }
+        }
+        result.toMap()
+    }
+    internal fun hasDirectWebRtc(peer:String):Boolean = confirmedWebRtc(links.value[peer])
 
     private val incomingLargeAttachments=MutableStateFlow<Map<String,Int>>(emptyMap())
     internal val receivingLargeAttachments=incomingLargeAttachments.asStateFlow()
@@ -199,7 +225,7 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
                 connected=true,detail="WebRTC · ICE / STUN",
                 typingUntil=if(typing) SystemClock.elapsedRealtime()+DIRECT_TYPING_TTL_MS else 0,
                 connectedSince=it[peer]?.connectedSince?.takeIf { since -> since>0 } ?: SystemClock.elapsedRealtime(),
-                internetDetails=it[peer]?.internetDetails
+                internetDetails=it[peer]?.internetDetails,quality=it[peer]?.quality
             ))
         }
     }
@@ -211,7 +237,17 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
     internal fun internetRoute(peer:String,details:InternetLinkDetails) {
         links.update { states ->
             val link=states[peer]?.takeIf { it.connected } ?: return@update states
-            states+(peer to link.copy(detail=if(details.relayed==true) "WebRTC · ICE" else link.detail,internetDetails=details))
+            val quality=if(details.usable && details.relayed==false) {
+                details.rttMs?.let { DirectRouteQuality.sample(link.quality,it,SystemClock.elapsedRealtime()) } ?: link.quality
+            } else null
+            states+(peer to link.copy(detail=if(details.relayed==true) "WebRTC · ICE" else link.detail,internetDetails=details,quality=quality))
+        }
+    }
+
+    internal fun internetDeliveryFailed(peer:String) {
+        links.update { states ->
+            val link=states[peer]?.takeIf(::confirmedWebRtc) ?: return@update states
+            states+(peer to link.copy(quality=DirectRouteQuality.failed(link.quality,SystemClock.elapsedRealtime())))
         }
     }
 
@@ -239,11 +275,16 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
                     launch { yggdrasil.sendTypingUpdates() }
                     launch { sendYggCalls() }
                     launch {
-                        yggdrasil.sendQueued(allowGroupTraffic={ disk?.callHandshakeInProgress()!=true },alreadyUploaded={ disk?.uploaded?.value.orEmpty() }) { peer ->
+                        yggdrasil.sendQueued(allowGroupTraffic={ disk?.callHandshakeInProgress()!=true },alreadyUploaded={ disk?.uploaded?.value.orEmpty() },
+                            shouldProbe={ peer ->
+                                val state=repo.state.value
+                                state.directMessagePriority==DirectMessagePriority.AUTO && hasDirectWebRtc(peer.id) &&
+                                    !peer.usesConfiguredTls(state.diskUrl.isNotEmpty())
+                            }) { peer ->
                             val state=repo.state.value
-                            links.value[peer.id]?.connected!=true ||
-                                (state.directMessagePriority.prefersYggdrasil(hasDirectWebRtc(peer.id)) &&
-                                    !peer.usesConfiguredTls(state.diskUrl.isNotEmpty()))
+                            val active=links.value[peer.id]
+                            active?.connected!=true || active.internetDetails?.usable==false ||
+                                (preferredMessageRoute(peer.id)==DirectRoute.YGGDRASIL && !peer.usesConfiguredTls(state.diskUrl.isNotEmpty()))
                         }
                     }
                 }
@@ -329,6 +370,7 @@ class DirectTransport(private val repo: Repository,private val listenPort:Int=DE
         runCatching { server?.close() }; server = null
         sockets.forEach { runCatching { it.close() } }; sockets.clear()
         typing.value = null
+        autoRoutes.clear()
         links.update { it.mapValues { LinkState(detail = "Откройте приложение на обоих устройствах") } }
         listener.value = "Остановлен: приложение в фоне"
     }

@@ -1,6 +1,7 @@
 package app.submarine.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -46,16 +47,16 @@ internal enum class ComposerActionGlyph { SEND, VIDEO, VOICE, RADIO }
 @Composable
 internal fun ComposerActionFace(glyph:ComposerActionGlyph,pressed:Boolean,enabled:Boolean,loading:Boolean=false,description:String?=null,recording:Boolean=false) {
     val colors=MaterialTheme.colorScheme
-    val accent=when {
-        !enabled -> colors.surfaceContainerHigh
+    val accent by animateColorAsState(when {
+        !enabled -> Color(0xff777d83)
         recording -> colors.error
         else -> colors.primary
-    }
-    val ink=when {
-        !enabled -> colors.onSurfaceVariant
+    },tween(200),label="Composer button fill")
+    val ink by animateColorAsState(when {
+        !enabled -> Color(0xffededed)
         recording -> colors.onError
         else -> colors.onPrimary
-    }
+    },tween(200),label="Composer button ink")
     val pressScale by animateFloatAsState(if(pressed && enabled) .90f else 1f,
         tween(if(pressed) 90 else 160),label="Composer button press")
     Box(Modifier.size(44.dp).graphicsLayer {

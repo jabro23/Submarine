@@ -30,12 +30,20 @@ import app.submarine.openAttachmentExternally
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+internal data class ReplyDraftPhoto(val repo:Repository,val author:String,val file:Attachment)
+
 @Composable internal fun ReplyDraftOverlay(text:String,visible:Boolean,inline:Boolean=false,modifier:Modifier=Modifier,
-    onOpen:(()->Unit)?=null,cancel:()->Unit) {
+    onOpen:(()->Unit)?=null,photo:ReplyDraftPhoto?=null,cancel:()->Unit) {
     val reveal=remember { androidx.compose.animation.core.MutableTransitionState(false) }
     var lastText by remember { mutableStateOf("") }
+    var lastPhoto by remember { mutableStateOf<ReplyDraftPhoto?>(null) }
+    var lastHadPhoto by remember { mutableStateOf(false) }
     SideEffect {
-        if(visible) lastText=text
+        if(visible) {
+            lastText=text
+            lastHadPhoto=photo!=null
+            if(photo!=null) lastPhoto=photo
+        }
         reveal.targetState=visible
     }
     if(!visible && !reveal.currentState && reveal.isIdle) return
@@ -62,9 +70,15 @@ import kotlinx.coroutines.launch
                     Row(Modifier.padding(start=13.dp,end=3.dp),verticalAlignment=Alignment.CenterVertically,
                         horizontalArrangement=Arrangement.spacedBy(9.dp)) {
                         Row(Modifier.weight(1f).then(if(onOpen!=null && visible) Modifier.clickable(onClick=onOpen) else Modifier)
-                            .heightIn(min=42.dp),verticalAlignment=Alignment.CenterVertically,
-                            horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-                            Icon(Icons.AutoMirrored.Outlined.Reply,null,Modifier.size(20.dp),tint=MaterialTheme.colorScheme.primary)
+                            .heightIn(min=42.dp),verticalAlignment=Alignment.CenterVertically) {
+                            Icon(Icons.AutoMirrored.Outlined.Reply,null,Modifier.padding(end=9.dp).size(20.dp),tint=MaterialTheme.colorScheme.primary)
+                            AnimatedVisibility(if(visible) photo!=null else lastHadPhoto,
+                                enter=expandHorizontally(animationSpec=androidx.compose.animation.core.tween(190))+fadeIn(),
+                                exit=shrinkHorizontally(animationSpec=androidx.compose.animation.core.tween(190))+fadeOut()) {
+                                Box(Modifier.padding(end=9.dp)) {
+                                    (photo ?: lastPhoto)?.let { ReplyAttachmentThumbnail(it.repo,it.author,it.file,size=32.dp) }
+                                }
+                            }
                             Text(stringResource(LocalizedStrings.ui_answer)+text.ifEmpty { lastText },maxLines=1,
                                 overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelLarge)
                         }

@@ -90,6 +90,16 @@ class DiskPeerExchangeTest {
         assertEquals(listOf(call,texts[0],signal,proof,reply,metadata),
             app.submarine.net.prioritizedDiskReceiveBatch(ordered,6))
     }
+    @Test fun alternativeRouteAddressIsReadDuringWebRtcHandshake() {
+        val call="call-0-fixture.bin"
+        val texts=(1..10).map { "text-$it.bin" }
+        val signal=app.submarine.net.INTERNET_SIGNAL_FILE
+        val proof=app.submarine.net.INTERNET_PROOF_FILE
+        val ygg=app.submarine.net.YGG_CAPABILITY_FILE
+        val ordered=listOf(call)+texts+listOf(ygg,proof,signal)
+        assertEquals(listOf(call,texts[0],signal,proof,ygg,texts[1]),
+            app.submarine.net.prioritizedDiskReceiveBatch(ordered,6))
+    }
     @Test fun backgroundPollingBacksOffEvenInFastMode() {
         assertEquals(1_500L, diskIdlePollLimit(true, 60))
         assertEquals(10_000L, diskIdlePollLimit(false, 2))

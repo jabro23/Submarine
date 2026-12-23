@@ -12,6 +12,8 @@ import android.widget.ImageView
 import android.view.ScaleGestureDetector
 import android.view.MotionEvent
 import android.view.ViewConfiguration
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -32,6 +34,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -52,6 +55,27 @@ import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 
 private val videoPosterWorker=Dispatchers.IO.limitedParallelism(1)
+
+/** Use the already-authorized local attachment; a quote never requests another copy. */
+@Composable internal fun ReplyAttachmentThumbnail(repo:Repository,author:String,file:Attachment?,visible:Boolean=true,size:Dp=42.dp) {
+    if(file==null || !file.mime.startsWith("image/")) return
+    key(repo,author,file.id,file.sha256) {
+        val still=file.isGif
+        val bitmap by produceState<android.graphics.Bitmap?>(null,visible) {
+            if(!visible || value!=null) return@produceState
+            value=(repo.attachmentCache.peek(author,file,false,still) as? BitmapDrawable)?.bitmap
+            if(value==null) try {
+                value=(repo.attachmentCache.load(author,file,false,still) { repo.localAttachmentBytes(author,file) } as? BitmapDrawable)?.bitmap
+            } catch(e:CancellationException) { throw e } catch(_:Exception) { }
+        }
+        Box(Modifier.size(size).clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha=.07f))) {
+            AnimatedVisibility(bitmap!=null,modifier=Modifier.matchParentSize(),enter=fadeIn(tween(190)),exit=fadeOut(tween(120))) {
+                bitmap?.let { Image(it.asImageBitmap(),"Превью фотографии",Modifier.fillMaxSize(),contentScale=ContentScale.Crop) }
+            }
+        }
+    }
+}
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable fun AttachmentPreview(repo: Repository, author: String, file: Attachment, visible: Boolean = true, large: Boolean = false, messageId:String?=null, modifier: Modifier = Modifier, onLongPress: (() -> Unit)? = null, selecting: Boolean = false, save: (() -> Unit)? = null, drag: ((Float)->Unit)? = null, swipe: ((Int)->Unit)? = null, circleBubbleVisits:MutableSet<String>?=null, circleAutoplay:Boolean=false,circleScrolling:Boolean=false, open: () -> Unit) {
@@ -104,7 +128,9 @@ private val videoPosterWorker=Dispatchers.IO.limitedParallelism(1)
 
     val isImage = file.mime.startsWith("image/") || file.isGif
     val playbackKey=if(file.isGif && messageId!=null) "$author/$messageId/${file.id}/${file.sha256}" else null
-    var still by remember(playbackKey) { mutableStateOf(playbackKey!=null && repo.attachmentCache.hasPlayedGif(playbackKey)) }
+    val settings=repo.state.collectAsState()
+    val loop by remember(settings,large,playbackKey) { derivedStateOf { !large && playbackKey!=null && settings.value.loopHistoryMedia } }
+    var still by remember(playbackKey,loop) { mutableStateOf(!loop && playbackKey!=null && repo.attachmentCache.hasPlayedGif(playbackKey)) }
     var replayRequested by remember(playbackKey) { mutableStateOf(false) }
     var retry by remember(file.id) { mutableIntStateOf(0) }
     var error by remember(file.id) { mutableStateOf(false) }
@@ -166,7 +192,9 @@ private val videoPosterWorker=Dispatchers.IO.limitedParallelism(1)
         }
     }
     // No animation callbacks: Android may dispatch an end callback after unregistering it.
-    DisposableEffect(animated,lifecycle,visible,playbackKey,animationAllowed) {
+    DisposableEffect(animated,lifecycle,visible,playbackKey,animationAllowed,loop) {
+        val originalRepeat=animated?.repeatCount
+        if(loop) animated?.repeatCount=AnimatedImageDrawable.REPEAT_INFINITE
         var started = false
         var startJob:Job?=null
         fun startIfNeeded() {
@@ -174,7 +202,7 @@ private val videoPosterWorker=Dispatchers.IO.limitedParallelism(1)
             startJob=playbackScope.launch {
                 mediaWork?.awaitIdle()
                 if(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                    if(stoppedForVideo || playbackKey==null || repo.attachmentCache.claimGifPlayback(playbackKey) || replayRequested) {
+                    if(loop || stoppedForVideo || playbackKey==null || repo.attachmentCache.claimGifPlayback(playbackKey) || replayRequested) {
                         animated.start()
                         stoppedForVideo=false
                         replayRequested=false
@@ -190,14 +218,14 @@ private val videoPosterWorker=Dispatchers.IO.limitedParallelism(1)
                 if(!settled && animated.isRunning) {
                     resumeAfterScroll=true
                     animated.stop()
-                } else if(settled && resumeAfterScroll && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                } else if(settled && resumeAfterScroll && visible && animationAllowed && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                     resumeAfterScroll=false
                     animated.start()
                 }
             }
         } else null
         val observer = LifecycleEventObserver { _, event ->
-            if(event == Lifecycle.Event.ON_PAUSE) { startJob?.cancel(); animated?.stop() }
+            if(event == Lifecycle.Event.ON_PAUSE) { startJob?.cancel(); animated?.stop(); if(loop) started=false }
             else if(event == Lifecycle.Event.ON_RESUME) startIfNeeded()
         }
         lifecycle.addObserver(observer)
@@ -206,6 +234,7 @@ private val videoPosterWorker=Dispatchers.IO.limitedParallelism(1)
             startJob?.cancel()
             if(videoPlayingNow && animated?.isRunning==true) stoppedForVideo=true
             animated?.stop()
+            if(originalRepeat!=null) animated?.repeatCount=originalRepeat
             lifecycle.removeObserver(observer)
         }
     }

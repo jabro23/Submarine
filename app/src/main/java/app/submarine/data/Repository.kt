@@ -637,6 +637,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                 .getOrDefault(g.memberNames).filter { (id,name) -> id in w.members && name.length in 1..32 },
             requestedContacts=g.requestedContacts.intersect(w.members),
             contactRequests=g.contactRequests.filterKeys { it in w.members },
+            resolvedContactRequests=g.resolvedContactRequests.filterKeys { it in w.members },
             members=w.members,invited=false,closed=identity.id !in w.members,version=w.version,
             deliveryRoster=g.deliveryRoster?.takeIf { it.version>=w.version && it.members==w.members },
             transportInvitations=g.transportInvitations.filterKeys { it in w.members },
@@ -729,9 +730,11 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     }
 
     private fun prepareGroupDelivery(s:VaultState,g:SubGroup):VaultState {
-        val next=advertiseGroupRoute(s,g)
+        val removals=queueGroupRemovals(s,g)
+        val next=advertiseGroupRoute(removals,removals.groups.first { it.id==g.id })
         val prepared=announceProgressiveRoutes(next,next.groups.first { it.id==g.id })
-        return prepareGroupRoster(prepared,prepared.groups.first { it.id==g.id })
+        val routed=prepareGroupRoster(prepared,prepared.groups.first { it.id==g.id })
+        return rerouteGroupContactRequests(routed,routed.groups.first { it.id==g.id })
     }
 
     private fun announceProgressiveRoutes(s:VaultState,g:SubGroup):VaultState {
@@ -779,7 +782,8 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             }
         }
         next=announceProgressiveRoutes(next,updated)
-        val negotiated=prepareGroupRoster(next,next.groups.first { it.id==g.id })
+        val prepared=prepareGroupRoster(next,next.groups.first { it.id==g.id })
+        val negotiated=rerouteGroupContactRequests(prepared,prepared.groups.first { it.id==g.id })
         val roster=updated.deliveryRoster
         if(w.op!="meshRoute" || w.author!="requestRoutes") return negotiated
         if(roster==null || roster.members!=updated.members) return negotiated.coalesceRouteUpdates(identity.id)
@@ -852,8 +856,11 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     private fun discardQueuedGroupContentForRemoved(s:VaultState,group:SubGroup,members:Set<String>):VaultState {
         val removed=group.members-members
         if(removed.isEmpty()) return s
-        val canceled=s.events.asSequence().filter {
-            it.id in s.outbox && it.chatId in removed && it.groupMailboxContentScope()==group.id
+        val canceled=s.outbox.asSequence().mapNotNull(s.events::eventById).filter { event ->
+            (event.chatId in removed && event.groupMailboxContentScope()==group.id) ||
+                removed.any { target -> event.isGroupContactAskFor(group,target) } ||
+                event.chatId in removed && groupContactOps.any(event::isGroupWire) &&
+                    codec.decodeFromString<GroupWire>(event.text).group==group.id
         }.map { it.id }.toSet()
         return if(canceled.isEmpty()) s else s.copy(outbox=s.outbox-canceled)
     }
@@ -896,55 +903,95 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             forwardedLines=if(forwarded) g.forwardedLines+row.id else g.forwardedLines))
     }
 
+    private fun groupContactRecipient(state:VaultState,group:SubGroup,target:String):String =
+        if(group.admin==identity.id || state.canSendGroupContactDirect(group,identity.id,target)) target else group.admin
+
+    private fun groupContactWire(group:SubGroup,target:String,recipient:String,op:String,value:String=""):GroupWire =
+        GroupWire(op,group.id,value=value,author=if(recipient==group.admin && group.admin!=identity.id) target else identity.id)
+
+    private fun Event.isGroupContactAskFor(group:SubGroup,target:String):Boolean {
+        if(origin!=identity.id || !isGroupWire("contactAsk")) return false
+        val wire=codec.decodeFromString<GroupWire>(text)
+        return wire.group==group.id && (chatId==target && wire.author==identity.id || chatId==group.admin && wire.author==target)
+    }
+
+    private fun SubGroup.resolveContactRequest(actor:String):SubGroup = copy(
+        contactRequests=contactRequests-actor,
+        resolvedContactRequests=contactRequests[actor]?.let { resolvedContactRequests+(actor to digest(it.encodeToByteArray())) } ?: resolvedContactRequests)
+
+    // A pending invitation may have been acknowledged by the administrator before reaching its recipient.
+    private fun rerouteGroupContactRequests(state:VaultState,group:SubGroup):VaultState {
+        var result=state
+        for(target in group.requestedContacts) {
+            if(!result.canSendGroupContactDirect(group,identity.id,target)) continue
+            val queued=result.outbox.mapNotNull(result.events::eventById).filter { it.isGroupContactAskFor(group,target) }
+            val viaAdmin=queued.filter { it.chatId==group.admin }
+            val latest=queued.lastOrNull() ?: result.events.asReversed().firstOrNull { it.isGroupContactAskFor(group,target) }
+            if(viaAdmin.isEmpty() && latest?.chatId!=group.admin) continue
+            result=result.copy(outbox=result.outbox-viaAdmin.mapTo(hashSetOf()) { it.id })
+            if(queued.none { it.chatId==target } && latest?.chatId==group.admin) {
+                val wire=codec.decodeFromString<GroupWire>(latest.text)
+                result=groupSend(result,target,groupContactWire(group,target,target,"contactAsk",wire.value))
+            }
+        }
+        return result
+    }
+
     suspend fun groupContact(id:String,target:String,accept:Boolean,requestDigest:String?=null)=change { state ->
         val group=state.groups.first { it.id==id }
-        require(!group.closed && !group.invited && target!=identity.id &&
-            target in group.members && identity.id in group.members)
-        val fromAdmin = group.admin == identity.id
-        val recipient = if (fromAdmin) target else group.admin
-        val actor = if (fromAdmin) identity.id else target
-        if(!accept && target in group.requestedContacts && state.events.any { event ->
-                event.id in state.outbox && event.chatId==recipient && event.isGroupWire("contactAsk") &&
-                    codec.decodeFromString<GroupWire>(event.text).let { it.group==id && it.author==actor }
-            }) return@change state
+        require(!group.closed && !group.invited && target!=identity.id && target in group.members && identity.id in group.members)
+        val recipient=groupContactRecipient(state,group,target)
+        val pending=state.outbox.mapNotNull(state.events::eventById).filter { it.isGroupContactAskFor(group,target) }
+        if(!accept && target in group.requestedContacts && pending.any { it.chatId==recipient }) return@change state
         val next=if(accept) {
             val request=group.contactRequests.getValue(target)
             require(requestDigest==null || digest(request.encodeToByteArray())==requestDigest)
             addGroupContact(state,target,request)
         } else state
-        val updated=if(accept) group.copy(contactRequests=group.contactRequests-target,requestedContacts=group.requestedContacts-target)
+        val cleared=next.copy(outbox=next.outbox-pending.mapTo(hashSetOf()) { it.id })
+        val updated=if(accept) group.resolveContactRequest(target).copy(requestedContacts=group.requestedContacts-target)
             else group.copy(requestedContacts=group.requestedContacts+target)
-        val link=invitation()
+        val link=if(accept || target !in group.requestedContacts) invitation()
+            else pending.lastOrNull()?.let { codec.decodeFromString<GroupWire>(it.text).value } ?: invitation()
         require(state.diskUrl.isNotEmpty() || addresses().isNotEmpty()) { "Для прямого приглашения подключитесь к локальной сети" }
-        groupSend(putGroup(next,updated),recipient,GroupWire(if(accept) "contactAccept" else "contactAsk",id,value=link,author=actor))
+        groupSend(putGroup(cleared,updated),recipient,groupContactWire(group,target,recipient,if(accept) "contactAccept" else "contactAsk",link))
     }
 
     suspend fun declineGroupContact(id:String,target:String,requestDigest:String?=null)=change { state ->
         val group=state.groups.first { it.id==id }
-        require(identity.id in group.members && target in group.pendingContactApplicants() &&
-            target!=identity.id)
+        require(identity.id in group.members && target in group.pendingContactApplicants() && target!=identity.id)
         val request=group.contactRequests.getValue(target)
         require(requestDigest==null || digest(request.encodeToByteArray())==requestDigest)
-        val updated=group.copy(contactRequests=group.contactRequests-target)
-        val local=putGroup(state,updated)
-        if (group.admin == identity.id)
-            groupSend(local,target,GroupWire("contactDecline",id,author=identity.id))
-        else if(state.canNotifyGroupLeave(group,identity.id))
-            groupSend(local,group.admin,GroupWire("contactDecline",id,author=target))
-        else local
+        val local=putGroup(state,group.resolveContactRequest(target))
+        val recipient=groupContactRecipient(state,group,target)
+        if(recipient!=group.admin || state.canNotifyGroupLeave(group,identity.id))
+            groupSend(local,recipient,groupContactWire(group,target,recipient,"contactDecline")) else local
     }
 
     suspend fun withdrawGroupContact(id:String,target:String)=change { state ->
         val group=state.groups.first { it.id==id }
         require(!group.closed && !group.invited && identity.id in group.members)
         if(target !in group.requestedContacts) return@change state
-        val recipient = if (group.admin == identity.id) target else group.admin
-        val actor = if (group.admin == identity.id) identity.id else target
-        val queued=state.events.asSequence().filter {
-            it.id in state.outbox && it.chatId==recipient && it.isGroupWire("contactAsk")
-        }.filter { codec.decodeFromString<GroupWire>(it.text).let { wire -> wire.group==id && wire.author==actor } }
-            .map { it.id }.toSet()
+        val queued=state.outbox.asSequence().mapNotNull(state.events::eventById).filter { it.isGroupContactAskFor(group,target) }.map { it.id }.toSet()
         putGroup(state.copy(outbox=state.outbox-queued),group.copy(requestedContacts=group.requestedContacts-target))
+    }
+
+    private fun receiveGroupContactForSelf(state:VaultState,group:SubGroup,actor:String,wire:GroupWire):VaultState {
+        if(group.closed || group.invited || identity.id !in group.members || actor !in group.members || actor==identity.id) return state
+        if(wire.op=="contactDecline") {
+            if(wire.value.isNotEmpty() || actor !in group.requestedContacts) return state
+            val pending=state.outbox.asSequence().mapNotNull(state.events::eventById).filter { it.isGroupContactAskFor(group,actor) }.map { it.id }.toSet()
+            return putGroup(state.copy(outbox=state.outbox-pending),group.copy(requestedContacts=group.requestedContacts-actor))
+        }
+        if(runCatching { parseInvitation(wire.value).fingerprint }.getOrNull()!=actor) return state
+        if(wire.op=="contactAsk") {
+            if(group.resolvedContactRequests[actor]==digest(wire.value.encodeToByteArray())) return state
+            return putGroup(state,group.copy(contactRequests=group.contactRequests+(actor to wire.value)))
+        }
+        if(wire.op!="contactAccept" || actor !in group.requestedContacts) return state
+        val joined=runCatching { addGroupContact(state,actor,wire.value) }.getOrElse { return state }
+        val pending=joined.outbox.asSequence().mapNotNull(joined.events::eventById).filter { it.isGroupContactAskFor(group,actor) }.map { it.id }.toSet()
+        return putGroup(joined.copy(outbox=joined.outbox-pending),group.resolveContactRequest(actor).copy(requestedContacts=group.requestedContacts-actor))
     }
 
     private fun addGroupContact(state:VaultState,actor:String,link:String):VaultState {
@@ -1659,11 +1706,31 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         else {
             val targets=g.lines.filter { it.id in ids }
             require(targets.all { it.author==identity.id })
-            targets.fold(s) { acc,line ->
-                val wire=GroupWire("removeLine",id,author=line.id)
-                if(g.admin==identity.id) adminAction(acc,acc.groups.first {it.id==id},identity.id,wire) else groupSend(acc,g.admin,wire)
-            }
+            val requested=targets.mapTo(hashSetOf()) { it.id }
+            val hidden=g.copy(hiddenLines=g.hiddenLines+requested,pendingRemovals=g.pendingRemovals+requested)
+            queueGroupRemovals(putGroup(s,hidden),hidden)
         }
+    }
+
+    private fun queueGroupRemovals(state:VaultState,group:SubGroup):VaultState {
+        if(group.pendingRemovals.isEmpty() || group.closed || group.invited || identity.id !in group.members) return state
+        var result=state
+        for(id in group.pendingRemovals) {
+            val current=result.groups.first { it.id==group.id }
+            if(current.lines.none { it.id==id && it.author==identity.id }) {
+                result=putGroup(result,current.copy(pendingRemovals=current.pendingRemovals-id))
+                continue
+            }
+            if(current.admin!=identity.id && (id in current.pendingLineIds ||
+                    result.peers.none { it.id==current.admin } && current.scopedInvitationPeer(identity.id,current.admin)==null)) continue
+            val wire=GroupWire("removeLine",group.id,author=id)
+            result=if(current.admin==identity.id) adminAction(result,current,identity.id,wire) else {
+                try { groupSend(result,current.admin,wire) } catch(_:IllegalArgumentException) { continue }
+            }
+            val updated=result.groups.first { it.id==group.id }
+            result=putGroup(result,updated.copy(pendingRemovals=updated.pendingRemovals-id))
+        }
+        return result
     }
     private val composingTransfers=java.util.concurrent.atomic.AtomicInteger()
     internal val preparingOutgoing:Boolean get()=composingTransfers.get()>0
@@ -1708,16 +1775,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             if(w.op=="contactDecline") {
                 if(w.value.isNotEmpty()) return s
             } else if(runCatching { parseInvitation(w.value).fingerprint }.getOrNull()!=actor) return s
-            if (target == identity.id) {
-                return when (w.op) {
-                    "contactAsk" -> putGroup(s,g.copy(contactRequests=g.contactRequests+(actor to w.value)))
-                    "contactDecline" -> putGroup(s,g.copy(requestedContacts=g.requestedContacts-actor))
-                    else -> if (actor !in g.requestedContacts) s else {
-                        val joined = runCatching { addGroupContact(s,actor,w.value) }.getOrElse { return s }
-                        putGroup(joined,g.copy(requestedContacts=g.requestedContacts-actor,contactRequests=g.contactRequests-actor))
-                    }
-                }
-            }
+            if(target==identity.id) return receiveGroupContactForSelf(s,g,actor,w)
             if (s.peers.none { it.id == target } && g.scopedInvitationPeer(identity.id,target) == null) return s
             return groupSend(s,target,w.copy(author=actor))
         }
@@ -1891,7 +1949,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             val hybrid=if(w.version>=app.submarine.net.HYBRID_GROUP_FEED_VERSION && peer in shared)
                 g.hybridFeedPeers+peer else g.hybridFeedPeers-peer
             val updated=g.copy(progressivePeers=g.progressivePeers+peer,sharedFeedPeers=shared,hybridFeedPeers=hybrid)
-            val saved=putGroup(s,updated)
+            val saved=rerouteGroupContactRequests(putGroup(s,updated),updated)
             return if(w.author=="confirmed") saved else groupSend(saved,peer,
                 GroupWire("meshRouteAck",g.id,value=app.submarine.net.SHARED_GROUP_FEED,members=g.members,
                     version=app.submarine.net.HYBRID_GROUP_FEED_VERSION,author="confirmed"))
@@ -1946,26 +2004,18 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                 time=minOf(row.time,historyTime ?: (System.currentTimeMillis()+60_000L)),album=w.albumPart(row.attachment))
             return addDirectGroupLine(s,g,local,ref,w.author=="forwarded")
         }
+        if(w.op in groupContactOps && g.admin!=identity.id && peer!=g.admin) {
+            if(historyTime!=null || e.attachment!=null || w.author!=peer || !hasGroupLink(s,g,peer)) return s
+            return receiveGroupContactForSelf(s,g,peer,w)
+        }
         if(g.admin==identity.id) {
             if(historyTime==null) return adminAction(s,g,peer,w,if(w.op=="say") e.attachment else null,groupLineId(e),e.timestamp)
             return restoreGroupRequest(s,g,peer,e,w,historyTime)
         }
         if(peer!=g.admin) return s
-        if(w.op=="contactDecline") {
-            if(historyTime!=null || g.invited || identity.id !in g.members || w.author !in g.members ||
-                w.author !in g.requestedContacts || w.value.isNotEmpty() || e.attachment!=null) return s
-            return putGroup(s,g.copy(requestedContacts=g.requestedContacts-w.author))
-        }
-        if(w.op=="contactAsk" || w.op=="contactAccept") {
-            if(historyTime!=null) return s
-            val actor=w.author
-            if(g.invited || identity.id !in g.members || actor !in g.members || actor==identity.id ||
-                e.attachment!=null) return s
-            if(runCatching { parseInvitation(w.value).fingerprint }.getOrNull()!=actor) return s
-            if(w.op=="contactAsk") return putGroup(s,g.copy(contactRequests=g.contactRequests+(actor to w.value)))
-            if(actor !in g.requestedContacts) return s
-            val joined=runCatching { addGroupContact(s,actor,w.value) }.getOrElse { return s }
-            return putGroup(joined,g.copy(requestedContacts=g.requestedContacts-actor,contactRequests=g.contactRequests-actor))
+        if(w.op in groupContactOps) {
+            if(historyTime!=null || e.attachment!=null) return s
+            return receiveGroupContactForSelf(s,g,w.author,w)
         }
         return when(w.op) {
             "memberEvent" -> {
@@ -1991,7 +2041,8 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                     listOf(it.copy(text=change?.text ?: it.text,album=w.albumPart(it.attachment) ?: pending?.album))
                 putGroup(s,g.copy(pendingLineIds=g.pendingLineIds-oldId,replies=(g.replies-oldId)+(reference?.let { ref -> mapOf(it.id to ref) } ?: emptyMap()),
                     forwardedLines=(g.forwardedLines-oldId)+if(w.author=="forwarded") setOf(it.id) else emptySet(),
-                    hiddenLines=if(oldId in g.hiddenLines) g.hiddenLines-oldId+it.id else g.hiddenLines,lines=lines.sortedBy { l->l.time }))
+                    hiddenLines=if(oldId in g.hiddenLines) g.hiddenLines-oldId+it.id else g.hiddenLines,
+                    pendingRemovals=if(oldId in g.pendingRemovals) g.pendingRemovals-oldId+it.id else g.pendingRemovals,lines=lines.sortedBy { l->l.time }))
             }?:s
             "pinState" -> {
                 val active=w.value.toBooleanStrictOrNull() ?: return s
@@ -2320,7 +2371,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     suspend fun removePeer(id: String, history: Boolean) = change { s ->
         val ids = s.events.filter { it.chatId == id }.map { it.id }.toSet()
         val cancelledRequests=s.events.asSequence().filter { it.id in s.outbox && it.isGroupWire("contactAsk") }
-            .filter { codec.decodeFromString<GroupWire>(it.text).author==id }.map { it.id }.toSet()
+            .filter { event -> s.groups.any { event.isGroupContactAskFor(it,id) } }.map { it.id }.toSet()
         val groups=s.groups.map { group ->
             if(id in group.requestedContacts || id in group.contactRequests)
                 group.copy(requestedContacts=group.requestedContacts-id,contactRequests=group.contactRequests-id)
@@ -2533,6 +2584,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                 actual.fold(initial) { s,message ->
                     val revision = (s.events.filter { it.chatId == message.base.chatId && it.messageId == message.base.messageId && it.origin == identity.id }.maxOfOrNull { it.revision } ?: 0) + 1
                     append(s,Event(chatId = message.base.chatId,origin = identity.id,messageId = message.base.messageId,kind = Kind.DELETE,revision = revision))
+                        .copy(hiddenMessages=s.hiddenMessages+message.base.id)
                 }
             }
         }
@@ -2541,7 +2593,8 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         require(message.base.origin == identity.id && !message.deleted)
         if(kind == Kind.EDIT) require(text.isNotBlank() || replacement!=null || message.base.attachment!=null)
         change { s -> val revision = (s.events.filter { it.chatId == message.base.chatId && it.messageId == message.base.messageId && it.origin == identity.id }.maxOfOrNull { it.revision } ?: 0) + 1
-            append(s, Event(chatId = message.base.chatId, origin = identity.id, messageId = message.base.messageId, kind = kind, revision = revision, text = text,attachment=replacement)) }
+            val queued=append(s, Event(chatId = message.base.chatId, origin = identity.id, messageId = message.base.messageId, kind = kind, revision = revision, text = text,attachment=replacement))
+            if(kind==Kind.DELETE) queued.copy(hiddenMessages=queued.hiddenMessages+message.base.id) else queued }
     }
     private fun markRead(state:VaultState,chat:String,incoming:List<Event>,manual:Boolean):VaultState {
         if(incoming.isEmpty()) return state
@@ -2933,6 +2986,10 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         } catch(e:kotlinx.coroutines.CancellationException) { throw e }
         catch(_:Exception) { attachmentVault.read(author,attachment) }
     }
+    internal suspend fun localAttachmentBytes(author:String,attachment:Attachment):ByteArray = withContext(Dispatchers.IO) {
+        attachmentVault.readLocal(author,attachment) ?: error("Локальная копия вложения недоступна")
+    }
+
     internal suspend fun hasIntactVaultAttachment(author:String,attachment:Attachment):Boolean = withContext(Dispatchers.IO) {
         attachmentVault.readLocal(author,attachment,touch=false)!=null
     }
@@ -3023,6 +3080,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     suspend fun voiceMessages(value:Boolean)=change { it.copy(voiceMessages=value) }
     suspend fun videoCircles(value:Boolean)=change { it.copy(videoCircles=value) }
     suspend fun holdVideoCircle(value:Boolean)=change { it.copy(holdVideoCircle=value) }
+    suspend fun loopHistoryMedia(value:Boolean)=change { it.copy(loopHistoryMedia=value) }
     suspend fun tapSwitchRecordingMode(value:Boolean)=change { it.copy(tapSwitchRecordingMode=value) }
     suspend fun videoPorthole(value:VideoPortholeStyle)=change { it.copy(videoPorthole=value) }
     suspend fun circleBubbles(value: CircleBubbles) = change { it.copy(circleBubbles = value) }

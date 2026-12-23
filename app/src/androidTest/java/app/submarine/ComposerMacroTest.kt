@@ -97,7 +97,10 @@ class ComposerMacroTest {
         val label=app.getString(R.string.macro_pets_enabled)
         try {
             val repo=Repository(context).also { it.load() }
-            assertTrue(repo.state.value.petMacrosEnabled)
+            assertFalse(repo.state.value.petMacrosEnabled)
+            assertFalse(repo.state.value.showComposerMacros)
+            assertFalse(repo.state.value.showComposerServiceCommands)
+            repo.enablePetMacros(true)
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { activity -> activity.setContent { MaterialTheme { MacroSettings(repo) } } }
                 click(label)
@@ -279,6 +282,7 @@ class ComposerMacroTest {
         fun bounds(label:String)=Rect().also(checkNotNull(node(label),{label})::getBoundsInScreen)
         try {
             val repo=Repository(context).also { it.load() }
+            repo.showComposerMacros(true)
             repo.showComposerServiceCommands(true)
             for((command,direct) in listOf("private" to true,"group" to false)) {
                 val json=root.resolve("$command.json")

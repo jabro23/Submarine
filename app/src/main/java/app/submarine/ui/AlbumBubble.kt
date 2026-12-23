@@ -62,12 +62,12 @@ import androidx.compose.ui.text.style.TextAlign
     joinAbove:Boolean=false,joinBelow:Boolean=false,joinedBubble:JoinedBubble?=null,headerEdge:ConversationHeaderEdge?=null,
     sendingFor:((Message)->AttachmentSending?)?=null,bubbleTint:Int=-1,header:(@Composable ()->Unit)?=null,swipeReply:((Message)->Unit)?=null,replyMotion:ReplySwipeMotion?=null,replyRun:Any?=null,transportFor:((Message)->MessageTransportMarker?)?=null,showTransport:Boolean=true) {
     val scope=rememberCoroutineScope()
-    val sharedTime=mode=="Расширенный"
     val formatter=remember(androidx.compose.ui.platform.LocalConfiguration.current) { java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault()) }
     val presses=remember { MutableInteractionSource() }
     val caption=group.firstOrNull { it.base.id==captionMessageId && !it.deleted }
     val captionEdited=caption?.textEdited==true
     val photoAlbum=group.all { it.base.attachment.isAlbumPhoto() }
+    val sharedTime=photoAlbum || mode=="Расширенный"
     val bounds=remember(group.map { it.base.id }) { mutableMapOf<String,androidx.compose.ui.geometry.Rect>() }
     var captionBounds by remember(caption?.base?.id,caption?.text) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var origin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
@@ -95,6 +95,7 @@ import androidx.compose.ui.text.style.TextAlign
                 val touched=point+origin
                 val target=group.firstOrNull { !it.deleted && bounds[it.base.id]?.contains(touched)==true }
                     ?: caption.takeIf { captionBounds?.contains(touched)==true }
+                    ?: caption ?: group.firstOrNull { !it.deleted }
                 target?.let { message -> { swipeReply?.invoke(message); Unit } }
             }.messageHeaderShade(headerEdge,shape).messageBackdrop(shape,joinAbove,joinBelow,joinedBubble)) {
             val widthModifier=if(naturalWidth==null) Modifier else Modifier.widthIn(min=with(LocalDensity.current) {runWidth.toDp()}).wrapContentWidth(if(mine) Alignment.End else Alignment.Start).onSizeChanged {naturalWidth(it.width)}
@@ -103,8 +104,9 @@ import androidx.compose.ui.text.style.TextAlign
                 header?.invoke()
                 Text(if(photoAlbum) stringResource(LocalizedStrings.ui_album_1_s_photo, group.size) else stringResource(LocalizedStrings.ui_album_1_s, group.size),
                     style=MaterialTheme.typography.labelMedium)
-                for(pair in group.chunked(2)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    pair.forEach { message -> Column(Modifier.weight(1f).onGloballyPositioned { bounds[message.base.id]=it.boundsInRoot() }.clip(RoundedCornerShape(14.dp)).flashPin(highlight==message.base.id).then(if(message.base.id in selected) Modifier.border(2.dp,MaterialTheme.colorScheme.primary,RoundedCornerShape(14.dp)) else Modifier).combinedClickable(onClick = { if(selected.isNotEmpty()) select(message) else menu(message) },onLongClick = { select(message) })) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for(column in 0..1) Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    group.filterIndexed { index,_ -> index%2==column }.forEach { message -> key(message.base.id) { Column(Modifier.fillMaxWidth().onGloballyPositioned { bounds[message.base.id]=it.boundsInRoot() }.clip(RoundedCornerShape(14.dp)).flashPin(highlight==message.base.id).then(if(message.base.id in selected) Modifier.border(2.dp,MaterialTheme.colorScheme.primary,RoundedCornerShape(14.dp)) else Modifier).combinedClickable(onClick = { if(selected.isNotEmpty()) select(message) else menu(message) },onLongClick = { select(message) })) {
                         if(message.deleted) Text(stringResource(LocalizedStrings.ui_deleted),style = MaterialTheme.typography.bodySmall)
                         else {
                             if(!forwarded && message.base.forwarded) ForwardedLabel()
@@ -122,7 +124,9 @@ import androidx.compose.ui.text.style.TextAlign
                             val delivery=if(!mine) null else if(deliveryFor!=null) deliveryFor(message)
                                 else app.submarine.core.deliveryLabel(message,repo.identity.id,uploaded)
                             val showTime=showTimes && (!lastTimeOnly || message==group.last())
-                            if(sharedTime || delivery=="локально") {
+                            if(sharedTime && !mine && !photoEdited) {
+                                // The album's shared timestamp is drawn below all columns.
+                            } else if(sharedTime || delivery=="локально") {
                                 Column(Modifier.fillMaxWidth().padding(horizontal=3.dp,vertical=2.dp),
                                     horizontalAlignment=Alignment.End) {
                                     Row(Modifier.align(Alignment.Start),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
@@ -146,8 +150,8 @@ import androidx.compose.ui.text.style.TextAlign
                                 ) {}
                             }
                         }
-                    } }
-                    if(pair.size == 1) Spacer(Modifier.weight(1f))
+                    } } }
+                    }
                 }
                 if(caption!=null && caption.text.isNotBlank()) {
                     EmojiText(caption.text,Modifier.fillMaxWidth().onGloballyPositioned {

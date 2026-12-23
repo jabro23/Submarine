@@ -144,6 +144,8 @@ internal fun parseNickTint(data:String?):NickTint? {
     val videoCircles: Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val holdVideoCircle: Boolean = false,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val loopHistoryMedia: Boolean = true,
     val tapSwitchRecordingMode: Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val videoPorthole: VideoPortholeStyle = VideoPortholeStyle.DOUBLE,
@@ -251,13 +253,13 @@ internal fun parseNickTint(data:String?):NickTint? {
     val unusedCleanupPending:Boolean = false,
     val cleanDiskCopiesAtQuota:Boolean = true,
     val chatMacros:List<InstalledChatMacro> = emptyList(),
-    val showComposerMacros:Boolean = true,
+    val showComposerMacros:Boolean = false,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val showComposerServiceCommands:Boolean = false,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val weatherMacroEnabled:Boolean = false,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
-    val petMacrosEnabled:Boolean = true,
+    val petMacrosEnabled:Boolean = false,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val trainMacro:TrainMacroOptions = TrainMacroOptions(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)

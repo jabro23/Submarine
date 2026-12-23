@@ -166,6 +166,7 @@ internal fun Modifier.trackCircleScrollSelection(selection:CircleScrollSelection
     val settings=repo.state.collectAsState()
     val porthole by remember(settings) { derivedStateOf { settings.value.videoPorthole } }
     val bubblesEnabled by remember(settings) { derivedStateOf { settings.value.circleBubbles!=app.submarine.core.CircleBubbles.OFF } }
+    val loop by remember(settings) { derivedStateOf { settings.value.loopHistoryMedia } }
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     val animate=visible && !SharedAudio.videoPlaying && !SharedAudio.recording && LocalHistoryMediaReady.current && !LocalPauseAttachmentAnimations.current &&
         lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
@@ -174,6 +175,7 @@ internal fun Modifier.trackCircleScrollSelection(selection:CircleScrollSelection
     val selection=LocalCircleScrollSelection.current
     val request=selection?.request?.takeIf { it.item==messageId }
     var completed by remember(repo,author,file) { mutableStateOf(false) }
+    var cycle by remember(repo,author,file) { mutableIntStateOf(0) }
     var frameIndex by remember(repo,author,file) { mutableIntStateOf(0) }
     var lastFrame by remember(repo,author,file) { mutableStateOf<CirclePreviewFrame?>(null) }
     LaunchedEffect(visible) {
@@ -189,7 +191,10 @@ internal fun Modifier.trackCircleScrollSelection(selection:CircleScrollSelection
             completed=false
         }
     }
-    LaunchedEffect(repo,author,file,playing,mediaWork,completed) {
+    LaunchedEffect(loop) {
+        if(loop && completed) { frameIndex=0; completed=false }
+    }
+    LaunchedEffect(repo,author,file,playing,mediaWork,completed,cycle,loop) {
         if(!playing || completed) return@LaunchedEffect
         coroutineScope {
             val firstFrame=frameIndex
@@ -231,7 +236,10 @@ internal fun Modifier.trackCircleScrollSelection(selection:CircleScrollSelection
                         }
                     }
                 }
-                completed=true
+                if(loop && frameIndex>firstFrame) {
+                    frameIndex=0
+                    cycle++
+                } else completed=true
             } finally {
                 pages.cancel()
                 producer.cancel()

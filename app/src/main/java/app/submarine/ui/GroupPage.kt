@@ -545,7 +545,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                         val window=rememberHistoryWindow(scrollKey,remember(fullTimeline) { fullTimeline.map(::groupTimelineKey) })
                         val first=window.first.coerceAtMost((fullTimeline.size-1).coerceAtLeast(0))
                         val timeline=remember(fullTimeline,first) { fullTimeline.subList(first,fullTimeline.size) }
-                        val incomingHints=rememberIncomingHints(group.id)
+                        val incomingHints=rememberIncomingHints(group.id).filterNot { it.id in group.hiddenLines }
                         val waitingRows=remember(incomingHints,timelineIndexes) {
                             incomingHints.filterNot { it.id in timelineIndexes }
                         }
@@ -757,6 +757,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                     val incoming = actor in requestIds
                                     val canRequest = actor != repo.identity.id && !busy &&
                                         (state.canNotifyGroupLeave(group, repo.identity.id) ||
+                                            state.canSendGroupContactDirect(group,repo.identity.id,actor) ||
                                             admin && group.scopedInvitationPeer(repo.identity.id, actor) != null)
                                     val tapContact = { confirmation = (if (incoming) "contactAccept" else "contactAsk") to actor }
                                     val shape=RoundedCornerShape(18.dp)
@@ -797,7 +798,11 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                                             onClick = tapContact,
                                                             shape = RoundedCornerShape(50),
                                                             border = BorderStroke(1.dp, colors.primary.copy(alpha = .45f)),
-                                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.primary),
+                                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                                containerColor = popupControlFill(colors.surfaceContainer,colors.onSurface)
+                                                                    .copy(alpha=if(useLightControlTransparency()) .92f else 1f),
+                                                                contentColor = colors.onSurface
+                                                            ),
                                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                                                         ) {
                                                             Icon(
@@ -1063,7 +1068,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                             transportFor={ routeMarker(it.base.id) },showTransport=state.showDirectDeliveryIndicator,header={
                                                 if(!mine) Text(name(line.author),style=MaterialTheme.typography.labelMedium,
                                                     color=nickColor(line.author,MaterialTheme.colorScheme.surfaceContainer,MaterialTheme.colorScheme.primary))
-                                                if(reply!=null) GroupQuotedMessage(reply,name(reply.author)) { jumpTo(reply.messageId) }
+                                                if(reply!=null) GroupQuotedMessage(repo,group,reply,name(reply.author),rowVisible) { jumpTo(reply.messageId) }
                                             })
                                     }
                                     return@IncomingBubbleHandoff
@@ -1127,7 +1132,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                         ) {
                                             if(!mine) Text(name(line.author),Modifier.nickShimmer(line.author,if(line.id in selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer),style=MaterialTheme.typography.labelMedium,color=nickColor(line.author,if(line.id in selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,MaterialTheme.colorScheme.primary))
                                             group.replies[line.id]?.let { ref ->
-                                                GroupQuotedMessage(ref,name(ref.author)) { jumpTo(ref.messageId) }
+                                                GroupQuotedMessage(repo,group,ref,name(ref.author),rowVisible) { jumpTo(ref.messageId) }
                                             }
                                             if(line.id in group.forwardedLines) ForwardedLabel()
                                             attachmentMessage?.takeUnless {it.base.attachment?.mime==app.submarine.net.LINK_PREVIEW_MIME}?.let { message ->
@@ -1220,7 +1225,8 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                     .animateContentSize(tween(190),alignment=Alignment.BottomCenter),
                                     horizontalAlignment=Alignment.CenterHorizontally) {
                                     ReplyDraftOverlay(replyText,visible=replyText.isNotEmpty(),inline=true,
-                                        modifier=Modifier.heightIn(min=48.dp),onOpen=reply?.let { target -> { timelineIndexes[target.id]?.let { index -> pins.reveal(target.id,index) } } }) { reply=null }
+                                        modifier=Modifier.heightIn(min=48.dp),onOpen=reply?.let { target -> { timelineIndexes[target.id]?.let { index -> pins.reveal(target.id,index) } } },
+                                        photo=reply?.let { target -> target.attachment?.takeIf { it.mime.startsWith("image/") }?.let { ReplyDraftPhoto(repo,target.attachmentOwner(group),it) } }) { reply=null }
                                     DraftAttachmentsOverlay(repo,attachments,clearAll={ if(!busy) attachments=emptyList() },
                                         busy=busy,inline=true,preparing=preparingAttachment,modifier=Modifier.heightIn(min=48.dp)) { file ->
                                         if(!busy) attachments=attachments.filterNot { it.id==file.id }
@@ -1532,11 +1538,15 @@ private fun GroupProposalStatus.label()=when(this) {
     }
 }
 
-@Composable private fun GroupQuotedMessage(reference:ReplyReference,author:String,jump:()->Unit) {
+@Composable private fun GroupQuotedMessage(repo:Repository,group:SubGroup,reference:ReplyReference,author:String,visible:Boolean,jump:()->Unit) {
+    val original=group.lines.firstOrNull { it.id==reference.messageId && it.author==reference.author }
     Surface(shape=RoundedCornerShape(12.dp),color=MaterialTheme.colorScheme.surfaceVariant,modifier=Modifier.clickable(onClick=jump)) {
-        Column(Modifier.padding(8.dp)) {
-            Text(author,style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)
-            Text(reference.excerpt.ifBlank {reference.attachmentName},maxLines=2,overflow=TextOverflow.Ellipsis)
+        Row(Modifier.padding(8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            if(original!=null) ReplyAttachmentThumbnail(repo,original.attachmentOwner(group),original.attachment,visible)
+            Column {
+                Text(author,style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)
+                Text(reference.excerpt.ifBlank {if(original?.attachment?.mime?.startsWith("image/")==true) "Фото" else reference.attachmentName},maxLines=2,overflow=TextOverflow.Ellipsis)
+            }
         }
     }
 }
