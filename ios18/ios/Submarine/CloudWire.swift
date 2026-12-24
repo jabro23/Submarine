@@ -49,6 +49,7 @@ struct ChatEvent: Codable, Equatable {
         let size: Int
         let sha256: String
 
+        var isAlbumPhoto: Bool { mime.hasPrefix("image/") && !isGIF }
         var isVideoCircle: Bool { mime == "video/x-submarine-circle" }
         var isGIF: Bool { mime.lowercased() == "image/gif" || name.lowercased().hasSuffix(".gif") }
         var displayName: String { isVideoCircle ? "Видеокружок" : isGIF ? "GIF" : name }
@@ -74,16 +75,17 @@ struct ChatEvent: Codable, Equatable {
     ]
 
     init(peer: String, own: String, text: String, reading messageId: String? = nil,
-         reply: ReplyReference? = nil, forwarded: Bool = false, attachment: AttachmentReference? = nil) {
+         reply: ReplyReference? = nil, forwarded: Bool = false, attachment: AttachmentReference? = nil,
+         albumId: String = "", date: Date = .now) {
         self.init(peer: peer, own: own, text: text, messageId: messageId ?? Self.identifier(),
                   kind: messageId == nil ? "MESSAGE" : "READ", revision: 0,
                   targetAuthor: messageId == nil ? "" : peer, reply: reply, forwarded: forwarded,
-                  attachment: attachment)
+                  attachment: attachment, albumId: albumId, date: date)
     }
 
     init(peer: String, own: String, text: String, messageId: String, kind: String, revision: Int,
          targetAuthor: String = "", quote: String = "", reply: ReplyReference? = nil,
-         forwarded: Bool = false, attachment: AttachmentReference? = nil,
+         forwarded: Bool = false, attachment: AttachmentReference? = nil, albumId: String = "",
          date: Date = .now, callHistory: CallHistoryEntry? = nil) {
         id = Self.identifier()
         chatId = peer
@@ -97,7 +99,7 @@ struct ChatEvent: Codable, Equatable {
         self.forwarded = forwarded
         self.targetAuthor = targetAuthor
         replyTo = reply
-        albumId = ""
+        self.albumId = albumId
         self.attachment = attachment
         self.callHistory = callHistory
     }
@@ -428,9 +430,10 @@ struct DirectReadiness: Codable, Equatable {
     let createdAt: Int64
     var available: Bool?
 
-    func valid(at date: Date) -> Bool {
+    func valid(at date: Date, remote: Bool = false) -> Bool {
         let now = Int64(date.timeIntervalSince1970 * 1000)
-        return ChatEvent.validID(nonce) && (now - 35_000...now + 10_000).contains(createdAt)
+        let skew: Int64 = remote ? 60_000 : 0
+        return ChatEvent.validID(nonce) && (now - 35_000 - skew...now + max(10_000, skew)).contains(createdAt)
     }
 }
 
@@ -442,12 +445,39 @@ struct InternetSignal: Codable {
     let sdp: String
     let readinessNonce: String
 
-    func valid(at date: Date) -> Bool {
+    func valid(at date: Date, remote: Bool = false) -> Bool {
         let now = Int64(date.timeIntervalSince1970 * 1000)
+        let skew: Int64 = remote ? 60_000 : 0
         guard ChatEvent.validID(session), ChatEvent.validID(readinessNonce),
-              (now - 90_000...now + 15_000).contains(createdAt), (1...24_000).contains(sdp.utf8.count) else { return false }
+              (now - 90_000 - skew...now + max(15_000, skew)).contains(createdAt), (1...24_000).contains(sdp.utf8.count) else { return false }
         let media = sdp.components(separatedBy: .newlines).filter { $0.hasPrefix("m=") }
         return media.count == 1 && media[0].hasPrefix("m=application ")
+    }
+}
+
+struct YggRtcControl: Codable {
+    static let prefix = "rtc-control-v1:"
+    var readiness: DirectReadiness?
+    var signal: InternetSignal?
+    var id: String? { readiness?.nonce ?? signal?.session }
+
+    func valid(at date: Date, remote: Bool = false) -> Bool {
+        guard (readiness != nil) != (signal != nil) else { return false }
+        return readiness?.valid(at: date, remote: remote) ?? signal?.valid(at: date, remote: remote) ?? false
+    }
+
+    func packet() throws -> CloudPacket {
+        guard valid(at: .now) else { throw ImportError.invalid }
+        return CloudPacket(name: "", controlData: Self.prefix + String(decoding: try JSONEncoder().encode(self), as: UTF8.self))
+    }
+
+    static func decode(_ packet: CloudPacket, at date: Date = .now) -> Self? {
+        guard packet.version == 1, packet.name.isEmpty, packet.status.isEmpty,
+              packet.event == nil, packet.call == nil, let data = packet.data,
+              data.hasPrefix(prefix), data.utf8.count <= 30_000,
+              let control = try? JSONDecoder().decode(Self.self, from: Data(data.dropFirst(prefix.count).utf8)),
+              control.valid(at: date, remote: true) else { return nil }
+        return control
     }
 }
 
@@ -578,4 +608,106 @@ enum MorseTimings {
         guard let scalar = value.unicodeScalars.first else { return false }
         return (0x0400...0x04FF).contains(scalar.value)
     }
+}
+
+
+@MainActor
+final class DiagnosticJournal {
+    static let shared = DiagnosticJournal()
+    private(set) var entries: [String] = []
+
+    func record(_ message: String) {
+        guard UserDefaults.standard.bool(forKey: "diagnosticJournalEnabled") else { return }
+        entries.append(Date.now.formatted(date: .omitted, time: .standard) + "  " + message)
+        if entries.count > 250 { entries.removeFirst(entries.count - 250) }
+    }
+
+    func clear() { entries.removeAll() }
+}
+
+// Monotonic route samples and a single owner for each in-flight message.
+struct DirectRouteQuality {
+    var rtt: Double
+    var jitter: Double
+    var measuredAt: TimeInterval
+    var failures: Int = 0
+    var score: Double { rtt + jitter + Double(failures * 500) }
+    func fresh(_ now: TimeInterval) -> Bool { (0...60).contains(now - measuredAt) }
+    static func sample(_ old: Self?, rtt: Double, now: TimeInterval) -> Self {
+        guard let old, old.fresh(now) else { return .init(rtt: rtt, jitter: 0, measuredAt: now) }
+        return .init(rtt: old.rtt * 0.6 + rtt * 0.4, jitter: old.jitter * 0.6 + abs(rtt - old.rtt) * 0.4,
+                     measuredAt: now, failures: max(0, old.failures - 1))
+    }
+    static func failed(_ old: Self?, now: TimeInterval) -> Self {
+        var result = old.flatMap { $0.fresh(now) ? $0 : nil } ?? .init(rtt: 1000, jitter: 0, measuredAt: now)
+        result.measuredAt = now
+        result.failures = min(4, result.failures + 1)
+        return result
+    }
+}
+
+enum DirectSendRoute: String { case webRTC, yggdrasil }
+
+@MainActor
+final class DirectRouteArbiter {
+    static let shared = DirectRouteArbiter()
+    private struct Choice { var route: DirectSendRoute; var challenger: DirectSendRoute?; var since: TimeInterval = 0; var sampleAt: TimeInterval = 0 }
+    private struct Claim { let peer: String; let route: DirectSendRoute; let deadline: TimeInterval }
+    private var choices: [String: Choice] = [:]
+    private var claims: [String: Claim] = [:]
+    private var web: [String: DirectRouteQuality] = [:]
+    private var ygg: [String: DirectRouteQuality] = [:]
+    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    func sample(_ peer: String, route: DirectSendRoute, rtt: Double, measuredAt: TimeInterval? = nil) {
+        guard rtt.isFinite, (0...60_000).contains(rtt) else { return }
+        if route == .webRTC { web[peer] = .sample(web[peer], rtt: rtt, now: measuredAt ?? now) }
+        else { ygg[peer] = .sample(ygg[peer], rtt: rtt, now: measuredAt ?? now) }
+    }
+    func failed(_ peer: String, route: DirectSendRoute) {
+        DiagnosticJournal.shared.record("Ошибка передачи: " + route.rawValue)
+        if route == .webRTC { web[peer] = .failed(web[peer], now: now) }
+        else { ygg[peer] = .failed(ygg[peer], now: now) }
+    }
+    func choose(peer: String, rtc: Bool, yggAvailable: Bool, priority: String, time: TimeInterval? = nil) -> DirectSendRoute? {
+        let instant = time ?? now
+        guard rtc || yggAvailable else { choices[peer] = nil; return nil }
+        func set(_ route: DirectSendRoute) -> DirectSendRoute {
+            if choices[peer]?.route != route { DiagnosticJournal.shared.record("Активный маршрут: " + route.rawValue) }
+            choices[peer] = Choice(route: route)
+            if choices.count > 128, let other = choices.keys.first(where: { $0 != peer }) { choices.removeValue(forKey: other) }
+            return route
+        }
+        if !rtc { return set(.yggdrasil) }; if !yggAvailable { return set(.webRTC) }
+        if priority == "WEBRTC" { return set(.webRTC) }; if priority == "YGGDRASIL" { return set(.yggdrasil) }
+        let first = web[peer].flatMap { $0.fresh(instant) ? $0 : nil }
+        let second = ygg[peer].flatMap { $0.fresh(instant) ? $0 : nil }
+        let previous = choices[peer]
+        let best: DirectSendRoute
+        switch (first, second) {
+        case (nil, nil): best = previous?.route ?? .webRTC
+        case (nil, _): best = .yggdrasil
+        case (_, nil): best = .webRTC
+        case (let a?, let b?): best = a.score <= b.score ? .webRTC : .yggdrasil
+        }
+        guard let previous else { return set(best) }
+        guard best != previous.route else { return set(best) }
+        let current = previous.route == .webRTC ? first : second
+        guard let alternate = best == .webRTC ? first : second,
+              current.map({ $0.score - alternate.score >= max(20, $0.score * 0.2) }) ?? true else { return set(previous.route) }
+        let sampled = max(current?.measuredAt ?? 0, alternate.measuredAt)
+        if previous.challenger != best { choices[peer] = Choice(route: previous.route, challenger: best, since: instant, sampleAt: sampled) }
+        else if instant - previous.since >= 8, sampled > previous.sampleAt { return set(best) }
+        return previous.route
+    }
+    private func expire() { claims = claims.filter { $0.value.deadline > now } }
+    func acquire(peer: String, event: String, route: DirectSendRoute, timeout: TimeInterval) -> Bool {
+        expire()
+        guard claims[event] == nil, !claims.values.contains(where: { $0.peer == peer && $0.route != route }) else { return false }
+        claims[event] = Claim(peer: peer, route: route, deadline: now + timeout)
+        return true
+    }
+    func active(_ event: String) -> Bool { expire(); return claims[event] != nil }
+    func release(_ event: String, route: DirectSendRoute) { if claims[event]?.route == route { claims[event] = nil } }
+    func release(peer: String, route: DirectSendRoute) { claims = claims.filter { $0.value.peer != peer || $0.value.route != route } }
 }

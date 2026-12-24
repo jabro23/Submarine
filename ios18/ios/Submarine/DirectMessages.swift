@@ -44,6 +44,64 @@ final class DirectMessages: ObservableObject, DirectMessageTransport {
     private var answered: [String: DirectReadiness] = [:]
     private var nextProbe: [String: Date] = [:]
     private var nextRead: [String: Date] = [:]
+    private var queuedProofs: [String: DirectReadiness] = [:]
+    private var sendingControls = Set<String>()
+    var callHandshakeInProgress: () -> Bool = { false }
+
+    private func sendControl(_ control: YggRtcControl, to peer: Invitation) async -> Bool {
+        guard !callHandshakeInProgress() else { return false }
+        return await YggMessages.shared.sendRTCControl(control, to: peer)
+    }
+
+    private func sendPendingControl(_ peer: Invitation) {
+        guard !sendingControls.contains(peer.id), !callHandshakeInProgress() else { return }
+        sendingControls.insert(peer.id)
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.sendingControls.remove(peer.id) }
+            if let proof = self.queuedProofs[peer.id], await self.sendControl(.init(readiness: proof), to: peer),
+               self.queuedProofs[peer.id] == proof { self.queuedProofs[peer.id] = nil }
+            if let session = self.sessions[peer.id], let signal = session.outgoing,
+               await self.sendControl(.init(signal: signal), to: peer), self.sessions[peer.id] === session,
+               session.outgoing?.session == signal.session, session.outgoing?.sdp == signal.sdp { session.outgoing = nil }
+        }
+    }
+
+    func receiveRTCControl(_ control: YggRtcControl, from peer: Invitation, crypto: CloudCrypto, store: ChatStore) -> Bool {
+        guard enabled, !peer.isPostQuantum, control.valid(at: .now, remote: true) else { return false }
+        do {
+            if let probe = control.readiness {
+                if probe.available == nil {
+                    if let old = answered[peer.id] {
+                        if old.nonce == probe.nonce { return true }
+                        guard probe.createdAt > old.createdAt else { return false }
+                    }
+                    let proof = DirectReadiness(nonce: probe.nonce, createdAt: stamp, available: readiness == true)
+                    answered[peer.id] = probe
+                    queuedProofs[peer.id] = proof
+                    sendPendingControl(peer)
+                } else {
+                    guard let pendingProbe = pending[peer.id], pendingProbe.valid(at: .now), pendingProbe.nonce == probe.nonce else { return false }
+                    pending[peer.id] = nil
+                    if probe.available == true, readiness == true, sessions[peer.id] == nil {
+                        try begin(peer, crypto: crypto, store: store, session: ChatEvent.identifier(), nonce: probe.nonce, initiator: true)
+                    } else if sessions[peer.id] == nil { routes[peer.id] = nil }
+                }
+                return true
+            }
+            if let signal = control.signal, readiness == true {
+                if signal.offer {
+                    guard answered[peer.id]?.nonce == signal.readinessNonce else { return false }
+                } else {
+                    guard sessions[peer.id]?.id == signal.session, sessions[peer.id]?.nonce == signal.readinessNonce else { return false }
+                }
+                try accept(signal, from: peer, crypto: crypto, store: store)
+                return true
+            }
+        } catch { return false }
+        return false
+    }
+
     private var focusedPeer: String?
     private var typingUntil: [String: Date] = [:]
     private var lastTypingSent: [String: Date] = [:]
@@ -86,8 +144,19 @@ final class DirectMessages: ObservableObject, DirectMessageTransport {
         nextRead[peer] = nil
     }
 
+    func suspendForBackground() {
+        let now = Date.now
+        var pendingRequests = requested.filter { $0.value > now }
+        for (peer, session) in sessions where !session.expired(at: now) {
+            let deadline = now.addingTimeInterval(Double(DirectChatIdlePolicy.local.closedMinutes) * 60)
+            pendingRequests[peer] = max(pendingRequests[peer] ?? now, deadline)
+        }
+        stop()
+        requested = pendingRequests
+    }
+
     func stop() {
-        for session in sessions.values { session.close() }
+        for (peer, session) in sessions { DirectRouteArbiter.shared.release(peer: peer, route: .webRTC); session.close() }
         sessions.removeAll()
         routes.removeAll()
         sending.removeAll()
@@ -96,6 +165,8 @@ final class DirectMessages: ObservableObject, DirectMessageTransport {
         answered.removeAll()
         nextProbe.removeAll()
         nextRead.removeAll()
+        queuedProofs.removeAll()
+        sendingControls.removeAll()
         focusedPeer = nil
     }
 
@@ -125,23 +196,25 @@ final class DirectMessages: ObservableObject, DirectMessageTransport {
         return await session.sendDiskReceipts(ids)
     }
 
-    func outgoingReady(peer: String) -> Bool { enabled && readiness == true && sessions[peer]?.isOpen == true }
+    func outgoingReady(peer: String) -> Bool { enabled && readiness == true && sessions[peer]?.confirmedDirect == true }
 
     func send(_ event: ChatEvent, to peer: Invitation) -> Bool {
         guard enabled, readiness == true,
-              (event.kind != "GROUP" || event.meshWire != nil && event.attachment == nil), let session = sessions[peer.id], session.isOpen else { return false }
+              (event.kind != "GROUP" || (event.meshWire != nil || event.relayInvitationWire != nil) && event.attachment == nil), let session = sessions[peer.id], session.confirmedDirect else { return false }
         if event.attachment != nil {
             if session.attachmentSending == event.id { return true }
             guard session.canTransferAttachments, session.attachmentSending == nil,
                   !sessions.values.contains(where: { $0.attachmentSending != nil }),
                   (session.retryAfter[event.id] ?? .min) <= directTime,
                   ["MESSAGE", "EDIT"].contains(event.kind) else { return false }
+            guard DirectRouteArbiter.shared.acquire(peer: peer.id, event: event.id, route: .webRTC, timeout: 50) else { return false }
             session.attachmentSending = event.id
             sending.insert(event.id)
             session.attachmentTask = Task { [weak self, weak session] in
                 guard let self, let session else { return }
                 defer {
                     session.attachmentSending = nil
+                    DirectRouteArbiter.shared.release(event.id, route: .webRTC)
                     self.sending.remove(event.id)
                 }
                 if await session.sendAttachment(event) == false { session.retryAfter[event.id] = directTime + 15_000 }
@@ -154,11 +227,17 @@ final class DirectMessages: ObservableObject, DirectMessageTransport {
             session.waiting.removeValue(forKey: id)
             sending.remove(id)
             session.retryAfter[id] = now + 15_000
+            DirectRouteArbiter.shared.release(id, route: .webRTC)
+            DirectRouteArbiter.shared.failed(peer.id, route: .webRTC)
         }
         if session.waiting[event.id] != nil { return true }
         session.retryAfter = session.retryAfter.filter { $0.value > now }
         guard session.retryAfter[event.id] == nil,
-              session.waiting.count < 8, session.send(.init(session: session.id, event: event)) else { return false }
+              session.waiting.count < 8, DirectRouteArbiter.shared.acquire(peer: peer.id, event: event.id, route: .webRTC, timeout: 3) else { return false }
+        guard session.send(.init(session: session.id, event: event)) else {
+            DirectRouteArbiter.shared.release(event.id, route: .webRTC)
+            return false
+        }
         session.waiting[event.id] = now
         session.receiptWindow.record(id: event.id, now: now)
         sending.insert(event.id)
@@ -179,20 +258,20 @@ final class DirectMessages: ObservableObject, DirectMessageTransport {
             pending[id] = nil
             if sessions[id] == nil { routes[id] = nil }
         }
-        if answered[id]?.valid(at: now) == false { answered[id] = nil }
+        if answered[id]?.valid(at: now, remote: true) == false { answered[id] = nil }
         guard let readiness, now >= (nextRead[id] ?? .distantPast) else { return }
-        nextRead[id] = now.addingTimeInterval(5)
+        nextRead[id] = now.addingTimeInterval(focusedPeer == id && sessions[id]?.isOpen != true ? 3 : 5)
         do {
-            if readiness, requested[id, default: .distantPast] > now, sessions[id] == nil,
+            if readiness, !callHandshakeInProgress(), requested[id, default: .distantPast] > now, sessions[id] == nil,
                now >= (nextProbe[id] ?? .distantPast), sessions.count + pending.count < 2 {
                 let probe = DirectReadiness(nonce: ChatEvent.identifier(), createdAt: stamp)
                 pending[id] = probe
                 routes[id] = .checking
                 do {
-                    try await write(DirectReadiness.probeFile, .init(directReadiness: probe))
+                    if !(await sendControl(.init(readiness: probe), to: peer)) { try await write(DirectReadiness.probeFile, .init(directReadiness: probe)) }
                     try Task.checkCancellation()
-                    guard pending[id] == probe else { return }
-                    nextProbe[id] = now.addingTimeInterval(60)
+                    guard pending[id] == probe || sessions[id] != nil else { return }
+                    nextProbe[id] = now.addingTimeInterval(focusedPeer == id ? 5 : 60)
                 } catch {
                     if pending[id] == probe {
                         pending[id] = nil
@@ -201,18 +280,22 @@ final class DirectMessages: ObservableObject, DirectMessageTransport {
                     throw error
                 }
             }
+            if let proof = queuedProofs[id], !sendingControls.contains(id) {
+                if !(await sendControl(.init(readiness: proof), to: peer)) { try await write(DirectReadiness.proofFile, .init(directReadiness: proof)) }
+                if queuedProofs[id] == proof { queuedProofs[id] = nil }
+            }
             if files.contains(DirectReadiness.probeFile),
                let probe = try await read(DirectReadiness.probeFile).directReadiness,
-               probe.valid(at: .now), probe.available == nil, answered[id] != probe {
+               probe.valid(at: .now, remote: true), probe.available == nil, (answered[id]?.createdAt ?? .min) < probe.createdAt {
                 let proof = DirectReadiness(nonce: probe.nonce, createdAt: stamp, available: readiness)
-                try await write(DirectReadiness.proofFile, .init(directReadiness: proof))
+                if !(await sendControl(.init(readiness: proof), to: peer)) { try await write(DirectReadiness.proofFile, .init(directReadiness: proof)) }
                 try Task.checkCancellation()
                 answered[id] = probe
             }
             guard readiness else { return }
             if let probe = pending[id], files.contains(DirectReadiness.proofFile),
                let proof = try await read(DirectReadiness.proofFile).directReadiness,
-               probe.valid(at: .now), proof.valid(at: .now), proof.nonce == probe.nonce, let available = proof.available {
+               probe.valid(at: .now), proof.valid(at: .now, remote: true), proof.nonce == probe.nonce, let available = proof.available {
                 pending[id] = nil
                 if available, sessions[id] == nil {
                     try begin(peer, crypto: crypto, store: store, session: ChatEvent.identifier(),
@@ -220,15 +303,16 @@ final class DirectMessages: ObservableObject, DirectMessageTransport {
                 } else if sessions[id] == nil { routes[id] = nil }
             }
             if files.contains(InternetSignal.file), let signal = try await read(InternetSignal.file).internet,
-               signal.valid(at: .now) {
+               signal.valid(at: .now, remote: true) {
                 try Task.checkCancellation()
                 try accept(signal, from: peer, crypto: crypto, store: store)
             }
             if let session = sessions[id] {
                 session.keepAlive()
-                if let signal = session.outgoing, signal.valid(at: .now) {
-                    try await write(InternetSignal.file, .init(internet: signal))
-                    session.outgoing = nil
+                session.sampleRoute()
+                if let signal = session.outgoing, signal.valid(at: .now), !sendingControls.contains(id) {
+                    if !(await sendControl(.init(signal: signal), to: peer)) { try await write(InternetSignal.file, .init(internet: signal)) }
+                    if session.outgoing?.sdp == signal.sdp { session.outgoing = nil }
                 }
             }
         } catch { }
@@ -239,7 +323,7 @@ final class DirectMessages: ObservableObject, DirectMessageTransport {
     private func accept(_ signal: InternetSignal, from peer: Invitation, crypto: CloudCrypto, store: ChatStore) throws {
         if signal.offer {
             guard answered[peer.id]?.nonce == signal.readinessNonce,
-                  answered[peer.id]?.valid(at: .now) == true else { return }
+                  answered[peer.id]?.valid(at: .now, remote: true) == true else { return }
             if let current = sessions[peer.id] {
                 guard current.id != signal.session, !current.isOpen, !current.initiator || crypto.id > peer.id else { return }
             } else if sessions.count >= 2 { return }
@@ -260,12 +344,18 @@ final class DirectMessages: ObservableObject, DirectMessageTransport {
         sessions[peer.id] = session
         session.setFocus(peer.id == focusedPeer)
         routes[peer.id] = .negotiating
+        session.onOutgoing = { [weak self] in self?.sendPendingControl(peer) }
+        session.onRoute = { [weak self, weak session] direct in
+            guard let self, let session, self.sessions[peer.id] === session else { return }
+            self.routes[peer.id] = direct ? .connected : .negotiating
+        }
         session.onOpen = { [weak self, weak session] in
             guard let self, let session, self.sessions[peer.id] === session else { return }
-            self.routes[peer.id] = .connected
+            self.routes[peer.id] = .negotiating
             self.requested[peer.id] = nil
             session.announceFocus()
             session.openedAt = .now
+            session.sampleRoute()
             _ = session.send(.init(session: session.id, attachmentCapability: true))
         }
         session.onClose = { [weak self, weak session] in
@@ -298,10 +388,11 @@ final class DirectMessages: ObservableObject, DirectMessageTransport {
                     session.waiting.removeValue(forKey: receipt)
                     session.retryAfter.removeValue(forKey: receipt)
                     self.sending.remove(receipt)
+                    DirectRouteArbiter.shared.release(receipt, route: .webRTC)
                     self.onChange()
                 }
             }
-            if let event = frame.event, event.attachment == nil, (event.kind != "GROUP" || event.meshWire != nil),
+            if let event = frame.event, event.attachment == nil, (event.kind != "GROUP" || event.meshWire != nil || event.relayInvitationWire != nil),
                let accepted = try? store.importPacket(
                 .init(packet: CloudPacket(name: peer.name, event: event)), peer: peer.id, own: crypto.id, marker: nil,
                 onMessage: { self.onMessage(peer.id, $0) }
@@ -321,6 +412,7 @@ final class DirectMessages: ObservableObject, DirectMessageTransport {
     }
 
     private func close(_ peer: String) {
+        DirectRouteArbiter.shared.release(peer: peer, route: .webRTC)
         if let session = sessions.removeValue(forKey: peer) {
             sending.subtract(session.waiting.keys)
             session.close()
@@ -374,7 +466,8 @@ private final class DirectSession: NSObject {
     var waiting: [String: Int64] = [:]
     var retryAfter: [String: Int64] = [:]
     let receiptWindow = AppleDirectReceiptWindow()
-    var outgoing: InternetSignal?
+    var onOutgoing: () -> Void = {}
+    var outgoing: InternetSignal? { didSet { if outgoing != nil { onOutgoing() } } }
     var onOpen: () -> Void = {}
     var onClose: () -> Void = {}
     var onFrame: (InternetFrame) -> Void = { _ in }
@@ -399,7 +492,7 @@ private final class DirectSession: NSObject {
         return incoming != nil || receivingDecode
     }
     var canTransferAttachments: Bool {
-        isOpen && remoteAttachments && (connection?.iceConnectionState == .connected || connection?.iceConnectionState == .completed)
+        confirmedDirect && remoteAttachments
     }
 
     init(id: String, peer: Invitation, crypto: CloudCrypto, store: ChatStore, nonce: String, initiator: Bool) {
@@ -412,6 +505,38 @@ private final class DirectSession: NSObject {
     }
 
     var isOpen: Bool { channel?.readyState == .open }
+    var onRoute: (Bool) -> Void = { _ in }
+    private var selectedDirect = false { didSet { if oldValue != selectedDirect { onRoute(selectedDirect) } } }
+    private var samplingRoute = false
+    private var lastSample: TimeInterval = -.infinity
+    var confirmedDirect: Bool {
+        isOpen && selectedDirect && (connection?.iceConnectionState == .connected || connection?.iceConnectionState == .completed)
+    }
+    func sampleRoute() {
+        guard isOpen, let connection, [.connected, .completed].contains(connection.iceConnectionState) else { selectedDirect = false; return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard !samplingRoute, now - lastSample >= 2 else { return }
+        samplingRoute = true
+        lastSample = now
+        connection.statistics { [weak self] report in
+            Task { @MainActor in
+                guard let self, self.connection === connection else { return }
+                self.samplingRoute = false
+                let stats = report.statistics
+                let pair = stats.values.lazy.compactMap { stat -> RTCStatistics? in
+                    guard stat.type == "transport", let id = stat.values["selectedCandidatePairId"] as? String else { return nil }
+                    return stats[id]
+                }.first
+                guard self.isOpen, let pair, let endpoints = CallICEEndpoints(pair: pair, statistics: stats),
+                      ["host", "srflx", "prflx"].contains(endpoints.local.type),
+                      ["host", "srflx", "prflx"].contains(endpoints.remote.type) else { self.selectedDirect = false; return }
+                self.selectedDirect = true
+                if let seconds = (pair.values["currentRoundTripTime"] as? NSNumber)?.doubleValue {
+                    DirectRouteArbiter.shared.sample(self.peer.id, route: .webRTC, rtt: seconds * 1000)
+                }
+            }
+        }
+    }
 
     func start(factory: RTCPeerConnectionFactory) throws {
         let configuration = RTCConfiguration()

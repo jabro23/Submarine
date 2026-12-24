@@ -341,7 +341,28 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
     private var pairingNextSend = Date.distantPast
     var operatorID: String? { standard?.operatorProfile }
     var pairingNonce: String? { pendingPair?.request.nonce }
-    var canRequestPairing: Bool { configured && standard != nil && operatorAvailable && !paired && !pairingWaiting && !busy }
+    var canRequestPairing: Bool { configured && standard != nil && !paired && !pairingWaiting && !busy }
+
+    var signedEnrollment: String? {
+        guard let pending = pendingPair, pending.request.expires > IOSRelayTransport.now,
+              let signing = try? ProfileKey.load(),
+              let request = try? JSONSerialization.jsonObject(with: Data(pending.payload.utf8)),
+              let envelope = try? JSONSerialization.data(withJSONObject: [
+                  "request": request, "spki": signing.publicKey.derRepresentation.base64URL
+              ], options: [.sortedKeys]) else { return nil }
+        return String(decoding: envelope, as: UTF8.self)
+    }
+
+    func acceptStandaloneEnrollment(_ response: String) async {
+        guard let operatorID else { return }
+        var signedResponse = response
+        if let wrapper = try? JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any],
+           let nonce = wrapper["nonce"] as? String, let data = wrapper["data"] as? String {
+            guard nonce == pairingNonce else { pairingStatus = "Ответ относится к другой заявке"; return }
+            signedResponse = data
+        }
+        await acceptPairingReply(signedResponse, from: operatorID, allowUnsignedDecline: false)
+    }
     var grants: () -> [String] = { [] }
 
     private var firebase: RelayFirebase?
@@ -527,12 +548,12 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
         return true
     }
 
-    func acceptPairingReply(_ value: String, from peer: String) async {
+    func acceptPairingReply(_ value: String, from peer: String, allowUnsignedDecline: Bool = true) async {
         guard peer == operatorID, let pending = pendingPair, let standard, let firebase,
               !busy, !paired, pending.request.expires > IOSRelayTransport.now,
               value.utf8.count <= 8192, let map = try? JSONSerialization.jsonObject(with: Data(value.utf8)) as? [String: Any] else { return }
         do {
-            if map["declined"] as? String == pending.request.nonce {
+            if allowUnsignedDecline, map["declined"] as? String == pending.request.nonce {
                 try savePairing(nil); pairingStatus = "Оператор отклонил заявку"; return
             }
             guard let signed = map["data"] as? String, signed.utf8.count <= 8192,

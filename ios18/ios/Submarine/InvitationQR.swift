@@ -6,13 +6,40 @@ import VisionKit
 
 struct InvitationQR: View {
     let codeImage: CGImage
+    @State private var expanded = false
 
     var body: some View {
+        Button { expanded = true } label: {
+            VStack(spacing: 8) {
+                qrCode.frame(maxWidth: 340)
+                Label("Развернуть QR-код", systemImage: "arrow.up.left.and.arrow.down.right")
+                    .font(.footnote.weight(.medium))
+            }.frame(maxWidth: .infinity)
+        }.buttonStyle(.borderless)
+            .accessibilityLabel("Развернуть QR-код приглашения")
+            .fullScreenCover(isPresented: $expanded) {
+                GeometryReader { geometry in
+                    VStack(spacing: 12) {
+                        HStack {
+                            Spacer()
+                            Button { expanded = false } label: {
+                                Label("Закрыть", systemImage: "xmark.circle.fill").font(.headline)
+                            }.buttonStyle(.borderedProminent)
+                        }
+                        Spacer(minLength: 0)
+                        qrCode.frame(width: max(0, min(geometry.size.width - 16, geometry.size.height - 70)),
+                                     height: max(0, min(geometry.size.width - 16, geometry.size.height - 70)))
+                        Spacer(minLength: 0)
+                    }.padding(8)
+                }.background(OceanBackground().ignoresSafeArea())
+            }
+    }
+
+    private var qrCode: some View {
         Image(decorative: codeImage, scale: 1)
             .interpolation(.none).resizable().scaledToFit()
             .padding(16).background(.white, in: RoundedRectangle(cornerRadius: 12))
-            .frame(width: 248, height: 248)
-            .accessibilityLabel("QR-код приглашения")
+            .accessibilityHidden(true)
     }
 
     static func render(_ link: String) async -> CGImage? {

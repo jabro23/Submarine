@@ -84,13 +84,21 @@ enum DiskBackgroundMode: String, CaseIterable {
 @MainActor
 final class PushNotifications: ObservableObject {
     static let shared = PushNotifications()
-    nonisolated static let nativeAPNSEnabled = false
+    // The device build opts in only when Xcode signs it with the APNs entitlement.
+    nonisolated static var nativeAPNSEnabled: Bool {
+        guard let entitlements = Bundle.main.object(forInfoDictionaryKey: "SubmarineAPNSEntitlements") as? String else { return false }
+        return !entitlements.isEmpty && !entitlements.hasPrefix("$(")
+    }
     nonisolated static let refreshID = "app.submarine.refresh"
     nonisolated static let foregroundMessageBannersKey = "foregroundMessageBanners"
     nonisolated static let messageNotificationKey = "submarine_is_message"
     private static let preference = "remoteWakeEnabled"
 
     @Published private(set) var permission: UNAuthorizationStatus = .notDetermined
+    @Published private(set) var badgePermission: UNNotificationSetting = .notSupported
+    private var desiredBadge: Int?
+    private var appliedBadge: Int?
+    private var badgeTask: Task<Void, Never>?
     @Published private(set) var registration = "Не запрошена"
     @Published private(set) var registrationInProgress = false
     @Published private(set) var lastWake: Date?
@@ -120,10 +128,33 @@ final class PushNotifications: ObservableObject {
             startRegistration()
         }
         scheduleRefresh()
+        Task { await updatePermission() }
     }
 
     func updatePermission() async {
-        permission = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        permission = settings.authorizationStatus
+        if badgePermission != settings.badgeSetting { appliedBadge = nil }
+        badgePermission = settings.badgeSetting
+        applyNativeBadge()
+    }
+
+    func updateNativeBadge(_ count: Int) {
+        desiredBadge = min(max(count, 0), 9999)
+        applyNativeBadge()
+    }
+
+    private func applyNativeBadge() {
+        guard badgePermission == .enabled, badgeTask == nil, desiredBadge != appliedBadge else { return }
+        badgeTask = Task {
+            defer { badgeTask = nil }
+            while badgePermission == .enabled, let count = desiredBadge, count != appliedBadge {
+                do {
+                    try await UNUserNotificationCenter.current().setBadgeCount(count)
+                    appliedBadge = count
+                } catch { break }
+            }
+        }
     }
 
     func requestPermission() async {
@@ -371,6 +402,14 @@ struct PushNotificationSettings: View {
                 } else if compact {
                     Label("Разрешение iOS получено", systemImage: "checkmark.circle")
                 }
+                if push.permission == .authorized || push.permission == .provisional {
+                    LabeledContent("Значок Submarine", value: push.badgePermission == .enabled ? "Разрешён" : "Отключён")
+                    if push.badgePermission != .enabled {
+                        Button("Включить значки в настройках iOS") {
+                            if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
+                        }
+                    }
+                }
             }
             if !compact, cloud != nil {
                 Section {
@@ -403,6 +442,10 @@ struct PushNotificationSettings: View {
                         }
                     }
                 }
+                if !PushNotifications.nativeAPNSEnabled && !relay.webCompanion {
+                    Text("Для пушей на основной иконке требуется подпись Apple Developer с Push Notifications. С Personal Team подключите спутник Submarine Push.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 if !compact {
                     NavigationLink {
                         WebCompanionSettings().navigationTitle("Submarine Push").modifier(SettingsBackButton())
@@ -431,14 +474,25 @@ struct PushNotificationSettings: View {
                 .disabled(!relay.configured || relay.busy)
                 if !relay.paired, relay.configured {
                     if relay.pairingWaiting {
+                        if let enrollment = relay.signedEnrollment {
+                            ShareLink(item: enrollment) {
+                                Label("Поделиться подписанной заявкой Relay", systemImage: "square.and.arrow.up")
+                            }
+                            Button("Вставить ответ Relay", systemImage: "doc.on.clipboard") {
+                                guard let response = UIPasteboard.general.string else { return }
+                                Task { await relay.acceptStandaloneEnrollment(response) }
+                            }.disabled(relay.busy)
+                            Text("Передайте заявку оператору Relay. После подтверждения скопируйте подписанный ответ и вставьте его сюда.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                         Button("Отменить заявку", role: .destructive) { relay.cancelPairing() }
                             .disabled(relay.busy)
                     } else {
-                        Button("Запросить подключение у оператора", systemImage: "person.badge.plus") {
+                        Button("Запросить подключение Relay", systemImage: "person.badge.plus") {
                             relay.requestPairing()
                         }.disabled(!relay.canRequestPairing)
                         if !relay.operatorAvailable {
-                            Text("Для заявки подключите Яндекс Диск и добавьте оператора Relay в контакты.")
+                            Text("Можно создать подписанную заявку и передать её оператору напрямую, без добавления в контакты.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }

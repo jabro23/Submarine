@@ -256,6 +256,7 @@ private struct ProfileOnboarding: View {
     @AppStorage("listWallpaperBrightness") private var brightness = WallpaperBrightness.initial
     @AppStorage("customListWallpaper") private var customWallpaper = ""
     @State private var showForm = false
+    @State private var showProfileImport = false
     @State private var name = ""
     @State private var status = ""
     @State private var photo: PhotosPickerItem?
@@ -291,12 +292,24 @@ private struct ProfileOnboarding: View {
         #if SUBMARINE_KMP
         .ignoresSafeArea(.keyboard, edges: showForm && !setup ? .bottom : [])
         #endif
+        .sheet(isPresented: $showProfileImport) {
+            ProfileTransferView(restore: { profile in
+                try profile.install(container: context.container)
+                profileCreated()
+                savedName = profile.name
+            })
+        }
         .onDisappear { network.stop() }
     }
 
     private var welcome: some View {
 #if SUBMARINE_KMP
-        SharedWelcome(palette: palette) { showForm = true }
+        VStack(spacing: 0) {
+            SharedWelcome(palette: palette) { showForm = true }
+            importProfileButton
+                .padding(.horizontal, 24)
+                .padding(.bottom, 20)
+        }
 #else
         GeometryReader { viewport in
             ScrollView {
@@ -313,6 +326,7 @@ private struct ProfileOnboarding: View {
                     .multilineTextAlignment(.center)
                     Button("Создать профиль") { showForm = true }
                         .buttonStyle(OnboardingActionStyle())
+                    importProfileButton
                 }
                 .frame(maxWidth: 450)
                 .padding(24)
@@ -321,6 +335,11 @@ private struct ProfileOnboarding: View {
             .scrollBounceBehavior(.basedOnSize)
         }
 #endif
+    }
+
+    private var importProfileButton: some View {
+        Button("Импортировать профиль", systemImage: "square.and.arrow.down") { showProfileImport = true }
+            .buttonStyle(OceanProminentActionStyle())
     }
 
     private var createProfile: some View {
@@ -688,12 +707,15 @@ struct Home: View {
         .animation(.easeInOut(duration: 0.24), value: floatingIncoming?.id)
         .onChange(of: calls.call?.phase) {
             if calls.call?.phase == .ended, !showsCallScreen { calls.close() }
+            if UIApplication.shared.applicationState == .background, calls.call == nil || calls.call?.phase == .ended {
+                finishExchangeOnLock()
+            }
         }
         .fullScreenCover(isPresented: Binding(get: { showsCallScreen }, set: { showing in
             if !showing { calls.close() }
         })) {
             SubmarineCallScreen(calls: calls)
-                .overlay(alignment: .top) { VPNNotice(network: network, calling: true).padding(.top, 56) }
+                .overlay(alignment: .top) { VPNNotice(network: network, calling: true, noticeID: "call/" + (calls.call?.id ?? "")).padding(.top, 56) }
         }
         .sheet(item: $listSheet, onDismiss: importSubmitted) { sheet in
             listSheetContent(sheet)
@@ -748,6 +770,9 @@ struct Home: View {
         .onDisappear {
             if UserDefaults.standard.bool(forKey: "profileSignedOut") {
                 network.stop()
+                finishingExchange?.cancel()
+                activeExchange?.cancel()
+                releaseExchangeGrant()
                 direct.stop()
                 YggMessages.shared.stop()
                 cloud.onMessage = nil
@@ -760,6 +785,7 @@ struct Home: View {
                 IOSPushRelay.shared.grants = { [] }
                 IOSPushRelay.shared.webGrants = { _ in [] }
                 push.unregister()
+                push.updateNativeBadge(0)
                 direct.onMessage = { _, _ in }
                 direct.onCall = { _, _ in false }
                 calls.end()
@@ -771,6 +797,7 @@ struct Home: View {
         }
         .onChange(of: cloud.version, initial: true) { loadGroups() }
         .onChange(of: cloud.groupJoinReviewCounts) { loadHomeUnread() }
+        .onChange(of: cloud.pendingContactReviews.count) { refreshHomeUnread() }
         .onChange(of: contacts.map(\.fingerprint)) { refreshHomeUnread() }
         .onChange(of: push.openChat, initial: true) {
             guard let id = push.openChat else { return }
@@ -805,11 +832,13 @@ struct Home: View {
                 return
             }
             configureMessageSync()
+            await push.updatePermission()
+            if PushNotifications.enabled { push.startRegistration() }
             network.start()
             Task.detached(priority: .utility) { try? MediaPreviewCache.pruneIfDue() }
             while !Task.isCancelled {
                 direct.readiness = network.google?.available
-                await exchangeOnce()
+                _ = await exchangeOnce()
                 let interval: TimeInterval = calls.call == nil ? 5 : 2
                 let delay = min(interval, max(0.5, cloud.nextFreshRetry?.timeIntervalSinceNow ?? interval))
                 do { try await Task.sleep(for: .seconds(delay)) }
@@ -873,18 +902,25 @@ struct Home: View {
         calls.connect(to: cloud)
         calls.onVerifiedIncoming = { peer, id, video in notifyCall(peer: peer.id, id: id, video: video) }
         cloud.direct = direct
+        direct.callHandshakeInProgress = { [weak calls] in
+            guard let phase = calls?.call?.phase else { return false }
+            return phase == .dialing || phase == .connecting || phase == .requestingPermission
+        }
+        YggMessages.shared.onRTCControl = { [weak direct] control, peer, crypto, store in
+            direct?.receiveRTCControl(control, from: peer, crypto: crypto, store: store) == true
+        }
         direct.onChange = { [weak cloud] in try? cloud?.localChange { _ in } }
         direct.onMessage = { peer, event in notify(peer: peer, event: event) }
         direct.onCall = { [weak cloud] peer, signal in cloud?.acceptCall(peer, signal: signal) == true }
         cloud.onMessage = { peer, event in notify(peer: peer, event: event) }
         cloud.store?.onGroupNotification = { note in notifyGroup(note) }
         push.refresh = {
-            let result = await synchronizeMessages()
+            let result = await exchangeOnce()
             guard !Task.isCancelled, let retry = cloud.nextFreshRetry, retry.timeIntervalSinceNow <= 2.5,
                   UIApplication.shared.backgroundTimeRemaining > 6 else { return result }
             do { try await Task.sleep(for: .seconds(max(0, retry.timeIntervalSinceNow))) }
             catch { return result }
-            let second = await synchronizeMessages()
+            let second = await exchangeOnce()
             return result == .newData ? result : second
         }
         push.hostingMaintenanceNeeded = { [weak cloud] in cloud?.hasHostingRenewals == true }
@@ -919,22 +955,31 @@ struct Home: View {
                 calls.close()
             }
             .overlay(alignment: .bottom) {
-                VPNNotice(network: network, calling: true).offset(y: 90).id(call.id)
+                VPNNotice(network: network, calling: true, noticeID: "call/" + call.id).offset(y: 90).id(call.id)
             }
             .transition(.move(edge: .top).combined(with: .opacity))
         }
     }
 
-    // Keep an in-progress transaction independent of SwiftUI phase changes.
-    private func exchangeOnce() async {
-        if let activeExchange {
-            _ = await activeExchange.value
-            return
-        }
+    // A grant belongs to the exchange, so changing scene phase cannot cancel an in-flight packet.
+    private func exchangeOnce() async -> UIBackgroundFetchResult {
+        if let activeExchange { return await activeExchange.value }
+        beginExchangeGrant()
         let job = Task { await synchronizeMessages() }
         activeExchange = job
-        _ = await job.value
+        let result = await job.value
         activeExchange = nil
+        if finishingExchange == nil { releaseExchangeGrant() }
+        return result
+    }
+
+    private func beginExchangeGrant() {
+        guard backgroundGrant == .invalid else { return }
+        backgroundGrant = UIApplication.shared.beginBackgroundTask(withName: "Submarine delivery") {
+            finishingExchange?.cancel()
+            activeExchange?.cancel()
+            releaseExchangeGrant()
+        }
     }
 
     private func releaseExchangeGrant() {
@@ -942,38 +987,32 @@ struct Home: View {
             UIApplication.shared.endBackgroundTask(backgroundGrant)
             backgroundGrant = .invalid
         }
-        if UIApplication.shared.applicationState == .background {
-            direct.stop()
-            YggMessages.shared.suspendIfIdle()
-        }
     }
 
     private func finishExchangeOnLock() {
         guard finishingExchange == nil else { return }
-        guard activeExchange != nil || (try? cloud.store?.hasWorkOnLock()) == true else {
-            releaseExchangeGrant()
-            return
-        }
-        backgroundGrant = UIApplication.shared.beginBackgroundTask(withName: "Submarine delivery") {
-            finishingExchange?.cancel()
-            if UIApplication.shared.applicationState == .background { activeExchange?.cancel() }
-            releaseExchangeGrant()
-        }
-        guard backgroundGrant != .invalid else { releaseExchangeGrant(); return }
+        beginExchangeGrant()
+        guard backgroundGrant != .invalid else { return }
         finishingExchange = Task {
             defer {
                 finishingExchange = nil
-                releaseExchangeGrant()
+                if activeExchange == nil { releaseExchangeGrant() }
             }
+            let deadline = Date.now.addingTimeInterval(20)
             if let activeExchange { _ = await activeExchange.value }
-            // Drain additional bounded batches while iOS permits background execution.
-            let deadline = Date.now.addingTimeInterval(25)
+            // Check once even with an empty outbox. New incoming packets may already be available.
             while !Task.isCancelled, UIApplication.shared.applicationState == .background,
-                  UIApplication.shared.backgroundTimeRemaining > 5, Date.now < deadline,
-                  (try? cloud.store?.hasWorkOnLock()) == true {
-                let previous = cloud.version
-                await exchangeOnce()
-                if previous == cloud.version { break }
+                  UIApplication.shared.backgroundTimeRemaining > 5, Date.now < deadline {
+                _ = await exchangeOnce()
+                // Briefly retain existing connections during app switches and finish active transfers.
+                guard !direct.routes.isEmpty || !YggMessages.shared.activePeers.isEmpty ||
+                        !YggMessages.shared.sending.isEmpty || (try? cloud.store?.hasWorkOnLock()) == true else { break }
+                do { try await Task.sleep(for: .seconds(3)) } catch { break }
+            }
+            if !UserDefaults.standard.bool(forKey: "profileSignedOut"),
+               UIApplication.shared.applicationState == .background, calls.call == nil || calls.call?.phase == .ended {
+                direct.suspendForBackground()
+                YggMessages.shared.suspendForBackground()
             }
         }
     }
@@ -1207,13 +1246,13 @@ struct Home: View {
             ChatView(cloud: cloud, calls: calls, direct: direct, contact: contact, showsBack: !landscape,
                      initialHistory: historySeed(conversation.id), goBack: closeConversation,
                      openGroup: { select(.group($0)) }) { removing = contact }
-                .overlay(alignment: .top) { VPNNotice(network: network).padding(.top, 70).id(contact.fingerprint) }
+                .overlay(alignment: .top) { VPNNotice(network: network, noticeID: "chat/" + contact.fingerprint).padding(.top, 70).id(contact.fingerprint) }
         case .group(let id):
             GroupChatView(id: id, showsBack: !landscape, onClose: {
                 selectedConversation = nil
                 compactDetail = nil
             }, cloud: cloud)
-                .overlay(alignment: .top) { VPNNotice(network: network).padding(.top, 70).id(id) }
+                .overlay(alignment: .top) { VPNNotice(network: network, noticeID: "group/" + id).padding(.top, 70).id(id) }
         case .saved:
             ChatView(cloud: cloud, calls: calls, direct: direct, contact: savedContact, showsBack: !landscape,
                      initialHistory: historySeed(conversation.id), goBack: closeConversation) {}
@@ -1371,14 +1410,15 @@ struct Home: View {
             if total > 0 { counts[group.id] = total }
         }
         if homeUnread != counts { homeUnread = counts }
+        var badge = counts.values.reduce(0, +) + cloud.pendingContactReviews.count
+        for contact in contacts {
+            badge += (try? store.unseenReactionTargets(peer: contact.fingerprint).count) ?? 0
+        }
+        for group in chatGroups {
+            badge += (try? store.groupUnseenReactionTargets(group.id).count) ?? 0
+        }
+        push.updateNativeBadge(badge)
         if IOSPushRelay.shared.webCompanion {
-            var badge = counts.values.reduce(0, +)
-            for contact in contacts {
-                badge += (try? store.unseenReactionTargets(peer: contact.fingerprint).count) ?? 0
-            }
-            for group in chatGroups {
-                badge += (try? store.groupUnseenReactionTargets(group.id).count) ?? 0
-            }
             IOSPushRelay.shared.updateWebBadge(badge, force: forceBadge)
         }
     }

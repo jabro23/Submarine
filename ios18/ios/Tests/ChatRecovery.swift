@@ -88,6 +88,35 @@ struct ChatRecovery {
             }
             return
         }
+        do {
+            let clock = Date.now
+            let nowMS = Int64(clock.timeIntervalSince1970 * 1000)
+            let nonce = UUID().uuidString.lowercased()
+            let readiness = DirectReadiness(nonce: nonce, createdAt: nowMS, available: nil)
+            let control = YggRtcControl(readiness: readiness)
+            let packet = try control.packet()
+            precondition(YggRtcControl.decode(packet, at: clock)?.id == nonce)
+            let stale = DirectReadiness(nonce: nonce, createdAt: nowMS - 80_000, available: nil)
+            precondition(!stale.valid(at: clock) && stale.valid(at: clock, remote: true))
+            precondition(!stale.valid(at: clock.addingTimeInterval(20), remote: true))
+            let signal = InternetSignal(session: UUID().uuidString.lowercased(), offer: true, createdAt: nowMS,
+                                        sdp: "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n", readinessNonce: nonce)
+            precondition(signal.valid(at: clock))
+            precondition(!YggRtcControl(readiness: readiness, signal: signal).valid(at: clock))
+            let arbiter = DirectRouteArbiter()
+            arbiter.sample("peer", route: .webRTC, rtt: 150, measuredAt: 1)
+            precondition(arbiter.choose(peer: "peer", rtc: true, yggAvailable: false, priority: "AUTO", time: 1) == .webRTC)
+            arbiter.sample("peer", route: .yggdrasil, rtt: 10, measuredAt: 2)
+            precondition(arbiter.choose(peer: "peer", rtc: true, yggAvailable: true, priority: "AUTO", time: 2) == .webRTC)
+            precondition(arbiter.choose(peer: "peer", rtc: true, yggAvailable: true, priority: "AUTO", time: 10) == .webRTC)
+            arbiter.sample("peer", route: .yggdrasil, rtt: 10, measuredAt: 11)
+            precondition(arbiter.choose(peer: "peer", rtc: true, yggAvailable: true, priority: "AUTO", time: 11) == .yggdrasil)
+            precondition(arbiter.acquire(peer: "peer", event: "one", route: .yggdrasil, timeout: 30))
+            precondition(!arbiter.acquire(peer: "peer", event: "two", route: .webRTC, timeout: 30))
+            arbiter.release("one", route: .yggdrasil)
+            precondition(arbiter.acquire(peer: "peer", event: "two", route: .webRTC, timeout: 30))
+            print("PASS: RTC control wire, remote clock tolerance, hysteresis, and exclusive direct claims.")
+        }
         let mailbox = TestMailbox()
 
         func store(_ name: String) throws -> ChatStore {
@@ -551,6 +580,32 @@ struct ChatRecovery {
         let historyOutbox = try reopenedHistory.outbox(peer: alice.id, now: clock)
         precondition(historyOutbox.isEmpty)
 
+        let badgeStore = try store("unread-badge")
+        let olderUnread = ChatEvent(peer: bob.id, own: alice.id, text: "Старое непрочитанное", date: Date.now.addingTimeInterval(-60))
+        let newestRead = ChatEvent(peer: bob.id, own: alice.id, text: "Последнее")
+        for event in [olderUnread, newestRead] {
+            try badgeStore.importPacket(.init(packet: .init(name: "Алиса", event: event)),
+                                        peer: alice.id, own: bob.id, marker: event.id)
+        }
+        let newestLine = try badgeStore.page(peer: alice.id).first { $0.id == newestRead.id }!
+        try badgeStore.markRead(newestLine, own: bob.id, report: false)
+        let unreadTarget = try badgeStore.nextUnread(peer: alice.id)
+        precondition(unreadTarget?.id == olderUnread.id)
+        let unreadCount = try badgeStore.unread(peer: alice.id)
+        precondition(unreadCount == 1)
+        let oldLine = try badgeStore.page(peer: alice.id).first { $0.id == olderUnread.id }!
+        let readOld = try badgeStore.markVisibleHistory([oldLine], peer: alice.id, own: bob.id, report: false)
+        let cleared = try badgeStore.unread(peer: alice.id)
+        precondition(readOld && cleared == 0)
+        let removedMessage = ChatEvent(peer: bob.id, own: alice.id, text: "Удалено до доставки")
+        let removeControl = ChatEvent(peer: bob.id, own: alice.id, text: "", messageId: removedMessage.messageId,
+                                      kind: "DELETE", revision: 1)
+        try badgeStore.importPacket(.init(packet: .init(name: "Алиса", event: removeControl)), peer: alice.id, own: bob.id, marker: removeControl.id)
+        try badgeStore.importPacket(.init(packet: .init(name: "Алиса", event: removedMessage)), peer: alice.id, own: bob.id, marker: removedMessage.id)
+        let afterRemoval = try badgeStore.unread(peer: alice.id)
+        precondition(afterRemoval == 0)
+        print("PASS: an older unread message remains reachable; visible read clears the badge; reordered deletion does not resurrect unread state.")
+
         let delayed = ChatEvent(peer: bob.id, own: alice.id, text: "Объект появится позже")
         let delayedPath = account("alice").path + "/" + CloudPayload.mailbox(sender: alice.id, recipient: bob.id)
             + "/" + delayed.id + ".bin"
@@ -681,6 +736,120 @@ struct ChatRecovery {
             print("PASS: bidirectional contact invitations, signed protocol, request retry, owner receipt, mutual contact merge and persistent state.")
         }
 
+        do {
+            let broker = try identity(12)
+            let brokerInvite = try invitation("broker", broker, bob.id)
+            let guestContext = try groupContext("relay-guest")
+            let guest = ChatStore(context: guestContext, key: storageKey)
+            try guest.saveVerifiedContact(brokerInvite, own: bob.id)
+            let now = Int64(Date().timeIntervalSince1970 * 1000)
+            let id = ChatEvent.identifier()
+            let request = ChatEvent.identifier()
+            var grant = GroupInvitationGrant(group: id, title: "Relay", request: request,
+                                             broker: broker.id, guest: bob.id, revision: 1,
+                                             expiresAt: now + GroupInvitationGrant.validity, admin: aliceInvite)
+            grant.signature = try alice.signing.signature(for: grant.signedBytes()).derRepresentation.base64EncodedString()
+            func deliver(_ grant: GroupInvitationGrant, sender: String) throws {
+                let wire = GroupWire(op: "inviteRelay", group: id, value: String(decoding: try JSONEncoder().encode(grant), as: UTF8.self))
+                let event = ChatEvent(peer: bob.id, own: sender, text: String(decoding: try JSONEncoder().encode(wire), as: UTF8.self),
+                                      messageId: ChatEvent.identifier(), kind: "GROUP", revision: 0)
+                _ = try guest.importPacket(.init(packet: .init(name: "Broker", event: event)), peer: sender, own: bob.id, marker: nil)
+            }
+            precondition(grant.verified(now: now))
+            precondition(!grant.verified(now: grant.expiresAt + 1))
+            var tampered = grant
+            tampered.signature = Data(repeating: 0, count: 72).base64EncodedString()
+            try deliver(tampered, sender: broker.id)
+            let rejected = try guest.group(id)
+            precondition(rejected == nil)
+            try deliver(grant, sender: alice.id)
+            let wrongSender = try guest.group(id)
+            precondition(wrongSender == nil)
+            try deliver(grant, sender: broker.id)
+            let received = try guest.group(id)
+            precondition(received?.invited == true && received?.owner == alice.id && received?.relayBroker == broker.id)
+            let contacts = try guestContext.fetch(FetchDescriptor<Contact>())
+            precondition(contacts.map(\.fingerprint) == [broker.id])
+            var answer = GroupInvitationAnswer(group: id, request: request, broker: broker.id,
+                                               admin: alice.id, revision: 1, guest: bobInvite, accepted: true)
+            answer.signature = try bob.signing.signature(for: answer.signedBytes()).derRepresentation.base64EncodedString()
+            try guest.answerGroupRelay(id, answer: answer, own: bob.id)
+            let rows = try guest.outbox(peer: broker.id, now: .now)
+            let reply = try rows.map(guest.decode).compactMap(\.relayInvitationWire).first { $0.op == "inviteRelayAnswer" }
+            let decoded = try JSONDecoder().decode(GroupInvitationAnswer.self, from: Data(reply!.value.utf8))
+            precondition(decoded == answer && decoded.verified())
+            try deliver(grant, sender: broker.id)
+            let waiting = try guest.group(id)
+            precondition(waiting?.requested == true)
+            var revoked = GroupInvitationGrant(group: id, title: grant.title, request: request,
+                                               broker: broker.id, guest: bob.id, revision: 2,
+                                               expiresAt: grant.expiresAt, admin: aliceInvite, revoked: true)
+            revoked.signature = try alice.signing.signature(for: revoked.signedBytes()).derRepresentation.base64EncodedString()
+            try deliver(revoked, sender: broker.id)
+            try deliver(grant, sender: broker.id)
+            let closed = try guest.group(id)
+            precondition(closed?.closed == true && closed?.invitationRevision == 2)
+            print("PASS: signed group invitation through a broker, bad signatures and foreign senders rejected, signed answer queued, no admin friend created.")
+        }
+
+        do {
+            let brokerCrypto = try identity(13)
+            let brokerInvite = try invitation("broker", brokerCrypto, "")
+            let owner = try groupStore("relay-owner")
+            let broker = try groupStore("relay-broker")
+            let guest = try groupStore("relay-roundtrip-guest")
+            try owner.saveVerifiedContact(brokerInvite, own: alice.id)
+            try broker.saveVerifiedContact(aliceInvite, own: brokerCrypto.id)
+            try broker.saveVerifiedContact(bobInvite, own: brokerCrypto.id)
+            try guest.saveVerifiedContact(brokerInvite, own: bob.id)
+            let id = try owner.createGroup(title: "Relay round trip", invitees: [brokerCrypto.id: "Broker"], own: alice.id, name: "Alice")
+            func transfer(_ source: ChatStore, _ destination: ChatStore, from sender: CloudCrypto, to receiver: CloudCrypto, operation: String) throws {
+                let rows = try source.outbox(peer: receiver.id, now: .now)
+                let events = try rows.map(source.decode)
+                let event = events.first { (try? GroupWire.parse($0.text).op) == operation }!
+                _ = try destination.importPacket(.init(packet: .init(name: "Peer", event: event)), peer: sender.id, own: receiver.id, marker: nil)
+                _ = try source.importPacket(.init(ack: event.id), peer: receiver.id, own: sender.id, marker: nil)
+            }
+            try transfer(owner, broker, from: alice, to: brokerCrypto, operation: "invite")
+            try broker.groupAction(.init(op: "join", group: id), own: brokerCrypto.id, name: "Broker")
+            try transfer(broker, owner, from: brokerCrypto, to: alice, operation: "join")
+            try transfer(owner, broker, from: alice, to: brokerCrypto, operation: "roster")
+            let request = ChatEvent.identifier()
+            try broker.groupAction(.init(op: "inviteSuggest", group: id, value: "Bob", members: [bob.id], version: 1, author: request), own: brokerCrypto.id, name: "Broker")
+            try transfer(broker, owner, from: brokerCrypto, to: alice, operation: "inviteSuggest")
+            let state = try owner.group(id)!
+            let now = Int64(Date().timeIntervalSince1970 * 1000)
+            var grant = GroupInvitationGrant(group: id, title: state.title, request: request,
+                                             broker: brokerCrypto.id, guest: bob.id, revision: state.sequence + 1,
+                                             expiresAt: now + GroupInvitationGrant.validity, admin: aliceInvite)
+            grant.signature = try alice.signing.signature(for: grant.signedBytes()).derRepresentation.base64EncodedString()
+            try owner.resolveGroupProposal(id, proposal: request, accept: true, reachable: false, own: alice.id, grant: grant)
+            try transfer(owner, broker, from: alice, to: brokerCrypto, operation: "inviteDecision")
+            try transfer(owner, broker, from: alice, to: brokerCrypto, operation: "inviteGrant")
+            try transfer(broker, guest, from: brokerCrypto, to: bob, operation: "inviteRelay")
+            var renewed = GroupInvitationGrant(group: id, title: state.title, request: request,
+                                               broker: brokerCrypto.id, guest: bob.id, revision: grant.revision,
+                                               expiresAt: grant.expiresAt + 1_000, admin: aliceInvite)
+            renewed.signature = try alice.signing.signature(for: renewed.signedBytes()).derRepresentation.base64EncodedString()
+            try owner.controlGroupInvite(id, member: bob.id, resend: true, own: alice.id, grant: renewed)
+            try transfer(owner, broker, from: alice, to: brokerCrypto, operation: "inviteGrant")
+            try transfer(broker, guest, from: brokerCrypto, to: bob, operation: "inviteRelay")
+            let refreshed = try guest.group(id)
+            precondition(refreshed?.relayExpiresAt == renewed.expiresAt)
+            var answer = GroupInvitationAnswer(group: id, request: request, broker: brokerCrypto.id,
+                                               admin: alice.id, revision: grant.revision, guest: bobInvite, accepted: true)
+            answer.signature = try bob.signing.signature(for: answer.signedBytes()).derRepresentation.base64EncodedString()
+            try guest.answerGroupRelay(id, answer: answer, own: bob.id)
+            try transfer(guest, broker, from: bob, to: brokerCrypto, operation: "inviteRelayAnswer")
+            try transfer(broker, owner, from: brokerCrypto, to: alice, operation: "inviteGrantAnswer")
+            try transfer(owner, guest, from: alice, to: bob, operation: "roster")
+            let joined = try guest.group(id)
+            let approved = try owner.group(id)
+            precondition(joined?.members == [alice.id, bob.id, brokerCrypto.id] && joined?.invited == false)
+            precondition(approved?.members.contains(bob.id) == true && approved?.pending.contains(bob.id) == false)
+            print("PASS: administrator, broker and guest complete the signed relay round trip and join with scoped group keys.")
+        }
+
         let groupOwnerContext = try groupContext("group-alice")
         let groupGuestContext = try groupContext("group-bob")
         let groupOwner = ChatStore(context: groupOwnerContext, key: storageKey)
@@ -745,6 +914,9 @@ struct ChatRecovery {
         let adminLink = try Invitation.create(name: "Алиса", hosts: [], key: alice.signing,
                                                 cloud: (aliceInvite.diskUrl, alice.publicKey), compact: true)
         for approval in [false, true] {
+            // A second explicit request has a newly signed invitation; a replay of the declined bytes stays resolved.
+            let applicantLink = approval ? try Invitation.create(name: "Боб2", hosts: [], key: bob.signing,
+                                                  cloud: (bobInvite.diskUrl, bob.publicKey), compact: true) : applicantLink
             try groupGuest.groupAction(.init(op: "contactAsk", group: groupID, value: applicantLink, author: alice.id),
                                        own: bob.id, name: "Боб")
             try await guestSend.sync(peer: aliceInvite, name: "Боб") {}
@@ -872,6 +1044,47 @@ struct ChatRecovery {
         precondition(importedGroupFile?.line.text == "Подпись фото" && importedGroupBytes == groupFile.bytes)
         print("PASS: Android encrypted group-media blob and caption are imported together.")
         
+        let albumFiles = [OutgoingFile(name: "1.jpg", mime: "image/jpeg", bytes: Data(repeating: 81, count: 100)),
+                          OutgoingFile(name: "2.jpg", mime: "image/jpeg", bytes: Data(repeating: 82, count: 100))]
+        let localAlbum = try store("personal-album")
+        let albumID = ChatEvent.identifier()
+        let albumEvents = albumFiles.enumerated().map { index, file in
+            ChatEvent(peer: bob.id, own: alice.id, text: index == 0 ? "Альбом" : "", attachment: file.reference, albumId: albumID)
+        }
+        try localAlbum.queueBatch(zip(albumEvents, albumFiles).map { ($0.0, $0.1.bytes) })
+        let personalRows = try localAlbum.page(peer: bob.id)
+        let personalTimeline = AlbumHistoryRow<ChatLine>.grouped(Array(personalRows.reversed()), album: \.albumKey, position: \.event.timestamp)
+        precondition(personalTimeline.count == 1 && personalTimeline[0].items.count == 2)
+        try localAlbum.deleteMessages([personalRows[0]], own: alice.id)
+        let surviving = try localAlbum.page(peer: bob.id)
+        precondition(surviving.count == 1 && surviving[0].albumKey != nil)
+
+        try groupGuest.groupAlbum(.init(op: "say", group: groupID, value: "Альбом группы"), own: bob.id, name: "Боб", files: albumFiles)
+        let albumOutbox = try groupGuest.outbox(peer: alice.id, now: .now)
+        let packets = try albumOutbox.map { try groupGuest.decode($0) }.filter { event in
+            event.meshWire?.albumPart(file: event.attachment) != nil
+        }
+        precondition(packets.count == 2)
+        let parts = packets.compactMap { $0.meshWire?.albumPart(file: $0.attachment) }
+        precondition(Set(parts.map(\.id)).count == 1 && Set(parts.map(\.position)) == [0, 1])
+        precondition(packets.allSatisfy { $0.meshWire?.line?.album == nil })
+        for event in packets.reversed() {
+            let part = event.meshWire!.albumPart(file: event.attachment)!
+            try groupOwner.importPacket(.init(packet: .init(name: "Боб", event: event, attachment: albumFiles[part.position].bytes)),
+                                        peer: bob.id, own: alice.id, marker: nil, route: "yggdrasil")
+            try groupGuest.importPacket(.init(ack: event.id), peer: alice.id, own: bob.id, marker: nil, route: "yggdrasil")
+        }
+        let receivedAlbum = try groupOwner.groupMessages(groupID).filter { $0.line.album?.id == parts[0].id }
+        let groupTimeline = AlbumHistoryRow<GroupMessage>.grouped(receivedAlbum, album: \.albumKey, position: { Int64($0.line.album!.position) })
+        precondition(groupTimeline.count == 1 && groupTimeline[0].items.map { $0.line.album!.position } == [0, 1])
+        let senderAlbum = try groupGuest.groupMessages(groupID).filter { $0.line.album?.id == parts[0].id }
+        let groupPacketIndex = try groupGuest.groupDeliveryPackets(groupID, messages: senderAlbum.map(\.id))
+        precondition(groupPacketIndex.count == 2 && groupPacketIndex.values.allSatisfy { GroupDeliveryProgress.evaluate($0, direct: [], disk: []) == .delivered })
+        let mixed = [GroupDeliveryPacket(id: "a", delivered: true, uploaded: false, route: "yggdrasil"),
+                     GroupDeliveryPacket(id: "b", delivered: false, uploaded: false, route: nil)]
+        precondition(GroupDeliveryProgress.evaluate(mixed, direct: [], disk: []) == .partial)
+        print("PASS: personal album grouping, partial deletion, Android group album tokens, out-of-order receive, and per-line delivery index.")
+
         let idleStart = Date()
         let localIdle = DirectChatIdlePolicy(closedMinutes: 4, openMinutes: 15)
         let remoteIdle = DirectChatIdlePolicy(closedMinutes: 10, openMinutes: 20)

@@ -226,6 +226,17 @@ pub unsafe extern "C" fn submarine_ygg_peer_typing(peer: *const u8) -> bool {
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn submarine_ygg_peer_quality(peer: *const u8, rtt: *mut u64, age: *mut u64) -> bool {
+    let Some(peer) = (unsafe { bytes::<32>(peer) }) else { return false; };
+    if rtt.is_null() || age.is_null() { return false; }
+    let sample = BRIDGE.lock().ok().and_then(|bridge| bridge.as_ref().and_then(|value| value.transport.as_ref()).and_then(|transport| transport.quality(peer)));
+    if let Some((milliseconds, elapsed)) = sample {
+        unsafe { *rtt = milliseconds; *age = elapsed; }
+        true
+    } else { false }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn submarine_ygg_peer_target(peer: *const u8, target: *mut u8) -> bool {
     let Some(peer) = (unsafe { bytes::<32>(peer) }) else { return false; };
     if target.is_null() { return false; }

@@ -18,6 +18,7 @@ bool submarine_ygg_peer_active(const uint8_t *peer);
 bool submarine_ygg_peer_outbound_ready(const uint8_t *peer);
 void submarine_ygg_set_typing(const uint8_t *peer, bool active);
 bool submarine_ygg_peer_typing(const uint8_t *peer);
+bool submarine_ygg_peer_quality(const uint8_t *peer, uint64_t *rtt, uint64_t *age);
 bool submarine_ygg_peer_target(const uint8_t *peer, uint8_t *target);
 bool submarine_ygg_connect_peer(const uint8_t *target, const uint8_t *peer);
 void submarine_ygg_ack(uint64_t request, const char *ack);

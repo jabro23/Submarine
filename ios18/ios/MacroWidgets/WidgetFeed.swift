@@ -12,12 +12,13 @@ enum MacroWidgetKind: String, Identifiable {
 }
 
 enum WidgetWeatherMode: String, CaseIterable {
-    case current, today, week
+    case current, today, week, hourly
     var label: String {
         switch self {
         case .current: "Сейчас"
         case .today: "Сегодня"
         case .week: "На неделю"
+        case .hourly: "По часам"
         }
     }
 }
@@ -32,10 +33,11 @@ enum MacroWidgetFeed {
         return UserDefaults(suiteName: group)
     }
 
-    struct City: Codable {
+    struct City: Codable, Identifiable {
         let name: String
         let lat: Double
         let lon: Double
+        var id: String { "\(lat),\(lon)" }
     }
 
     struct Route: Codable, Identifiable {
@@ -65,6 +67,7 @@ enum MacroWidgetFeed {
     struct Row: Codable {
         let first: String
         let second: String
+        var icon: String? = nil
     }
 
     struct Card: Codable {
@@ -72,6 +75,7 @@ enum MacroWidgetFeed {
         let rows: [Row]
         let stamp: Date?
         let symbol: String
+        var mode: String? = nil
     }
 
     private enum FeedError: LocalizedError {
@@ -86,6 +90,17 @@ enum MacroWidgetFeed {
     }
 
     static var city: City? { read("weather.city") }
+    static var cities: [City] {
+        let saved: [City]? = read("weather.cities")
+        return saved ?? city.map { [$0] } ?? []
+    }
+    static func city(id: String?) -> City? {
+        guard let id else { return city }
+        return cities.first { $0.id == id }
+    }
+    static var weatherMode: WidgetWeatherMode {
+        WidgetWeatherMode(rawValue: defaults?.string(forKey: weatherModeKey) ?? "") ?? .current
+    }
     static var routes: [Route] {
         let saved: [Route]? = read("trains.routes")
         let legacy: Route? = read("trains.route")
@@ -98,6 +113,10 @@ enum MacroWidgetFeed {
     }
 
     static func select(city: City) {
+        var saved = cities
+        if let index = saved.firstIndex(where: { $0.id == city.id }) { saved[index] = city }
+        else { saved.append(city) }
+        try? store(saved, key: "weather.cities")
         try? store(city, key: "weather.city")
         WidgetCenter.shared.reloadTimelines(ofKind: MacroWidgetKind.weather.identifier)
     }
@@ -159,33 +178,34 @@ enum MacroWidgetFeed {
         defaults.set(try JSONEncoder().encode(value), forKey: key)
     }
 
-    private static func cacheKey(_ kind: MacroWidgetKind, route: Route?) -> String {
+    private static func cacheKey(_ kind: MacroWidgetKind, route: Route?, city: City? = nil, mode: WidgetWeatherMode? = nil) -> String {
+        if kind == .weather, let city { return "weather.last." + city.id + "." + (mode ?? weatherMode).rawValue }
         if let route, kind == .trains { return "trains.last." + route.id }
         return kind.rawValue + ".last"
     }
 
-    static func card(_ kind: MacroWidgetKind, route: Route? = nil) async -> Card {
+    static func card(_ kind: MacroWidgetKind, route: Route? = nil, city: City? = nil, mode: WidgetWeatherMode? = nil) async -> Card {
         do {
             let card: Card
             switch kind {
-            case .weather: card = try await weather()
+            case .weather: card = try await weather(city: city ?? self.city, mode: mode ?? weatherMode)
             case .trains:
                 guard let route else { return lastCard(kind) }
                 card = try await trains(route: route)
             }
             if card.stamp != nil, route == nil || self.route(id: route?.id) != nil {
-                try? store(card, key: cacheKey(kind, route: route))
+                try? store(card, key: cacheKey(kind, route: route, city: kind == .weather ? city ?? self.city : nil, mode: mode))
             }
             return card
         } catch {
-            if let cached: Card = read(cacheKey(kind, route: route)) { return cached }
+            if let cached: Card = read(cacheKey(kind, route: route, city: kind == .weather ? city ?? self.city : nil, mode: mode)) { return cached }
             return Card(title: route?.title ?? kind.title, rows: [Row(first: "Не удалось обновить", second: "")],
                         stamp: nil, symbol: kind.symbol)
         }
     }
 
-    static func lastCard(_ kind: MacroWidgetKind, route: Route? = nil) -> Card {
-        if kind == .weather || route != nil, let saved: Card = read(cacheKey(kind, route: route)) { return saved }
+    static func lastCard(_ kind: MacroWidgetKind, route: Route? = nil, city: City? = nil, mode: WidgetWeatherMode? = nil) -> Card {
+        if kind == .weather || route != nil, let saved: Card = read(cacheKey(kind, route: route, city: kind == .weather ? city ?? self.city : nil, mode: mode)) { return saved }
         return Card(title: route?.title ?? kind.title,
                     rows: [Row(first: route == nil ? "Откройте настройки макроса" : "Ожидаем расписание", second: "")],
                     stamp: nil, symbol: kind.symbol)
@@ -196,47 +216,80 @@ enum MacroWidgetFeed {
             let temperature_2m: Double?
             let apparent_temperature: Double?
             let weather_code: Int?
+            let time: String?
+            let relative_humidity_2m: Int?
+            let wind_speed_10m: Double?
+            let precipitation: Double?
+        }
+        struct Hourly: Decodable {
+            let time: [String]
+            let temperature_2m: [Double?]
+            let weather_code: [Int?]?
+            let precipitation_probability: [Int?]?
         }
         struct Daily: Decodable {
             let time: [String]
             let temperature_2m_min: [Double?]
             let temperature_2m_max: [Double?]
+            let weather_code: [Int?]?
         }
         let current: Current?
         let daily: Daily?
+        let hourly: Hourly?
     }
 
-    private static func weather() async throws -> Card {
+    private static func weather(city: City?, mode: WidgetWeatherMode) async throws -> Card {
         guard let city else { return lastCard(.weather) }
         let data = try await fetch("api.open-meteo.com", "/v1/forecast", [
             "latitude": String(city.lat), "longitude": String(city.lon), "timezone": "auto",
-            "current": "temperature_2m,apparent_temperature,weather_code",
-            "daily": "temperature_2m_min,temperature_2m_max", "forecast_days": "7"
+            "current": "temperature_2m,apparent_temperature,weather_code,relative_humidity_2m,wind_speed_10m,precipitation",
+            "hourly": "temperature_2m,weather_code,precipitation_probability",
+            "daily": "temperature_2m_min,temperature_2m_max,weather_code", "forecast_days": "7"
         ])
         let forecast = try JSONDecoder().decode(Forecast.self, from: data)
-        let mode = WidgetWeatherMode(rawValue: defaults?.string(forKey: weatherModeKey) ?? "") ?? .current
         let degrees: (Double) -> String = { $0.formatted(.number.precision(.fractionLength(0))) + "°" }
         var rows: [Row] = []
         if mode == .current, let now = forecast.current, let temperature = now.temperature_2m {
             rows.append(Row(first: "Сейчас", second: degrees(temperature)))
             if let value = now.apparent_temperature { rows.append(Row(first: "Ощущается", second: degrees(value))) }
+            if let value = now.relative_humidity_2m { rows.append(Row(first: "Влажность", second: "\(value)%")) }
+            if let value = now.wind_speed_10m { rows.append(Row(first: "Ветер", second: "\(Int(value.rounded())) км/ч")) }
+            if let value = now.precipitation { rows.append(Row(first: "Осадки", second: "\(value.formatted()) мм")) }
         }
-        if let daily = forecast.daily {
-            for (day, pair) in zip(daily.time, zip(daily.temperature_2m_min, daily.temperature_2m_max)).prefix(mode == .week ? 7 : 1) {
+        if (mode == .today || mode == .hourly), let hourly = forecast.hourly {
+            let start = String((forecast.current?.time ?? "").prefix(13))
+            let today = String(start.prefix(10))
+            for (index, date) in hourly.time.enumerated() where String(date.prefix(13)) >= start {
+                if mode == .today && !date.hasPrefix(today) { break }
+                guard hourly.temperature_2m.indices.contains(index), let temperature = hourly.temperature_2m[index] else { continue }
+                let code = hourly.weather_code.flatMap { $0.indices.contains(index) ? $0[index] : nil }
+                let chance = hourly.precipitation_probability.flatMap { $0.indices.contains(index) ? $0[index] : nil }
+                rows.append(Row(first: String(date.suffix(5)), second: degrees(temperature) + (chance.map { " · \($0)%" } ?? ""), icon: conditionSymbol(code)))
+                if rows.count == 24 { break }
+            }
+        }
+        if mode == .week || mode == .current, let daily = forecast.daily {
+            for (index, item) in zip(daily.time, zip(daily.temperature_2m_min, daily.temperature_2m_max)).prefix(mode == .week ? 7 : 1).enumerated() {
+                let (day, pair) = item
                 guard let low = pair.0, let high = pair.1 else { continue }
                 let label = mode == .week ? String(day.suffix(5)).split(separator: "-").reversed().joined(separator: ".") : "Сегодня"
-                rows.append(Row(first: label, second: degrees(low) + "… " + degrees(high)))
+                let code = daily.weather_code.flatMap { $0.indices.contains(index) ? $0[index] : nil }
+                rows.append(Row(first: label, second: degrees(low) + "… " + degrees(high), icon: conditionSymbol(code)))
             }
         }
         guard !rows.isEmpty else { throw FeedError.response }
-        let symbol: String = switch (forecast.current?.weather_code ?? -1) {
+        return Card(title: city.name, rows: rows, stamp: .now, symbol: conditionSymbol(forecast.current?.weather_code), mode: mode.rawValue)
+    }
+
+    private static func conditionSymbol(_ code: Int?) -> String {
+        switch code ?? -1 {
         case 0: "sun.max.fill"
         case 51...67, 80...82: "cloud.rain.fill"
         case 71...77, 85...86: "cloud.snow.fill"
         case 95...99: "cloud.bolt.rain.fill"
+        case 45, 48: "cloud.fog.fill"
         default: "cloud.sun.fill"
         }
-        return Card(title: city.name, rows: rows, stamp: .now, symbol: symbol)
     }
 
     private struct TrainResponse: Decodable {

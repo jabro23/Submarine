@@ -133,7 +133,7 @@ private struct ComposerActionFace: View {
 
     var body: some View {
         let glyph = ComposerGlyph(symbol: icon)
-        let color = enabled ? accent : accent.mix(with: .gray, by: 0.65)
+        let color = enabled ? accent : Color(rgb: 0x777D83)
         ZStack {
             Circle().fill(LinearGradient(stops: [
                 .init(color: color.mix(with: .white, by: pressed ? 0.12 : 0.25), location: 0),
@@ -145,13 +145,14 @@ private struct ComposerActionFace: View {
             Circle().strokeBorder(LinearGradient(colors: [.white.opacity(0.46), .black.opacity(0.26)],
                                                  startPoint: .top, endPoint: .bottom), lineWidth: 1)
             Circle().strokeBorder(.white.opacity(0.12), lineWidth: 0.6).padding(1)
-            ComposerMark(glyph: glyph, ink: ink.opacity(enabled ? 1 : 0.65))
+            ComposerMark(glyph: glyph, ink: enabled ? ink : .white)
                 .id(glyph)
                 .transition(.opacity.combined(with: .scale(scale: 0.96)))
         }
         .frame(width: 44, height: 44)
         .scaleEffect(pressed && enabled ? 0.9 : 1)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: glyph)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: enabled)
         .animation(reduceMotion ? nil : .easeInOut(duration: pressed ? 0.09 : 0.16), value: pressed)
     }
 }

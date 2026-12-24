@@ -15,9 +15,9 @@ final class YggMessages: ObservableObject {
         var id: String { rawValue }
         var label: String {
             switch self {
-            case .auto: "Автоматически"
-            case .webRTC: "WebRTC"
-            case .yggdrasil: "Yggdrasil"
+            case .auto: "Авто"
+            case .webRTC: "Сначала WebRTC"
+            case .yggdrasil: "Сначала Yggdrasil"
             }
         }
     }
@@ -38,6 +38,7 @@ final class YggMessages: ObservableObject {
     private var focusedPeer: String?
     private var probing = Set<String>()
     private var probeRetry: [String: Date] = [:]
+    private var lastQualitySample: [String: TimeInterval] = [:]
     private var probeFailures: [String: Int] = [:]
     private var desiredUntil: [String: Date] = [:]
     @Published private(set) var outboundPeers = Set<String>()
@@ -57,6 +58,7 @@ final class YggMessages: ObservableObject {
     var onChange: () -> Void = {}
     var onMessage: (String, ChatEvent) -> Void = { _, _ in }
     var onCall: (Invitation, CallSignal) -> Bool = { _, _ in false }
+    var onRTCControl: (YggRtcControl, Invitation, CloudCrypto, ChatStore) -> Bool = { _, _, _, _ in false }
 
     private struct Endpoint {
         let key: Data
@@ -146,6 +148,14 @@ final class YggMessages: ObservableObject {
                 }
                 if routes.contains(peer), desiredUntil[peer] == nil {
                     desiredUntil[peer] = .now.addingTimeInterval(Double(DirectChatIdlePolicy.local.closedMinutes) * 60)
+                }
+            }
+            var rtt: UInt64 = 0, age: UInt64 = 0
+            if fingerprint.withUnsafeBytes({ submarine_ygg_peer_quality($0.bindMemory(to: UInt8.self).baseAddress, &rtt, &age) }) {
+                let measured = ProcessInfo.processInfo.systemUptime - Double(age) / 1000
+                if measured - (lastQualitySample[peer] ?? -.infinity) > 0.1 {
+                    lastQualitySample[peer] = measured
+                    DirectRouteArbiter.shared.sample(peer, route: .yggdrasil, rtt: Double(rtt), measuredAt: measured)
                 }
             }
             if fingerprint.withUnsafeBytes({ submarine_ygg_peer_outbound_ready($0.bindMemory(to: UInt8.self).baseAddress) }) || (outboundPeers.contains(peer) && transfers.values.contains { $0.peer == peer }) {
@@ -253,16 +263,27 @@ final class YggMessages: ObservableObject {
         if retainedMediaCall == nil { stop() }
     }
 
+    func suspendForBackground() {
+        guard retainedMediaCall == nil else { return }
+        let desired = desiredUntil.filter { $0.value > .now }
+        let knownEndpoints = endpoints.filter { $0.value.until > .now }
+        stop()
+        desiredUntil = desired
+        endpoints = knownEndpoints
+        focusedPeer = nil
+    }
+
     func stop() {
         retainedMediaCall = nil
         probing.removeAll()
         probeRetry.removeAll()
+        lastQualitySample.removeAll()
         probeFailures.removeAll()
         desiredUntil.removeAll()
         outboundPeers.removeAll()
         guard nodeAddress != nil || !transfers.isEmpty || !contacts.isEmpty else { return }
         generation = UUID()
-        for transfer in transfers.values { transfer.task.cancel() }
+        for (id, transfer) in transfers { DirectRouteArbiter.shared.release(id, route: .yggdrasil); transfer.task.cancel() }
         transfers.removeAll()
         sending.removeAll()
         contacts.removeAll()
@@ -325,7 +346,7 @@ final class YggMessages: ObservableObject {
 
     func attachmentState(eventID: String, peer: String) -> DirectAttachmentState {
         if transfers[eventID] != nil { return .inFlight }
-        guard canSendAttachment(to: peer) else { return .unavailable }
+        guard canSendAttachment(to: peer), outboundPeers.contains(peer) else { return .unavailable }
         if Date.now < (retryAt[peer] ?? .distantPast) { return .failed }
         return transfers.count >= 2 ? .busy : .ready
     }
@@ -337,11 +358,13 @@ final class YggMessages: ObservableObject {
               eligible(event, endpoint: endpoint, peer: peer.id), let fingerprint = Self.hex(peer.id) else { return false }
         wantRoute(peer.id)
         if let transfer = transfers[event.id] { return Date.now.timeIntervalSince(transfer.started) < (event.attachment == nil ? 3 : 45) }
-        guard transfers.count < 2, !transfers.values.contains(where: { $0.peer == peer.id }), !probing.contains(peer.id), Date.now >= (retryAt[peer.id] ?? .distantPast) else { return false }
+        guard outboundPeers.contains(peer.id), transfers.count < 2, !transfers.values.contains(where: { $0.peer == peer.id }), !probing.contains(peer.id), Date.now >= (retryAt[peer.id] ?? .distantPast),
+              DirectRouteArbiter.shared.acquire(peer: peer.id, event: event.id, route: .yggdrasil, timeout: event.attachment == nil ? 25 : 50) else { return false }
         let generation = self.generation
         let task = Task { [weak self, weak store] in
             guard let self, let store else { return }
             defer {
+                DirectRouteArbiter.shared.release(event.id, route: .yggdrasil)
                 if generation == self.generation {
                     self.transfers[event.id] = nil
                     self.sending.remove(event.id)
@@ -379,7 +402,7 @@ final class YggMessages: ObservableObject {
                     self.markActive(peer.id)
                     self.wantRoute(peer.id)
                     self.onChange()
-                } else { self.retryAt[peer.id] = .now.addingTimeInterval(3) }
+                } else { self.retryAt[peer.id] = .now.addingTimeInterval(3); DirectRouteArbiter.shared.failed(peer.id, route: .yggdrasil) }
             } catch { self.retryAt[peer.id] = .now.addingTimeInterval(3) }
         }
         transfers[event.id] = Transfer(started: .now, peer: peer.id, task: task)
@@ -388,6 +411,12 @@ final class YggMessages: ObservableObject {
 #else
         return false
 #endif
+    }
+
+    func sendRTCControl(_ control: YggRtcControl, to peer: Invitation) async -> Bool {
+        guard activePeers.contains(peer.id), outboundPeers.contains(peer.id), groupScopes[peer.id] == nil,
+              let id = control.id, let packet = try? control.packet() else { return false }
+        return await transmitControl(packet, id: id, to: peer)
     }
 
     func sendCall(_ signal: CallSignal, to peer: Invitation, name: String, status: String) async -> Bool {
@@ -438,6 +467,7 @@ final class YggMessages: ObservableObject {
 
     private func eligible(_ event: ChatEvent, endpoint: Endpoint, peer: String) -> Bool {
         if event.kind == "GROUP" {
+            if let relay = event.relayInvitationWire { return groupScopes[peer].map { $0.contains(relay.group) } ?? true }
             guard event.attachment == nil, let mesh = event.meshWire, let crypto, let store,
                   groupScopes[peer].map({ $0.contains(mesh.group) }) ?? true else { return false }
             return (try? store.canUseGroupMesh(mesh.group, peer: peer, own: crypto.id)) == true
@@ -463,7 +493,7 @@ final class YggMessages: ObservableObject {
             Task { @MainActor in
                 let transport = YggMessages.shared
                 guard transport.contacts[peer] != nil, transport.groupScopes[peer] == nil else { return }
-                if count > 0 { IncomingAttachmentTransfers.shared.begin(chat: peer, token: token) }
+                if count > 65_536 { IncomingAttachmentTransfers.shared.begin(chat: peer, token: token) }
                 else { IncomingAttachmentTransfers.shared.end(chat: peer, token: token) }
             }
             return
@@ -477,7 +507,7 @@ final class YggMessages: ObservableObject {
         guard Self.enabled, let peer = contacts[peerID], let crypto, let store else { return }
         let generation = self.generation
         let token = "ygg/\(request)"
-        let possibleAttachment = envelope.count > 16_384 && groupScopes[peerID] == nil
+        let possibleAttachment = envelope.count > 65_536 && groupScopes[peerID] == nil
         if possibleAttachment { IncomingAttachmentTransfers.shared.begin(chat: peerID, token: token) }
         defer { if possibleAttachment { IncomingAttachmentTransfers.shared.end(chat: peerID, token: token) } }
         do {
@@ -486,7 +516,16 @@ final class YggMessages: ObservableObject {
                 return try JSONDecoder().decode(CloudPacket.self, from: bytes)
             }.value
             guard generation == self.generation, Self.enabled, contacts[peerID] != nil,
-                  packet.version == 1, (1...32).contains(packet.name.utf16.count), packet.status.utf16.count <= 80 else { return }
+                  packet.version == 1 else { return }
+            if packet.data?.hasPrefix(YggRtcControl.prefix) == true {
+                guard groupScopes[peerID] == nil, let control = YggRtcControl.decode(packet), let id = control.id,
+                      onRTCControl(control, peer, crypto, store) else { return }
+                id.withCString { submarine_ygg_ack(request, $0) }
+                markActive(peerID)
+                wantRoute(peerID)
+                return
+            }
+            guard (1...32).contains(packet.name.utf16.count), packet.status.utf16.count <= 80 else { return }
             if let typing = packet.typing { remoteTyping[peerID] = typing ? .now.addingTimeInterval(6) : nil }
             if let address = packet.yggEndpoint, address.hasPrefix("key:"), Self.hex(String(address.dropFirst(4))) != nil {
                 observe("\(address)|\(Int64(Date.now.timeIntervalSince1970 * 1000))", attachments: endpoints[peerID]?.attachments ?? false, peer: peerID)
@@ -509,10 +548,10 @@ final class YggMessages: ObservableObject {
                 return
             }
             guard packet.call == nil, let event = packet.event, event.origin == peerID, event.callHistory == nil,
-                  event.kind != "GROUP" || event.meshWire != nil && event.attachment == nil,
+                  event.kind != "GROUP" || (event.meshWire != nil || event.relayInvitationWire != nil) && event.attachment == nil,
                   event.attachment == nil || ["MESSAGE", "EDIT"].contains(event.kind) else { return }
             let scope = groupScopes[peerID]
-            if let scope { guard let mesh = event.meshWire, scope.contains(mesh.group) else { return } }
+            if let scope { guard let wire = event.meshWire ?? event.relayInvitationWire, scope.contains(wire.group) else { return } }
             let accepted = try store.importPacket(.init(packet: packet), peer: peerID, own: crypto.id, marker: nil,
                                                   groupScope: scope, route: "yggdrasil", onMessage: { self.onMessage(peerID, $0) })
             guard accepted.contains(event.id) else { return }

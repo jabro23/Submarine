@@ -143,6 +143,7 @@ pub(crate) struct Transport {
     focus: RwLock<Focus>,
     cached: Mutex<HashMap<Fingerprint, CachedSocket>>,
     verified: Mutex<HashMap<Fingerprint, Instant>>,
+    quality: Mutex<HashMap<Fingerprint, (u64, Instant)>>,
     learned: Mutex<HashMap<Fingerprint, (Fingerprint, Instant)>>,
     operations: Mutex<HashMap<Fingerprint, Arc<Semaphore>>>,
     local_typing: Mutex<Option<(Fingerprint, Instant)>>,
@@ -162,7 +163,7 @@ impl Transport {
             .with_client_cert_verifier(verifier).with_single_cert(vec![certificate.clone()], PrivateKeyDer::Pkcs8(signing_key.clone_key())).ok()?;
         Some(Arc::new(Self { allowed, server: Arc::new(server), certificate, signing_key, provider, proxy, gate, local_key,
             callback, pending: Mutex::new(HashMap::new()), inbound: Arc::new(Semaphore::new(8)), outbound: Arc::new(Semaphore::new(2)),
-            focus: RwLock::new(Focus::initial()), cached: Mutex::new(HashMap::new()), verified: Mutex::new(HashMap::new()), learned: Mutex::new(HashMap::new()), operations: Mutex::new(HashMap::new()), local_typing: Mutex::new(None), remote_typing: Mutex::new(HashMap::new()) }))
+            focus: RwLock::new(Focus::initial()), cached: Mutex::new(HashMap::new()), verified: Mutex::new(HashMap::new()), quality: Mutex::new(HashMap::new()), learned: Mutex::new(HashMap::new()), operations: Mutex::new(HashMap::new()), local_typing: Mutex::new(None), remote_typing: Mutex::new(HashMap::new()) }))
     }
 
     pub(crate) fn update_contacts(&self, contacts: &str) {
@@ -182,6 +183,14 @@ impl Transport {
 
     fn focus(&self) -> Focus { self.focus.read().map(|value| *value).unwrap_or_else(|_| Focus::initial()) }
     fn allowed(&self, peer: Fingerprint) -> bool { self.allowed.read().map(|allowed| allowed.contains(&peer)).unwrap_or(false) }
+    pub(crate) fn quality(&self, peer: Fingerprint) -> Option<(u64, u64)> {
+        if !self.allowed(peer) { return None; }
+        let values = self.quality.lock().ok()?;
+        let (rtt, measured) = values.get(&peer)?;
+        let age = measured.elapsed().as_millis() as u64;
+        (age <= 60_000).then_some((*rtt, age))
+    }
+
     fn verified(&self, peer: Fingerprint) { if let Ok(mut verified) = self.verified.lock() { verified.insert(peer, Instant::now()); } }
     pub(crate) fn is_active(&self, peer: Fingerprint) -> bool {
         self.verified.lock().ok().and_then(|values| values.get(&peer).copied()).is_some_and(|at| at.elapsed() < Duration::from_secs(75))
@@ -365,12 +374,15 @@ impl Transport {
     async fn refresh(&self, peer: Fingerprint, socket: &mut CachedSocket) -> Option<()> {
         if !self.allowed(peer) { return None; }
         let focus = self.focus();
+        let started = Instant::now();
         socket.stream.write_i32(if socket.shared_policy { -1 } else { 0 }).await.ok()?;
         let request_address = socket.shared_policy && socket.address_exchange != Some(false) && focus.open_for(peer);
         socket.stream.write_u8(self.focus_value(peer) | if request_address { 0x80 } else { 0 }).await.ok()?;
         if socket.shared_policy { socket.stream.write_all(&[focus.policy.closed, focus.policy.open]).await.ok()?; }
         socket.stream.flush().await.ok()?;
         let value = socket.stream.read_u8().await.ok()?;
+        let measured = Instant::now();
+        if let Ok(mut quality) = self.quality.lock() { quality.insert(peer, (measured.duration_since(started).as_millis() as u64, measured)); }
         socket.remote_open = value & 0x7f != 0;
         self.observe_focus(peer, value & 0x7f);
         if socket.shared_policy { socket.remote_policy = Some(IdlePolicy::new(socket.stream.read_u8().await.ok()?, socket.stream.read_u8().await.ok()?)); }

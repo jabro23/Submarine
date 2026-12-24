@@ -165,7 +165,7 @@ final class CloudSync {
                 }
                 func webRTC() -> Bool { groupScope == nil && !peer.isPostQuantum && direct?.send(event, to: peer) == true }
                 #if os(iOS)
-                let accepted = YggMessages.priority == .yggdrasil
+                let accepted = DirectRouteArbiter.shared.choose(peer: peer.id, rtc: groupScope == nil && !peer.isPostQuantum && direct?.outgoingReady(peer: peer.id) == true, yggAvailable: YggMessages.shared.outboundPeers.contains(peer.id), priority: YggMessages.priority.rawValue) == .yggdrasil
                     ? (YggMessages.shared.dispatch(event, to: peer) || webRTC())
                     : (webRTC() || YggMessages.shared.dispatch(event, to: peer))
                 #else
@@ -242,7 +242,7 @@ final class CloudSync {
             if let groupScope {
                 guard let group = row.wireGroup, groupScope.contains(group) else { continue }
             }
-            if sentDirect.contains(event.id) { continue }
+            if sentDirect.contains(event.id) || DirectRouteArbiter.shared.active(event.id) { continue }
             if event.attachment == nil {
                 func directReady() -> Bool {
                     if groupScope == nil, !peer.isPostQuantum, direct?.outgoingReady(peer: peer.id) == true { return true }
@@ -255,7 +255,7 @@ final class CloudSync {
                 func dispatch() -> Bool {
                     func webRTC() -> Bool { groupScope == nil && !peer.isPostQuantum && direct?.send(event, to: peer) == true }
                     #if os(iOS)
-                    return YggMessages.priority == .yggdrasil ? (YggMessages.shared.dispatch(event, to: peer) || webRTC()) : (webRTC() || YggMessages.shared.dispatch(event, to: peer))
+                    return DirectRouteArbiter.shared.choose(peer: peer.id, rtc: groupScope == nil && !peer.isPostQuantum && direct?.outgoingReady(peer: peer.id) == true, yggAvailable: YggMessages.shared.outboundPeers.contains(peer.id), priority: YggMessages.priority.rawValue) == .yggdrasil ? (YggMessages.shared.dispatch(event, to: peer) || webRTC()) : (webRTC() || YggMessages.shared.dispatch(event, to: peer))
                     #else
                     return webRTC()
                     #endif
@@ -286,7 +286,7 @@ final class CloudSync {
             attachment = try store.attachment(eventID: event.id, usePreviewCache: false)
             #endif
             if event.attachment != nil, attachment == nil { continue }
-            guard row.pending, !row.delivered else { continue }
+            guard row.pending, !row.delivered, !DirectRouteArbiter.shared.active(event.id) else { continue }
             if groupScope == nil, event.attachment != nil, event.kind == "MESSAGE" || event.kind == "EDIT",
                dispatchDirectAttachment(event, to: peer) { continue }
             let object = row.attempt == 0 ? event.id : CloudPayload.stableID("retry:\(event.id):\(row.attempt)")
@@ -344,7 +344,7 @@ final class CloudSync {
         let ygg = YggMessages.shared
         let yggState = ygg.attachmentState(eventID: event.id, peer: peer.id)
         if rtcState == .inFlight || yggState == .inFlight { return true }
-        if YggMessages.priority == .yggdrasil {
+        if DirectRouteArbiter.shared.choose(peer: peer.id, rtc: direct?.outgoingReady(peer: peer.id) == true, yggAvailable: YggMessages.shared.outboundPeers.contains(peer.id), priority: YggMessages.priority.rawValue) == .yggdrasil {
             if yggState == .busy { return true }
             if yggState == .ready, ygg.dispatch(event, to: peer) { return true }
             if rtcState == .busy { return true }
@@ -621,6 +621,16 @@ final class CloudSession: ObservableObject {
             }
             account = try DiskAccount.load()
             rebuildSync()
+            if let store {
+                Task(priority: .utility) { [weak self] in
+                    do {
+                        let indexed = try await store.prepareGroupPacketIndex()
+                        var recovered = false
+                        if let own = self?.identityID { recovered = try await store.recoverGroupRelayInvitations(own: own) }
+                        if indexed || recovered, self?.store === store { self?.version += 1 }
+                    } catch { self?.lastIssue = error.localizedDescription }
+                }
+            }
             if let store, let crypto {
                 do {
                     if try store.importSavedNotes(own: crypto.id) > 0 { version += 1 }
@@ -651,7 +661,11 @@ final class CloudSession: ObservableObject {
         let api = DiskAPI(token: token)
         let current = account
         var path = "app:/submarine-\(ChatEvent.identifier())"
-        if let existing = try current?.path ?? DiskAccount.previousPath() {
+        let importedPath = try ProfileKey.read("profile-import-disk-path").flatMap { String(data: $0, encoding: .utf8) }
+        if let importedPath {
+            try await api.verifyFolder(importedPath)
+            path = importedPath
+        } else if let existing = try current?.path ?? DiskAccount.previousPath() {
             do {
                 try await api.verifyFolder(existing)
                 path = existing
@@ -663,6 +677,7 @@ final class CloudSession: ObservableObject {
         next.publicURL = try await api.prepare(next)
         try Task.checkCancellation()
         try next.save()
+        try? ProfileKey.remove("profile-import-disk-path")
         account = next
         diskNeedsSignIn = false
         rebuildSync()
@@ -724,6 +739,25 @@ final class CloudSession: ObservableObject {
         let event = ChatEvent(peer: ChatStore.savedPeer, own: crypto.id, text: text,
                               reply: reply, forwarded: forwarded, attachment: file?.reference)
         try store.queue(event, file: file?.bytes)
+        version += 1
+    }
+
+    func queueAlbum(text: String, for peer: Invitation?, reply: ChatEvent.ReplyReference?, files: [OutgoingFile]) throws {
+        guard let crypto, let store, (1...10).contains(files.count),
+              files.allSatisfy({ $0.mime.hasPrefix("image/") }) else { throw ImportError.invalid }
+        if let peer {
+            guard peer.isCloud, account?.publicURL.isEmpty == false else { throw ImportError.transport }
+        }
+        let target = peer?.id ?? ChatStore.savedPeer
+        let album = files.count > 1 ? ChatEvent.identifier() : ""
+        let now = Date.now
+        let batch: [(ChatEvent, Data?)] = files.enumerated().map { index, file in
+            (ChatEvent(peer: target, own: crypto.id, text: index == 0 ? text : "",
+                       reply: index == 0 ? reply : nil, attachment: file.reference, albumId: album,
+                       date: now.addingTimeInterval(Double(index) / 1000)), file.bytes)
+        }
+        try store.queueBatch(batch)
+        if let peer, !peer.isPostQuantum { direct?.request(peer.id) }
         version += 1
     }
 
@@ -939,6 +973,47 @@ extension CloudSession {
         let raw = try Invitation.create(name: name, hosts: [], key: crypto.signing,
                                         cloud: (account.publicURL, crypto.publicKey))
         return (crypto, try Invitation.parse(raw, own: ""))
+    }
+
+    func answerGroupRelay(_ group: GroupSnapshot, accepted: Bool, name: String) throws {
+        guard let broker = group.relayBroker, let request = group.relayRequest else { throw ImportError.invalid }
+        let (crypto, guest) = try groupJoinIdentity(name: name)
+        var answer = GroupInvitationAnswer(group: group.id, request: request, broker: broker,
+                                           admin: group.owner, revision: group.invitationRevision, guest: guest, accepted: accepted)
+        answer.signature = try crypto.signing.signature(for: answer.signedBytes()).derRepresentation.base64EncodedString()
+        try localChange { try $0.answerGroupRelay(group.id, answer: answer, own: crypto.id) }
+    }
+
+    private func signedGroupGrant(_ snapshot: GroupSnapshot, proposal: GroupProposal,
+                                  revision: Int64, revoked: Bool = false, name: String) throws -> GroupInvitationGrant {
+        let (crypto, admin) = try groupJoinIdentity(name: name)
+        var signed = GroupInvitationGrant(group: snapshot.id, title: snapshot.title, request: proposal.id,
+            broker: proposal.proposer, guest: proposal.target, revision: revision,
+            expiresAt: Int64(Date.now.timeIntervalSince1970 * 1000) + GroupInvitationGrant.validity, admin: admin, revoked: revoked)
+        signed.signature = try crypto.signing.signature(for: signed.signedBytes()).derRepresentation.base64EncodedString()
+        return signed
+    }
+
+    func resolveGroupProposal(_ group: String, proposal: GroupProposal, accept: Bool, reachable: Bool, name: String) throws {
+        guard let own = identityID, let snapshot = try store?.group(group) else { throw ImportError.invalid }
+        var grant: GroupInvitationGrant?
+        if accept && !reachable && proposal.relayAvailable == true {
+            grant = try signedGroupGrant(snapshot, proposal: proposal, revision: snapshot.sequence + 1, name: name)
+        }
+        try localChange { try $0.resolveGroupProposal(group, proposal: proposal.id, accept: accept, reachable: reachable, own: own, grant: grant) }
+    }
+
+    func controlGroupInvite(_ group: String, member: String, resend: Bool, name: String) throws {
+        guard let own = identityID, let snapshot = try store?.group(group) else { throw ImportError.invalid }
+        var grant: GroupInvitationGrant?
+        if let proposal = snapshot.proposals.first(where: { $0.target == member && ($0.relayVersion ?? 0) > 0 && $0.status == "SENT" }) {
+            let now = Int64(Date.now.timeIntervalSince1970 * 1000)
+            let expired = now - (proposal.updatedAt ?? 0) > GroupInvitationGrant.validity
+            let revision = resend && !expired ? (proposal.relayVersion ?? 0) : snapshot.sequence + 1
+            if resend { grant = try signedGroupGrant(snapshot, proposal: proposal, revision: revision, name: name) }
+            else { grant = try? signedGroupGrant(snapshot, proposal: proposal, revision: revision, revoked: true, name: name) }
+        }
+        try localChange { try $0.controlGroupInvite(group, member: member, resend: resend, own: own, grant: grant) }
     }
 
     #if os(iOS)

@@ -493,6 +493,33 @@ private struct WeatherMacroView: View {
                 )
             }
         }
+        if let current = forecast.current {
+            Section("Условия") {
+                if let humidity = current.relative_humidity_2m { LabeledContent("Влажность", value: "\(humidity)%") }
+                if let wind = current.wind_speed_10m { LabeledContent("Ветер", value: "\(wind.formatted(.number.precision(.fractionLength(0...1)))) км/ч") }
+                if let rain = current.precipitation { LabeledContent("Осадки", value: "\(rain.formatted(.number.precision(.fractionLength(0...1)))) мм") }
+            }
+        }
+        if !forecast.hours.isEmpty {
+            Section("По часам") {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(forecast.hours) { hour in
+                            VStack(spacing: 8) {
+                                Text(String(hour.id.suffix(5))).font(.caption.weight(.medium))
+                                Image(systemName: MacroData.condition(hour.code).symbol)
+                                    .symbolRenderingMode(.multicolor).font(.title3)
+                                Text(MacroData.degrees(hour.temperature)).font(.headline)
+                                if let chance = hour.precipitation {
+                                    Text("\(chance)%").font(.caption).foregroundStyle(colors.secondary)
+                                }
+                            }.frame(width: 62).padding(.vertical, 8)
+                            .background(colors.raised, in: RoundedRectangle(cornerRadius: 14))
+                        }
+                    }.padding(.horizontal, 4)
+                }
+            }
+        }
         let days = forecast.days
         if !days.isEmpty {
             Section("Прогноз на неделю") {
@@ -1023,6 +1050,16 @@ private enum MacroData {
             let temperature_2m: Double?
             let apparent_temperature: Double?
             let weather_code: Int?
+            let time: String?
+            let relative_humidity_2m: Int?
+            let wind_speed_10m: Double?
+            let precipitation: Double?
+        }
+        struct Hourly: Decodable {
+            let time: [String]
+            let temperature_2m: [Double?]
+            let weather_code: [Int?]?
+            let precipitation_probability: [Int?]?
         }
         struct Daily: Decodable {
             let time: [String]
@@ -1046,6 +1083,26 @@ private enum MacroData {
 
         let current: Current?
         let daily: Daily?
+        let hourly: Hourly?
+
+        struct Hour: Identifiable {
+            let id: String
+            let temperature: Double
+            let code: Int?
+            let precipitation: Int?
+        }
+
+        var hours: [Hour] {
+            guard let hourly else { return [] }
+            let start = current?.time.map { String($0.prefix(13)) } ?? ""
+            return hourly.time.enumerated().compactMap { index, date in
+                guard String(date.prefix(13)) >= start, hourly.temperature_2m.indices.contains(index),
+                      let temperature = hourly.temperature_2m[index] else { return nil }
+                let code = hourly.weather_code.flatMap { $0.indices.contains(index) ? $0[index] : nil }
+                let precipitation = hourly.precipitation_probability.flatMap { $0.indices.contains(index) ? $0[index] : nil }
+                return Hour(id: date, temperature: temperature, code: code, precipitation: precipitation)
+            }.prefix(48).map { $0 }
+        }
 
         var days: [Day] {
             guard let daily else { return [] }
@@ -1157,7 +1214,8 @@ private enum MacroData {
     static func weather(_ city: City) async throws -> Forecast {
         let data = try await fetch(forecastHost, "/v1/forecast", [
             "latitude": String(city.latitude), "longitude": String(city.longitude), "timezone": "auto",
-            "current": "temperature_2m,apparent_temperature,weather_code",
+            "current": "temperature_2m,apparent_temperature,weather_code,relative_humidity_2m,wind_speed_10m,precipitation",
+            "hourly": "temperature_2m,weather_code,precipitation_probability",
             "daily": "temperature_2m_min,temperature_2m_max,weather_code", "forecast_days": "7"
         ])
         let result = try JSONDecoder().decode(Forecast.self, from: data)

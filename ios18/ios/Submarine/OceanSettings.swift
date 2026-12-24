@@ -7,6 +7,7 @@ import PhotosUI
 import SwiftData
 import SwiftUI
 import UserNotifications
+import UniformTypeIdentifiers
 #if SUBMARINE_KMP
 import SubmarineShared
 #endif
@@ -36,14 +37,14 @@ struct OceanSettings: View {
 
     private enum Page: String, CaseIterable, Identifiable {
         case quick, profile, general, appearance, privacy, notifications, calls, connection, about
-        case wallpapers, macros, storage, network, profileInvitation, profileDisk
+        case wallpapers, macros, storage, network, profileInvitation, profileDisk, debug
         var id: String { rawValue }
 
         var parent: Page? {
             switch self {
             case .profileInvitation, .profileDisk: .profile
             case .wallpapers: .appearance
-            case .macros, .storage: .general
+            case .macros, .storage, .debug: .general
             case .network: .connection
             default: nil
             }
@@ -52,18 +53,19 @@ struct OceanSettings: View {
 
         var searchTerms: String {
             switch self {
+            case .debug: "debug debug mode diagnostics diagnostic log logs журнал логи отладка диагностика otladka diagnostika zhurnal"
             case .quick: "первый запуск разрешение микрофон камера фотографии пуши"
-            case .profile: "аватар имя статус аккаунт выход"
+            case .profile: "аватар имя статус аккаунт выход импорт экспорт перенос профиль backup"
             case .profileInvitation: "поделиться ссылка QR постквантовое приглашение"
             case .profileDisk, .connection: "облако OAuth свободное место авторизация очередь история"
-            case .general: "чаты категории избранное сортировка автоповорот прямое соединение кнопки голосовые вибрация плеер эквалайзер запись"
+            case .general: "чаты категории избранное сортировка автоповорот прямое соединение кнопки голосовые вибрация плеер эквалайзер запись GIF гифки пауза прокрутка видео повтор yggdrasil WebRTC"
             case .appearance: "палитра светлая тёмная тема стекло размытие шрифт гирлянда подлодка ободок видеокружка пузырьки"
             case .wallpapers: "обои яркость картинка свой фон"
             case .macros: "Яндекс расписания API ключ погода электричка станции"
             case .storage: "GIF гифки очистка кэш память экспорт"
             case .privacy: "код пароль блокировка биометрия Face ID Touch ID шифрование хранение вложений кэш расшифрованные копии предпросмотр содержимое текст уведомлений"
             case .notifications: "баннеры пуши Firebase Relay звук звонок сообщения фоновая доставка проверка диска быстрый обмен контактами PythonAnywhere приглашения"
-            case .network: "интернет Google Яндекс доступность диагностика"
+            case .network: "интернет Google Яндекс доступность диагностика yggdrasil webRTC diagnostic diagnostics"
             case .calls: "ВКонтакте VK TURN авторизация звонки видео ретранслятор диагностика WebRTC STUN UDP доступность задержка"
             case .about: "версия лицензия разработчики"
             }
@@ -71,6 +73,7 @@ struct OceanSettings: View {
 
         var label: (String, String, String) {
             switch self {
+            case .debug: ("Debug-режим", "Диагностика и журнал", "ladybug")
             case .quick: ("Быстрая настройка", "Подключение и разрешения", "checklist")
             case .profile: ("Профиль", "Фото, имя и статус", "person.crop.circle")
             case .profileInvitation: ("Моё приглашение", "", "qrcode")
@@ -247,7 +250,7 @@ struct OceanSettings: View {
                 settingsContent(page)
                     .environment(\.settingsScrollInsets, .init(top: top, bottom: viewport.safeAreaInsets.bottom))
                     .ignoresSafeArea(.container, edges: .vertical)
-                pageHeader(title: page.label.0) { self.page = page.parent }
+                pageHeader(title: page == .debug ? Page.general.label.0 : page.label.0) { self.page = page == .debug ? nil : page.parent }
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { settingsHeaderHeight = $0 }
             }
         }
@@ -263,9 +266,9 @@ struct OceanSettings: View {
                          openDisk: { self.page = .profileDisk })
         case .profileInvitation: MyInvitation(cloud: cloud)
         case .profileDisk: DiskSettings(cloud: cloud)
-        case .general:
+        case .general, .debug:
             OceanGeneral(openStorage: { self.page = .storage },
-                         openMacros: { self.page = .macros })
+                         openMacros: { self.page = .macros }, focusDebug: page == .debug)
         case .appearance: OceanAppearance { self.page = .wallpapers }
         case .wallpapers: OceanWallpapers()
         case .macros: ComposerMacroSettings()
@@ -802,6 +805,9 @@ struct OceanProfile: View {
     @State private var item: PhotosPickerItem?
     @State private var issue = ""
     @State private var confirmSignOut = false
+    @State private var showExport = false
+    @State private var showImportInfo = false
+    @Query(sort: \Contact.name) private var contacts: [Contact]
 
     init(cloud: CloudSession, openInvitation: (() -> Void)? = nil, openDisk: (() -> Void)? = nil) {
         self.cloud = cloud
@@ -841,10 +847,27 @@ struct OceanProfile: View {
                     NavigationLink("Яндекс Диск") { DiskSettings(cloud: cloud) }
                 }
             }
+            Section {
+                Button("Экспорт профиля и ключей", systemImage: "square.and.arrow.up") { showExport = true }
+                    .disabled(cloud.identityID == nil || cloud.store == nil)
+                Button("Импортировать профиль", systemImage: "square.and.arrow.down") { showImportInfo = true }
+            } header: {
+                Text("Перенос аккаунта")
+            } footer: {
+                Text("Защищённая паролем копия профиля, ключей, контактов и групп. История и файлы переписки в архив не входят.")
+            }
             if !issue.isEmpty { Text(issue).foregroundStyle(.red) }
             Section {
                 Button("Выйти из профиля", role: .destructive) { confirmSignOut = true }
             }
+        }
+        .sheet(isPresented: $showExport) {
+            ProfileTransferView(capture: { try ArchivedProfile.capture(cloud: cloud, contacts: contacts) })
+        }
+        .alert("Импорт профиля", isPresented: $showImportInfo) {
+            Button("Понятно", role: .cancel) {}
+        } message: {
+            Text("На новом iPhone при первом запуске выберите «Импортировать профиль» и укажите сохранённый файл. На этом устройстве уже есть профиль и переписка.")
         }
         .confirmationDialog("Выйти из профиля?", isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button("Выйти из профиля", role: .destructive) { profileSignedOut = true }
@@ -892,6 +915,9 @@ struct OceanProfile: View {
 private struct OceanGeneral: View {
     let openStorage: () -> Void
     let openMacros: () -> Void
+    var focusDebug = false
+    @AppStorage("diagnosticJournalEnabled") private var diagnostic = false
+    @State private var showJournal = false
 
     @AppStorage("showSavedChat") private var showSaved = true
     @Query(sort: \Contact.name) private var contacts: [Contact]
@@ -900,9 +926,12 @@ private struct OceanGeneral: View {
     @AppStorage("sendReadReceipts") private var read = true
     @AppStorage("showPendingCount") private var pending = false
     @AppStorage("publishOnlinePresence") private var publishPresence = true
+    @AppStorage("loopHistoryMedia") private var loopHistoryMedia = true
+    @AppStorage("pauseGIFWhileScrolling") private var pauseGIFWhileScrolling = false
     @AppStorage("showContactPresence") private var showPresence = true
 
     var body: some View {
+        ScrollViewReader { reader in
         OceanSettingsForm {
             Section("Список чатов") {
                 Toggle("Показывать «Сохранённое»", isOn: $showSaved)
@@ -924,9 +953,37 @@ private struct OceanGeneral: View {
             }
             DeliverySettings()
             GeneralMediaSettings()
+            Section("Воспроизведение в истории") {
+                Toggle("Повторять GIF и видеокружки в истории", isOn: $loopHistoryMedia)
+                Toggle("Приостанавливать GIF при прокрутке", isOn: $pauseGIFWhileScrolling)
+            }
+            Section("Диагностика") {
+                Toggle("Debug-режим", isOn: $diagnostic).id("diagnosticMode")
+                Button("Открыть журнал", systemImage: "doc.text") { showJournal = true }
+                Button("Копировать журнал", systemImage: "doc.on.doc") {
+                    UIPasteboard.general.string = DiagnosticJournal.shared.entries.joined(separator: "\n")
+                }
+                Button("Очистить журнал", systemImage: "trash") { DiagnosticJournal.shared.clear() }
+            }
             Section("Медиа и хранилище") {
                 Button("Хранилище", systemImage: "externaldrive", action: openStorage)
                 Button("Макросы", systemImage: "curlybraces", action: openMacros)
+            }
+        }
+        .task(id: focusDebug) {
+            guard focusDebug else { return }
+            try? await Task.sleep(for: .milliseconds(150))
+            withAnimation(.easeInOut(duration: 0.3)) { reader.scrollTo("diagnosticMode", anchor: .center) }
+        }
+        }
+        .sheet(isPresented: $showJournal) {
+            NavigationStack {
+                ScrollView {
+                    Text(DiagnosticJournal.shared.entries.isEmpty ? "Журнал пока пуст" : DiagnosticJournal.shared.entries.joined(separator: "\n"))
+                        .font(.system(.footnote, design: .monospaced)).textSelection(.enabled).padding()
+                }
+                .navigationTitle("Журнал диагностики")
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { showJournal = false } } }
             }
         }
         .sheet(isPresented: $folders) { FolderSettings(contacts: contacts) }
@@ -1735,6 +1792,114 @@ private struct OceanLockScreen: View {
                     failures = 0
                     retryAfter = 0
                     shield.unlock()
+                }
+            } catch { issue = error.localizedDescription }
+        }
+    }
+}
+
+
+private struct ProfileArchiveDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.data] }
+    let data: Data
+    init(data: Data) { self.data = data }
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents, data.count <= ProfileArchive.maxFile else { throw ProfileArchiveError.tooLarge }
+        self.data = data
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
+}
+
+struct ProfileTransferView: View {
+    var capture: (() throws -> ArchivedProfile)? = nil
+    var restore: ((ArchivedProfile) throws -> Void)? = nil
+    @Environment(\.dismiss) private var dismiss
+    @State private var password = ""
+    @State private var confirmation = ""
+    @State private var selectedFile: URL?
+    @State private var selectedData: Data?
+    @State private var choosingFile = false
+    @State private var savingFile = false
+    @State private var document: ProfileArchiveDocument?
+    @State private var busy = false
+    @State private var issue = ""
+    @State private var completed = false
+    private var importing: Bool { restore != nil }
+    private var validPassword: Bool {
+        password.utf8.count <= 1024 && (importing ? !password.isEmpty : password.utf16.count >= 10 && password == confirmation)
+    }
+
+    var body: some View {
+        NavigationStack {
+            OceanSettingsForm(standalone: true) {
+                Section {
+                    Text(importing ? "Выберите архив Submarine для iOS и введите пароль, заданный при экспорте." : "В файл войдут имя, статус, аватар, ключи шифрования, контакты, группы и путь к папке Яндекс Диска. Пароль Яндекс Диска и история сообщений не сохраняются.")
+                        .foregroundStyle(.secondary)
+                    if importing {
+                        Button(selectedFile?.lastPathComponent ?? "Выбрать файл профиля", systemImage: "folder") { choosingFile = true }
+                            .disabled(busy)
+                    }
+                }
+                Section("Пароль файла") {
+                    SecureField(importing ? "Пароль файла" : "Пароль от 10 символов", text: $password)
+                        .textContentType(importing ? .password : .newPassword).disabled(busy)
+                    if !importing {
+                        SecureField("Повторите пароль", text: $confirmation).textContentType(.newPassword).disabled(busy)
+                    }
+                    if !issue.isEmpty { Text(issue).foregroundStyle(.red) }
+                    if completed { Label("Архив профиля сохранён", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
+                    if busy { ProgressView(importing ? "Восстанавливаем профиль…" : "Шифруем архив…").frame(maxWidth: .infinity) }
+                    Button(importing ? "Восстановить профиль" : "Сохранить архив", systemImage: importing ? "square.and.arrow.down" : "lock.shield") { perform() }
+                        .buttonStyle(OceanProminentActionStyle())
+                        .disabled(busy || !validPassword || (importing && selectedData == nil))
+                }
+            }
+            .navigationTitle(importing ? "Импорт профиля" : "Экспорт профиля")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Назад") { dismiss() }.disabled(busy) } }
+        }
+        .interactiveDismissDisabled(busy)
+        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.data]) { result in
+            do {
+                let url = try result.get()
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                guard (1...ProfileArchive.maxFile).contains(size) else { throw ProfileArchiveError.tooLarge }
+                let data = try Data(contentsOf: url)
+                guard data.count <= ProfileArchive.maxFile else { throw ProfileArchiveError.tooLarge }
+                selectedFile = url
+                selectedData = data
+                issue = ""
+            } catch { issue = error.localizedDescription }
+        }
+        .fileExporter(isPresented: $savingFile, document: document, contentType: .data, defaultFilename: "Submarine-profile-ios.submarine") { result in
+            document = nil
+            switch result {
+            case .success: completed = true
+            case .failure(let error): issue = error.localizedDescription
+            }
+        }
+    }
+
+    private func perform() {
+        guard !busy, validPassword else { return }
+        issue = ""
+        completed = false
+        busy = true
+        let secret = password
+        Task { @MainActor in
+            defer { busy = false; password = ""; confirmation = "" }
+            do {
+                if let restore, let selectedData {
+                    let profile = try await Task.detached(priority: .userInitiated) { try ProfileArchive.decode(selectedData, password: secret) }.value
+                    try restore(profile)
+                    dismiss()
+                } else if let capture {
+                    let profile = try capture()
+                    let encrypted = try await Task.detached(priority: .userInitiated) { try ProfileArchive.encode(profile, password: secret) }.value
+                    document = ProfileArchiveDocument(data: encrypted)
+                    savingFile = true
                 }
             } catch { issue = error.localizedDescription }
         }

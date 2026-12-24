@@ -263,6 +263,17 @@ enum CloudXWing {
         #endif
     }
 
+    static func validatePrivateKey(_ secret: Data) throws {
+        #if canImport(SubmarineXWing)
+        guard (1...keyLimit).contains(secret.count) else { throw ImportError.cloudKey }
+        _ = try withInput(secret) { pointer, length in
+            try result(capacity: keyLimit) { submarine_xwing_public(pointer, length, $0, $1) }
+        }
+        #else
+        throw ImportError.postQuantumUnavailable
+        #endif
+    }
+
     static func publicKey(in invitation: Invitation) throws -> Data {
         #if canImport(SubmarineXWing)
         guard invitation.isPostQuantum, invitation.encryptionKey.utf8.count <= keyLimit,

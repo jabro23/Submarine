@@ -41,6 +41,7 @@ struct ConversationResume: Codable {
     struct Bookmark: Codable {
         let message: String
         let position: Int64
+        var viewportOffset: Double? = nil
 
         func window(padding: Int64) -> Int64 {
             min(position, .max - padding) + padding
@@ -97,7 +98,7 @@ final class SavedMessage {
 @Model
 final class ChatRecord {
     #Index<ChatRecord>([\.peer, \.visible, \.ordinal], [\.peer, \.pending, \.retryAt],
-                       [\.peer, \.messageID, \.outgoing], [\.ordinal])
+                       [\.peer, \.messageID, \.outgoing], [\.ordinal], [\.wireGroup, \.groupLineID])
     @Attribute(.unique) var eventID: String
     var peer: String
     var messageID: String
@@ -123,6 +124,7 @@ final class ChatRecord {
     var directRoute: Bool?
     var deliveryRoute: String?
     var wireGroup: String?
+    var groupLineID: String?
     var unseenReaction: Bool?
 
     init(event: ChatEvent, peer: String, ordinal: Int64, outgoing: Bool, encrypted: Data) {
@@ -218,6 +220,69 @@ struct ChatLine: Identifiable, Equatable {
     }
 }
 
+struct GroupDeliveryPacket: Equatable {
+    let id: String
+    let delivered: Bool
+    let uploaded: Bool
+    let route: String?
+}
+
+enum GroupDeliveryProgress: String {
+    case queued, directSending, diskSending, partial, uploaded, delivered
+
+    static func evaluate(_ packets: [GroupDeliveryPacket], direct: Set<String>, disk: Set<String>) -> Self? {
+        guard !packets.isEmpty else { return nil }
+        if packets.allSatisfy(\.delivered) { return .delivered }
+        if packets.allSatisfy({ $0.uploaded || $0.delivered }) { return .uploaded }
+        if packets.allSatisfy({ $0.uploaded || $0.delivered || disk.contains($0.id) }) { return .diskSending }
+        if packets.allSatisfy({ direct.contains($0.id) || $0.uploaded || $0.delivered || disk.contains($0.id) }) { return .directSending }
+        if packets.contains(where: { $0.uploaded || $0.delivered }) { return .partial }
+        if packets.contains(where: { disk.contains($0.id) }) { return .diskSending }
+        if packets.contains(where: { direct.contains($0.id) }) { return .directSending }
+        return .queued
+    }
+}
+
+struct AlbumHistoryRow<Message: Identifiable>: Identifiable where Message.ID == String {
+    let id: String
+    var items: [Message]
+
+    static func grouped(_ messages: [Message], album: (Message) -> String?, position: (Message) -> Int64) -> [Self] {
+        var rows: [Self] = []
+        var indexes: [String: Int] = [:]
+        for message in messages {
+            if let key = album(message) {
+                if let index = indexes[key] { rows[index].items.append(message) }
+                else {
+                    indexes[key] = rows.count
+                    rows.append(.init(id: key, items: [message]))
+                }
+            } else { rows.append(.init(id: message.id, items: [message])) }
+        }
+        for index in indexes.values {
+            rows[index].items = rows[index].items.enumerated().sorted {
+                let left = position($0.element), right = position($1.element)
+                return left == right ? $0.offset < $1.offset : left < right
+            }.map(\.element)
+        }
+        return rows
+    }
+}
+
+extension ChatLine {
+    var albumKey: String? {
+        guard !event.albumId.isEmpty, (attachment ?? event.attachment)?.isAlbumPhoto == true else { return nil }
+        return event.origin + "/album/" + event.albumId
+    }
+}
+
+extension GroupMessage {
+    var albumKey: String? {
+        guard let album = line.album, line.attachment?.isAlbumPhoto == true else { return nil }
+        return line.author + "/album/" + album.id
+    }
+}
+
 private final class CachedChatPayload<Value> {
     let encrypted: Data
     let value: Value
@@ -273,6 +338,12 @@ final class ChatStore {
         return try project(context.fetch(query), peer: peer)
     }
 
+    func resolveBookmark(peer: String, _ bookmark: ConversationResume.Bookmark) throws -> ConversationResume.Bookmark {
+        try migrateTimeline(peer)
+        guard let row = try record(bookmark.message), row.peer == peer, row.visible, row.hidden != true else { return bookmark }
+        return .init(message: bookmark.message, position: row.ordinal, viewportOffset: bookmark.viewportOffset)
+    }
+
     func pinned(peer: String) throws -> [ChatLine] {
         let query = FetchDescriptor<ChatRecord>(predicate: #Predicate {
             $0.peer == peer && $0.visible && $0.pinned == true && !($0.hidden ?? false)
@@ -314,11 +385,26 @@ final class ChatStore {
         try context.fetchCount(FetchDescriptor<ChatRecord>(predicate: #Predicate { $0.pending }))
     }
 
-    func unread(peer: String) throws -> Int {
+    private func unreadRecords(peer: String) throws -> [ChatRecord] {
         let query = FetchDescriptor<ChatRecord>(predicate: #Predicate {
-            $0.peer == peer && $0.visible && !$0.outgoing && !$0.read
-        })
-        return try context.fetch(query).lazy.filter { $0.hidden != true }.count
+            $0.peer == peer && $0.visible && !$0.outgoing && !$0.read && !($0.hidden ?? false)
+        }, sortBy: [SortDescriptor(\.ordinal)])
+        let rows = try context.fetch(query)
+        guard !rows.isEmpty else { return [] }
+        // A deletion can precede its original message or come from an older client.
+        let deleted = Set(try changes(peer: peer, messageIDs: rows.map(\.messageID))
+            .filter { $0.kind == "DELETE" && $0.origin == peer }.map(\.messageId))
+        return rows.filter { !deleted.contains($0.messageID) }
+    }
+
+    func unread(peer: String) throws -> Int {
+        try unreadRecords(peer: peer).count
+    }
+
+    func nextUnread(peer: String) throws -> ChatJumpTarget? {
+        try unreadRecords(peer: peer).first.map {
+            .init(id: $0.eventID, position: $0.ordinal, reaction: "")
+        }
     }
 
     func unseenReactionTargets(peer: String) throws -> [ChatJumpTarget] {
@@ -416,6 +502,7 @@ final class ChatStore {
                                       kind: "DELETE", revision: revision + 1)
                 try event.validate(from: own, to: row.peer)
                 try insert(event, peer: row.peer, outgoing: true)
+                row.hidden = true
             }
         }
     }
@@ -442,7 +529,9 @@ final class ChatStore {
             let event = ChatEvent(peer: row.peer, own: own, text: text, messageId: base.messageId,
                                   kind: kind, revision: (last?.revision ?? 0) + 1,
                                   attachment: file?.reference)
-            try queue(event, file: file?.bytes)
+            if kind == "DELETE" {
+                try transaction { try insert(event, peer: row.peer, outgoing: true); row.hidden = true }
+            } else { try queue(event, file: file?.bytes) }
         }
     }
 
@@ -927,9 +1016,17 @@ final class ChatStore {
                     }
                     let inserted = try insert(event, peer: peer, outgoing: false, file: file, direct: marker == nil, route: route)
                     if event.kind == "MESSAGE" {
-                        newMessages.append(event)
-                        if event.attachment != nil {
+                        let deleted = try changes(peer: peer, messageIDs: [event.messageId])
+                            .contains { $0.kind == "DELETE" && $0.origin == peer }
+                        if deleted { inserted.read = true }
+                        else { newMessages.append(event) }
+                        if !deleted, event.attachment != nil {
                             attachments.append((peer, .init(id: event.id, position: inserted.ordinal, reaction: event.id)))
+                        }
+                    }
+                    if event.kind == "DELETE" {
+                        for row in try messages(peer: peer, messageID: event.messageId, outgoing: false) {
+                            if row.visible { row.read = true }
                         }
                     }
                     if event.kind == "REACTION" { try registerReaction(event, peer: peer, own: own) }
@@ -944,7 +1041,7 @@ final class ChatStore {
                             try saveGroupMessage(message, in: wire.group)
                         }
                         if let current = try group(wire.group), !current.closed {
-                            if wire.op == "invite", current.invited, previous?.invited != true, !current.muted {
+                            if ["invite", "inviteRelay"].contains(wire.op), current.invited, previous?.invited != true, !current.muted {
                                 groupNotifications.append(.init(group: current, eventID: event.id, line: nil))
                             } else if ["line", "say", "meshLine"].contains(wire.op), existing == nil, !current.invited, let id,
                                       let inserted = try groupMessage(wire.group, id), inserted.line.author != own,
@@ -1027,7 +1124,11 @@ final class ChatStore {
         }, sortBy: [SortDescriptor(\.ordinal)])
         query.fetchLimit = 64
         return try context.fetch(query).filter { row in
-            guard let mesh = try decode(row).meshWire, scope.map({ $0.contains(mesh.group) }) ?? true else { return false }
+            let event = try decode(row)
+            if let relay = event.relayInvitationWire {
+                return scope.map { $0.contains(relay.group) } ?? true
+            }
+            guard let mesh = event.meshWire, scope.map({ $0.contains(mesh.group) }) ?? true else { return false }
             return try canUseGroupMesh(mesh.group, peer: peer, own: own)
         }
     }
@@ -1041,6 +1142,11 @@ final class ChatStore {
     private func acceptsMesh(_ wire: GroupWire, from peer: String, own: String, attachment: ChatEvent.AttachmentReference?) throws -> Bool {
         guard let group = try group(wire.group), !group.invited, !group.closed,
               group.members.contains(own), group.members.contains(peer), peer != own else { return false }
+        if ["contactAsk", "contactAccept", "contactDecline"].contains(wire.op) {
+            guard attachment == nil, wire.author == peer else { return false }
+            if wire.op == "contactDecline" { return wire.value.isEmpty }
+            return (try? Invitation.parse(wire.value, own: own))?.id == peer
+        }
         let epoch = wire.op == "meshLine" ? wire.version : Int64(wire.members.first ?? "") ?? 0
         guard epoch > 0, epoch <= max(1, group.rosterRevision, group.sequence) else { return false }
         if wire.op == "meshLine" {
@@ -1223,7 +1329,11 @@ final class ChatStore {
         if peer == Self.savedPeer { row.pending = false }
         if let call = event.callHistory { row.read = !call.incoming || call.connectedSeconds != nil }
         if direct { row.directRoute = true; row.deliveryRoute = route }
-        if event.kind == "GROUP" { row.wireGroup = try GroupWire.parse(event.text).group }
+        if event.kind == "GROUP" {
+            let wire = try GroupWire.parse(event.text)
+            row.wireGroup = wire.group
+            row.groupLineID = outgoing ? (Self.packetLineID(event, wire: wire) ?? "") : ""
+        }
         if let file {
             guard let ref = event.attachment, ref.size == file.count, ref.sha256 == Invitation.digest(file),
                   let box = try AES.GCM.seal(file, using: key, authenticating: attachmentContext(event.id)).combined
@@ -1332,6 +1442,95 @@ final class ChatStore {
 }
 
 extension ChatStore {
+    func ensureEmptyForProfileImport() throws {
+        let contacts = try context.fetch(FetchDescriptor<Contact>())
+        guard contacts.allSatisfy({ $0.fingerprint == Self.savedPeer }),
+              try context.fetchCount(FetchDescriptor<ChatRecord>()) == 0,
+              try context.fetchCount(FetchDescriptor<LocalGroupRecord>()) == 0,
+              try context.fetchCount(FetchDescriptor<LocalGroupMessageRecord>()) == 0,
+              try context.fetchCount(FetchDescriptor<SavedMessage>()) == 0,
+              try context.fetchCount(FetchDescriptor<DiskReceipt>()) == 0 else { throw ProfileArchiveError.existing }
+    }
+
+    func installTransferredProfile(contacts: [Contact], groups: [GroupSnapshot]) throws {
+        try ensureEmptyForProfileImport()
+        try transaction {
+            for contact in contacts { context.insert(contact) }
+            for group in groups { try saveGroup(group) }
+        }
+    }
+
+    private static func packetLineID(_ event: ChatEvent, wire: GroupWire) -> String? {
+        switch wire.op {
+        case "say": GroupWire.lineID(sender: event.origin, packet: event.id)
+        case "line", "meshLine": wire.line?.author == event.origin ? wire.line?.id : nil
+        default: nil
+        }
+    }
+
+    /// Materialize only missing index entries. Each batch is committed before yielding.
+    func prepareGroupPacketIndex() async throws -> Bool {
+        var changed = false
+        while !Task.isCancelled {
+            var query = FetchDescriptor<ChatRecord>(predicate: #Predicate {
+                $0.outgoing && $0.wireGroup != nil && $0.groupLineID == nil
+            }, sortBy: [SortDescriptor(\.ordinal)])
+            query.fetchLimit = 96
+            let rows = try context.fetch(query)
+            guard !rows.isEmpty else { return changed }
+            try transaction {
+                for row in rows {
+                    let event = try decode(row)
+                    let wire = try GroupWire.parse(event.text)
+                    row.groupLineID = Self.packetLineID(event, wire: wire) ?? ""
+                }
+            }
+            changed = true
+            await Task.yield()
+        }
+        return changed
+    }
+
+    func recoverGroupRelayInvitations(own: String) async throws -> Bool {
+        var changed = false
+        while !Task.isCancelled {
+            var query = FetchDescriptor<ChatRecord>(predicate: #Predicate {
+                !$0.outgoing && $0.wireGroup != nil && $0.groupLineID == nil
+            }, sortBy: [SortDescriptor(\.ordinal)])
+            query.fetchLimit = 96
+            let rows = try context.fetch(query)
+            guard !rows.isEmpty else { return changed }
+            try transaction {
+                for row in rows {
+                    let event = try decode(row)
+                    if let wire = event.relayInvitationWire, wire.op == "inviteRelay" {
+                        if try applyGroupRelay(wire, sender: row.peer, own: own) { changed = true }
+                    }
+                    row.groupLineID = ""
+                }
+            }
+            await Task.yield()
+        }
+        return changed
+    }
+
+    func groupDeliveryPackets(_ group: String, messages: [String]) throws -> [String: [GroupDeliveryPacket]] {
+        var result: [String: [GroupDeliveryPacket]] = [:]
+        for offset in stride(from: 0, to: messages.count, by: 300) {
+            let ids: [String?] = messages[offset..<min(messages.count, offset + 300)].map(Optional.some)
+            let query = FetchDescriptor<ChatRecord>(predicate: #Predicate {
+                $0.wireGroup == group && $0.outgoing && ($0.pending || $0.delivered) && ids.contains($0.groupLineID)
+            })
+            for row in try context.fetch(query) {
+                guard let line = row.groupLineID else { continue }
+                let route = row.deliveryRoute ?? (row.directRoute == true ? "webrtc" : row.attempt > 0 ? "disk" : nil)
+                result[line, default: []].append(.init(id: row.eventID, delivered: row.delivered,
+                                                       uploaded: row.attempt > 0, route: route))
+            }
+        }
+        return result
+    }
+
     func groups() throws -> [GroupSnapshot] {
         let query = FetchDescriptor<LocalGroupRecord>(sortBy: [SortDescriptor(\.activity, order: .reverse)])
         return try context.fetch(query).map(decodeGroup).filter { !$0.closed }
@@ -1366,6 +1565,11 @@ extension ChatStore {
             boundaryID = last.storageID
         }
         return messages.reversed()
+    }
+
+    func resolveGroupBookmark(_ group: String, _ bookmark: ConversationResume.Bookmark) throws -> ConversationResume.Bookmark {
+        guard let row = try groupMessage(group, bookmark.message), !row.hidden else { return bookmark }
+        return .init(message: bookmark.message, position: row.line.time, viewportOffset: bookmark.viewportOffset)
     }
 
     func searchGroup(_ id: String, text: String, limit: Int = 100) async throws -> [GroupMessage] {
@@ -1405,6 +1609,16 @@ extension ChatStore {
         try context.fetchCount(FetchDescriptor<LocalGroupMessageRecord>(predicate: #Predicate {
             $0.groupID == id && $0.unread == true
         }))
+    }
+
+    func nextGroupUnread(_ id: String) throws -> ChatJumpTarget? {
+        var query = FetchDescriptor<LocalGroupMessageRecord>(predicate: #Predicate {
+            $0.groupID == id && $0.unread == true
+        }, sortBy: [SortDescriptor(\.time), SortDescriptor(\.storageID)])
+        query.fetchLimit = 1
+        guard let record = try context.fetch(query).first else { return nil }
+        let row = try decodeGroupMessage(record)
+        return .init(id: row.id, position: row.line.time, reaction: "")
     }
 
     func groupUnseenReactionTargets(_ id: String) throws -> [ChatJumpTarget] {
@@ -1496,6 +1710,16 @@ extension ChatStore {
                 let previous = group.progressivePeers ?? []
                 let probes = group.progressiveProbes ?? []
                 let new = eligible.subtracting(probes)
+                // Migrate queued contact operations once the target has a confirmed group route.
+                let groupID = group.id
+                let query = FetchDescriptor<ChatRecord>(predicate: #Predicate { $0.wireGroup == groupID && $0.outgoing && $0.pending && !$0.delivered })
+                for row in try context.fetch(query) {
+                    guard let event = try? decode(row), let wire = try? GroupWire.parse(event.text),
+                          ["contactAsk", "contactAccept", "contactDecline"].contains(wire.op),
+                          row.peer == group.owner, wire.author != own, eligible.contains(wire.author), previous.contains(wire.author) else { continue }
+                    _ = try queueGroup(.init(op: wire.op, group: group.id, value: wire.value, author: own), to: wire.author, own: own)
+                    row.pending = false
+                }
                 if new.isEmpty && previous.isSubset(of: eligible) && probes.isSubset(of: eligible) { continue }
                 group.progressivePeers = previous.intersection(eligible)
                 group.progressiveProbes = probes.intersection(eligible).union(new)
@@ -1625,22 +1849,46 @@ extension ChatStore {
         }
     }
 
-    func controlGroupInvite(_ id: String, member: String, resend: Bool, own: String) throws {
+    func controlGroupInvite(_ id: String, member: String, resend: Bool, own: String,
+                            grant: GroupInvitationGrant? = nil) throws {
         guard var group = try group(id), group.owner == own, !group.closed, group.pending.contains(member) else {
             throw ImportError.invalid
         }
+        let relayIndex = group.proposals.firstIndex {
+            $0.target == member && ($0.relayVersion ?? 0) > 0 && $0.status == "SENT"
+        }
         try transaction {
-            if resend { try sendInvitations(group, targets: [member], own: own) }
-            else {
-                group.pending.remove(member)
-                group.sequence += 1
-                group.revoked[member] = group.sequence
-                try saveGroup(group)
-                try queueGroup(.init(op: "revokeInvite", group: id, value: group.title, version: group.sequence),
-                               to: member, own: own)
-                try updateSentProposals(group: &group, target: member, status: "REVOKED", own: own)
-                try saveGroup(group)
+            if let index = relayIndex {
+                let proposal = group.proposals[index]
+                let now = Date().millisecondsSinceEpoch
+                let currentRevision = proposal.relayVersion ?? 0
+                let expired = now - (proposal.updatedAt ?? 0) > GroupInvitationGrant.validity
+                let revision = resend && !expired ? currentRevision : group.sequence + 1
+                if let grant {
+                    guard grant.group == id, grant.admin.id == own, grant.broker == proposal.proposer,
+                          grant.guest == member, grant.request == proposal.id, grant.revision == revision,
+                          grant.revoked == !resend, grant.verified(now: now) else { throw ImportError.invalid }
+                    let value = String(decoding: try encoder.encode(grant), as: UTF8.self)
+                    try queueGroup(.init(op: "inviteGrant", group: id, value: value), to: proposal.proposer, own: own)
+                } else if resend { throw ImportError.transport }
+                group.sequence = max(group.sequence, revision)
+                group.proposals[index].relayVersion = revision
+                group.proposals[index].updatedAt = now
+            } else if resend {
+                try sendInvitations(group, targets: [member], own: own)
+                return
             }
+            if !resend {
+                group.pending.remove(member)
+                if relayIndex == nil {
+                    group.sequence += 1
+                    try queueGroup(.init(op: "revokeInvite", group: id, value: group.title, version: group.sequence),
+                                   to: member, own: own)
+                }
+                group.revoked[member] = group.sequence
+                try updateSentProposals(group: &group, target: member, status: "REVOKED", own: own)
+            }
+            try saveGroup(group)
         }
     }
 
@@ -1674,104 +1922,135 @@ extension ChatStore {
         }
         try transaction {
             for message in messages {
-                guard let row = try groupMessage(id, message), row.line.author == own, !row.deleted,
+                guard var row = try groupMessage(id, message), row.line.author == own, !row.deleted,
                       row.line.system != true else { throw ImportError.invalid }
                 let wire = GroupWire(op: "removeLine", group: id, author: message)
                 if group.owner == own {
                     guard try administer(wire, group: &group, actor: own, own: own, name: name,
                                          packet: nil, reference: nil, file: nil) else { throw ImportError.invalid }
+                } else if row.pending {
+                    group.pendingRemovals = (group.pendingRemovals ?? []).union([message])
                 } else {
                     try queueGroup(wire, to: group.owner, own: own)
                 }
+                if let updated = try groupMessage(id, message) { row = updated }
+                row.hidden = true
+                try saveGroupMessage(row, in: id)
             }
-        }
-    }
-
-    func groupAction(_ wire: GroupWire, own: String, name: String, file: OutgoingFile? = nil) throws {
-        guard var group = try group(wire.group), !group.closed else { throw ImportError.invalid }
-        try transaction {
-            if group.invited {
-                guard !group.requested, ["join", "declineInvite"].contains(wire.op), file == nil else {
-                    throw ImportError.invalid
-                }
-                try queueGroup(.init(op: wire.op, group: group.id, version: group.invitationRevision),
-                               to: group.owner, own: own)
-                group.requested = wire.op == "join"
-                group.closed = wire.op == "declineInvite"
-                try saveGroup(group)
-                return
-            }
-            guard group.members.contains(own) else { throw ImportError.invalid }
-            let others = group.members.subtracting([own])
-            // Advertise the progressive protocol only. Shared-feed and partial relay use separate Android capabilities.
-            if wire.op == "say", !others.isEmpty, others.isSubset(of: group.progressivePeers ?? []), others.isSubset(of: knownGroupRoutes) {
-                let reference = file?.reference
-                guard wire.value.utf16.count <= 3_000, !wire.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || reference != nil else { throw ImportError.invalid }
-                let line = GroupWire.Line(id: ChatEvent.identifier(), author: own, name: name, text: wire.value,
-                                          time: Date().millisecondsSinceEpoch, attachment: reference)
-                let reply = try groupReply(group.id, target: wire.author)
-                let encodedReply = try reply.map { String(decoding: try encoder.encode($0), as: UTF8.self) } ?? ""
-                let mesh = GroupWire(op: "meshLine", group: group.id, value: encodedReply, line: line, version: 1, author: wire.author)
-                let packets = try others.sorted().map { try queueGroup(mesh, to: $0, own: own, reference: reference, file: file?.bytes) }
-                try saveGroupMessage(.init(line: line, packet: packets.first, reply: reply, pending: true,
-                                           meshDeliveryPackets: packets, directMesh: true), in: group.id)
-                group.activity = .now
-                try saveGroup(group)
-                return
-            }
-            if group.owner == own {
-                let sent = try administer(wire, group: &group, actor: own, own: own, name: name,
-                                          packet: nil, reference: file?.reference, file: file?.bytes)
-                if !sent { throw ImportError.invalid }
-                return
-            }
-            guard ["say", "leave", "editLine", "removeLine", "react", "pin", "contactAsk", "contactAccept",
-                   "contactDecline", "inviteSuggest", "inviteWithdraw"].contains(wire.op) else { throw ImportError.invalid }
-
-            if wire.op == "inviteSuggest" {
-                guard let target = wire.members.first, wire.members.count == 1, GroupWire.validMember(target),
-                      !group.members.contains(target), group.proposals.count < 150, ChatEvent.validID(wire.author)
-                else { throw ImportError.invalid }
-                group.proposals.append(.init(id: wire.author, proposer: own, target: target, name: wire.value))
-            } else if wire.op == "inviteWithdraw" {
-                guard let index = group.proposals.firstIndex(where: { $0.id == wire.author && $0.proposer == own
-                    && $0.status == "WAITING" }) else { throw ImportError.invalid }
-                group.proposals[index].status = "WITHDRAWN"
-            } else if wire.op.hasPrefix("contact") {
-                guard group.members.contains(wire.author), wire.author != own else { throw ImportError.invalid }
-                if wire.op == "contactAsk" {
-                    group.requestedContacts.insert(wire.author)
-                } else {
-                    try resolveGroupContact(wire, group: &group, own: own)
-                }
-            }
-
-            let reference = file?.reference
-            let packet = try queueGroup(wire, to: group.owner, own: own, reference: reference, file: file?.bytes)
-            if wire.op == "say" {
-                guard wire.value.utf16.count <= 3_000, !wire.value.isEmpty || reference != nil else {
-                    throw ImportError.invalid
-                }
-                let row = GroupWire.Line(id: GroupWire.lineID(sender: own, packet: packet), author: own, name: name,
-                                         text: wire.value, time: Date().millisecondsSinceEpoch, attachment: reference)
-                try saveGroupMessage(.init(line: row, packet: packet, reply: groupReply(group.id, target: wire.author),
-                                           pending: true), in: group.id)
-            } else if wire.op == "leave" {
-                group.members.remove(own)
-                group.closed = true
-            }
-            group.activity = .now
             try saveGroup(group)
         }
     }
 
-    func resolveGroupProposal(_ id: String, proposal: String, accept: Bool, reachable: Bool, own: String) throws {
+    func groupAction(_ wire: GroupWire, own: String, name: String, file: OutgoingFile? = nil) throws {
+        try transaction { try applyGroupAction(wire, own: own, name: name, file: file) }
+    }
+
+    func groupAlbum(_ wire: GroupWire, own: String, name: String, files: [OutgoingFile]) throws {
+        guard wire.op == "say", (1...10).contains(files.count), files.allSatisfy({ $0.mime.hasPrefix("image/") }) else { throw ImportError.invalid }
+        let album = ChatEvent.identifier()
+        try transaction {
+            for (index, file) in files.enumerated() {
+                let part = GroupWire.AlbumPart(id: album, position: index)
+                let members: Set<String> = files.count > 1 ? [part.token] : []
+                let item = GroupWire(op: "say", group: wire.group, value: index == 0 ? wire.value : "",
+                                     members: members, author: index == 0 ? wire.author : "")
+                try applyGroupAction(item, own: own, name: name, file: file)
+            }
+        }
+    }
+
+    private func applyGroupAction(_ wire: GroupWire, own: String, name: String, file: OutgoingFile?) throws {
+        guard var group = try group(wire.group), !group.closed else { throw ImportError.invalid }
+        if group.invited {
+            guard group.relayBroker == nil, !group.requested, ["join", "declineInvite"].contains(wire.op), file == nil else {
+                throw ImportError.invalid
+            }
+            try queueGroup(.init(op: wire.op, group: group.id, version: group.invitationRevision),
+                           to: group.owner, own: own)
+            group.requested = wire.op == "join"
+            group.closed = wire.op == "declineInvite"
+            try saveGroup(group)
+            return
+        }
+        guard group.members.contains(own) else { throw ImportError.invalid }
+        let others = group.members.subtracting([own])
+        // Advertise the progressive protocol only. Shared-feed and partial relay use separate Android capabilities.
+        if wire.op == "say", !others.isEmpty, others.isSubset(of: group.progressivePeers ?? []), others.isSubset(of: knownGroupRoutes) {
+            let reference = file?.reference
+            guard wire.value.utf16.count <= 3_000, !wire.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || reference != nil else { throw ImportError.invalid }
+            let line = GroupWire.Line(id: ChatEvent.identifier(), author: own, name: name, text: wire.value,
+                                      time: Date().millisecondsSinceEpoch, attachment: reference, album: wire.albumPart(file: reference))
+            let reply = try groupReply(group.id, target: wire.author)
+            let encodedReply = try reply.map { String(decoding: try encoder.encode($0), as: UTF8.self) } ?? ""
+            let mesh = GroupWire(op: "meshLine", group: group.id, value: encodedReply, line: line, version: 1, author: wire.author)
+            let packets = try others.sorted().map { try queueGroup(mesh, to: $0, own: own, reference: reference, file: file?.bytes) }
+            try saveGroupMessage(.init(line: line, packet: packets.first, reply: reply, pending: true,
+                                       meshDeliveryPackets: packets, directMesh: true), in: group.id)
+            group.activity = .now
+            try saveGroup(group)
+            return
+        }
+        if group.owner == own {
+            let sent = try administer(wire, group: &group, actor: own, own: own, name: name,
+                                      packet: nil, reference: file?.reference, file: file?.bytes)
+            if !sent { throw ImportError.invalid }
+            return
+        }
+        guard ["say", "leave", "editLine", "removeLine", "react", "pin", "contactAsk", "contactAccept",
+               "contactDecline", "inviteSuggest", "inviteWithdraw"].contains(wire.op) else { throw ImportError.invalid }
+
+        if wire.op == "inviteSuggest" {
+            guard let target = wire.members.first, wire.members.count == 1, GroupWire.validMember(target),
+                  !group.members.contains(target), group.proposals.count < 150, ChatEvent.validID(wire.author)
+            else { throw ImportError.invalid }
+            group.proposals.append(.init(id: wire.author, proposer: own, target: target, name: wire.value,
+                                         relayAvailable: wire.version == 1, updatedAt: Date().millisecondsSinceEpoch))
+        } else if wire.op == "inviteWithdraw" {
+            guard let index = group.proposals.firstIndex(where: { $0.id == wire.author && $0.proposer == own
+                && $0.status == "WAITING" }) else { throw ImportError.invalid }
+            group.proposals[index].status = "WITHDRAWN"
+        } else if wire.op.hasPrefix("contact") {
+            guard group.members.contains(wire.author), wire.author != own else { throw ImportError.invalid }
+            if wire.op == "contactAsk" {
+                group.requestedContacts.insert(wire.author)
+            } else {
+                try resolveGroupContact(wire, group: &group, own: own)
+            }
+        }
+
+        let reference = file?.reference
+        let packet: String
+        if ["contactAsk", "contactAccept", "contactDecline"].contains(wire.op),
+           try canUseGroupMesh(group.id, peer: wire.author, own: own) {
+            let direct = GroupWire(op: wire.op, group: wire.group, value: wire.value, author: own)
+            packet = try queueGroup(direct, to: wire.author, own: own)
+        } else {
+            packet = try queueGroup(wire, to: group.owner, own: own, reference: reference, file: file?.bytes)
+        }
+        if wire.op == "say" {
+            guard wire.value.utf16.count <= 3_000, !wire.value.isEmpty || reference != nil else {
+                throw ImportError.invalid
+            }
+            let row = GroupWire.Line(id: GroupWire.lineID(sender: own, packet: packet), author: own, name: name,
+                                     text: wire.value, time: Date().millisecondsSinceEpoch, attachment: reference, album: wire.albumPart(file: reference))
+            try saveGroupMessage(.init(line: row, packet: packet, reply: groupReply(group.id, target: wire.author),
+                                       pending: true), in: group.id)
+        } else if wire.op == "leave" {
+            group.members.remove(own)
+            group.closed = true
+        }
+        group.activity = .now
+        try saveGroup(group)
+    }
+
+    func resolveGroupProposal(_ id: String, proposal: String, accept: Bool, reachable: Bool, own: String, grant: GroupInvitationGrant? = nil) throws {
         guard var group = try group(id), group.owner == own, !group.closed,
               let index = group.proposals.firstIndex(where: { $0.id == proposal && $0.status == "WAITING" })
         else { throw ImportError.invalid }
         let request = group.proposals[index]
         if accept {
-            guard reachable, !group.members.contains(request.target), !group.pending.contains(request.target),
+            guard reachable || (grant != nil && request.relayAvailable == true),
+                  !group.members.contains(request.target), !group.pending.contains(request.target),
                   group.members.count + group.pending.count < 100 else { throw ImportError.transport }
         }
         try transaction {
@@ -1779,7 +2058,18 @@ extension ChatStore {
             if accept {
                 group.pending.insert(request.target)
                 group.names[request.target] = request.name
-                try sendInvitations(group, targets: [request.target], own: own)
+                if let grant {
+                    guard grant.group == id, grant.admin.id == own, grant.guest == request.target,
+                          grant.broker == request.proposer, grant.request == request.id,
+                          grant.revision == group.sequence + 1, grant.verified(now: Date().millisecondsSinceEpoch) else { throw ImportError.invalid }
+                    group.sequence = grant.revision
+                    group.proposals[index].relayVersion = grant.revision
+                    group.proposals[index].updatedAt = Date().millisecondsSinceEpoch
+                    let value = String(decoding: try encoder.encode(grant), as: UTF8.self)
+                    try queueGroup(.init(op: "inviteGrant", group: id, value: value), to: request.proposer, own: own)
+                } else {
+                    try sendInvitations(group, targets: [request.target], own: own)
+                }
             }
             try queueGroup(.init(op: "inviteDecision", group: group.id, value: group.proposals[index].status,
                                  members: [request.target], author: request.id), to: request.proposer, own: own)
@@ -1895,7 +2185,7 @@ extension ChatStore {
     @discardableResult
     private func queueGroup(_ wire: GroupWire, to target: String, own: String,
                             reference: ChatEvent.AttachmentReference? = nil, file: Data? = nil) throws -> String {
-        let text = String(decoding: try encoder.encode(wire), as: UTF8.self)
+        let text = String(decoding: try encoder.encode(wire.forTransport), as: UTF8.self)
         let event = ChatEvent(peer: target, own: own, text: text, messageId: ChatEvent.identifier(),
                               kind: "GROUP", revision: 0, attachment: reference)
         try event.validate(from: own, to: target)
@@ -1999,7 +2289,7 @@ extension ChatStore {
                   !action.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || reference != nil else { return false }
             let row = GroupWire.Line(id: packet.map { GroupWire.lineID(sender: actor, packet: $0) } ?? ChatEvent.identifier(),
                                      author: actor, name: name, text: action.value, time: Self.timelineTime(sentAt ?? Date().millisecondsSinceEpoch),
-                                     attachment: reference)
+                                     attachment: reference, album: action.albumPart(file: reference))
             let previous = try groupMessage(group.id, row.id)
             if let previous {
                 guard previous.line.author == actor, previous.line.text == row.text,
@@ -2053,6 +2343,7 @@ extension ChatStore {
             }
             if action.author == own {
                 guard action.op == "contactAsk" else { return false }
+                guard group.resolvedContactRequests?[actor] != Invitation.digest(Data(action.value.utf8)) else { return true }
                 group.contactRequests[actor] = action.value
                 group.activity = .now
                 try saveGroup(group)
@@ -2080,7 +2371,8 @@ extension ChatStore {
                                          members: [target], author: action.author), to: actor, own: own)
                     return true
                 }
-                group.proposals.append(.init(id: action.author, proposer: actor, target: target, name: action.value))
+                group.proposals.append(.init(id: action.author, proposer: actor, target: target, name: action.value,
+                                             relayAvailable: action.version == 1, updatedAt: Date().millisecondsSinceEpoch))
             } else {
                 if let index = group.proposals.firstIndex(where: { $0.id == action.author }) {
                     guard group.proposals[index].proposer == actor, group.proposals[index].target == target,
@@ -2127,6 +2419,26 @@ extension ChatStore {
         try saveGroupMessage(.init(line: notice), in: group)
     }
 
+    private func acceptGroupContact(_ wire: GroupWire, group: inout GroupSnapshot, own: String) throws {
+        if wire.op == "contactDecline" {
+            guard wire.value.isEmpty else { return }
+            group.requestedContacts.remove(wire.author)
+        } else {
+            guard let contact = try? Invitation.parse(wire.value, own: own), contact.id == wire.author else { return }
+            if wire.op == "contactAsk" {
+                guard group.resolvedContactRequests?[wire.author] != Invitation.digest(Data(wire.value.utf8)) else { return }
+                group.contactRequests[wire.author] = wire.value
+            } else {
+                guard group.requestedContacts.remove(wire.author) != nil else { return }
+                try addGroupContact(contact, raw: wire.value)
+                if let request = group.contactRequests.removeValue(forKey: wire.author) {
+                    group.resolvedContactRequests = (group.resolvedContactRequests ?? [:]).merging([wire.author: Invitation.digest(Data(request.utf8))]) { _, latest in latest }
+                }
+            }
+        }
+        group.activity = .now
+    }
+
     private func resolveGroupContact(_ wire: GroupWire, group: inout GroupSnapshot, own: String) throws {
         guard let request = group.contactRequests[wire.author] else { throw ImportError.invalid }
         let accepted = wire.op == "contactAccept"
@@ -2135,6 +2447,7 @@ extension ChatStore {
             guard contact.id == wire.author else { throw ImportError.invalid }
             try addGroupContact(contact, raw: request)
         }
+        group.resolvedContactRequests = (group.resolvedContactRequests ?? [:]).merging([wire.author: Invitation.digest(Data(request.utf8))]) { _, latest in latest }
         group.contactRequests.removeValue(forKey: wire.author)
         group.requestedContacts.remove(wire.author)
         group.activity = .now
@@ -2183,8 +2496,104 @@ extension ChatStore {
         if try context.fetch(query).isEmpty { context.insert(Contact(peer, raw: raw)) }
     }
 
+    private func hasPersonalGroupRoute(_ peer: String, own: String) throws -> Bool {
+        var query = FetchDescriptor<Contact>(predicate: #Predicate { $0.fingerprint == peer })
+        query.fetchLimit = 1
+        guard let contact = try context.fetch(query).first,
+              let invitation = try? Invitation.parse(contact.invitation, own: own) else { return false }
+        return invitation.version == 2
+    }
+
+    @discardableResult
+    private func applyGroupRelay(_ wire: GroupWire, sender: String, own: String) throws -> Bool {
+        let now = Date().millisecondsSinceEpoch
+        let existing = try group(wire.group)
+        if wire.op == "inviteRelay" || wire.op == "inviteGrant" {
+            guard let grant = try? JSONDecoder().decode(GroupInvitationGrant.self, from: Data(wire.value.utf8)),
+                  grant.group == wire.group, grant.verified(now: now) else { return false }
+            if wire.op == "inviteGrant" {
+                guard let group = existing, !group.closed, !group.invited, group.owner == sender,
+                      grant.admin.id == sender, grant.broker == own, group.members.contains(own),
+                      group.proposals.contains(where: {
+                          $0.id == grant.request && $0.target == grant.guest && $0.proposer == own && $0.status != "REJECTED"
+                      }), try hasPersonalGroupRoute(grant.guest, own: own) else { return false }
+                try queueGroup(.init(op: "inviteRelay", group: wire.group, value: wire.value), to: grant.guest, own: own)
+                return true
+            }
+            guard grant.guest == own, grant.broker == sender, try hasPersonalGroupRoute(sender, own: own) else { return false }
+            if let group = existing {
+                guard group.owner == grant.admin.id, group.sequence <= grant.revision,
+                      group.invited || group.closed else { return false }
+                if group.sequence == grant.revision && !grant.revoked {
+                    guard group.invited, !group.closed, !group.requested, group.relayRequest == grant.request,
+                          (group.relayExpiresAt ?? 0) < grant.expiresAt else { return false }
+                }
+            }
+            var group = existing ?? GroupSnapshot(id: grant.group, owner: grant.admin.id, title: grant.title, members: [grant.admin.id])
+            group.title = grant.title
+            group.invited = true
+            group.closed = grant.revoked
+            group.requested = false
+            group.sequence = grant.revision
+            group.invitationRevision = grant.revision
+            group.names[grant.admin.id] = grant.admin.name
+            group.relayBroker = grant.broker
+            group.relayRequest = grant.request
+            group.relayExpiresAt = grant.expiresAt
+            group.scopedCredentials = grant.revoked ? [:] : [
+                grant.admin.id: Invitation.prefix + grant.admin.wire(signature: grant.admin.signature).base64URL
+            ]
+            group.activity = .now
+            try saveGroup(group)
+            return true
+        }
+        guard ["inviteRelayAnswer", "inviteGrantAnswer"].contains(wire.op), var group = existing,
+              !group.closed, !group.invited,
+              let answer = try? JSONDecoder().decode(GroupInvitationAnswer.self, from: Data(wire.value.utf8)),
+              answer.group == group.id, answer.admin == group.owner, group.members.contains(answer.broker),
+              !group.members.contains(answer.guest.id), answer.verified(),
+              let proposal = group.proposals.first(where: { $0.id == answer.request && $0.proposer == answer.broker && $0.target == answer.guest.id })
+        else { return false }
+        if wire.op == "inviteRelayAnswer" {
+            guard answer.broker == own, answer.guest.id == sender, ["WAITING", "SENT"].contains(proposal.status) else { return false }
+            try queueGroup(.init(op: "inviteGrantAnswer", group: group.id, value: wire.value), to: group.owner, own: own)
+            return true
+        }
+        guard group.owner == own, sender == proposal.proposer, proposal.status == "SENT", group.pending.contains(proposal.target),
+              proposal.relayVersion == answer.revision, let updated = proposal.updatedAt,
+              (0...GroupInvitationGrant.validity).contains(now - updated),
+              answer.revision >= (group.revoked[proposal.target] ?? 0) else { return false }
+        if answer.accepted {
+            group.scopedCredentials = (group.scopedCredentials ?? [:]).merging([
+                answer.guest.id: Invitation.prefix + answer.guest.wire(signature: answer.guest.signature).base64URL
+            ]) { _, new in new }
+        }
+        let action = GroupWire(op: answer.accepted ? "join" : "declineInvite", group: group.id, version: answer.revision)
+        return try administer(action, group: &group, actor: answer.guest.id, own: own, name: answer.guest.name,
+                              packet: nil, reference: nil, file: nil)
+    }
+
+    func answerGroupRelay(_ id: String, answer: GroupInvitationAnswer, own: String) throws {
+        guard var group = try group(id), group.invited, !group.closed, !group.requested,
+              group.owner == answer.admin, group.relayBroker == answer.broker, group.relayRequest == answer.request,
+              group.invitationRevision == answer.revision, answer.guest.id == own,
+              (group.relayExpiresAt ?? 0) >= Date().millisecondsSinceEpoch,
+              answer.verified(), try hasPersonalGroupRoute(answer.broker, own: own) else { throw ImportError.invalid }
+        try transaction {
+            let value = String(decoding: try encoder.encode(answer), as: UTF8.self)
+            try queueGroup(.init(op: "inviteRelayAnswer", group: id, value: value), to: answer.broker, own: own)
+            group.requested = answer.accepted
+            group.closed = !answer.accepted
+            try saveGroup(group)
+        }
+    }
+
     private func applyGroupPacket(_ event: ChatEvent, sender: String, own: String, personName: String, file: Data?) throws {
         let wire = try GroupWire.parse(event.text)
+        if event.relayInvitationWire != nil {
+            _ = try applyGroupRelay(wire, sender: sender, own: own)
+            return
+        }
         if wire.op == "directPin", let active = Bool(wire.value), wire.version > 0, event.attachment == nil,
            let row = try record(wire.group), row.visible, row.peer == sender {
             row.pinned = active
@@ -2239,7 +2648,7 @@ extension ChatStore {
                 $0.messageId == wire.author && $0.excerpt.utf16.count <= 500 && $0.attachmentName.utf16.count <= 180 ? $0 : nil
             }
             let clamped = GroupWire.Line(id: line.id, author: line.author, name: line.name, text: line.text,
-                                        time: min(line.time, Date().millisecondsSinceEpoch), attachment: line.attachment)
+                                        time: min(line.time, Date().millisecondsSinceEpoch), attachment: line.attachment, album: wire.albumPart(file: event.attachment))
             try saveGroupMessage(.init(line: clamped, packet: event.id, reply: reply, directMesh: true), in: group.id)
             group.activity = .now
             try saveGroup(group)
@@ -2253,6 +2662,12 @@ extension ChatStore {
             row.reactionRevisions[sender] = wire.version
             updateUnseenGroupReaction(&row, actor: sender, own: own, version: wire.version, values: marks, previous: previous)
             try saveGroupMessage(row, in: group.id)
+            return
+        }
+        if ["contactAsk", "contactAccept", "contactDecline"].contains(wire.op), wire.author == sender {
+            guard try acceptsMesh(wire, from: sender, own: own, attachment: event.attachment) else { return }
+            try acceptGroupContact(wire, group: &group, own: own)
+            try saveGroup(group)
             return
         }
         if group.owner == own {
@@ -2281,6 +2696,7 @@ extension ChatStore {
             group.statusRevision = max(group.statusRevision, wire.version)
             group.contactRequests = group.contactRequests.filter { group.members.contains($0.key) }
             group.requestedContacts.formIntersection(group.members)
+            group.resolvedContactRequests = group.resolvedContactRequests?.filter { group.members.contains($0.key) }
         case "delete":
             guard event.attachment == nil else { return }
             group.closed = true
@@ -2309,10 +2725,15 @@ extension ChatStore {
                 }
             var message = existing ?? GroupMessage(line: row)
             message.line = GroupWire.Line(id: row.id, author: row.author, name: row.name, text: row.text,
-                                          time: Self.timelineTime(row.time), attachment: row.attachment)
+                                          time: Self.timelineTime(row.time), attachment: row.attachment, album: wire.albumPart(file: event.attachment))
             message.packet = event.id
             message.reply = reply
             message.pending = false
+            if group.pendingRemovals?.contains(row.id) == true, row.author == own {
+                message.hidden = true
+                try queueGroup(.init(op: "removeLine", group: group.id, author: row.id), to: group.owner, own: own)
+                group.pendingRemovals?.remove(row.id)
+            }
             try saveGroupMessage(message, in: group.id)
         case "memberEvent":
             guard let row = wire.line, row.valid, row.attachment == nil, event.attachment == nil else { return }
@@ -2343,19 +2764,7 @@ extension ChatStore {
             try saveGroupMessage(row, in: group.id)
         case "contactAsk", "contactAccept", "contactDecline":
             guard !group.invited, group.members.contains(wire.author), wire.author != own, event.attachment == nil else { return }
-            if wire.op == "contactDecline" {
-                guard wire.value.isEmpty else { return }
-                group.requestedContacts.remove(wire.author)
-            } else {
-                guard let peer = try? Invitation.parse(wire.value, own: own), peer.id == wire.author else { return }
-                if wire.op == "contactAsk" {
-                    group.contactRequests[wire.author] = wire.value
-                } else {
-                    guard group.requestedContacts.remove(wire.author) != nil else { return }
-                    try addGroupContact(peer, raw: wire.value)
-                    group.contactRequests.removeValue(forKey: wire.author)
-                }
-            }
+            try acceptGroupContact(wire, group: &group, own: own)
         case "inviteDecision":
             guard let index = group.proposals.firstIndex(where: { $0.id == wire.author && $0.proposer == own
                 && wire.members == [$0.target] }), ["SENT", "REJECTED", "ACCEPTED", "DECLINED", "REVOKED"].contains(wire.value)

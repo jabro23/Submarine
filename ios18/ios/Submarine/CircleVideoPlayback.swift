@@ -159,6 +159,7 @@ struct InlineVideoCircle: View {
     let open: (OpenedAttachment, UIImage?) -> Void
     let load: () async throws -> Data?
 
+    @AppStorage("loopHistoryMedia") private var loopHistoryMedia = true
     @AppStorage("videoPorthole") private var porthole = PortholeStyle.thin.rawValue
     @AppStorage("circleBubbles") private var bubbles = CircleBubblesMode.audio.rawValue
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -372,7 +373,7 @@ struct InlineVideoCircle: View {
                 }
             }
 
-            let skipped = max(0, cursor - current.startFrame)
+            let skipped = current.startFrame <= cursor && cursor < current.startFrame + current.frames.count && pageStarted == nil ? cursor - current.startFrame : 0
             previewPage = current
             pageStarted = .now.addingTimeInterval(-Double(skipped) / fps)
             if !previewVisible { withAnimation(.easeInOut(duration: 0.18)) { previewVisible = true } }
@@ -385,6 +386,8 @@ struct InlineVideoCircle: View {
             } else if let next = filling {
                 page = await withTaskCancellationHandler(operation: { await next.value }, onCancel: { next.cancel() })
                 filling = nil
+            } else if loopHistoryMedia && visible && motionPreview && scenePhase == .active {
+                page = await CirclePreviewPage.prepare(generator, digest: digest, start: 0, total: total)
             } else {
                 page = nil
             }

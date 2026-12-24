@@ -116,24 +116,26 @@ struct Invitation: Codable, Equatable, Identifiable {
     }
 
     // Kotlin signs its compact JSON in declaration order, with defaults present.
-    func wire(signature value: String) -> Data {
-        func json(_ text: String) -> String {
-            var output = "\""
-            for scalar in text.unicodeScalars {
-                switch scalar.value {
-                case 34: output += "\\\""
-                case 92: output += "\\\\"
-                case 8: output += "\\b"
-                case 9: output += "\\t"
-                case 10: output += "\\n"
-                case 12: output += "\\f"
-                case 13: output += "\\r"
-                case 0...31: output += String(format: "\\u%04x", scalar.value)
-                default: output.unicodeScalars.append(scalar)
-                }
+    static func jsonString(_ text: String) -> String {
+        var output = "\""
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 34: output += "\\\""
+            case 92: output += "\\\\"
+            case 8: output += "\\b"
+            case 9: output += "\\t"
+            case 10: output += "\\n"
+            case 12: output += "\\f"
+            case 13: output += "\\r"
+            case 0...31: output += String(format: "\\u%04x", scalar.value)
+            default: output.unicodeScalars.append(scalar)
             }
-            return output + "\""
         }
+        return output + "\""
+    }
+
+    func wire(signature value: String) -> Data {
+        let json = Self.jsonString
         let fields = [
             "\"version\":\(version)", "\"fingerprint\":\(json(fingerprint))",
             "\"name\":\(json(name))", "\"hosts\":[\(hosts.map(json).joined(separator: ","))]",

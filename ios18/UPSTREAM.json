@@ -7,7 +7,9 @@
   "archiveSha256": "7b892ec21629ad8b3dfb0a8b5fae68203bdc57438fe56a9377bc1e2ca809f3e9",
   "snapshot": "source",
   "iosMinimum": "18.0",
-  "migrationTarget": "0.3.153",
-  "migrationStatus": "in-progress",
-  "iosVersion": "0.3.160"
+  "migrationTarget": "0.3.172",
+  "migrationStatus": "partial-verified",
+  "iosVersion": "0.3.172",
+  "androidReferenceCommit": "b0764c4",
+  "androidReferenceVersionCode": 1579
 }

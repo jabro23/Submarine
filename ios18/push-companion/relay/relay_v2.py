@@ -334,11 +334,11 @@ def ingest_slot(db, relay, enc, device, kind, slot, now=None):
 def ready_pushes(db, now, active_devices=()):
     db.execute("DELETE FROM v2_push WHERE expires<=?", (now,))
     pause = db.execute("SELECT value FROM v2_meta WHERE key='fcm_pause'").fetchone()
-    excluded = ""
     if pause and int(pause[0]) > now:
-        excluded = " AND device IN (SELECT device FROM v2_devices WHERE token LIKE 'web|%')"
+        return []
+    excluded = ""
     if active_devices:
-        excluded += " AND device NOT IN (" + ",".join("?" for _ in active_devices) + ")"
+        excluded = " AND device NOT IN (" + ",".join("?" for _ in active_devices) + ")"
     rows = []
     for condition in ("kind='call'","kind!='call'"):
         rows.extend(db.execute("SELECT * FROM v2_push WHERE due<=? AND "+condition+excluded+
@@ -377,7 +377,7 @@ def send_push(config, sender, job, token, now):
 def finish_push(db, job, token, outcome, now):
     result, delay = outcome
     key = (job["device"],job["kind"])
-    if result == "quota" and not token.startswith(web_push.PREFIX):
+    if result == "quota":
         pause = db.execute("SELECT value FROM v2_meta WHERE key='fcm_pause'").fetchone()
         until = max(int(pause[0]) if pause else 0,now+int(delay*1000))
         db.execute("INSERT OR REPLACE INTO v2_meta VALUES ('fcm_pause',?)",(str(until),))
@@ -664,7 +664,7 @@ def issue_tickets(config, db, remote, account, info, folder, count):
 def admin_devices(db, now):
     rows = db.execute("""
         SELECT d.device,d.profile,d.deadline,d.token IS NOT NULL AS registered,
-               CASE WHEN d.token LIKE 'web|%' THEN 'web' WHEN d.token LIKE 'ios|%' THEN 'ios' ELSE 'android' END AS platform,
+               CASE WHEN d.token LIKE 'web|%' THEN 'ios' WHEN d.token LIKE 'ios|%' THEN 'ios' ELSE 'android' END AS platform,
                wake.count AS wake,call.count AS call,stats.name,stats.model
         FROM v2_devices d
         LEFT JOIN v2_delivery_totals wake ON wake.device=d.device AND wake.kind='wake'
@@ -673,7 +673,7 @@ def admin_devices(db, now):
         ORDER BY d.deadline DESC,d.device
     """)
     return [{"id": row["device"], "until": row["deadline"],
-             **({"platform":row["platform"]} if row["platform"] != "android" else {}),
+             **({"platform":"ios"} if row["platform"] == "ios" else {}),
              "status": ("expired" if row["deadline"] <= now else
                         "registered" if row["registered"] else "pending"),
              "wake": row["wake"] or 0, "call": row["call"] or 0,

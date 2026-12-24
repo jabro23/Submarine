@@ -571,6 +571,7 @@ struct ConversationJumpButtons: View {
     let jumpToReaction: () -> Void
     var attachments = 0
     var jumpToAttachment: () -> Void = {}
+    var jumpToUnread: (() -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -585,9 +586,13 @@ struct ConversationJumpButtons: View {
                                     count: reactions, emphasized: true, action: jumpToReaction)
                     .transition(appearance)
             }
-            if showLatest {
-                FloatingCountButton(title: unread > 0 ? "К новым сообщениям" : "К последним сообщениям",
-                                    icon: "arrow.down", count: unread, action: jumpToLatest)
+            if unread > 0, let jumpToUnread {
+                FloatingCountButton(title: "К непрочитанным сообщениям", icon: showLatest ? "arrow.down" : "arrow.up",
+                                    count: unread, emphasized: true, action: jumpToUnread)
+                    .transition(appearance)
+            } else if showLatest {
+                FloatingCountButton(title: "К последним сообщениям",
+                                    icon: "arrow.down", count: 0, action: jumpToLatest)
                     .transition(appearance)
             }
         }
@@ -605,6 +610,8 @@ struct ConversationJumpButtons: View {
 @Observable
 final class ConversationRowVisibility {
     @ObservationIgnored private(set) var visible = Set<String>()
+    @ObservationIgnored var rowFrames: [String: CGRect] = [:]
+    @ObservationIgnored var scrollY: CGFloat = 0
     private var reactionRevision = 0
 
     func setVisible(_ isVisible: Bool, id: String, hasPendingReaction: Bool) {
@@ -612,9 +619,25 @@ final class ConversationRowVisibility {
         if changed && hasPendingReaction { reactionRevision &+= 1 }
     }
 
+    func leadingRow(header: CGFloat) -> (String, CGRect)? {
+        rowFrames.filter { $0.value.height > 0 && $0.value.maxY > header }
+            .min { $0.value.minY < $1.value.minY }
+    }
+
     func containsForReaction(_ id: String) -> Bool {
         _ = reactionRevision
         return visible.contains(id)
+    }
+}
+
+extension View {
+    func trackHistoryPosition(id: String, tracker: ConversationRowVisibility) -> some View {
+        self.onGeometryChange(for: CGRect.self) { geometry in
+            geometry.frame(in: .scrollView(axis: .vertical))
+        } action: { frame in
+            tracker.rowFrames[id] = frame
+        }
+        .onDisappear { tracker.rowFrames[id] = nil }
     }
 }
 
@@ -704,6 +727,15 @@ extension View {
     func onConversationMediaVisibility(_ threshold: CGFloat, change: @escaping (Bool) -> Void) -> some View {
         modifier(ConversationMediaVisibility(threshold: threshold, changed: change))
     }
+
+    func observeConversationHistoryTail(_ change: @escaping (Bool) -> Void) -> some View {
+        overlay(alignment: .bottom) {
+            Color.clear.frame(height: 1)
+                .onConversationMediaVisibility(0.5, change: change)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
 }
 
 @MainActor
@@ -733,27 +765,31 @@ private struct ChatVisibleRead: ViewModifier {
     let observe: (Bool) -> Void
     let mark: () -> Void
     @Environment(\.scenePhase) private var phase
-    @State private var visible = false
+    @State private var geometryVisible = false
+    @State private var scrollVisible = false
+
+    private var visible: Bool { geometryVisible || scrollVisible }
 
     func body(content: Content) -> some View {
         content
             .onGeometryChange(for: Bool.self) { geometry in
                 let coordinateSpace = NamedCoordinateSpace.scrollView(axis: .vertical)
                 guard let scrollBounds = geometry.bounds(of: coordinateSpace) else { return false }
+                let row = geometry.frame(in: coordinateSpace)
                 let viewport = ConversationMediaViewport(topInset: topInset, bottomInset: bottomInset)
-                return viewport.contains(geometry.frame(in: coordinateSpace), in: scrollBounds, threshold: 0.35)
-            } action: { shown in
-                visible = shown
-                observe(shown)
-            }
+                return viewport.contains(row, in: scrollBounds, threshold: 0.35)
+            } action: { geometryVisible = $0 }
+            .onScrollVisibilityChange(threshold: 0.65) { scrollVisible = $0 }
+            .onChange(of: visible, initial: true) { _, shown in observe(shown) }
             .onDisappear {
-                visible = false
+                geometryVisible = false
+                scrollVisible = false
                 observe(false)
             }
             .task(id: visible && settled && phase == .active ? token : nil) {
                 guard visible, settled, phase == .active, token != nil else { return }
-                do { try await Task.sleep(for: .milliseconds(400)) }
-                catch { return }
+                do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+                guard visible, settled, phase == .active else { return }
                 mark()
             }
     }
@@ -994,6 +1030,16 @@ extension View {
     func fitConversationHistory(_ layout: ConversationHistoryLayout) -> some View {
         modifier(ConversationHistoryInsets(viewportHeight: layout.viewportHeight, topPadding: layout.topPadding,
                                           composerHeight: layout.fadeDepth))
+    }
+}
+
+struct ConversationEndJump: Equatable {
+    private(set) var generation = 0
+    private(set) var interruptsScroll = false
+
+    mutating func request(interruptingScroll: Bool = false) {
+        generation &+= 1
+        interruptsScroll = interruptingScroll
     }
 }
 

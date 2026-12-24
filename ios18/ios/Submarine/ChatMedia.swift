@@ -548,16 +548,17 @@ struct FloatingVoicePlayer: View {
                         symbol: playback.playing ? "pause.fill" : "play.fill") { playback.toggleCurrent() }
                 control("Следующая запись", symbol: "forward.end.fill", enabled: playback.hasNext) { playback.skip(1) }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(playback.title).font(colors.font(.caption, weight: .semibold)).lineLimit(1)
+                    Text(playback.title).font(colors.font(.caption, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.65)
                     TimelineView(.periodic(from: .now, by: 0.25)) { _ in
                         Text("−\(stamp(ceil(playback.duration - playback.position))) / \(stamp(ceil(playback.duration)))")
-                            .font(.caption2.monospacedDigit()).foregroundStyle(colors.accent)
+                            .font(.caption2.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(colors.accent)
                     }
                 }
                 Spacer(minLength: 0)
                 control("Закрыть плеер", symbol: "xmark", action: playback.close)
             }
             .padding(.horizontal, 4)
+            .frame(height: 46)
             .background {
                 ZStack {
                     Color.clear.oceanGlass(in: Capsule(), tint: colors.raised, role: .panel)
@@ -1172,8 +1173,9 @@ struct RadiogramPlayer: View {
     @AppStorage("radiogramDisplay") private var display = "sonar"
     @AppStorage("radiogramGlow") private var glow = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.conversationMediaViewport) private var viewport
-    @State private var visible = false
+    @State private var segmentStarted: TimeInterval?
+    @State private var segmentDuration = 0
+    @State private var segmentSpeed = 1.5
     @State private var playback: Task<Void, Never>?
     @State private var player: AVAudioPlayer?
     @State private var showText = false
@@ -1223,12 +1225,7 @@ struct RadiogramPlayer: View {
                 .background(screen, in: RoundedRectangle(cornerRadius: 11))
                 .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(signalColor.opacity(0.22)) }
                 .clipShape(RoundedRectangle(cornerRadius: 11))
-            if showText || revealed > 0 {
-                Text(transcript)
-                    .font(.system(.footnote, design: display == "receiver" ? .default : .monospaced))
-                    .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(6).background(screen, in: RoundedRectangle(cornerRadius: 8))
-            }
+            transcriptPanel
             HStack(spacing: 8) {
                 Button {
                     if playback != nil { stop() } else { start() }
@@ -1240,17 +1237,19 @@ struct RadiogramPlayer: View {
                         .background(metal[0], in: Circle())
                         .overlay { Circle().strokeBorder(signalColor.opacity(0.56)) }
                 }.buttonStyle(.plain)
+                    .disabled(decoded.isEmpty)
+                    .opacity(decoded.isEmpty ? 0.6 : 1)
                     .accessibilityLabel(playback == nil ? "Воспроизвести радиограмму" : "Пауза")
-                VStack {
-                    ProgressView(value: Double(elapsed), total: Double(max(1, total))).tint(signalColor)
-                    Text("\(clock(elapsed)) / \(clock(total))").font(.caption2.monospacedDigit())
-                }
+                progressMeter
                 Button(speedLabel(speed)) { speed = speed == 1 ? 1.5 : speed == 1.5 ? 2 : 1 }
                     .font(.caption.monospaced())
+                    .frame(width: 38)
+                    .lineLimit(1)
             }
             Button(showText ? "Скрыть текст" : "Показать текст") { showText.toggle() }.font(.caption)
             if !issue.isEmpty { Text(issue).font(.caption).foregroundStyle(.secondary) }
         }
+        .frame(minWidth: 180, idealWidth: 236, maxWidth: 236)
         .padding(11)
         .foregroundStyle(ink)
         .tint(signalColor)
@@ -1282,11 +1281,10 @@ struct RadiogramPlayer: View {
             }
         }
         .onConversationMediaVisibility(0.20) { shown in
-            visible = shown
             if !shown { stop() }
         }
-        .task(id: viewport == nil || visible ? text : nil) {
-            guard (viewport == nil || visible), decoded.isEmpty else { return }
+        .task(id: text) {
+            guard decoded.isEmpty else { return }
             let value = text
             let segments = await Task.detached(priority: .utility) { MorseTimings.encode(value) }.value
             guard !Task.isCancelled else { return }
@@ -1304,19 +1302,68 @@ struct RadiogramPlayer: View {
         .onDisappear { stop() }
     }
 
-    private var transcript: AttributedString {
-        let visible = showText ? text[...] : text.prefix(revealed)
-        guard let activeLetter, let start = visible.index(visible.startIndex, offsetBy: activeLetter, limitedBy: visible.endIndex),
+    private var transcriptPanel: some View {
+        Group {
+            if showText {
+                ScrollView {
+                    Text(transcript(full: true))
+                        .font(.system(.footnote, design: receiver ? .default : .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(height: 76)
+            } else {
+                // Keep the receiver's text area fixed throughout playback.
+                Text(transcript(full: false))
+                    .font(.system(.footnote, design: receiver ? .default : .monospaced))
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: 34, alignment: .topLeading)
+                    .clipped()
+            }
+        }
+        .padding(6)
+        .background(screen, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func transcript(full: Bool) -> AttributedString {
+        let end = full ? text.count : min(text.count, revealed)
+        let offset = full ? 0 : max(0, end - 46)
+        let visible = text.dropFirst(offset).prefix(end - offset)
+        guard let activeLetter, activeLetter >= offset,
+              let start = visible.index(visible.startIndex, offsetBy: activeLetter - offset, limitedBy: visible.endIndex),
               start < visible.endIndex else { return AttributedString(visible) }
-        let end = visible.index(after: start)
-        var playing = AttributedString(visible[start..<end])
+        let endIndex = visible.index(after: start)
+        var playing = AttributedString(visible[start..<endIndex])
         playing.backgroundColor = signalColor
         playing.foregroundColor = .black
-        return AttributedString(visible[..<start]) + playing + AttributedString(visible[end...])
+        return AttributedString(visible[..<start]) + playing + AttributedString(visible[endIndex...])
+    }
+
+    private var progressMeter: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 20, paused: playback == nil || reduceMotion)) { _ in
+            let part = segmentStarted.map { min(Double(segmentDuration), max(0, (ProcessInfo.processInfo.systemUptime - $0) * 1000 * segmentSpeed)) } ?? 0
+            let progress = total > 0 ? min(1, max(0, (Double(elapsed) + part) / Double(total))) : 0
+            VStack(spacing: 5) {
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(signalColor.opacity(0.15))
+                        Capsule().fill(signalColor).frame(width: proxy.size.width * progress)
+                    }
+                }
+                .frame(height: 5)
+                .clipShape(Capsule())
+                Text("\(clock(elapsed + Int(part))) / \(clock(total))")
+                    .font(.caption2.monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }.frame(maxWidth: .infinity)
+                .accessibilityLabel("Прогресс радиограммы")
+                .accessibilityValue("\(Int(progress * 100))%")
+        }
     }
 
     private var scope: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: playback == nil || reduceMotion)) { frame in
+        TimelineView(.animation(minimumInterval: 1.0 / 20, paused: playback == nil || reduceMotion)) { frame in
             let time = playback == nil || reduceMotion ? 0 : frame.date.timeIntervalSinceReferenceDate
             Canvas { canvas, size in
                 func stroke(_ start: CGPoint, _ end: CGPoint, opacity: Double, width: Double = 1) {
@@ -1385,16 +1432,22 @@ struct RadiogramPlayer: View {
     }
 
     private func start() {
-        guard !waveform.isEmpty, viewport == nil || visible else { return }
+        guard !waveform.isEmpty, playback == nil else { return }
         if playIndex >= waveform.count { playIndex = 0; elapsed = 0; revealed = 0 }
         issue = ""
         playback = Task {
-            defer { playback = nil; pulse = false; activeLetter = nil }
+            defer { playback = nil; pulse = false; activeLetter = nil; segmentStarted = nil }
             do {
-                try AVAudioSession.sharedInstance().setCategory(.playback)
-                try AVAudioSession.sharedInstance().setActive(true)
-                let dot = try AVAudioPlayer(data: Self.tone(milliseconds: 80, frequency: frequency))
-                let dash = try AVAudioPlayer(data: Self.tone(milliseconds: 240, frequency: frequency))
+                let toneFrequency = frequency
+                let samples = try await Task.detached(priority: .userInitiated) {
+                    try AVAudioSession.sharedInstance().setCategory(.playback)
+                    try AVAudioSession.sharedInstance().setActive(true)
+                    return (Self.tone(milliseconds: 80, frequency: toneFrequency),
+                            Self.tone(milliseconds: 240, frequency: toneFrequency))
+                }.value
+                try Task.checkCancellation()
+                let dot = try AVAudioPlayer(data: samples.0)
+                let dash = try AVAudioPlayer(data: samples.1)
                 for sound in [dot, dash] {
                     sound.enableRate = true
                     sound.volume = Float(volume / 30)
@@ -1404,16 +1457,20 @@ struct RadiogramPlayer: View {
                 while playIndex < waveform.count {
                     try Task.checkCancellation()
                     let segment = waveform[playIndex]
+                    segmentDuration = segment.duration
+                    segmentSpeed = speed
+                    segmentStarted = ProcessInfo.processInfo.systemUptime
                     pulse = segment.sound
                     activeLetter = segment.letter
                     if let letter = segment.letter { revealed = max(revealed, letter + 1) }
                     if segment.sound {
                         player = segment.duration == 80 ? dot : dash
-                        player?.rate = Float(speed)
+                        player?.rate = Float(segmentSpeed)
                         player?.currentTime = 0
                         player?.play()
                     }
-                    try await Task.sleep(for: .milliseconds(Int(Double(segment.duration) / speed)))
+                    try await Task.sleep(for: .milliseconds(Int(Double(segment.duration) / segmentSpeed)))
+                    segmentStarted = nil
                     elapsed += segment.duration
                     if let reveal = segment.reveal { revealed = reveal }
                     playIndex += 1
@@ -1430,7 +1487,7 @@ struct RadiogramPlayer: View {
         player?.stop()
     }
 
-    private static func tone(milliseconds: Int, frequency: Double) -> Data {
+    nonisolated private static func tone(milliseconds: Int, frequency: Double) -> Data {
         let rate = 8000
         let samples = rate * milliseconds / 1000
         var data = Data()

@@ -531,17 +531,23 @@ struct DirectRouteDiagnostics: View {
     }
 }
 
+@MainActor private enum VPNNoticeHistory {
+    static var shown = Set<String>()
+}
+
 struct VPNNotice: View {
     @ObservedObject var network: NetworkDiagnostics
     var calling = false
     @AppStorage("warnActiveVPN") private var enabled = true
+    let noticeID: String
     @State private var shown = false
     @State private var seconds = 0
     private var colors = OceanColors()
 
-    init(network: NetworkDiagnostics, calling: Bool = false) {
+    init(network: NetworkDiagnostics, calling: Bool = false, noticeID: String = "") {
         self.network = network
         self.calling = calling
+        self.noticeID = noticeID
     }
 
     var body: some View {
@@ -572,8 +578,9 @@ struct VPNNotice: View {
         }
         .animation(.easeOut(duration: 0.2), value: seconds > 0)
         .task(id: enabled && network.vpnDetected) {
-            guard enabled && network.vpnDetected, !shown else { seconds = 0; return }
+            guard enabled && network.vpnDetected, !shown, !VPNNoticeHistory.shown.contains(noticeID) else { seconds = 0; return }
             shown = true
+            if !noticeID.isEmpty { VPNNoticeHistory.shown.insert(noticeID) }
             seconds = 5
             while seconds > 0 {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }

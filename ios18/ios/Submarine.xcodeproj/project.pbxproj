@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		F00AFA000000000000000011 /* ProfileArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00AFA000000000000000012 /* ProfileArchive.swift */; };
 		F00AFA000000000000000001 /* AttachmentVault.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00AFA000000000000000002 /* AttachmentVault.swift */; };
 		037D1340437CB8AAEBFA3C28 /* PublicGroupJoin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C34BA78469D2CBE0A5E24C4 /* PublicGroupJoin.swift */; };
 		05DA0885A9FA756727A95B6C /* PythonAnywhereHosting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 574C7E5EE2A734A3B720F1AC /* PythonAnywhereHosting.swift */; };
@@ -99,6 +100,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		F00AFA000000000000000012 /* ProfileArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileArchive.swift; sourceTree = "<group>"; };
 		F00AFA000000000000000002 /* AttachmentVault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentVault.swift; sourceTree = "<group>"; };
 		04C6957573825E888B3604B7 /* PushNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushNotifications.swift; sourceTree = "<group>"; };
 		064826558126B021014D750E /* CircleVideoPlayback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CircleVideoPlayback.swift; sourceTree = "<group>"; };
@@ -199,6 +201,7 @@
 				565EEB5472942A07BCA560DF /* ChatMedia.swift */,
 				246D5164BCD762801F339A71 /* ChatStore.swift */,
 				F00AFA000000000000000002 /* AttachmentVault.swift */,
+				F00AFA000000000000000012 /* ProfileArchive.swift */,
 				88A916E4579BD980E1FD337A /* ChatView.swift */,
 				486909A2F093A956155727B9 /* CircleCamera.swift */,
 				DDF71B3C85F52DF1DFAE8937 /* CirclePorthole.swift */,
@@ -438,6 +441,7 @@
 				D74CE9EC6AC771E52BDCFB9C /* ChatMedia.swift in Sources */,
 				A4A5F077233B78C315260646 /* ChatStore.swift in Sources */,
 				F00AFA000000000000000001 /* AttachmentVault.swift in Sources */,
+				F00AFA000000000000000011 /* ProfileArchive.swift in Sources */,
 				B0FD9A07D55AAA8692175E59 /* ChatView.swift in Sources */,
 				BECA73075618F69211B7DD66 /* CircleCamera.swift in Sources */,
 				BB8330BA081335C20DDC27E2 /* CirclePorthole.swift in Sources */,
@@ -562,14 +566,14 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(SUBMARINE_WIDGETS_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = MacroWidgets/Entitlements.plist;
-				CURRENT_PROJECT_VERSION = 160;
+				CURRENT_PROJECT_VERSION = 172;
 				INFOPLIST_FILE = MacroWidgets/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.3.160;
+				MARKETING_VERSION = 0.3.172;
 				PRODUCT_BUNDLE_IDENTIFIER = app.submarine.ios.widgets;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -583,14 +587,14 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(SUBMARINE_WIDGETS_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = MacroWidgets/Entitlements.plist;
-				CURRENT_PROJECT_VERSION = 160;
+				CURRENT_PROJECT_VERSION = 172;
 				INFOPLIST_FILE = MacroWidgets/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.3.160;
+				MARKETING_VERSION = 0.3.172;
 				PRODUCT_BUNDLE_IDENTIFIER = app.submarine.ios.widgets;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -605,7 +609,7 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(SUBMARINE_APNS_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "Submarine-APNs-and-Widgets.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 160;
+				CURRENT_PROJECT_VERSION = 172;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"\"XWingBridge\"",
@@ -615,7 +619,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.3.160;
+				MARKETING_VERSION = 0.3.172;
 				PRODUCT_BUNDLE_IDENTIFIER = app.submarine.ios;
 				SDKROOT = iphoneos;
 				SUBMARINE_APNS_ENVIRONMENT = production;
@@ -632,7 +636,7 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(SUBMARINE_APNS_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "Submarine-APNs-and-Widgets.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 160;
+				CURRENT_PROJECT_VERSION = 172;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited) $(SRCROOT)/../kmp-port/shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)",
@@ -644,7 +648,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.3.160;
+				MARKETING_VERSION = 0.3.172;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-framework",
@@ -665,14 +669,14 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(SUBMARINE_WIDGETS_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = MacroWidgets/Entitlements.plist;
-				CURRENT_PROJECT_VERSION = 160;
+				CURRENT_PROJECT_VERSION = 172;
 				INFOPLIST_FILE = MacroWidgets/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.3.160;
+				MARKETING_VERSION = 0.3.172;
 				PRODUCT_BUNDLE_IDENTIFIER = app.submarine.ios.widgets;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -813,7 +817,7 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(SUBMARINE_APNS_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "Submarine-APNs-and-Widgets.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 160;
+				CURRENT_PROJECT_VERSION = 172;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"\"XWingBridge\"",
@@ -823,7 +827,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.3.160;
+				MARKETING_VERSION = 0.3.172;
 				PRODUCT_BUNDLE_IDENTIFIER = app.submarine.ios;
 				SDKROOT = iphoneos;
 				SUBMARINE_APNS_ENVIRONMENT = development;

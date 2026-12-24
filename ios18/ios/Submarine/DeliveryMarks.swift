@@ -14,7 +14,7 @@ enum DeliveryStyle: String, CaseIterable, Identifiable {
 }
 
 enum DeliveryStage: CaseIterable, Identifiable {
-    case queued, directSending, diskSending, uploaded, delivered, read
+    case queued, directSending, diskSending, partial, uploaded, delivered, read
     var id: Self { self }
 
     var label: String {
@@ -22,6 +22,7 @@ enum DeliveryStage: CaseIterable, Identifiable {
         case .queued: "В очереди"
         case .directSending: "Через WebRTC"
         case .diskSending: "Отправляется через Диск"
+        case .partial: "Частично доставлено"
         case .uploaded: "На Диске"
         case .delivered: "Доставлено"
         case .read: "Прочитано"
@@ -33,6 +34,7 @@ enum DeliveryStage: CaseIterable, Identifiable {
         case .queued: "Сообщение сохранено на устройстве и ждёт отправки."
         case .directSending: "Сообщение передаётся по прямому соединению."
         case .diskSending: "Приложение загружает зашифрованное сообщение на Яндекс Диск."
+        case .partial: "Часть участников получила сообщение. Ожидаем остальных."
         case .uploaded: "Диск принял сообщение. Подтверждение от собеседника ещё не получено."
         case .delivered: "Приложение собеседника сохранило сообщение и подтвердило доставку."
         case .read: "Приложение собеседника подтвердило прочтение."
@@ -63,7 +65,7 @@ struct DeliveryMark: View {
             case .text:
                 Text(stage.label).lineLimit(1)
             case .bubbles:
-                if stage.inTransit && !reduceMotion {
+                if (stage.inTransit || stage == .queued) && !reduceMotion {
                     TimelineView(.animation(minimumInterval: 1.0 / 20)) { time in
                         bubble.opacity(0.675 + 0.325 * cos(time.date.timeIntervalSinceReferenceDate * .pi))
                     }
@@ -84,7 +86,7 @@ struct DeliveryMark: View {
                     }
                     .frame(width: 17, height: 14)
                 } else {
-                    Image(systemName: stage == .uploaded ? "checkmark"
+                    Image(systemName: (stage == .uploaded || stage == .partial) ? "checkmark"
                           : stage == .directSending && showDirect ? "globe" : "clock")
                         .foregroundStyle(stage.inTransit ? ink : colors.secondary)
                 }
@@ -97,11 +99,11 @@ struct DeliveryMark: View {
 
     private var ink: Color {
         switch stage {
-        case .queued: .gray
-        case .directSending: showDirect ? Color(red: 0.16, green: 0.71, blue: 0.96) : colors.secondary
-        case .diskSending, .uploaded: Color(red: 0.84, green: 0.61, blue: 0.13)
+        case .queued: Color.gray
+        case .directSending: Color(rgb: 0x29B6F6)
+        case .diskSending, .partial, .uploaded: Color(rgb: 0xD69C22)
         case .delivered: colors.scheme == .light ? Color(rgb: 0x7947D0) : Color(rgb: 0xB793F6)
-        case .read: Color(red: 0.15, green: 0.61, blue: 0.33)
+        case .read: Color(rgb: 0x269B53)
         }
     }
 }

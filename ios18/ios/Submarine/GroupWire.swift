@@ -11,6 +11,13 @@ struct GroupWire: Codable, Equatable {
     var version: Int64 = 0
     var author = ""
 
+    struct AlbumPart: Codable, Equatable {
+        let id: String
+        let position: Int
+        var valid: Bool { ChatEvent.validID(id) && (0...9).contains(position) }
+        var token: String { "album:\(id):\(position)" }
+    }
+
     struct Line: Codable, Equatable, Identifiable {
         let id: String
         let author: String
@@ -19,10 +26,12 @@ struct GroupWire: Codable, Equatable {
         let time: Int64
         var attachment: ChatEvent.AttachmentReference?
         var system: Bool?
+        var album: AlbumPart? = nil
 
         var valid: Bool {
             ChatEvent.validID(id) && GroupWire.validMember(author) && (1...32).contains(name.utf16.count)
                 && text.utf16.count <= 3_000 && time > 0 && system != true
+                && (album == nil || (album?.valid == true && attachment?.isAlbumPhoto == true))
         }
     }
 
@@ -52,6 +61,25 @@ struct GroupWire: Codable, Equatable {
               version >= 0, version < Int64.max - 1, members.count <= 100 else { throw ImportError.invalid }
     }
 
+    func albumPart(file: ChatEvent.AttachmentReference?) -> AlbumPart? {
+        guard ["say", "line", "meshLine"].contains(op), file?.isAlbumPhoto == true else { return nil }
+        let tokens = members.filter { $0.hasPrefix("album:") }
+        guard tokens.count == 1, let token = tokens.first else { return nil }
+        let fields = token.split(separator: ":", omittingEmptySubsequences: false)
+        guard fields.count == 3, let position = Int(fields[2]) else { return nil }
+        let part = AlbumPart(id: String(fields[1]), position: position)
+        return part.valid ? part : nil
+    }
+
+    var forTransport: GroupWire {
+        guard var row = line, let part = row.album else { return self }
+        row.album = nil
+        var packet = self
+        packet.line = row
+        if op == "line" || op == "meshLine" { packet.members = [part.token] }
+        return packet
+    }
+
     static func parse(_ text: String) throws -> Self {
         try JSONDecoder().decode(Self.self, from: Data(text.utf8))
     }
@@ -72,9 +100,81 @@ struct GroupWire: Codable, Equatable {
 }
 
 extension ChatEvent {
-    var meshWire: GroupWire? {
-        guard kind == "GROUP", let wire = try? GroupWire.parse(text), ["meshLine", "meshReaction"].contains(wire.op) else { return nil }
+    var relayInvitationWire: GroupWire? {
+        guard kind == "GROUP", attachment == nil, let wire = try? GroupWire.parse(text),
+              ["inviteGrant", "inviteRelay", "inviteRelayAnswer", "inviteGrantAnswer"].contains(wire.op) else { return nil }
         return wire
+    }
+
+    var meshWire: GroupWire? {
+        guard kind == "GROUP", let wire = try? GroupWire.parse(text), ["meshLine", "meshReaction"].contains(wire.op) || (["contactAsk", "contactAccept", "contactDecline"].contains(wire.op) && wire.author == origin) else { return nil }
+        return wire
+    }
+}
+
+struct GroupInvitationGrant: Codable, Equatable {
+    static let validity: Int64 = 7 * 24 * 60 * 60 * 1000
+    let group: String
+    let title: String
+    let request: String
+    let broker: String
+    let guest: String
+    let revision: Int64
+    let expiresAt: Int64
+    let admin: Invitation
+    var revoked = false
+    var signature = ""
+
+    func signedBytes() -> Data {
+        let q = Invitation.jsonString
+        let fields = [
+            "\"group\":\(q(group))", "\"title\":\(q(title))", "\"request\":\(q(request))",
+            "\"broker\":\(q(broker))", "\"guest\":\(q(guest))", "\"revision\":\(revision)",
+            "\"expiresAt\":\(expiresAt)", "\"admin\":\(String(decoding: admin.wire(signature: admin.signature), as: UTF8.self))",
+            "\"revoked\":\(revoked ? "true" : "false")", "\"signature\":\"\""
+        ]
+        return Data(("submarine/group-invitation/v1\n{" + fields.joined(separator: ",") + "}").utf8)
+    }
+
+    func verified(now: Int64) -> Bool {
+        guard ChatEvent.validID(group), ChatEvent.validID(request), (1...64).contains(title.utf16.count),
+              GroupWire.validMember(broker), GroupWire.validMember(guest), Set([broker, guest, admin.id]).count == 3,
+              revision > 0, revision < Int64.max - 1, (now...now + Self.validity + 300_000).contains(expiresAt),
+              admin.version == 2, let signature = Data(base64Encoded: signature) else { return false }
+        let raw = Invitation.prefix + admin.wire(signature: admin.signature).base64URL
+        guard (try? Invitation.parse(raw, own: "")) != nil else { return false }
+        return (try? admin.verifies(signature, data: signedBytes())) == true
+    }
+}
+
+struct GroupInvitationAnswer: Codable, Equatable {
+    let group: String
+    let request: String
+    let broker: String
+    let admin: String
+    let revision: Int64
+    let guest: Invitation
+    let accepted: Bool
+    var signature = ""
+
+    func signedBytes() -> Data {
+        let q = Invitation.jsonString
+        let fields = [
+            "\"group\":\(q(group))", "\"request\":\(q(request))", "\"broker\":\(q(broker))",
+            "\"admin\":\(q(admin))", "\"revision\":\(revision)",
+            "\"guest\":\(String(decoding: guest.wire(signature: guest.signature), as: UTF8.self))",
+            "\"accepted\":\(accepted ? "true" : "false")", "\"signature\":\"\""
+        ]
+        return Data(("submarine/group-invitation-answer/v1\n{" + fields.joined(separator: ",") + "}").utf8)
+    }
+
+    func verified() -> Bool {
+        guard ChatEvent.validID(group), ChatEvent.validID(request), GroupWire.validMember(admin),
+              GroupWire.validMember(broker), Set([broker, admin, guest.id]).count == 3, guest.version == 2,
+              revision > 0, revision < Int64.max - 1, let signature = Data(base64Encoded: signature) else { return false }
+        let raw = Invitation.prefix + guest.wire(signature: guest.signature).base64URL
+        guard (try? Invitation.parse(raw, own: "")) != nil else { return false }
+        return (try? guest.verifies(signature, data: signedBytes())) == true
     }
 }
 
@@ -98,6 +198,8 @@ struct GroupSnapshot: Codable, Equatable, Identifiable {
     var revoked: [String: Int64] = [:]
     var contactRequests: [String: String] = [:]
     var requestedContacts: Set<String> = []
+    var resolvedContactRequests: [String: String]?
+    var pendingRemovals: Set<String>?
     var proposals: [GroupProposal] = []
     var avatarEvent: String?
     var wallpaperEvent: String?
@@ -106,6 +208,9 @@ struct GroupSnapshot: Codable, Equatable, Identifiable {
     var publicLinks: [PublicGroupLink]?
     var publicApplication: PublicGroupApplication?
     var publicDecisions: [PublicGroupDecision]?
+    var relayBroker: String?
+    var relayRequest: String?
+    var relayExpiresAt: Int64?
     var scopedCredentials: [String: String]?
     var progressivePeers: Set<String>?
     var progressiveProbes: Set<String>?
@@ -131,6 +236,9 @@ struct GroupProposal: Codable, Equatable, Identifiable {
     let target: String
     let name: String
     var status = "WAITING"
+    var relayAvailable: Bool?
+    var relayVersion: Int64?
+    var updatedAt: Int64?
 }
 
 struct GroupMessage: Codable, Equatable, Identifiable {

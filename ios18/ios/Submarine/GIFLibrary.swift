@@ -264,15 +264,18 @@ private actor GIFFrameDecoder {
 struct GIFPlayer: View {
     private let bytes: Data
     private let animated: Bool
+    private let paused: Bool
     private let loop: Bool
     private let restart: Int
     private let cornerRadius: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var frame: UIImage?
+    @State private var progress: Progress?
 
-    init(bytes: Data, animated: Bool = true, loop: Bool = true, restart: Int = 0, cornerRadius: CGFloat = 0) {
+    init(bytes: Data, animated: Bool = true, paused: Bool = false, loop: Bool = true, restart: Int = 0, cornerRadius: CGFloat = 0) {
         self.bytes = bytes
         self.animated = animated
+        self.paused = paused
         self.loop = loop
         self.restart = restart
         self.cornerRadius = cornerRadius
@@ -282,9 +285,22 @@ struct GIFPlayer: View {
         let bytes: Data
         let animated: Bool
         let restart: Int
+        let loop: Bool
+    }
+
+    private struct PlaybackTask: Equatable {
+        let playback: Playback
+        let paused: Bool
+    }
+
+    private struct Progress {
+        let playback: Playback
+        var index = 0
+        var passes: Int
     }
 
     var body: some View {
+        let playback = Playback(bytes: bytes, animated: animated, restart: restart, loop: loop)
         Group {
             if let frame {
                 Image(uiImage: frame).resizable().scaledToFit()
@@ -292,31 +308,36 @@ struct GIFPlayer: View {
             }
             else { Image(systemName: "photo").foregroundStyle(.secondary) }
         }
-        .task(id: Playback(bytes: bytes, animated: animated, restart: restart)) {
-            if !animated, frame != nil { return }
+        .task(id: PlaybackTask(playback: playback, paused: paused)) {
+            if (!animated || paused), frame != nil { return }
+            let previous = progress.flatMap { $0.playback == playback ? $0 : nil }
+            if previous?.passes == 0 { return }
             let data = bytes
             let limitPlayback = animated && !loop && !reduceMotion
             let opening = Task.detached(priority: .utility) { GIFFrameDecoder(data, limitPlayback: limitPlayback) }
             let decoder = await withTaskCancellationHandler(operation: { await opening.value }, onCancel: { opening.cancel() })
             guard let decoder, !Task.isCancelled else { return }
             let count = await decoder.frameCount
-            var passes = decoder.inlinePasses
-            let moving = animated && !reduceMotion && count > 1
-            var index = 0
+            let moving = animated && !paused && !reduceMotion && count > 1
+            var position = previous ?? Progress(playback: playback, passes: decoder.inlinePasses)
             repeat {
-                let (image, delay) = await decoder.frame(at: index, maximumSize: animated ? 700 : 126, readDelay: moving)
+                let (image, delay) = await decoder.frame(at: position.index, maximumSize: moving ? 700 : 126, readDelay: moving)
                 guard !Task.isCancelled else { return }
                 if let image { frame = UIImage(cgImage: image) }
                 if !moving { return }
+                progress = position
                 do { try await Task.sleep(for: .seconds(delay)) }
                 catch { return }
-                index += 1
-                if index == count {
+                position.index += 1
+                if position.index == count {
+                    position.index = 0
                     if !loop {
-                        passes -= 1
-                        if passes == 0 { return }
+                        position.passes -= 1
+                        if position.passes == 0 {
+                            progress = position
+                            return
+                        }
                     }
-                    index = 0
                 }
             } while !Task.isCancelled
         }
@@ -340,9 +361,12 @@ struct ChatGIF: View {
     let digest: String
     let revision: Int
     let mayAnimate: Bool
+    var scrolling = false
     let load: () async throws -> Data?
 
     @Environment(\.scenePhase) private var phase
+    @AppStorage("pauseGIFWhileScrolling") private var pauseGIFWhileScrolling = false
+    @AppStorage("loopHistoryMedia") private var loopHistoryMedia = true
     @Environment(\.preparesConversationMedia) private var preparesMedia
     @State private var bytes: Data?
     @State private var attempt = 0
@@ -366,7 +390,8 @@ struct ChatGIF: View {
         } label: {
             Group {
                 if let bytes {
-                    GIFPlayer(bytes: bytes, animated: canStart && wantsPlayback, loop: false, restart: replay, cornerRadius: 14)
+                    GIFPlayer(bytes: bytes, animated: canStart && wantsPlayback, paused: pauseGIFWhileScrolling && scrolling,
+                              loop: loopHistoryMedia, restart: replay, cornerRadius: 14)
                         .transition(.opacity)
                 } else if failed {
                     VStack(spacing: 5) {
@@ -385,7 +410,7 @@ struct ChatGIF: View {
         .accessibilityLabel(failed ? "Повторить загрузку GIF" : "Воспроизвести GIF")
         .onConversationMediaVisibility(0.55) { visible = $0 }
         .onChange(of: canStart) {
-            if canStart && GIFPlaybackVisits.start(id) { wantsPlayback = true; replay += 1 }
+            if canStart && (loopHistoryMedia || GIFPlaybackVisits.start(id)) { wantsPlayback = true; replay += 1 }
             else if !visible { wantsPlayback = false }
         }
         .onDisappear { wantsPlayback = false }

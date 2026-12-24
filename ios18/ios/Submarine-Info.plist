@@ -57,10 +57,13 @@
 	<string>Микрофон нужен для голосовых сообщений, видеокружков и звонков.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Доступ нужен для выбора фотографий профиля и вложений.</string>
+	<key>SubmarineAPNSEntitlements</key>
+	<string>$(SUBMARINE_APNS_ENTITLEMENTS)</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>fetch</string>
 		<string>remote-notification</string>
+		<string>audio</string>
 	</array>
 	<key>UILaunchScreen</key>
 	<dict>
