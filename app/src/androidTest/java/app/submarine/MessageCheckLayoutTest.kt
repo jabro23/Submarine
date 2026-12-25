@@ -28,6 +28,40 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MessageCheckLayoutTest {
+    @Test fun separateReactionsAnimateBothDimensionsWithoutResizingMessage() {
+        val reactions=mutableStateOf("")
+        val heights=mutableListOf<Int>()
+        val widths=mutableListOf<Int>()
+        val bubbleSizes=mutableSetOf<androidx.compose.ui.unit.IntSize>()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                CompositionLocalProvider(app.submarine.ui.LocalSeparateReactions provides true) {
+                    androidx.compose.foundation.layout.Box(Modifier.onSizeChanged { heights.add(it.height) }) {
+                        val choices=reactions.value
+                        val row:(@androidx.compose.runtime.Composable ()->Unit)?=if(choices.isEmpty()) null else {
+                            { androidx.compose.foundation.layout.Box(Modifier.onSizeChanged { widths.add(it.width) }) {
+                                app.submarine.ui.ReactionList(mapOf("self" to choices),{it}) {}
+                            } }
+                        }
+                        app.submarine.ui.MessageReactionLayout(true,row) {
+                            androidx.compose.foundation.layout.Spacer(Modifier.size(180.dp,48.dp).onSizeChanged { bubbleSizes.add(it) })
+                        }
+                    }
+                }
+            } } }
+            Thread.sleep(400)
+            for((index,choices) in listOf("👍","👍 ❤️","👍","").withIndex()) {
+                scenario.onActivity { heights.clear(); widths.clear(); reactions.value=choices }
+                Thread.sleep(500)
+                scenario.onActivity {
+                    val frames=if(index==1 || index==2) widths else heights
+                    assertTrue("Expected intermediate sizes for $choices: $frames",frames.distinct().size>2)
+                    assertEquals(1,bubbleSizes.size)
+                }
+            }
+        }
+    }
+
     @Test fun otherUnreadBadgeAppearsWithoutChangingBackButtonSize() {
         val unread=mutableStateOf(0)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -42,9 +76,12 @@ class MessageCheckLayoutTest {
             assertTrue(bounds("Непрочитанные сообщения в других диалогах: 3").width()>0)
             assertEquals(initial,bounds("back-button"))
             scenario.onActivity { unread.value=0 }
-            Thread.sleep(400)
-            assertFalse(find(InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow,
-                "Непрочитанные сообщения в других диалогах: 3")!=null)
+            val ui=InstrumentationRegistry.getInstrumentation().uiAutomation
+            val disappeared=(0 until 25).any {
+                if(find(ui.rootInActiveWindow,"Непрочитанные сообщения в других диалогах: 3")==null) true
+                else { Thread.sleep(60); false }
+            }
+            assertTrue("The unread counter must disappear after the animation",disappeared)
         }
     }
 
@@ -61,12 +98,32 @@ class MessageCheckLayoutTest {
             scenario.onActivity { marker.value=app.submarine.ui.MessageTransportMarker.YGGDRASIL }
             Thread.sleep(400)
             val after=bounds("joined-transport-bubble")
+            val root=InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow
+            for(label in listOf("12:34","через Yggdrasil","доставлено")) {
+                assertTrue("Unexpected $label",find(root,label)==null)
+            }
             assertEquals(before.width(),after.width())
             assertEquals(before.height(),after.height())
         }
     }
 
-    @Test fun routeIconStaysAtLeadingEdgeOfWideBubble() {
+    @Test fun mixedRoutesAppearOnceInSendOrderAtEndOfRun() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                val disk=app.submarine.ui.MessageTransportMarker.YANDEX
+                val tree=app.submarine.ui.MessageTransportMarker.YGGDRASIL
+                val direct=app.submarine.ui.MessageTransportMarker.DIRECT
+                MessageBubbleContent(Modifier,3.dp,"12:34","доставлено","Пузырьки",mine=true,
+                    transport=direct,transportHistory=listOf(disk,tree,disk,direct)) {
+                    Text("тест")
+                }
+            } } }
+            val icons=listOf("через Яндекс Диск","через Yggdrasil","Прямая передача","12:34")
+            icons.map(::bounds).zipWithNext().forEach { (first,next) -> assertTrue(first.right<=next.left) }
+        }
+    }
+
+    @Test fun routeIconStaysBesideClockOnWideBubble() {
         val edited=mutableStateOf(false)
         val mode=mutableStateOf("Расширенный")
         val marker=mutableStateOf<app.submarine.ui.MessageTransportMarker?>(null)
@@ -84,8 +141,7 @@ class MessageCheckLayoutTest {
             Thread.sleep(350)
             val disk=bounds("через Яндекс Диск")
             val bubble=bounds("wide-delivery-bubble")
-            val density=InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density
-            assertTrue(disk.left-bubble.left in 0..(12*density).toInt())
+            assertTrue(disk.left>bubble.centerX() && disk.right<=bounds("12:34").left)
             assertEquals(initial.width(),bubble.width())
             assertTrue(bounds("12:34").right>disk.right)
             scenario.onActivity { edited.value=true }
@@ -249,14 +305,14 @@ class MessageCheckLayoutTest {
                 scenario.onActivity { frames.clear(); reacted.value=next }
                 Thread.sleep(450)
                 scenario.onActivity {
-                    assertTrue("Expected intermediate widths: $frames",frames.map { it.first }.distinct().size>2)
+                    assertEquals("Reactions should keep the original bubble width",1,frames.map { it.first }.distinct().size)
                     assertTrue("Clock inset changed independently of the bubble: $frames",frames.maxOf { it.second }-frames.minOf { it.second }<=1)
                 }
             }
         }
     }
 
-    @Test fun narrowIncomingBubbleExpandsWithReactionsBeforeScrolling() {
+    @Test fun narrowIncomingBubbleKeepsWidthWithReactions() {
         val choices=mutableStateOf("👍")
         var width=0
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -272,7 +328,7 @@ class MessageCheckLayoutTest {
             scenario.onActivity { choices.value=app.submarine.core.reactionChoices.take(6).joinToString(" ") }
             Thread.sleep(550)
             val several=scenario.withActivityValue { width }
-            assertTrue("Several reactions should widen a short incoming bubble: $one -> $several",several>one)
+            assertEquals(one,several)
             scenario.onActivity { choices.value=app.submarine.core.reactionChoices.joinToString(" ") }
             Thread.sleep(550)
             val cap=scenario.withActivityValue { width }
@@ -355,7 +411,7 @@ class MessageCheckLayoutTest {
         }
     }
 
-    @Test fun gifReactionsLeaveClockInPlaceAndGrowBelowIt() {
+    @Test fun gifReactionsShareFooterWhenSpaceAllows() {
         val reacted=mutableStateOf(false)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity -> activity.setContent { MaterialTheme {
@@ -368,11 +424,11 @@ class MessageCheckLayoutTest {
             val bubble=bounds("gif-bubble")
             scenario.onActivity { reacted.value=true }
             Thread.sleep(450)
-            assertEquals(clock,bounds("21:50"))
             val emoji=bounds("👍")
             val density=InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density
-            assertTrue(emoji.top-clock.bottom>=11*density)
-            assertTrue(bounds("gif-bubble").height()>=bubble.height()+emoji.height()+11*density)
+            assertTrue(emoji.right<bounds("21:50").left)
+            assertTrue(kotlin.math.abs(emoji.centerY()-bounds("21:50").centerY())<=density)
+            assertEquals(bubble.width(),bounds("gif-bubble").width())
             scenario.onActivity { reacted.value=false }
             Thread.sleep(450)
             assertEquals(clock,bounds("21:50")); assertEquals(bubble,bounds("gif-bubble"))

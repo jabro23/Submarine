@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import app.submarine.R
+import app.submarine.core.PetKind
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
@@ -63,12 +64,32 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
 
-internal enum class PixelPet(val show:Int,val hide:Int,val touch:Int,val sleep:Int) {
+internal enum class PixelPet(val show:Int,val hide:Int,val touch:Int,val sleep:Int,val dancer:Int=-1) {
     CAT(R.string.pixel_cat_show,R.string.pixel_cat_hide,R.string.pixel_cat_touch,R.string.pixel_cat_sleep),
     OCTOPUS(R.string.pixel_octopus_show,R.string.pixel_octopus_hide,R.string.pixel_octopus_touch,R.string.pixel_octopus_sleep),
+    MIO(R.string.dancer_mio,R.string.hide_dancer,R.string.dancer_mio,R.string.dancer_sleep,0),
+    RIN(R.string.dancer_rin,R.string.hide_dancer,R.string.dancer_rin,R.string.dancer_sleep,1),
+    YUKI(R.string.dancer_yuki,R.string.hide_dancer,R.string.dancer_yuki,R.string.dancer_sleep,2),
+    AOI(R.string.dancer_aoi,R.string.hide_dancer,R.string.dancer_aoi,R.string.dancer_sleep,3),
+    HANA(R.string.dancer_hana,R.string.hide_dancer,R.string.dancer_hana,R.string.dancer_sleep,4),
+    SORA(R.string.dancer_sora,R.string.hide_dancer,R.string.dancer_sora,R.string.dancer_sleep,5);
+
+    val kind get()=when(this) {
+        CAT -> PetKind.CAT
+        OCTOPUS -> PetKind.OCTOPUS
+        else -> PetKind.DANCER
+    }
 }
 
-internal data class PixelPetMacro(val active:PixelPet?,val toggle:(PixelPet)->Unit)
+internal fun app.submarine.core.VaultState.selectedDancer():PixelPet {
+    val id=activePets[PetKind.DANCER] ?: preferredDancer
+    return PixelPet.entries.firstOrNull { it.dancer>=0 && it.name==id } ?: PixelPet.MIO
+}
+
+internal data class PixelPetMacro(val active:Set<PixelPet>,val kinds:Set<PetKind>,
+    val dancer:PixelPet=active.firstOrNull { it.dancer>=0 } ?: PixelPet.MIO,val toggle:(PixelPet)->Unit) {
+    constructor(active:PixelPet?,toggle:(PixelPet)->Unit):this(setOfNotNull(active),PetKind.entries.toSet(),toggle=toggle)
+}
 internal val LocalPixelPetMacro=staticCompositionLocalOf<PixelPetMacro?> { null }
 
 internal enum class PetPose {
@@ -114,8 +135,17 @@ internal fun Modifier.observePixelPetTaps(taps:MutableSharedFlow<PixelPetTouch>)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
+@Composable internal fun androidx.compose.foundation.layout.BoxScope.ConversationPets(pets:Set<PixelPet>,taps:MutableSharedFlow<PixelPetTouch>) {
+    pets.forEach { pet -> key(pet) { PixelPetOverlay(pet,Modifier.matchParentSize().zIndex(21f),taps) } }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun PixelPetOverlay(pet:PixelPet,modifier:Modifier=Modifier,taps:MutableSharedFlow<PixelPetTouch>?=null) {
-    val position=remember { Animatable(Offset(.17f,.68f),Offset.VectorConverter) }
+    if(pet.dancer>=0) {
+        DancingCharacter(pet,modifier,taps)
+        return
+    }
+    val position=remember { Animatable(if(pet==PixelPet.CAT) Offset(.17f,.68f) else Offset(.82f,.62f),Offset.VectorConverter) }
     val ball=remember { Animatable(Offset.Zero,Offset.VectorConverter) }
     val lift=remember { Animatable(0f) }
     var ballVisible by remember { mutableStateOf(false) }
@@ -297,9 +327,9 @@ suspend fun fetch(from:Offset,landing:Offset) {
         }
 
         suspend fun nap() {
-            if(pet==PixelPet.CAT) hold(PetPose.WATCH,Random.nextLong(8500,15_000))
+            hold(PetPose.WATCH,Random.nextLong(8500,35_000))
             hold(PetPose.STRETCH,1300)
-            hold(PetPose.SLEEP,if(pet==PixelPet.CAT) Random.nextLong(60_000,115_000) else 30_000)
+            hold(PetPose.SLEEP,Random.nextLong(60_000,210_000))
             hold(PetPose.WAKE,700)
         }
         move(roam(),PetPose.WALK,5200)
@@ -309,9 +339,20 @@ suspend fun fetch(from:Offset,landing:Offset) {
             else listOf(PetPose.COIL,PetPose.HOVER,PetPose.BUBBLES)
         while(true) {
             for(rest in downtime.shuffled()) {
+                trick=Random.nextInt(4)
                 playSpecial()
-                trick++
-                hold(rest,Random.nextLong(2200,4300))
+                hold(rest,if(rest==PetPose.WATCH) Random.nextLong(12_000,45_000) else Random.nextLong(2200,7500))
+                if(Random.nextInt(4)==0) {
+                    // Approach the edge of the composer and retreat without touching its controls.
+                    val edge=Offset(Random.nextFloat()*.7f+.15f,.89f)
+                    move(edge,PetPose.SNEAK,4200)
+                    hold(PetPose.WATCH,Random.nextLong(2500,8000))
+                    repeat(Random.nextInt(1,4)) {
+                        hold(if(pet==PixelPet.CAT) PetPose.SCRATCH else PetPose.TWIRL,750)
+                        hold(PetPose.WATCH,650)
+                    }
+                    move(Offset(edge.x,.72f),PetPose.RUN,1700)
+                }
                 move(roam(),PetPose.WALK,5200)
             }
             nap()
@@ -405,7 +446,7 @@ suspend fun fetch(from:Offset,landing:Offset) {
                             x<.24f -> PetTouchRegion.TIP
                             else -> PetTouchRegion.BODY
                         }
-                        PixelPet.OCTOPUS -> when {
+                        else -> when {
                             local.y<.44f -> PetTouchRegion.HEAD
                             local.y>.58f -> PetTouchRegion.TIP
                             else -> PetTouchRegion.BODY
@@ -456,7 +497,7 @@ suspend fun fetch(from:Offset,landing:Offset) {
                     PetTouchRegion.BODY -> PetPose.STRETCH
                     PetTouchRegion.TIP -> PetPose.WAKE
                 }
-                PixelPet.OCTOPUS -> when(region) {
+                else -> when(region) {
                     PetTouchRegion.HEAD -> PetPose.COIL
                     PetTouchRegion.BODY -> PetPose.CAMOUFLAGE
                     PetTouchRegion.TIP -> PetPose.WAVE
@@ -472,8 +513,8 @@ suspend fun fetch(from:Offset,landing:Offset) {
             rotate(turn) {
                 scale(if(facingRight) 1f else -1f,squash,pivot=Offset(center.x,size.height*.78f)) {
                     when(pet) {
-                        PixelPet.CAT -> drawCat(drawnPose,progress)
-                        PixelPet.OCTOPUS -> drawOctopus(drawnPose,progress)
+                        PixelPet.CAT -> drawCat(drawnPose,progress,facingRight)
+                        else -> drawOctopus(drawnPose,progress)
                     }
                 }
             }
@@ -531,7 +572,7 @@ private val catHead=listOf(
 ).map { it.reversed() }
 private val catNoseColumn=catHead[8].indexOf("pop")+1
 
-private fun DrawScope.drawCat(pose:PetPose,frame:Float) {
+private fun DrawScope.drawCat(pose:PetPose,frame:Float,facingRight:Boolean) {
     val unit=minOf(size.width,size.height)/32f
     val phase=(frame*if(pose==PetPose.DASH) 16 else 8).toInt()
     val moving=pose==PetPose.WALK || pose==PetPose.RUN || pose==PetPose.SNEAK || pose==PetPose.POUNCE || pose==PetPose.DASH
@@ -607,8 +648,9 @@ private fun DrawScope.drawCat(pose:PetPose,frame:Float) {
         for(x in listOf(headX+3,headX+7)) rect(x,headY+6,2,1,outline)
     }
     if(pose==PetPose.GROOM && phase<5) {
-        rect(18,headY+8,4,3,outline)
-        rect(19,headY+8,2,2,catPixels.getValue('c'))
+        val mouthX=headX+catNoseColumn
+        rect(mouthX-1,headY+9,3,1,outline)
+        rect(mouthX,headY+10,1,1,outline)
     }
     if(pose==PetPose.SCRATCH && phase%2==0) {
         for(index in 0..2) {
@@ -638,9 +680,9 @@ private fun DrawScope.drawCat(pose:PetPose,frame:Float) {
         val y=3+phase/3
         val cream=catPixels.getValue('c')
         rect(24,y,5,1,cream)
-        rect(27,y+1,1,1,cream)
+        rect(if(facingRight) 27 else 25,y+1,1,1,cream)
         rect(26,y+2,1,1,cream)
-        rect(25,y+3,1,1,cream)
+        rect(if(facingRight) 25 else 27,y+3,1,1,cream)
         rect(24,y+4,5,1,cream)
     }
 }

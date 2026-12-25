@@ -15,6 +15,7 @@ internal object SharedAudio {
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private var load:Job?=null
     private var ticker:Job?=null
+    private var tempoJob:Job?=null
     private var player:MediaPlayer?=null
     private var seekInFlight=false
     private var queuedSeek:Int?=null
@@ -76,7 +77,7 @@ internal object SharedAudio {
         release()
     }
     private fun release(){
-        load?.cancel();ticker?.cancel()
+        load?.cancel();ticker?.cancel();tempoJob?.cancel()
         val old=player;player=null;old?.release()
         seekInFlight=false;queuedSeek=null
         ready=false;failed=false;playing=false;position=0;duration=0;fileId=null
@@ -171,7 +172,11 @@ internal object SharedAudio {
             try {
                 val bytes=repo.attachmentBytes(owner,file)
                 current.setDataSource(AudioBytes(bytes))
-                spectrumTrack=AudioSpectrumTrack(bytes)
+                val spectrum=AudioSpectrumTrack(bytes)
+                spectrumTrack=spectrum
+                if(!isVoiceTrack && app.submarine.core.PetKind.DANCER in repo.state.value.activePets) {
+                    tempoJob=scope.launch { spectrum.tempoAt(0) }
+                }
                 current.setOnSeekCompleteListener { completed ->
                     if(player!==completed)return@setOnSeekCompleteListener
                     seekInFlight=false

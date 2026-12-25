@@ -422,6 +422,23 @@ class RelayV2Tests(unittest.TestCase):
         self.assertTrue(prepare_enrollment(self.config,self.db,remote,account,{},signer,self.now))
         account.jwt.assert_called_once()
 
+    def test_local_signed_enrollment_obeys_the_configured_mode(self):
+        from pairing_lab import enqueue_request, prepare_enrollment
+        profile=self.profile()
+        reply=x25519.X25519PrivateKey.generate()
+        request=make_request(self.relay,profile.spki,
+                             lambda data:profile.key.sign(data,ec.ECDSA(hashes.SHA256())),reply,self.now)
+        enqueue_request(self.config,self.db,{"request":request,"spki":b64(profile.spki)},"local-admin",self.now)
+        remote=Mock()
+        account=Mock(email="fixture@example.invalid")
+        account.jwt.return_value="fixture-custom-token"
+        signer=ed25519.Ed25519PrivateKey.generate()
+        for mode in ("manual","automatic","first-time"):
+            self.db.execute("INSERT OR REPLACE INTO v2_meta VALUES ('enrollment-mode',?)",(mode,))
+            approved=prepare_enrollment(self.config,self.db,remote,account,{},signer,self.now)
+            self.assertEqual(approved,mode=="first-time")
+        account.jwt.assert_called_once()
+
     def test_first_time_enrollment_respects_operator_and_manual_revocation(self):
         from relay_v2 import admin_revoke_device
         operator=self.ticket(self.profile())

@@ -74,6 +74,7 @@ fun orderedShortcuts(saved:List<String>):List<ChatShortcut> =
 )
 @Serializable data class CallLog(val id: String,val peer: String,val incoming: Boolean,val timestamp: Long,val durationSeconds: Long,val result: String,val connected: Boolean = durationSeconds > 0)
 @Serializable enum class BubbleStyle { ROUND, CORNER, GROUPED }
+@Serializable enum class PetKind { CAT, OCTOPUS, DANCER }
 @Serializable enum class GlassStyle { CLASSIC, SOFT, MEDIUM, STRONG, EXTRA }
 @Serializable enum class GlassHighlight { ORIGINAL, VOLUME }
 @Serializable enum class PopupGlassSource { SCREEN, WALLPAPER }
@@ -144,6 +145,10 @@ internal fun parseNickTint(data:String?):NickTint? {
     val videoCircles: Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val holdVideoCircle: Boolean = false,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.ALWAYS) val circleTelephoto:Boolean=true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.ALWAYS) val circleStabilization:Boolean=true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val showTransportNotices:Boolean=false,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val separateReactions:Boolean=true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val loopHistoryMedia: Boolean = true,
     val tapSwitchRecordingMode: Boolean = true,
@@ -260,6 +265,9 @@ internal fun parseNickTint(data:String?):NickTint? {
     val weatherMacroEnabled:Boolean = false,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val petMacrosEnabled:Boolean = false,
+    val enabledPetKinds:Set<PetKind>? = null,
+    val activePets:Map<PetKind,String> = emptyMap(),
+    val preferredDancer:String? = null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val trainMacro:TrainMacroOptions = TrainMacroOptions(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
@@ -319,9 +327,9 @@ internal fun parseNickTint(data:String?):NickTint? {
     val groupReadIds:Map<String,Set<String>>? = null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val unreadReactions:Map<String,List<UnreadReaction>> = emptyMap(),
     val messageRoutes:Map<String,MessageRoute> = emptyMap(),
-    val bubbleStyle:BubbleStyle = BubbleStyle.GROUPED,
+    val bubbleStyle:BubbleStyle = BubbleStyle.ROUND,
     val mergeMinuteMessages:Boolean=false,
-    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val largeReactions:Boolean=true,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val largeReactions:Boolean=false,
     val showEachMessageTime:Boolean=true,
     val showMessageActionLabels:Boolean=true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)

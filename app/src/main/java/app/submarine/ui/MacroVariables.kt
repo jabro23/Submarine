@@ -88,11 +88,16 @@ import kotlinx.coroutines.delay
                     leadingIcon={ Icon(Icons.Outlined.Train,null) },onClick={ expanded=false; openTrains() })
                 if(openWeather!=null) MacroMenuItem(text={ Text(stringResource(Strings.weather_macro_title)) },
                     leadingIcon={ Icon(Icons.Outlined.WbSunny,null) },onClick={ expanded=false; openWeather() })
-                if(pixelPet!=null) for(pet in PixelPet.entries) MacroMenuItem(
-                    text={ Text(stringResource(if(pixelPet.active==pet) pet.hide else pet.show)) },
+                if(pixelPet!=null) for(pet in listOf(PixelPet.CAT,PixelPet.OCTOPUS,pixelPet.dancer).filter { it.kind in pixelPet.kinds }) MacroMenuItem(
+                    text={ Text(stringResource(when {
+                        pet in pixelPet.active -> pet.hide
+                        pet.dancer>=0 -> Strings.macro_dancer
+                        else -> pet.show
+                    })) },
                     leadingIcon={
                         if(pet==PixelPet.CAT) Icon(Icons.Outlined.Pets,null)
-                        else Canvas(Modifier.size(24.dp)) { drawOctopus(PetPose.WATCH,0f) }
+                        else if(pet==PixelPet.OCTOPUS) Canvas(Modifier.size(24.dp)) { drawOctopus(PetPose.WATCH,0f) }
+                        else DancerIcon(pet,pet in pixelPet.active)
                     },
                     onClick={ expanded=false; pixelPet.toggle(pet) })
                 for(command in commands) MacroMenuItem(

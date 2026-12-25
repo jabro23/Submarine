@@ -71,6 +71,36 @@ import androidx.compose.ui.text.style.TextAlign
     val bounds=remember(group.map { it.base.id }) { mutableMapOf<String,androidx.compose.ui.geometry.Rect>() }
     var captionBounds by remember(caption?.base?.id,caption?.text) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var origin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    val separate=LocalSeparateReactions.current
+    val hasReactions=group.any { !it.deleted && it.reactions.isNotEmpty() }
+    val albumReactions:@Composable ()->Unit={
+        group.forEachIndexed { index,message -> key(message.base.id) {
+            val reactions=message.reactions
+            var previous by remember { mutableStateOf(reactions) }
+            SideEffect { if(reactions.isNotEmpty()) previous=reactions }
+            androidx.compose.animation.AnimatedVisibility(!message.deleted && reactions.isNotEmpty(),
+                enter=expandVertically(expandFrom=Alignment.Top)+fadeIn(),
+                exit=shrinkVertically(shrinkTowards=Alignment.Top)+fadeOut()) {
+                Row(Modifier.fillMaxWidth().padding(top=12.dp),verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(LocalizedStrings.ui_photo_1_s, index+1),style=MaterialTheme.typography.labelSmall,
+                        color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    ReactionList(reactions.ifEmpty { previous },{ actor -> actorName?.invoke(actor) ?: if(actor==repo.identity.id) "Вы"
+                        else repo.state.value.peers.find { it.id==actor }?.displayName.orEmpty() },visible=visible) { emoji ->
+                        if(reactionAction!=null) reactionAction(message,emoji) else scope.launch { repo.react(message,emoji) }
+                    }
+                }
+            }
+        } }
+    }
+    val forwarded=group.all { it.base.forwarded && !it.deleted }
+    val base=when {
+            forwarded -> forwardedBackground()
+            mine -> MaterialTheme.colorScheme.secondaryContainer
+            else -> MaterialTheme.colorScheme.surfaceContainer
+        }
+    val messageColor=messageBubbleColor(base,bubbleTint)
+    Column(Modifier.fillMaxWidth(),horizontalAlignment=if(mine) Alignment.End else Alignment.Start) {
     Row(Modifier.fillMaxWidth().clip(shape).indication(presses,LocalIndication.current).pointerInput(group,selected) {
         detectTapGestures(onPress={ position ->
             val press=PressInteraction.Press(position)
@@ -84,13 +114,8 @@ import androidx.compose.ui.text.style.TextAlign
             if(selected.isEmpty()) menu(group[index]) else select(group[index])
         }
     },horizontalArrangement = if(mine) Arrangement.End else Arrangement.Start) {
-        val forwarded=group.all { it.base.forwarded && !it.deleted }
-        val base=when {
-            forwarded -> forwardedBackground()
-            mine -> MaterialTheme.colorScheme.secondaryContainer
-            else -> MaterialTheme.colorScheme.surfaceContainer
-        }
-        Surface(shape = shape,color = messageTint(messageBubbleColor(base,bubbleTint)),modifier = modifier.widthIn(max = 290.dp).onGloballyPositioned { origin=it.positionInRoot() }
+        CompositionLocalProvider(LocalMessageSurface provides messageColor, LocalBubbleTint provides (bubbleTint)) {
+        Surface(shape = shape,color = messageTint(messageColor),modifier = modifier.widthIn(max = 290.dp).fillMaxWidth().onGloballyPositioned { origin=it.positionInRoot() }
             .replySwipeTarget(mine,swipeReply!=null,replyMotion,replyRun) { point ->
                 val touched=point+origin
                 val target=group.firstOrNull { !it.deleted && bounds[it.base.id]?.contains(touched)==true }
@@ -124,17 +149,19 @@ import androidx.compose.ui.text.style.TextAlign
                             val delivery=if(!mine) null else if(deliveryFor!=null) deliveryFor(message)
                                 else app.submarine.core.deliveryLabel(message,repo.identity.id,uploaded)
                             val showTime=showTimes && (!lastTimeOnly || message==group.last())
-                            if(sharedTime && !mine && !photoEdited) {
+                            if(!showTimes) {
+                                if(photoEdited) AlbumEditedLabel()
+                            } else if(sharedTime && !mine && !photoEdited) {
                                 // The album's shared timestamp is drawn below all columns.
                             } else if(sharedTime || delivery=="локально") {
                                 Column(Modifier.fillMaxWidth().padding(horizontal=3.dp,vertical=2.dp),
                                     horizontalAlignment=Alignment.End) {
-                                    Row(Modifier.align(Alignment.Start),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
+                                    Row(Modifier.align(Alignment.End),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
                                         AnimatedTransportMarker(transportFor?.invoke(message),showTransport && mine && delivery!="локально")
                                         if(photoEdited) AlbumEditedLabel()
                                     }
                                     Row(horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically) {
-                                        if(delivery!=null || mine && sharedTime) DeliveryMark(delivery,mode)
+                                        if(delivery!=null || mine && sharedTime) DeliveryMark(delivery,mode,wrapLabel=true)
                                     }
                                     if(!sharedTime && showTime) {
                                         Text(formatter.format(java.util.Date(message.base.timestamp)),
@@ -162,35 +189,26 @@ import androidx.compose.ui.text.style.TextAlign
                     ),style=MaterialTheme.typography.bodyMedium)
                 }
                 Column(Modifier.fillMaxWidth()) {
-                    if(sharedTime || captionEdited) {
+                    if(sharedTime && showTimes || captionEdited) {
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                             if(captionEdited) AlbumEditedLabel()
-                            if(sharedTime) {
+                            if(sharedTime && showTimes) {
                                 Spacer(Modifier.weight(1f))
                                 Text(formatter.format(java.util.Date(group.first().base.timestamp)),
                                     style=MaterialTheme.typography.labelSmall,maxLines=1)
                             }
                         }
                     }
-                    group.forEachIndexed { index,message -> key(message.base.id) {
-                        val reactions=message.reactions
-                        var previous by remember { mutableStateOf(reactions) }
-                        SideEffect { if(reactions.isNotEmpty()) previous=reactions }
-                        androidx.compose.animation.AnimatedVisibility(!message.deleted && reactions.isNotEmpty(),
-                            enter=expandVertically(expandFrom=Alignment.Top)+fadeIn(),
-                            exit=shrinkVertically(shrinkTowards=Alignment.Top)+fadeOut()) {
-                            Row(Modifier.fillMaxWidth().padding(top=12.dp),verticalAlignment=Alignment.CenterVertically,
-                                horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                                Text(stringResource(LocalizedStrings.ui_photo_1_s, index+1),style=MaterialTheme.typography.labelSmall,
-                                    color=MaterialTheme.colorScheme.onSurfaceVariant)
-                                ReactionList(reactions.ifEmpty { previous },{ actor -> actorName?.invoke(actor) ?: if(actor==repo.identity.id) "Вы"
-                                    else repo.state.value.peers.find { it.id==actor }?.displayName.orEmpty() },visible=visible) { emoji ->
-                                    if(reactionAction!=null) reactionAction(message,emoji) else scope.launch { repo.react(message,emoji) }
-                                }
-                            }
-                        }
-                    } }
+                    if(!separate) albumReactions()
                 }
+            }
+        }
+    }
+    }
+        if(separate) SeparateReactionBlock(albumReactions.takeIf { hasReactions }) { content ->
+            Surface(Modifier.padding(top=4.dp).widthIn(max=290.dp),
+                color=messageTint(messageColor,alpha=.94f),shape=RoundedCornerShape(20.dp)) {
+                Column(Modifier.padding(horizontal=8.dp,vertical=4.dp)) { content() }
             }
         }
     }

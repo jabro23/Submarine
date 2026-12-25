@@ -13,6 +13,19 @@ import kotlin.math.sqrt
 internal class AudioSpectrumTrack(private val bytes:ByteArray) {
     private val cache=linkedMapOf<Int,Array<FloatArray>>()
     private val lock=Mutex()
+    private val tempoLock=Mutex()
+    private val tempoCache=linkedMapOf<Int,Float?>()
+
+    suspend fun tempoAt(positionMs:Int):Float? = tempoLock.withLock {
+        val window=(positionMs.coerceAtLeast(0)/5000)*5000
+        if(window in tempoCache) return@withLock tempoCache[window]
+        val tempo=try { VoiceWaveform.musicTempo(bytes,(window-2500).coerceAtLeast(0)) }
+        catch(e:kotlinx.coroutines.CancellationException) { throw e }
+        catch(_:Exception) { null }
+        tempoCache[window]=tempo
+        if(tempoCache.size>4) tempoCache.remove(tempoCache.keys.first())
+        tempo
+    }
     private suspend fun windowAt(start:Int):Array<FloatArray> {
         lock.withLock { cache.remove(start)?.let { cache[start]=it; return it } }
         val bands=VoiceWaveform.spectrumWindow(bytes,start)

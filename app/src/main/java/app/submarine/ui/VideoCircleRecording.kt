@@ -3,6 +3,9 @@ package app.submarine.ui
 import androidx.compose.ui.res.stringResource
 import app.submarine.R.string as LocalizedStrings
 import android.graphics.SurfaceTexture
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.awaitEachGesture
 import android.view.TextureView
 import android.view.Surface
 import android.media.MediaPlayer
@@ -112,7 +115,8 @@ internal val LocalPlaybackCircleLayer=staticCompositionLocalOf<PlaybackCircleLay
     porthole:VideoPortholeStyle, controls:VideoCircleControls, cameras:List<VideoCircleCamera>,
     hold:Boolean, remaining:Int, recording:Boolean, shown:Boolean, flying:Boolean, review:File?, onTexture:(SurfaceTexture)->Unit, onTextureLost:()->Unit,
     toggleCamera:()->Unit, toggleLight:()->Unit, cancel:()->Unit, finish:()->Unit, holdControl:Offset?,
-    bubbles:CircleBubbles=CircleBubbles.OFF,amplitude:kotlinx.coroutines.flow.StateFlow<Float>?=null
+    bubbles:CircleBubbles=CircleBubbles.OFF,amplitude:kotlinx.coroutines.flow.StateFlow<Float>?=null,
+    telephoto:Boolean=false,rimTint:Int=-1,onZoom:(Float)->Unit={},onTelephoto:(Boolean)->Unit={}
 ) {
     val activity=androidx.activity.compose.LocalActivity.current
     val layer=LocalHeldCircleLayer.current
@@ -186,7 +190,19 @@ internal val LocalPlaybackCircleLayer=staticCompositionLocalOf<PlaybackCircleLay
                 scaleY=scaleX
                 translationY=if(flying) travel*(1f-reveal.value) else 0f
                 translationX=if(flying) sideways*(1f-reveal.value) else 0f
-            }.onGloballyPositioned { bubbleBounds=it.boundsInWindow() }.clip(CircleShape).background(Color.Black),
+            }.onGloballyPositioned { bubbleBounds=it.boundsInWindow() }.clip(CircleShape).background(Color.Black)
+                .pointerInput(recording,controls.front,controls.telephoto) {
+                    if(recording) awaitEachGesture {
+                        do {
+                            val event=awaitPointerEvent()
+                            if(event.changes.count { it.pressed && it.previousPressed }>=2) {
+                                val factor=event.calculateZoom()
+                                if(factor.isFinite() && factor>0f && factor!=1f) onZoom(factor)
+                                event.changes.forEach { it.consume() }
+                            }
+                        } while(event.changes.any { it.pressed })
+                    }
+                },
                 contentAlignment=Alignment.Center) {
                 val textureReady by rememberUpdatedState(onTexture)
                 val textureLost by rememberUpdatedState(onTextureLost)
@@ -199,14 +215,20 @@ internal val LocalPlaybackCircleLayer=staticCompositionLocalOf<PlaybackCircleLay
                     }
                 } },modifier=Modifier.fillMaxSize().graphicsLayer { alpha=pictureAlpha })
                 if(!recording && review==null) CircularProgressIndicator(Modifier.size(28.dp))
-                VideoPorthole(porthole,Modifier.fillMaxSize().graphicsLayer { rotationZ=rimRotation.value })
+                VideoPorthole(porthole,Modifier.fillMaxSize().graphicsLayer { rotationZ=rimRotation.value },rimTint)
             }
             if(review==null) Row(Modifier.align(Alignment.BottomStart).graphicsLayer { alpha=reveal.value },horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 FilledTonalIconButton(onClick=toggleCamera,enabled=cameras.size>1 && recording) {
                     Icon(Icons.Outlined.SwitchCamera,stringResource(LocalizedStrings.ui_change_the_camera))
                 }
+                if(telephoto && !controls.front) cameras.firstOrNull { !it.front }?.teleZoom?.let { zoom ->
+                    val selected=controls.telephoto
+                    FilledIconToggleButton(checked=selected,enabled=recording,onCheckedChange={ onTelephoto(it) }) {
+                        Text(if(selected) "1×" else "${kotlin.math.round(zoom).toInt()}×",modifier=Modifier.semantics { contentDescription=if(selected) "Основная камера" else "Телеобъектив" })
+                    }
+                }
                 FilledIconToggleButton(checked=controls.light,onCheckedChange={toggleLight()},
-                    enabled=recording && (controls.front || cameras.any { !it.front && it.flash })) {
+                    enabled=recording && !controls.telephoto && (controls.front || cameras.any { !it.front && it.flash })) {
                     Icon(if(controls.light) Icons.Outlined.FlashOn else Icons.Outlined.FlashOff,
                         if(controls.front) stringResource(LocalizedStrings.ui_screenlighting) else stringResource(LocalizedStrings.ui_outbreak))
                 }

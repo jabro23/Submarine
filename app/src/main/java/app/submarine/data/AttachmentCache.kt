@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.IntSize
 import app.submarine.core.Attachment
 import app.submarine.core.MAX_ATTACHMENT
 import app.submarine.core.isGif
+import app.submarine.core.isVideoCircle
 import app.submarine.net.digest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -83,6 +84,23 @@ class AttachmentCache(private val context: Context) {
         return if(width>0 && height>0) IntSize(width,height).also { previewDimensions.put(key,it) } else null
     }
 
+    internal fun indexMediaHeader(author:String,file:Attachment,bytes:ByteArray) {
+        if(file.mime.startsWith("video/") && !file.isVideoCircle) {
+            if(peekPreviewDimensions(author,file)!=null) return
+            try {
+                AudioBytes(bytes).use { source ->
+                    android.media.MediaMetadataRetriever().use { retriever ->
+                        retriever.setDataSource(source)
+                        val size=videoDisplaySize(retriever) ?: return
+                        recordDimensions(author,file,size.width,size.height)
+                    }
+                }
+            } catch(_:Exception) { /* A missing header must not prevent saving the attachment. */ }
+            return
+        }
+        indexImageHeader(author,file,bytes)
+    }
+
     internal fun indexImageHeader(author:String,file:Attachment,bytes:ByteArray) {
         if((!file.mime.startsWith("image/") && !file.isGif) || peekPreviewDimensions(author,file)!=null) return
         // ImageDecoder reports the oriented display size. Abort before allocating any pixels.
@@ -102,7 +120,7 @@ class AttachmentCache(private val context: Context) {
         recordDimensions(author,file,image.intrinsicWidth,image.intrinsicHeight)
     }
 
-    private fun recordDimensions(author:String,file:Attachment,width:Int,height:Int) {
+    internal fun recordDimensions(author:String,file:Attachment,width:Int,height:Int) {
         val key=dimensionsKey(author,file)
         if(previewDimensions.get(key)!=null) return
         if(width<=0 || height<=0) return
@@ -790,3 +808,12 @@ class AttachmentCache(private val context: Context) {
     } }
 }
 
+
+
+internal fun videoDisplaySize(retriever:android.media.MediaMetadataRetriever):IntSize? {
+    val width=retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: return null
+    val height=retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: return null
+    if(width<=0 || height<=0) return null
+    val rotation=retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+    return if(rotation%180!=0) IntSize(height,width) else IntSize(width,height)
+}

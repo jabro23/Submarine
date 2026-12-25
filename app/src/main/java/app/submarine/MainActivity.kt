@@ -82,6 +82,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -380,14 +381,19 @@ class MainActivity : ComponentActivity() {
     var attachmentJump by remember { mutableStateOf<Pair<String,String>?>(null) }
     var contactMarksRequest by remember { mutableStateOf<Pair<String,Boolean>?>(null) }
     val profileId=repo.identity.id
-    var pixelPet by rememberSaveable(profileId) { mutableStateOf<PixelPet?>(null) }
-    LaunchedEffect(state.petMacrosEnabled) { if(!state.petMacrosEnabled) pixelPet=null }
+    val petKinds=state.enabledPetKinds ?: if(state.petMacrosEnabled) PetKind.entries.toSet() else emptySet()
+    val activePets=remember(state.activePets,petKinds) {
+        PixelPet.entries.filterTo(linkedSetOf()) { it.kind in petKinds && state.activePets[it.kind]==it.name }
+    }
     val recentChatHistories=remember(repo,profileId) { RecentChatHistories() }
     val chatComposers=remember(repo,profileId) { mutableMapOf<String,ChatComposeState>() }
     val groupComposers=remember(repo,profileId) { mutableMapOf<String,GroupComposeState>() }
     val composer=remember(repo,profileId,chat) { chat?.let { chatComposers.getOrPut(it,::ChatComposeState) } ?: ChatComposeState() }
     var replyReference by composer.reply
-    val quote=replyReference?.let { it.excerpt.ifBlank { it.attachmentName } }.orEmpty()
+    val quote=remember(replyReference,chat,state.events) { replyReference?.let { ref ->
+        val original=state.events.firstOrNull { it.messageId==ref.messageId && it.origin==ref.author && it.chatId==chat && it.kind==Kind.MESSAGE }
+        original?.baseReplyLabel(ref) ?: ref.excerpt.ifBlank { ref.attachmentName }
+    }.orEmpty() }
     val editing by composer.edit
     val normalDraft=rememberChatDraft(repo,chat)
     var draft by (if(editing==null) normalDraft else composer.editText)
@@ -634,12 +640,16 @@ class MainActivity : ComponentActivity() {
     val listBackdrop=remember(wideLandscape) { WallpaperBackdrop() }
     val chatBackdrop=remember { WallpaperBackdrop() }
     val activeBackdrop=(if(chat!=null) chatBackdrop else listBackdrop).takeIf {blurRadius>0f}
-    val petMacro=if(state.petMacrosEnabled) PixelPetMacro(pixelPet) { pet -> pixelPet=pet.takeUnless { it==pixelPet } } else null
-    CompositionLocalProvider(LocalPixelPetMacro provides petMacro,
+    val petMacro=if(petKinds.isNotEmpty()) PixelPetMacro(activePets,petKinds,state.selectedDancer()) { pet ->
+        action { repo.togglePet(pet.kind,pet.name) }
+    } else null
+    val dancer=activePets.firstOrNull { it.dancer>=0 }
+    val dancerScene=remember(dancer,profileId) { if(dancer!=null) DancerScene() else null }
+    CompositionLocalProvider(LocalDancerScene provides dancerScene,LocalPixelPetMacro provides petMacro,
         LocalPlayerObstacles provides playerObstacles,LocalAudioMiniPlayerTravel provides audioPlayerTravel,LocalAudioMiniPlayerOverlay provides audioPlayerOverlay,
         LocalNickTints provides state.nickTints,LocalAudioChat provides (groupPage ?: chat),
         LocalActivityTimes provides (if(state.showActivity) activity ?: state.statusActivity else null),
-        LocalMessageTextRight provides false,LocalLargeReactions provides state.largeReactions,
+        LocalMessageTextRight provides false,LocalLargeReactions provides state.largeReactions,LocalSeparateReactions provides state.separateReactions,
         LocalBlurRadius provides blurRadius,LocalCardBackdrop provides activeBackdrop,LocalBlurMessageBubbles provides state.blurMessageBubbles,
         LocalGlassStyle provides state.glassStyle.forDevice(),LocalGlassOutline provides state.glassOutline,
         LocalPopupGlassSource provides state.popupGlassSource,
@@ -700,6 +710,8 @@ class MainActivity : ComponentActivity() {
         val updateBlur=blurStrength.takeIf { hasCustomWallpaper || groupNeedsBlur } ?: 0f
         val updateBackdrop=rememberScrolledBackdrop(updateVisible && updateBlur>0f)
         val splitLayout=wideLandscape && forwarding==null && groupPage!=""
+        // An open group and its pets must share a window for the entire entrance and exit.
+        val inlineGroup=petKinds.isNotEmpty() && (state.showComposerMacros || activePets.isNotEmpty())
         val groupPanel:@Composable (String,Boolean,Boolean)->Unit={ groupId,embedded,active ->
             GroupPage(repo,state,groupId.ifEmpty { null },open={media=it},save=::requestSave,forward=::beginForward,
                 preparedPackets=groupPacketHistory,
@@ -714,7 +726,7 @@ class MainActivity : ComponentActivity() {
                         awaitingInvitationPage=null
                     }
                 }) else null,
-                updateBackdrop=updateBackdrop.takeIf { active },embedded=embedded,active=active,otherUnread=totalUnreadPersonal+totalUnreadGroups-(unreadGroups[groupId] ?: 0),openPeer={ peerId ->
+                updateBackdrop=updateBackdrop.takeIf { active },embedded=embedded,inlineGroup=inlineGroup,active=active,otherUnread=totalUnreadPersonal+totalUnreadGroups-(unreadGroups[groupId] ?: 0),openPeer={ peerId ->
                     groupPage=null
                     tab="chats"
                     openChat(peerId)
@@ -724,10 +736,10 @@ class MainActivity : ComponentActivity() {
             presentationReady=entryTransition.currentState=="app" && entryTransition.targetState=="app" &&
                 !entryTransition.isRunning,sceneBackdrop=updateBackdrop,sceneBlur=updateBlur,
             onVisibilityChanged={ updateVisible=it })
-        val visiblePet=pixelPet.takeIf { state.petMacrosEnabled && state.showComposerMacros &&
-            entryTransition.targetState=="app" && callState==null && media==null }
+        val visiblePets=if((groupPage==null || splitLayout || inlineGroup) && entryTransition.targetState=="app" && callState==null)
+            activePets else emptySet()
         val petTaps=rememberPixelPetTaps()
-        val petTapObserver=if(visiblePet!=null) Modifier.observePixelPetTaps(petTaps) else Modifier
+        val petTapObserver=if(visiblePets.isNotEmpty()) Modifier.observePixelPetTaps(petTaps) else Modifier
         Box(Modifier.fillMaxSize().then(petTapObserver).captureScrolledBackdrop(updateBackdrop.takeIf { groupPage==null })) {
         val setupScreens=remember { setOf("profile","setupOffer","restoredOffer") }
         val setupBackdrop=remember { WallpaperBackdrop() }
@@ -1308,7 +1320,12 @@ class MainActivity : ComponentActivity() {
             uptime=submarineApp.connectionUptime,resetAt=submarineApp.connectionBezelResetAt,
             range=state.connectionBezelRange,modifier=Modifier.matchParentSize().zIndex(20f),riseSpeed=1.5f,extraShoals=true
         )
-        visiblePet?.let { pet -> key(pet) { PixelPetOverlay(pet,Modifier.matchParentSize().zIndex(21f),petTaps) } }
+        val petOpacity by animateFloatAsState(if(media==null) 1f else 0f,tween(220),label="Pets over media")
+        Box(Modifier.matchParentSize().zIndex(21f).graphicsLayer { alpha=petOpacity }
+            .layout { measurable,constraints ->
+                val child=measurable.measure(constraints)
+                layout(child.width,child.height) { if(petOpacity>0f) child.placeRelative(0,0) }
+            }) { ConversationPets(visiblePets,petTaps) }
         }
         }
     }

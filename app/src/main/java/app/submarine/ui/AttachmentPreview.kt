@@ -71,7 +71,7 @@ private val videoPosterWorker=Dispatchers.IO.limitedParallelism(1)
         Box(Modifier.size(size).clip(RoundedCornerShape(8.dp))
             .background(MaterialTheme.colorScheme.onSurface.copy(alpha=.07f))) {
             AnimatedVisibility(bitmap!=null,modifier=Modifier.matchParentSize(),enter=fadeIn(tween(190)),exit=fadeOut(tween(120))) {
-                bitmap?.let { Image(it.asImageBitmap(),"Превью фотографии",Modifier.fillMaxSize(),contentScale=ContentScale.Crop) }
+                bitmap?.let { Image(it.asImageBitmap(),if(still) "Превью GIF" else "Превью фотографии",Modifier.fillMaxSize(),contentScale=ContentScale.Crop) }
             }
         }
     }
@@ -93,7 +93,7 @@ private val videoPosterWorker=Dispatchers.IO.limitedParallelism(1)
     }
     if(!large && file.mime.startsWith("video/")) {
         val work=LocalHistoryMediaWork.current
-        val posterKey="video-${file.sha256}"
+        val posterKey="video-aspect-${file.sha256}"
         val cached=remember(repo,posterKey) { repo.attachmentCache.peekCirclePoster(posterKey) }
         val poster by produceState(cached,repo,author,file,visible,work) {
             if(value==null && visible) {
@@ -104,7 +104,12 @@ private val videoPosterWorker=Dispatchers.IO.limitedParallelism(1)
                             app.submarine.data.AudioBytes(repo.attachmentBytes(author,file)).use { source ->
                                 android.media.MediaMetadataRetriever().use { retriever ->
                                     retriever.setDataSource(source)
-                                    retriever.getScaledFrameAtTime(0L,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,384,384)
+                                    val dimensions=app.submarine.data.videoDisplaySize(retriever) ?: return@loadCirclePoster null
+                                    repo.attachmentCache.recordDimensions(author,file,dimensions.width,dimensions.height)
+                                    val scale=384f/maxOf(dimensions.width,dimensions.height)
+                                    retriever.getScaledFrameAtTime(0L,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                                        (dimensions.width*scale).toInt().coerceAtLeast(1),
+                                        (dimensions.height*scale).toInt().coerceAtLeast(1))
                                 }
                             }
                         } catch(e:CancellationException) { throw e }
@@ -113,11 +118,17 @@ private val videoPosterWorker=Dispatchers.IO.limitedParallelism(1)
                 }
             }
         }
-        Box(modifier.widthIn(max=248.dp).fillMaxWidth().aspectRatio(16f/9).clip(RoundedCornerShape(16.dp))
+        val targetAspect=remember(repo,author,file.id,file.sha256,poster) {
+            val dimensions=repo.attachmentCache.peekPreviewDimensions(author,file)
+            val ratio=poster?.let { it.width.toFloat()/it.height } ?: dimensions?.let { it.width.toFloat()/it.height }
+            (ratio ?: 16f/9).coerceIn(.5f,2.4f)
+        }
+        val aspect by androidx.compose.animation.core.animateFloatAsState(targetAspect,tween(200),label="Video preview aspect")
+        Box(modifier.widthIn(max=minOf(248.dp,340.dp*aspect)).fillMaxWidth().aspectRatio(aspect).clip(RoundedCornerShape(16.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .combinedClickable(onClick=open,onLongClick=onLongPress),contentAlignment=Alignment.Center) {
             androidx.compose.animation.AnimatedVisibility(poster!=null,modifier=Modifier.matchParentSize(),enter=fadeIn()) {
-                poster?.let { Image(it.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop) }
+                poster?.let { Image(it.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Fit) }
             }
             FilledTonalIconButton(onClick=open) {
                 Icon(Icons.Outlined.PlayArrow,stringResource(LocalizedStrings.ui_open_video))

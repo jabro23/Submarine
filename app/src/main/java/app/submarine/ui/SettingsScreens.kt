@@ -770,6 +770,7 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             action { repo.showMessageActionLabels(enabled) }
         }
         SettingsHeading(stringResource(LocalizedStrings.ui_reactions))
+        Toggle("Реакции отдельно под сообщением",state.separateReactions) { enabled -> action { repo.separateReactions(enabled) } }
         Toggle(stringResource(LocalizedStrings.ui_major_reactions),state.largeReactions) { enabled -> action { repo.largeReactions(enabled) } }
         SettingsHeading(stringResource(LocalizedStrings.ui_status_of_delivery_of_messages))
         Toggle(stringResource(LocalizedStrings.show_direct_delivery_indicator),state.showDirectDeliveryIndicator) { enabled ->
@@ -1086,6 +1087,19 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                     enter=expandVertically(tween(225))+fadeIn(tween(180)),
                     exit=shrinkVertically(tween(210))+fadeOut(tween(160))) {
                     Column(Modifier.fillMaxWidth().padding(top=8.dp)) {
+                        val cameras=remember(context) { videoCircleCameras(context) }
+                        if(cameras.any { it.stabilization }) {
+                            Toggle("Стабилизация видеокружков",state.circleStabilization,enabled=state.videoCircles) {
+                                action { repo.circleStabilization(it) }
+                            }
+                            SettingsHint("Работает на всех камерах, которые поддерживают стабилизацию.")
+                        }
+                        if(cameras.any { it.teleZoom!=null }) {
+                            Toggle("Супер-зум в видеокружках",state.circleTelephoto,enabled=state.videoCircles) {
+                                action { repo.circleTelephoto(it) }
+                            }
+                            SettingsHint("Добавляет кнопку приближения на задней камере. Объектив выбирает устройство.")
+                        }
                         Toggle(stringResource(LocalizedStrings.ui_record_a_video_circle_while_holding_the),state.holdVideoCircle,enabled=state.videoCircles) {
                             action { repo.holdVideoCircle(it) }
                         }
@@ -1210,6 +1224,10 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         Text(stringResource(LocalizedStrings.ui_notifications),style=MaterialTheme.typography.headlineLarge)
         AlertPreferences()
         VpnNoticeSetting()
+        Toggle("Показывать уведомления о способе доставки",state.showTransportNotices) { enabled ->
+            scope.launch { repo.showTransportNotices(enabled) }
+        }
+        SettingsHint("Если выключено, во время попытки прямого соединения появляется тонкое кольцо на аватаре.")
         SettingsHeading(stringResource(LocalizedStrings.ui_permits_and_background_work))
         BackgroundReceptionSettings(state.backgroundPollSeconds) { seconds -> scope.launch { repo.backgroundPollSeconds(seconds) } }
         EconomyReceptionSettings()

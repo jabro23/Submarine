@@ -25,6 +25,58 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class VideoCircleLandscapeDeviceTest {
+    @Test fun physicalTelephotoSwitchKeepsRecording() = runBlocking {
+        val registry=InstrumentationRegistry.getInstrumentation()
+        assumeTrue(InstrumentationRegistry.getArguments().getString("videoCircleDeviceTest")=="true")
+        val context=registry.targetContext
+        val cameras=videoCircleCameras(context)
+        val rear=cameras.first { !it.front }
+        assumeTrue("No exposed telephoto lens",rear.teleId!=null)
+        val controls=MutableStateFlow(VideoCircleControls(front=false))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val preview=CompletableDeferred<SurfaceTexture>()
+            val frames=java.util.concurrent.atomic.AtomicInteger()
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    AndroidView(factory={ ctx -> TextureView(ctx).apply {
+                        surfaceTextureListener=object:TextureView.SurfaceTextureListener {
+                            override fun onSurfaceTextureAvailable(surface:SurfaceTexture,w:Int,h:Int) { preview.complete(surface) }
+                            override fun onSurfaceTextureSizeChanged(surface:SurfaceTexture,w:Int,h:Int) = Unit
+                            override fun onSurfaceTextureDestroyed(surface:SurfaceTexture)=true
+                            override fun onSurfaceTextureUpdated(surface:SurfaceTexture) { frames.incrementAndGet() }
+                        }
+                    } },modifier=Modifier.fillMaxSize())
+                }
+            }
+            val texture=withTimeout(8000) { preview.await() }
+            val file=File.createTempFile("lens-check-",".mp4",context.cacheDir)
+            try {
+                assertTrue(recordVideoCircle(context,texture,0,file,cameras,controls,null,stabilization=true) {
+                    delay(700)
+                    val initial=frames.get()
+                    controls.value=controls.value.copy(telephoto=true)
+                    delay(1800)
+                    assertTrue("Physical camera was rejected",controls.value.telephoto)
+                    assertTrue("No frames after lens switch",frames.get()>initial+5)
+                    controls.value=controls.value.copy(zoom=2f)
+                    delay(700)
+                    val enlarged=frames.get()
+                    controls.value=controls.value.copy(zoom=1f)
+                    delay(700)
+                    assertTrue("Pinch zoom must stay on the physical camera",controls.value.telephoto)
+                    assertTrue("No frames after zooming back out",frames.get()>enlarged+5)
+                    controls.value=controls.value.copy(telephoto=false)
+                    delay(900)
+                    true
+                })
+                MediaMetadataRetriever().use { metadata ->
+                    metadata.setDataSource(file.path)
+                    assertNotNull(metadata.getFrameAtTime(1_500_000))
+                }
+            } finally { file.delete() }
+        }
+    }
+
     @Suppress("DEPRECATION")
     @Test fun recordsASquareSelfieInBothLandscapeDirections() = runBlocking {
         val registry=InstrumentationRegistry.getInstrumentation()

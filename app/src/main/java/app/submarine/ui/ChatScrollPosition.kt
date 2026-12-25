@@ -121,6 +121,26 @@ internal suspend fun LazyListState.animateNearbyHistoryJump(index:Int) {
     val alpha=remember(list) { Animatable(0f) }
     LaunchedEffect(list) {
         snapshotFlow { list.layoutInfo.visibleItemsInfo.isNotEmpty() }.first { it }
+        // The first pass may still be using the old composer height and a provisional tail.
+        // Wait for two matching layouts, with a bound for animated or continuously updated rows.
+        var previous=list.layoutInfo
+        var stableFrames=0
+        withTimeoutOrNull(160) {
+            while(stableFrames<2 && !list.isScrollInProgress) {
+                withFrameNanos { }
+                val current=list.layoutInfo
+                val unchanged=previous.viewportSize==current.viewportSize &&
+                    previous.totalItemsCount==current.totalItemsCount &&
+                    previous.visibleItemsInfo.size==current.visibleItemsInfo.size &&
+                    previous.visibleItemsInfo.indices.all { i ->
+                        val before=previous.visibleItemsInfo[i]
+                        val after=current.visibleItemsInfo[i]
+                        before.key==after.key && before.offset==after.offset && before.size==after.size
+                    }
+                stableFrames=if(unchanged) stableFrames+1 else 0
+                previous=current
+            }
+        }
         alpha.animateTo(1f,tween(100))
     }
     return graphicsLayer { this.alpha=alpha.value }

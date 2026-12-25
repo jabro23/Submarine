@@ -344,6 +344,10 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     internal suspend fun closeVoicePlayerOnEnd(enabled:Boolean)=change { it.copy(closeVoicePlayerOnEnd=enabled) }
     internal suspend fun closeFloatingVideoOnEnd(enabled:Boolean)=change { it.copy(closeFloatingVideoOnEnd=enabled) }
     suspend fun mergeMinuteMessages(enabled:Boolean)=change { it.copy(mergeMinuteMessages=enabled) }
+    suspend fun circleStabilization(enabled:Boolean)=change { it.copy(circleStabilization=enabled) }
+    suspend fun circleTelephoto(enabled:Boolean)=change { it.copy(circleTelephoto=enabled) }
+    suspend fun showTransportNotices(enabled:Boolean)=change { it.copy(showTransportNotices=enabled) }
+    suspend fun separateReactions(enabled:Boolean)=change { it.copy(separateReactions=enabled) }
     suspend fun largeReactions(enabled:Boolean)=change { it.copy(largeReactions=enabled) }
     suspend fun unlockAppearance()=change { if(it.secretAppearance) it else it.copy(secretAppearance=true,wordmarkMode=WordmarkMode.GRADIENT) }
     suspend fun resetSecretAppearance()=change { state ->
@@ -377,7 +381,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             bounds.outMimeType?.takeIf { it in setOf("image/jpeg","image/png") } ?: error("GIF недоступна")
         }
         val attachment=Attachment(newId(),"GIF.gif",mime,bytes.size,hash)
-        attachmentCache.indexImageHeader(identity.id,attachment,bytes)
+        attachmentCache.indexMediaHeader(identity.id,attachment,bytes)
         files.write("file-${identity.id}-${attachment.id}",bytes)
         attachment
     }
@@ -466,7 +470,21 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     suspend fun showComposerMacros(value:Boolean)=change { it.copy(showComposerMacros=value) }
     internal suspend fun showComposerServiceCommands(value:Boolean)=change { it.copy(showComposerServiceCommands=value) }
     internal suspend fun enableWeatherMacro(value:Boolean)=change { it.copy(weatherMacroEnabled=value) }
-    internal suspend fun enablePetMacros(value:Boolean)=change { it.copy(petMacrosEnabled=value) }
+    internal suspend fun enablePetKind(kind:PetKind,enabled:Boolean)=change { state ->
+        val current=state.enabledPetKinds ?: if(state.petMacrosEnabled) PetKind.entries.toSet() else emptySet()
+        val kinds=if(enabled) current+kind else current-kind
+        state.copy(petMacrosEnabled=kinds.isNotEmpty(),enabledPetKinds=kinds,
+            activePets=if(enabled) state.activePets else state.activePets-kind)
+    }
+    internal suspend fun selectDancer(id:String)=change { state ->
+        val active=if(PetKind.DANCER in state.activePets) state.activePets+(PetKind.DANCER to id) else state.activePets
+        state.copy(preferredDancer=id,activePets=active)
+    }
+    internal suspend fun togglePet(kind:PetKind,id:String)=change { state ->
+        if(!(state.enabledPetKinds?.contains(kind) ?: state.petMacrosEnabled)) state
+        else state.copy(activePets=if(state.activePets[kind]==id) state.activePets-kind else state.activePets+(kind to id),
+            preferredDancer=if(kind==PetKind.DANCER) id else state.preferredDancer)
+    }
     internal suspend fun updateTrainMacro(options:TrainMacroOptions) {
         var remindersChanged=false
         change {
@@ -2714,7 +2732,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             require(state.value.events.none { it.origin==self && it.attachment?.id==attachment.id && it.attachment.sha256!=attachment.sha256 })
             if(state.value.peers.any { it.id==peer } && !hasIntactVaultAttachment(self,attachment)) withContext(Dispatchers.IO) {
                 files.write("file-$self-${attachment.id}",bytes)
-                attachmentCache.indexImageHeader(self,attachment,bytes)
+                attachmentCache.indexMediaHeader(self,attachment,bytes)
             }
         }
         var restored=0
@@ -2786,7 +2804,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                         reclaim()
                         files.write(key,bytes)
                     }
-                    attachmentCache.indexImageHeader(peer,attachment,bytes)
+                    attachmentCache.indexMediaHeader(peer,attachment,bytes)
                 }
                 if(attachment.mime=="audio/x-submarine-voice") VoiceWaveform.embedded(bytes)?.let {attachmentCache.storeWaveform(attachment.sha256,it.pack())}
             }
@@ -2935,7 +2953,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         val header=if(bytes.size>=6) String(bytes,0,6,Charsets.US_ASCII) else ""
         val mime=if(header=="GIF89a" || header=="GIF87a") "image/gif" else resolver.getType(uri)?.take(100) ?: "application/octet-stream"
         val item = Attachment(newId(), name, mime, bytes.size, digest(bytes))
-        attachmentCache.indexImageHeader(identity.id,item,bytes)
+        attachmentCache.indexMediaHeader(identity.id,item,bytes)
         files.write("file-${identity.id}-${item.id}", bytes)
         onStored(item)
         item

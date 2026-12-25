@@ -303,7 +303,7 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                         else -> 0
                     }
                     val meter=videoAmplitude.takeIf { repo.state.value.circleBubbles==app.submarine.core.CircleBubbles.AUDIO }
-                    val saved=recordVideoCircle(context,texture,rotation,file,cameras,controls,meter) {
+                    val saved=recordVideoCircle(context,texture,rotation,file,cameras,controls,meter,mediaSettings.circleStabilization) {
                         waitUntilRelease(stop,VIDEO_CIRCLE_SECONDS)
                     }
                     if(saved) {
@@ -467,7 +467,12 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                         if(reviewFile!=null) reviewDecision?.complete(false)
                         else { showCamera=false; scope.launch { delay(240); capture?.cancel() } }
                     },finish={ if(reviewFile!=null) reviewDecision?.complete(true) else videoStop?.complete(true) },
-                    holdControl=recordControl,bubbles=mediaSettings.circleBubbles,amplitude=videoAmplitude)
+                    holdControl=recordControl,bubbles=mediaSettings.circleBubbles,amplitude=videoAmplitude,
+                    telephoto=mediaSettings.circleTelephoto,rimTint=mediaSettings.outgoingBubbleTint,onZoom={ factor ->
+                        val current=controls.value
+                        val max=cameras.firstOrNull { it.front==current.front }?.zoomLimit(current.telephoto) ?: 1f
+                        controls.value=current.copy(zoom=(current.zoom*factor).coerceIn(1f,max))
+                    },onTelephoto={ enabled -> controls.value=controls.value.copy(telephoto=enabled,zoom=1f,light=false) })
             }
         }
     }

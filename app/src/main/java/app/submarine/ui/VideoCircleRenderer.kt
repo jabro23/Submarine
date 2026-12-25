@@ -38,6 +38,7 @@ internal class VideoCircleRenderer(preview: SurfaceTexture, output: Surface, pri
     private var cameraEpoch = 0L
     private var firstCameraFrame = 0L
     var saving = false
+    var lensZoom = 1f
     var error: ((Throwable) -> Unit)? = null
 
     init {
@@ -116,6 +117,9 @@ internal class VideoCircleRenderer(preview: SurfaceTexture, output: Surface, pri
         Matrix.setIdentityM(cameraMatrix,0)
         Matrix.translateM(cameraMatrix,0,.5f,.5f,0f)
         Matrix.scaleM(cameraMatrix,0,minOf(1f,sourceHeight.toFloat()/sourceWidth),minOf(1f,sourceWidth.toFloat()/sourceHeight),1f)
+        // The physical camera stream stays fixed. Crop the same texture for preview and MP4.
+        val sampleScale=1f/lensZoom
+        Matrix.scaleM(cameraMatrix,0,sampleScale,sampleScale,1f)
         Matrix.rotateM(cameraMatrix,0,angle.toFloat(),0f,0f,1f)
         val alreadyMirrored=textureMatrix[0]*textureMatrix[5]-textureMatrix[4]*textureMatrix[1]>0f
         if(front != alreadyMirrored) Matrix.scaleM(cameraMatrix,0,-1f,1f,1f)

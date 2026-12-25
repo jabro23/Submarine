@@ -87,6 +87,11 @@ internal suspend fun LazyListState.followGrowingTail(index:Int,following:()->Boo
 
 private val latestMessagesButtonSize=48.dp
 
+@Composable internal fun historyJumpInset(reactions:Boolean,attachments:Boolean):Dp {
+    val count=(if(reactions) 1 else 0)+(if(attachments) 1 else 0)
+    return animateDpAsState(50.dp*count,tween(220),label="History jump button space").value
+}
+
 @Composable internal fun ConversationJumpButtons(
     showLatest:Boolean,pending:Int,compact:Boolean,reactionCount:Int,showReactions:Boolean,reactionsEnabled:Boolean,
     modifier:Modifier=Modifier,jumpToReaction:()->Unit,attachmentCount:Int=0,

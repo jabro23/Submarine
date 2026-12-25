@@ -16,10 +16,13 @@ class SettingsPersistenceTest {
   val context=object:ContextWrapper(app) { override fun getFilesDir()=directory }
   try {
    val repo=Repository(context).also { it.load() }
-   assertTrue(repo.state.value.largeReactions)
-   repo.largeReactions(false)
+   assertFalse(repo.state.value.largeReactions)
+   assertTrue(repo.state.value.separateReactions)
+   repo.largeReactions(true)
+   repo.separateReactions(false)
    val restored=Repository(context).also { it.load() }
-   assertFalse(restored.state.value.largeReactions)
+   assertTrue(restored.state.value.largeReactions)
+   assertFalse(restored.state.value.separateReactions)
   } finally { directory.deleteRecursively() }
  }
 

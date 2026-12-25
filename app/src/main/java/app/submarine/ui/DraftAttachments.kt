@@ -62,7 +62,8 @@ internal data class ReplyDraftPhoto(val repo:Repository,val author:String,val fi
     } }
     val chip:@Composable (Modifier)->Unit = { width ->
             AnimatedVisibility(visibleState=reveal,
-                enter=fadeIn()+scaleIn(initialScale=.93f)+slideInVertically { it/3 },
+                enter=fadeIn(androidx.compose.animation.core.tween(180))+
+                    slideInVertically(androidx.compose.animation.core.tween(200)) { it/3 },
                 exit=fadeOut()+scaleOut(targetScale=.93f)+slideOutVertically { it/3 }) {
                 val shape=RoundedCornerShape(22.dp)
                 Surface(width.fillMaxWidth().draftChipBackdrop(shape),shape=shape,
@@ -73,7 +74,7 @@ internal data class ReplyDraftPhoto(val repo:Repository,val author:String,val fi
                             .heightIn(min=42.dp),verticalAlignment=Alignment.CenterVertically) {
                             Icon(Icons.AutoMirrored.Outlined.Reply,null,Modifier.padding(end=9.dp).size(20.dp),tint=MaterialTheme.colorScheme.primary)
                             AnimatedVisibility(if(visible) photo!=null else lastHadPhoto,
-                                enter=expandHorizontally(animationSpec=androidx.compose.animation.core.tween(190))+fadeIn(),
+                                enter=expandHorizontally(animationSpec=androidx.compose.animation.core.tween(190),expandFrom=Alignment.Start)+fadeIn(androidx.compose.animation.core.tween(160)),
                                 exit=shrinkHorizontally(animationSpec=androidx.compose.animation.core.tween(190))+fadeOut()) {
                                 Box(Modifier.padding(end=9.dp)) {
                                     (photo ?: lastPhoto)?.let { ReplyAttachmentThumbnail(it.repo,it.author,it.file,size=32.dp) }

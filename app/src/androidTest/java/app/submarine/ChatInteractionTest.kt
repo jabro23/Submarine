@@ -434,6 +434,10 @@ class ChatInteractionTest {
                 me.receive(chat,Packet(name="Peer",status="",event=reaction))
                 val label=app.getString(R.string.unread_reactions_button,1)
                 var button=waitFor(label)
+                Thread.sleep(500)
+                val latest=android.graphics.Rect().also(waitFor("Reaction fixture 35")::getBoundsInScreen)
+                val badge=android.graphics.Rect().also(waitFor(label)::getBoundsInScreen)
+                assertTrue("The unread counter must stay below the last message: $latest $badge",latest.bottom<=badge.top)
                 while(!button.isClickable && button.parent!=null) button=button.parent
                 assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
                 waitFor("Reaction fixture 0")

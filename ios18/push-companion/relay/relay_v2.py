@@ -83,7 +83,7 @@ AUTO_ENROLLMENT_SQL = """
     AND ((SELECT value FROM v2_meta WHERE key='enrollment-mode') IN ('automatic','first-time')
          AND EXISTS (SELECT 1 FROM v2_enrollment_allow a WHERE a.profile=q.profile)
       OR (SELECT value FROM v2_meta WHERE key='enrollment-mode')='first-time'
-         AND q.origin=(SELECT value FROM v2_meta WHERE key='pairing-operator'))
+         AND (q.origin='local-admin' OR q.origin=(SELECT value FROM v2_meta WHERE key='pairing-operator')))
 """
 
 
@@ -850,7 +850,7 @@ def main():
                     data=source.read(4097)
                 if len(data)>4096:
                     raise ValueError("pairing request size")
-                print(enqueue_request(config,db,json.loads(data),"",millis()))
+                print(enqueue_request(config,db,json.loads(data),"local-admin",millis()))
                 return 0
             if args.command in ("devices","status"):
                 devices=admin_devices(db,millis())

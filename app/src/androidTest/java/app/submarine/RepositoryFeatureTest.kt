@@ -323,7 +323,7 @@ class RepositoryFeatureTest {
             val repo = Repository(context); repo.load(); assertTrue(repo.ready.value)
             assertFalse(repo.state.value.mergeMinuteMessages)
             assertEquals("Пузырьки",repo.state.value.deliveryMode)
-            assertEquals(BubbleStyle.GROUPED,repo.state.value.bubbleStyle)
+            assertEquals(BubbleStyle.ROUND,repo.state.value.bubbleStyle)
             val originalName="Снимок — вечер 01.png"
             val uri = FileProvider.getUriForFile(app,app.packageName+".files",image,originalName)
             val files = listOf(repo.importFile(uri),repo.importFile(uri))

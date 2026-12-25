@@ -8,6 +8,11 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -28,6 +33,27 @@ import app.submarine.core.*
 import app.submarine.data.Repository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+
+@Composable private fun DancerChoices(selected:PixelPet,choose:(PixelPet)->Unit) {
+    val colors=MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().selectableGroup(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        for(row in PixelPet.entries.filter { it.dancer>=0 }.chunked(3)) {
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                for(pet in row) {
+                    val checked=pet==selected
+                    Surface(Modifier.weight(1f).selectable(checked,role=Role.RadioButton,onClick={choose(pet)}),
+                        shape=RoundedCornerShape(18.dp),color=if(checked) colors.secondaryContainer else colors.surfaceContainerHigh,
+                        border=if(checked) BorderStroke(1.5.dp,colors.primary) else null) {
+                        Column(Modifier.padding(vertical=8.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+                            DancerIcon(pet,checked,Modifier.size(58.dp))
+                            Text(stringResource(pet.show),style=MaterialTheme.typography.labelLarge,maxLines=1)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable internal fun MacroSettings(repo:Repository) = PopupControlTheme(MaterialTheme.colorScheme.surface) {
     val context=LocalContext.current
@@ -91,8 +117,16 @@ import kotlinx.coroutines.launch
         Toggle(stringResource(Strings.weather_macro_title),state.weatherMacroEnabled) { enabled ->
             scope.launch { repo.enableWeatherMacro(enabled) }
         }
-        Toggle(stringResource(Strings.macro_pets_enabled),state.petMacrosEnabled) { enabled ->
-            scope.launch { repo.enablePetMacros(enabled) }
+        val kinds=state.enabledPetKinds ?: if(state.petMacrosEnabled) PetKind.entries.toSet() else emptySet()
+        for((kind,label) in listOf(PetKind.CAT to Strings.macro_cat,PetKind.OCTOPUS to Strings.macro_octopus)) {
+            Toggle(stringResource(label),kind in kinds) { enabled -> scope.launch { repo.enablePetKind(kind,enabled) } }
+        }
+        ExpandableSetting(PetKind.DANCER in kinds,header={
+            Toggle(stringResource(Strings.macro_dancer),PetKind.DANCER in kinds) { enabled ->
+                scope.launch { repo.enablePetKind(PetKind.DANCER,enabled) }
+            }
+        }) {
+            DancerChoices(state.selectedDancer()) { pet -> scope.launch { repo.selectDancer(pet.name) } }
         }
         Toggle("Радиограммы в меню макросов",radioMacroEnabled(),enabled=radioSendingEnabled()) { enabled ->
             setRadioMacroEnabled(context,enabled)

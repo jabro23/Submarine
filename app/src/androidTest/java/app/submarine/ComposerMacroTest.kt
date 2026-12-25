@@ -36,7 +36,15 @@ import app.submarine.ui.MacroVariablePicker
 import app.submarine.ui.MacroSettings
 import app.submarine.ui.PixelPet
 import app.submarine.ui.PixelPetMacro
+import app.submarine.core.PetKind
 import app.submarine.ui.PixelPetOverlay
+import app.submarine.ui.ConversationPets
+import app.submarine.ui.dancerTarget
+import app.submarine.ui.DancerScene
+import app.submarine.ui.LocalDancerScene
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.unit.dp
 import app.submarine.ui.observePixelPetTaps
 import app.submarine.ui.rememberPixelPetTaps
 import kotlinx.coroutines.runBlocking
@@ -94,24 +102,145 @@ class ComposerMacroTest {
         val app=InstrumentationRegistry.getInstrumentation().targetContext
         val root=kotlin.io.path.createTempDirectory(app.cacheDir.toPath(),"pet-settings-").toFile()
         val context=object:ContextWrapper(app){override fun getFilesDir()=root}
-        val label=app.getString(R.string.macro_pets_enabled)
+        val label=app.getString(R.string.macro_cat)
         try {
             val repo=Repository(context).also { it.load() }
             assertFalse(repo.state.value.petMacrosEnabled)
             assertFalse(repo.state.value.showComposerMacros)
             assertFalse(repo.state.value.showComposerServiceCommands)
-            repo.enablePetMacros(true)
+            val cat=PetKind.CAT
+            val dancer=PetKind.DANCER
+            repo.enablePetKind(cat,true)
+            repo.enablePetKind(dancer,true)
+            repo.togglePet(cat,PixelPet.CAT.name)
+            repo.togglePet(dancer,PixelPet.MIO.name)
+            val restored=Repository(context).also { it.load() }
+            assertEquals(mapOf(cat to PixelPet.CAT.name,dancer to PixelPet.MIO.name),restored.state.value.activePets)
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { activity -> activity.setContent { MaterialTheme { MacroSettings(repo) } } }
                 click(label)
                 assertTrue("The switch disables the pet macros",(1..25).any {
-                    if(!repo.state.value.petMacrosEnabled) true else { SystemClock.sleep(80); false }
+                    if(cat !in repo.state.value.enabledPetKinds.orEmpty()) true else { SystemClock.sleep(80); false }
                 })
-                assertFalse(Repository(context).also { it.load() }.state.value.petMacrosEnabled)
+                val after=Repository(context).also { it.load() }.state.value
+                assertEquals(setOf(dancer),after.enabledPetKinds)
+                assertEquals(mapOf(dancer to PixelPet.MIO.name),after.activePets)
+                val scroll=generateSequence(node(app.getString(R.string.macro_dancer))) { it.parent }.first { it.isScrollable }
+                assertTrue(scroll.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))
+                Thread.sleep(550)
+                click(app.getString(R.string.dancer_aoi))
+                assertTrue((1..25).any {
+                    if(repo.state.value.activePets[dancer]==PixelPet.AOI.name) true else { SystemClock.sleep(80); false }
+                })
+                repo.togglePet(dancer,PixelPet.AOI.name)
+                val hidden=Repository(context).also { it.load() }.state.value
+                assertNull(hidden.activePets[dancer])
+                assertEquals(PixelPet.AOI.name,hidden.preferredDancer)
+                assertTrue(scroll.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD))
+                Thread.sleep(550)
                 click(label)
                 assertTrue("The switch enables the pet macros again",(1..25).any {
-                    if(repo.state.value.petMacrosEnabled) true else { SystemClock.sleep(80); false }
+                    if(cat in repo.state.value.enabledPetKinds.orEmpty()) true else { SystemClock.sleep(80); false }
                 })
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun petsAppearAboveTheGroupDialog() = runBlocking<Unit> {
+        val target=InstrumentationRegistry.getInstrumentation().targetContext
+        val root=kotlin.io.path.createTempDirectory(target.cacheDir.toPath(),"group-pets").toFile()
+        val context=object:ContextWrapper(target) { override fun getFilesDir()=root }
+        try {
+            val repo=Repository(context).also { it.load() }
+            val group=app.submarine.core.SubGroup(app.submarine.core.newId(),repo.identity.id,"Group pets",setOf(repo.identity.id))
+            val state=app.submarine.core.VaultState(groups=listOf(group),petMacrosEnabled=true,showComposerMacros=true)
+            val chosen=mutableStateOf(PixelPet.CAT)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                    androidx.compose.runtime.CompositionLocalProvider(app.submarine.ui.LocalPixelPetMacro provides
+                        PixelPetMacro(chosen.value) { chosen.value=it }) {
+                        app.submarine.ui.GroupPage(repo,state,group.id,open={},save={},forward={},close={})
+                    }
+                } } }
+                for(pet in PixelPet.entries) {
+                    scenario.onActivity { chosen.value=pet }
+                    assertNotNull(node(target.getString(pet.touch)))
+                }
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun seatedCharacterFollowsMessageUntilItLeavesHistory() {
+        val target=InstrumentationRegistry.getInstrumentation().targetContext
+        val scene=DancerScene()
+        val offset=mutableStateOf(280.dp)
+        val visible=mutableStateOf(true)
+        val label=target.getString(PixelPet.AOI.touch)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                androidx.compose.runtime.CompositionLocalProvider(LocalDancerScene provides scene) {
+                    Box(Modifier.fillMaxSize()) {
+                        if(visible.value) Box(Modifier.offset(y=offset.value).size(145.dp,72.dp).dancerTarget("row"))
+                        ConversationPets(setOf(PixelPet.AOI),rememberPixelPetTaps())
+                    }
+                }
+            } } }
+            fun position()=Rect().also(checkNotNull(node(label))::getBoundsInScreen)
+            position()
+            scenario.onActivity { scene.sit("row") }
+            Thread.sleep(350)
+            val before=position()
+            val oldTop=checkNotNull(scene.seatBounds).top
+            scenario.onActivity { offset.value=200.dp }
+            Thread.sleep(350)
+            val after=position()
+            val newTop=checkNotNull(scene.seatBounds).top
+            assertTrue("The character must follow the message",kotlin.math.abs((after.top-before.top)-(newTop-oldTop))<=2f)
+            scenario.onActivity { visible.value=false }
+            Thread.sleep(200)
+            assertNull(scene.seatId)
+            assertNull(scene.seatBounds)
+        }
+    }
+
+    @Test fun sleepingCharactersStayAtSamePositionThroughGroupTransition() = runBlocking<Unit> {
+        val target=InstrumentationRegistry.getInstrumentation().targetContext
+        val root=kotlin.io.path.createTempDirectory(target.cacheDir.toPath(),"group-entry-pets").toFile()
+        val context=object:ContextWrapper(target) { override fun getFilesDir()=root }
+        try {
+            val repo=Repository(context).also { it.load() }
+            val group=app.submarine.core.SubGroup(app.submarine.core.newId(),repo.identity.id,"Group entry",setOf(repo.identity.id))
+            val state=app.submarine.core.VaultState(groups=listOf(group),petMacrosEnabled=true,showComposerMacros=true)
+            val open=mutableStateOf(false)
+            val pets=setOf(PixelPet.CAT,PixelPet.OCTOPUS,PixelPet.AOI)
+            val wake=target.getString(R.string.pixel_pet_wake)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                    val taps=rememberPixelPetTaps()
+                    Box(Modifier.fillMaxSize()) {
+                        if(open.value) app.submarine.ui.GroupPage(repo,state,group.id,open={},save={},forward={},
+                            inlineGroup=true,close={open.value=false})
+                        ConversationPets(pets,taps)
+                    }
+                } } }
+                val labels=pets.map { target.getString(it.touch) }
+                for(label in labels) {
+                    assertTrue(checkNotNull(node(label)).performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK))
+                }
+                Thread.sleep(500)
+                fun positions()=labels.map { label ->
+                    val character=checkNotNull(node(label))
+                    assertTrue(character.actionList.any { it.label==wake })
+                    Rect().also(character::getBoundsInScreen)
+                }
+                val before=positions()
+                scenario.onActivity { open.value=true }
+                assertNotNull(node(group.title))
+                assertEquals(before,positions())
+                scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+                Thread.sleep(500)
+                assertFalse(open.value)
+                assertEquals(before,positions())
             }
         } finally { root.deleteRecursively() }
     }
@@ -153,7 +282,7 @@ class ComposerMacroTest {
                     selected.value?.let { pet -> key(pet) { PixelPetOverlay(pet,Modifier.matchParentSize(),taps) } }
                 }
             } } }
-            for(pet in PixelPet.entries) {
+            for(pet in listOf(PixelPet.CAT,PixelPet.OCTOPUS)) {
                 val petLabel=app.getString(pet.touch)
                 click(menu)
                 click(app.getString(pet.show))

@@ -473,7 +473,7 @@ private val videoToolBackground=Color(0xFF19282D)
             }
             }
             if(porthole!=null) {
-                VideoPorthole(porthole,Modifier.fillMaxSize())
+                VideoPorthole(porthole,Modifier.fillMaxSize(),if(onLeft) settings.incomingBubbleTint else settings.outgoingBubbleTint)
                 if(ready) CirclePlaybackProgress(position,duration,playing,porthole.rimFraction,Modifier.fillMaxSize(),::seek)
             }
             if(!ready && !failed) CircularProgressIndicator()
@@ -517,7 +517,9 @@ private val videoToolBackground=Color(0xFF19282D)
                                     Icon(if(playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                         if(playing) stringResource(LocalizedStrings.ui_pause) else stringResource(LocalizedStrings.ui_reproduce))
                                 }
-                                VideoSeekBar(position,duration,Modifier.weight(1f),::seek)
+                                val smoothPosition by animateFloatAsState(position.toFloat(),
+                                    if(playing && !seekPending) tween(200,easing=LinearEasing) else snap(),label="Video progress")
+                                VideoSeekBar(smoothPosition.toInt(),duration,Modifier.weight(1f),::seek)
                             }
                         }
                     }

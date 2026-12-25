@@ -308,7 +308,8 @@ internal fun Modifier.trackCircleScrollSelection(selection:CircleScrollSelection
                     srcSize=IntSize(side,side),dstSize=IntSize(size.width.roundToInt(),size.height.roundToInt()))
             }
         }
-        VideoPorthole(porthole,Modifier.fillMaxSize())
+        val mine=author==repo.identity.id
+        VideoPorthole(porthole,Modifier.fillMaxSize(),LocalBubbleTint.current ?: if(mine) settings.value.outgoingBubbleTint else settings.value.incomingBubbleTint)
         androidx.compose.animation.AnimatedVisibility(!hasImage && playing,enter=androidx.compose.animation.fadeIn(),exit=androidx.compose.animation.fadeOut()) {
             CircularProgressIndicator(Modifier.size(29.dp),strokeWidth=2.dp)
         }

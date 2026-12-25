@@ -93,6 +93,13 @@ internal class VoiceWaveform(val durationMs:Int) {
             VideoAudioEnvelope(duration,levels)
         }
 
+        internal suspend fun musicTempo(bytes:ByteArray,startMs:Int):Float? = withContext(decoder) {
+            val start=startMs*1000L
+            val window=MusicTempoWindow(start)
+            decode(bytes,columns={0},startUs=start,endUs=start+MusicTempoWindow.WINDOW_MS*1000L,readPcm=window::read)
+            window.estimate()
+        }
+
         internal suspend fun spectrumWindow(bytes:ByteArray,startMs:Int):Array<FloatArray> = withContext(decoder) {
             val time=startMs*1000L
             val analysis=AudioSpectrumWindow(time)

@@ -14,8 +14,9 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-@Composable internal fun VideoPorthole(style: VideoPortholeStyle, modifier: Modifier) {
-    val accent=MaterialTheme.colorScheme.primary
+@Composable internal fun VideoPorthole(style: VideoPortholeStyle, modifier: Modifier, tint:Int=-1) {
+    val primary=MaterialTheme.colorScheme.primary
+    val accent=if(tint in 0..0xffffff) lerp(primary,Color(tint or 0xff000000.toInt()),.76f) else primary
     val rimColor=lerp(if(style==VideoPortholeStyle.MATTE) Color(0xff26343b) else Color(0xff37464d),accent,.58f)
     val innerEdge=lerp(Color(0xff83979e),accent,.46f)
     val outerEdge=lerp(Color(0xffd0dbe0),accent,.38f)

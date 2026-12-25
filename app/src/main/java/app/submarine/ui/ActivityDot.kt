@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import app.submarine.core.*
 import kotlinx.coroutines.delay
 
+internal val ActivityDotSize=14.dp
 internal val LocalActivityTimes=compositionLocalOf<Map<String,Long>?> { null }
 
 internal fun activityLevel(age:Long)=when {
@@ -38,7 +39,7 @@ internal fun activityLevel(age:Long)=when {
     val target=if(direct) Color(0xff29b6f6) else when(effectiveLevel) {2->Color(0xff38b86d);1->Color(0xffe3af39);else->Color(0xff879099)}
     val color=if(animateChanges) animateColorAsState(target,tween(600),label="activity").value else target
     val directLabel=androidx.compose.ui.res.stringResource(app.submarine.R.string.direct_transfer)
-    Box(modifier.size(14.dp).background(color,CircleShape).border(1.dp,MaterialTheme.colorScheme.surface,CircleShape).semantics {
+    Box(modifier.size(ActivityDotSize).background(color,CircleShape).border(1.dp,MaterialTheme.colorScheme.surface,CircleShape).semantics {
         contentDescription=if(direct) directLabel else when(effectiveLevel) {2->"Активность за последние 5 минут";1->"Активность за последние 15 минут";else->"Нет недавней активности"}
     })
 }
