@@ -133,7 +133,22 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     private val receiveMutex = Mutex()
     // Accessed under receiveMutex. Ordinary messages, albums and historical replay bypass this budget.
     private val incomingControlTimes=android.util.LruCache<String,ArrayDeque<Long>>(256)
-    private val mutable = MutableStateFlow(VaultState())
+    // Only appearance is needed before the encrypted history is available.
+    private val startupTheme = context.getSharedPreferences("startup_theme", Context.MODE_PRIVATE)
+    private val mutable = MutableStateFlow(VaultState(
+        themePalette = startupTheme.getString("palette", "ocean") ?: "ocean",
+        themeMode = startupTheme.getString("mode", "legacy") ?: "legacy",
+        dark = startupTheme.getBoolean("dark", true)
+    ))
+
+    private fun publishState(next: VaultState) {
+        val previous = mutable.value
+        if (previous.themePalette != next.themePalette || previous.themeMode != next.themeMode || previous.dark != next.dark) {
+            startupTheme.edit().putString("palette", next.themePalette)
+                .putString("mode", next.themeMode).putBoolean("dark", next.dark).apply()
+        }
+        mutable.value = next
+    }
     val state = mutable.asStateFlow()
     val ready = MutableStateFlow(false)
     val failure = MutableStateFlow<String?>(null)
@@ -168,7 +183,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                 }).migrateConversationChrome().migrateInvitationHosting()
             if(migrated!=current) history.save(migrated)
             runCatching { attachmentCache.warmPreviewDimensions() }
-            mutable.value=migrated
+            publishState(migrated)
             ready.value=true
         } }
         catch (error: Exception) {
@@ -190,7 +205,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             val next = block(current)
             if (next != current) {
                 history.save(next)
-                mutable.value = next
+                publishState(next)
             }
         }
     }
@@ -2322,7 +2337,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         files.delete("profile-install")
         identity=restored
         crypto=null
-        mutable.value=next
+        publishState(next)
     }
     suspend fun typography(scale: Float,style: String,bold: Boolean) {
         require(scale.isFinite() && scale in 1f..1.6f)
@@ -2789,7 +2804,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                                 attachmentVault.reclaimForIncoming(state.value,
                                     (bytes.size+STORAGE_MIB-attachmentFreeBytes()).coerceAtLeast(1)) { next ->
                                     history.save(next)
-                                    mutable.value=next
+                                    publishState(next)
                                 }
                             }
                         }
