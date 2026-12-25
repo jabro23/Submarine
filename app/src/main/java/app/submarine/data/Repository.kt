@@ -2174,7 +2174,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         }
     }
     internal suspend fun avatarImage(uri:Uri?):String = if(uri == null) "" else withContext(Dispatchers.IO) {
-            val bitmap = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(context.contentResolver,uri)) { decoder,info,_ ->
+            val bitmap = if(android.os.Build.VERSION.SDK_INT < 28) app.submarine.data.legacyBitmap(context.contentResolver,uri, 512) else android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(context.contentResolver,uri)) { decoder,info,_ ->
                 val ratio = minOf(1f,512f/maxOf(info.size.width,info.size.height))
                 decoder.setTargetSize(maxOf(1,(info.size.width*ratio).toInt()),maxOf(1,(info.size.height*ratio).toInt()))
                 decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
@@ -2371,7 +2371,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             val valid = runCatching {
                 val signature = file.inputStream().use { java.io.DataInputStream(it).readInt() }
                 require(signature == 0x00010000 || signature == 0x4F54544F || signature == 0x74727565)
-                android.graphics.fonts.Font.Builder(file).build()
+                if(android.os.Build.VERSION.SDK_INT>=29) android.graphics.fonts.Font.Builder(file).build()
                 android.graphics.Typeface.createFromFile(file)
             }.isSuccess
             require(valid) { "Не удалось прочитать шрифт. Выберите файл TTF или OTF." }
@@ -2424,7 +2424,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     suspend fun palette(value: String) { require(value in setOf("ocean","blue","violet","amber","rose","graphite")); change { it.copy(themePalette = value) } }
     suspend fun visualEffect(value: String) { require(value in setOf("off","blur","glass")); change { it.copy(visualEffect = value) } }
     private suspend fun encodeWallpaper(uri:Uri):ByteArray = withContext(Dispatchers.IO) {
-            val bitmap = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(context.contentResolver,uri)) { decoder,info,_ ->
+            val bitmap = if(android.os.Build.VERSION.SDK_INT < 28) legacyBitmap(context.contentResolver,uri,1280) else android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(context.contentResolver,uri)) { decoder,info,_ ->
                 val scale = minOf(1f,1280f/maxOf(info.size.width,info.size.height))
                 decoder.setTargetSize(maxOf(1,(info.size.width*scale).toInt()),maxOf(1,(info.size.height*scale).toInt()))
                 decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE

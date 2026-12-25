@@ -52,7 +52,7 @@ internal fun videoCircleCameras(context: Context): List<VideoCircleCamera> = run
                 return if(width>0f && focal>0f) focal/width else null
             }
             val main=lensScale(camera)
-            val tele=if(facing==CameraCharacteristics.LENS_FACING_BACK && main!=null) {
+            val tele=if(Build.VERSION.SDK_INT>=28 && facing==CameraCharacteristics.LENS_FACING_BACK && main!=null) {
                 camera.physicalCameraIds.mapNotNull { physical ->
                     val lens=runCatching { manager.getCameraCharacteristics(physical) }.getOrNull() ?: return@mapNotNull null
                     val scale=lensScale(lens) ?: return@mapNotNull null
@@ -249,7 +249,7 @@ private suspend fun circleSession(device:CameraDevice,target:Surface,handler:Han
                 if(continuation.isActive) continuation.resumeWithException(IllegalStateException("Не удалось настроить камеру"))
             }
         }
-        if(physicalId==null) device.createCaptureSession(listOf(target),callback,handler)
+        if(Build.VERSION.SDK_INT<28 || physicalId==null) device.createCaptureSession(listOf(target),callback,handler)
         else {
             val output=OutputConfiguration(target).apply { setPhysicalCameraId(physicalId) }
             device.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR,

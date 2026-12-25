@@ -293,7 +293,7 @@ class ShareIntoSubmarine:ComponentActivity() {
                             val image=file?.second?.startsWith("image/")==true
                             val thumbnail by produceState<android.graphics.Bitmap?>(null,uri,image) {
                                 if(image) value=withContext(Dispatchers.IO) {
-                                    runCatching { contentResolver.loadThumbnail(uri,android.util.Size(120,120),null) }.getOrNull()
+                                    runCatching { if(android.os.Build.VERSION.SDK_INT>=29) contentResolver.loadThumbnail(uri,android.util.Size(120,120),null) else app.submarine.data.legacyBitmap(contentResolver,uri,120) }.getOrNull()
                                 }
                             }
                             Column(Modifier.fillMaxWidth().animateItem()) {
@@ -347,7 +347,7 @@ class ShareIntoSubmarine:ComponentActivity() {
         val bitmap by produceState<android.graphics.Bitmap?>(null,uri) {
             value=withContext(Dispatchers.IO) {
                 runCatching {
-                    android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(contentResolver,uri)) { decoder,info,_ ->
+                    if(android.os.Build.VERSION.SDK_INT < 28) app.submarine.data.legacyBitmap(contentResolver,uri, 1920) else android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(contentResolver,uri)) { decoder,info,_ ->
                         val scale=(1920f/maxOf(info.size.width,info.size.height)).coerceAtMost(1f)
                         decoder.setTargetSize((info.size.width*scale).toInt().coerceAtLeast(1),(info.size.height*scale).toInt().coerceAtLeast(1))
                     }

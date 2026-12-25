@@ -111,14 +111,14 @@ android {
     }
     defaultConfig {
         applicationId = if (groupBot) "app.submarine.bot" else "app.submarine"
-        manifestPlaceholders["submarineAppLabel"] = if (groupBot) "Submarine Bot" else "Submarine"
+        manifestPlaceholders["submarineAppLabel"] = if (groupBot) "Submarine Bot" else "Submarine 8+"
         manifestPlaceholders["submarineIcon"] = if (groupBot) "@mipmap/ic_launcher_bot" else "@mipmap/ic_launcher"
         manifestPlaceholders["submarineAltIcon"] = if (groupBot) "@mipmap/ic_launcher_bot" else "@mipmap/ic_launcher_pixel"
         buildConfigField("boolean", "GROUP_BOT", groupBot.toString())
         buildConfigField("String", "FIREBASE_CLIENT", JsonOutput.toJson(firebaseSettings))
         buildConfigField("String", "STANDARD_PUSH_RELAY", JsonOutput.toJson(standardRelay))
         buildConfigField("String", "PUSH_PAIRING_OPERATOR", JsonOutput.toJson(pairingOperator))
-        minSdk = 29
+        minSdk = 26
         targetSdk = 35
         versionCode = buildVersionCode
         versionName = "$buildVersionSeries.${buildVersionCode - buildVersionOffset}"

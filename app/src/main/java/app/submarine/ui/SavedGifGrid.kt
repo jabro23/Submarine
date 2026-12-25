@@ -127,12 +127,13 @@ import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable private fun SavedGifPreview(repo:Repository,hash:String,close:()->Unit,remove:()->Unit) {
+    val context=LocalContext.current
     var failed by remember(hash) { mutableStateOf(false) }
     val drawable by produceState<Drawable?>(null,repo,hash) {
         try {
             value=withContext(Dispatchers.IO) {
                 val data=repo.attachmentCache.gifBytes(hash)
-                ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(data))) { decoder,info,_ ->
+                if(android.os.Build.VERSION.SDK_INT < 28) android.graphics.drawable.BitmapDrawable(context.resources,app.submarine.data.legacyBitmap(data,640)) else ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(data))) { decoder,info,_ ->
                     val factor=minOf(1f,640f/maxOf(info.size.width,info.size.height))
                     decoder.setTargetSize((info.size.width*factor).roundToInt().coerceAtLeast(1),
                         (info.size.height*factor).roundToInt().coerceAtLeast(1))

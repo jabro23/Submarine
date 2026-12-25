@@ -51,7 +51,7 @@ internal class CallWaitingTone(private val context: Context) {
                     if(duration>0) sampling=scope.launch {
                         while(player===ready) {
                             val clock=runCatching {
-                                ready.timestamp?.let { SonarLoop(it.anchorMediaTimeUs,it.anchorSystemNanoTime,it.mediaClockRate,duration) }
+                                ready.timestamp?.takeIf { android.os.Build.VERSION.SDK_INT>=29 }?.let { SonarLoop(it.anchorMediaTimeUs,it.anchorSystemNanoTime,it.mediaClockRate,duration) }
                                     ?: SonarLoop(ready.currentPosition.toLong()*1_000,System.nanoTime(),if(ready.isPlaying) 1f else 0f,duration)
                             }.getOrNull()
                             if(clock!=null) timing.value=clock

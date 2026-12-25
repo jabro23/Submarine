@@ -89,7 +89,7 @@ class AttachmentCache(private val context: Context) {
             if(peekPreviewDimensions(author,file)!=null) return
             try {
                 AudioBytes(bytes).use { source ->
-                    android.media.MediaMetadataRetriever().use { retriever ->
+                    app.submarine.data.withRetriever { retriever ->
                         retriever.setDataSource(source)
                         val size=videoDisplaySize(retriever) ?: return
                         recordDimensions(author,file,size.width,size.height)
@@ -103,6 +103,11 @@ class AttachmentCache(private val context: Context) {
 
     internal fun indexImageHeader(author:String,file:Attachment,bytes:ByteArray) {
         if((!file.mime.startsWith("image/") && !file.isGif) || peekPreviewDimensions(author,file)!=null) return
+        if(android.os.Build.VERSION.SDK_INT < 28) {
+            val options=legacyBounds(bytes)
+            recordDimensions(author,file,options.outWidth,options.outHeight)
+            return
+        }
         // ImageDecoder reports the oriented display size. Abort before allocating any pixels.
         try {
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { _,info,_ ->
@@ -533,6 +538,10 @@ class AttachmentCache(private val context: Context) {
                 previewGeneration to if(files.exists(name)) runCatching { files.read(name) }.getOrNull() else null
             }
             fun decode(bytes:ByteArray,poster:Boolean=still):Drawable {
+                if(android.os.Build.VERSION.SDK_INT < 28) {
+                    val limit=if(large) 2048 else if(file.isGif && poster) 480 else 720
+                    return BitmapDrawable(contextResources,legacyBitmap(bytes,limit))
+                }
                 val configure=ImageDecoder.OnHeaderDecodedListener { decoder,info,_ ->
                     val side=if(large) 2048f else if(file.isGif && poster) 480f else 720f
                     val factor=minOf(1f,side/maxOf(info.size.width,info.size.height))
@@ -576,7 +585,7 @@ class AttachmentCache(private val context: Context) {
             mutex.withLock {
                 if(generation==previewGeneration) {
                     recordPreviewDimensions(author,file,drawable)
-                    if(drawable is android.graphics.drawable.AnimatedImageDrawable) animatedBytes.put(sourceKey,source)
+                    if(android.os.Build.VERSION.SDK_INT >= 28 && drawable is android.graphics.drawable.AnimatedImageDrawable) animatedBytes.put(sourceKey,source)
                     (drawable as? BitmapDrawable)?.let { cacheBitmap(name,it,still) }
                     if(poster!=null) cacheBitmap(posterName,poster,true)
                 }
@@ -643,6 +652,13 @@ class AttachmentCache(private val context: Context) {
     }
     private fun validateGif(bytes:ByteArray) {
         require(bytes.size in 1..app.submarine.core.MAX_ATTACHMENT)
+        if(android.os.Build.VERSION.SDK_INT < 28) {
+            val bounds=legacyBounds(bytes)
+            require(bounds.outMimeType in setOf("image/gif","image/jpeg","image/png"))
+            require(bounds.outWidth in 1..8192 && bounds.outHeight in 1..8192)
+            legacyBitmap(bytes,256).recycle()
+            return
+        }
         android.graphics.ImageDecoder.decodeDrawable(android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))) { decoder,info,_ ->
             require(info.mimeType in setOf("image/gif","image/jpeg","image/png"))
             require(info.size.width in 1..8192 && info.size.height in 1..8192)
@@ -688,7 +704,7 @@ class AttachmentCache(private val context: Context) {
             libraryPosters.put(hash,image);return@withContext image
         }
         val bytes=gifBytes(hash)
-        val bitmap=ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder,info,_ ->
+        val bitmap=if(android.os.Build.VERSION.SDK_INT < 28) legacyBitmap(bytes,180) else ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder,info,_ ->
             val scale=minOf(1f,180f/maxOf(info.size.width,info.size.height))
             decoder.setTargetSize((info.size.width*scale).toInt().coerceAtLeast(1),(info.size.height*scale).toInt().coerceAtLeast(1))
         }

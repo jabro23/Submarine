@@ -661,9 +661,9 @@ class MainActivity : ComponentActivity() {
             (context as? android.app.Activity)?.window?.let { window ->
                 window.statusBarColor = android.graphics.Color.TRANSPARENT
                 window.navigationBarColor = android.graphics.Color.TRANSPARENT
-                window.navigationBarDividerColor = android.graphics.Color.TRANSPARENT
-                window.isNavigationBarContrastEnforced = false
-                window.isStatusBarContrastEnforced = false
+                if(android.os.Build.VERSION.SDK_INT >= 28) window.navigationBarDividerColor = android.graphics.Color.TRANSPARENT
+                if(android.os.Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
+                if(android.os.Build.VERSION.SDK_INT >= 29) window.isStatusBarContrastEnforced = false
                 WindowCompat.getInsetsController(window,window.decorView).apply {
                     isAppearanceLightStatusBars = !dark
                     isAppearanceLightNavigationBars = !dark

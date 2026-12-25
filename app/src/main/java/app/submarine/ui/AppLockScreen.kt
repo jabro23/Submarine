@@ -192,10 +192,10 @@ import kotlinx.coroutines.*
             }
         }
     }) {
-        ExpandableSetting(state.biometric,header={
+        if(android.os.Build.VERSION.SDK_INT >= 29) ExpandableSetting(state.biometric,header={
         Toggle(stringResource(LocalizedStrings.ui_unlocking_biometrics),state.biometric) { show(if(it) "biometric-on" else "biometric-off") }
         }) { Toggle(stringResource(LocalizedStrings.ui_automatically_request_biometrics),state.autoBiometric) { value -> scope.launch { try { lock.autoBiometric(value) } catch(_: Exception) { feedback("Не удалось сохранить настройку",false) } } } }
-        SettingsHint(stringResource(LocalizedStrings.ui_a_fingerprint_or_other_strong_biometrics_configured))
+        if(android.os.Build.VERSION.SDK_INT >= 29) SettingsHint(stringResource(LocalizedStrings.ui_a_fingerprint_or_other_strong_biometrics_configured))
         Text(stringResource(LocalizedStrings.ui_block_after_turning_off_the_screen),style = MaterialTheme.typography.titleSmall)
         for((value,label) in listOf(0L to "Сразу",30_000L to "Через 30 секунд",60_000L to "Через 1 минуту",300_000L to "Через 5 минут")) {
             RadioSetting(label,state.timeout==value) { scope.launch { try { lock.timeout(value) } catch(_: Exception) { feedback("Не удалось сохранить таймаут",false) } } }

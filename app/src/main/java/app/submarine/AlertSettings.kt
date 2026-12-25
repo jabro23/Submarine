@@ -43,7 +43,7 @@ object AlertSettings {
         val manager=context.getSystemService(NotificationManager::class.java)
         val defaultSound=RingtoneManager.getDefaultUri(if(call) RingtoneManager.TYPE_RINGTONE else RingtoneManager.TYPE_NOTIFICATION)
         val previous=manager.getNotificationChannel(previousId)
-        val keepPrevious=previous!=null && (previous.hasUserSetImportance() ||
+        val keepPrevious=previous!=null && ((Build.VERSION.SDK_INT>=29 && previous.hasUserSetImportance()) ||
             (Build.VERSION.SDK_INT>=30 && previous.hasUserSetSound()) ||
             previous.sound!=defaultSound || previous.shouldVibrate()!=vibration)
         val useSonar=!call && sound && !keepPrevious

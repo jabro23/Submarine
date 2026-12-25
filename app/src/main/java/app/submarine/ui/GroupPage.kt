@@ -311,9 +311,9 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                 window.setWindowAnimations(0)
                 window.statusBarColor=android.graphics.Color.TRANSPARENT
                 window.navigationBarColor=android.graphics.Color.TRANSPARENT
-                window.navigationBarDividerColor=android.graphics.Color.TRANSPARENT
-                window.isNavigationBarContrastEnforced=false
-                window.isStatusBarContrastEnforced=false
+                if(android.os.Build.VERSION.SDK_INT >= 28) window.navigationBarDividerColor=android.graphics.Color.TRANSPARENT
+                if(android.os.Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced=false
+                if(android.os.Build.VERSION.SDK_INT >= 29) window.isStatusBarContrastEnforced=false
                 androidx.core.view.WindowCompat.getInsetsController(window,view).apply {
                     isAppearanceLightStatusBars=!dark; isAppearanceLightNavigationBars=!dark
                 }

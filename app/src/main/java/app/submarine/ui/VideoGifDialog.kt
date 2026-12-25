@@ -37,7 +37,7 @@ internal enum class GifQuality(val label:String,val fps:Int,val colors:Int) {
 internal data class GifConversion(val startMs:Long,val durationMs:Long,val resolution:Int,val quality:GifQuality)
 
 internal suspend fun videoInfo(context:Context,uri:Uri):GifVideoInfo=withContext(Dispatchers.IO) {
-    MediaMetadataRetriever().use { retriever ->
+    app.submarine.data.withRetriever { retriever ->
         retriever.setDataSource(context,uri)
         fun number(key:Int)=retriever.extractMetadata(key)?.toLongOrNull() ?: 0L
         val duration=number(MediaMetadataRetriever.METADATA_KEY_DURATION)
@@ -60,7 +60,7 @@ internal suspend fun convertVideo(context:Context,uri:Uri,info:GifVideoInfo,opti
     val duration=options.durationMs.coerceIn(1,info.durationMs-options.startMs)
     val frames=((duration*options.quality.fps+999)/1000).toInt().coerceAtLeast(1)
     val totalCentiseconds=((duration+5)/10).toInt().coerceAtLeast(frames)
-    MediaMetadataRetriever().use { retriever ->
+    app.submarine.data.withRetriever { retriever ->
         retriever.setDataSource(context,uri)
         val (requestedWidth,requestedHeight)=gifSize(info.width,info.height,options.resolution)
         val bitmapParams=if(Build.VERSION.SDK_INT>=30) MediaMetadataRetriever.BitmapParams().apply {
@@ -75,7 +75,7 @@ internal suspend fun convertVideo(context:Context,uri:Uri,info:GifVideoInfo,opti
             val source=checkNotNull(if(Build.VERSION.SDK_INT>=30 && bitmapParams!=null)
                 retriever.getScaledFrameAtTime(timestamp*1000,MediaMetadataRetriever.OPTION_CLOSEST,
                     requestedWidth,requestedHeight,bitmapParams)
-            else retriever.getScaledFrameAtTime(timestamp*1000,MediaMetadataRetriever.OPTION_CLOSEST,
+            else app.submarine.data.scaledFrame(retriever,timestamp*1000,MediaMetadataRetriever.OPTION_CLOSEST,
                 requestedWidth,requestedHeight))
             try {
                 if(encoder==null) {
@@ -173,7 +173,7 @@ internal suspend fun convertVideo(context:Context,uri:Uri,info:GifVideoInfo,opti
                                     withContext(Dispatchers.Main.immediate) { progress=value }
                                 }
                                 val image=withContext(Dispatchers.IO) {
-                                    ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes)))
+                                    if(android.os.Build.VERSION.SDK_INT < 28) android.graphics.drawable.BitmapDrawable(context.resources,app.submarine.data.legacyBitmap(bytes,720)) else ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes)))
                                 }
                                 preview=image
                                 result=bytes

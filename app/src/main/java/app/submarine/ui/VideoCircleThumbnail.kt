@@ -259,9 +259,9 @@ internal fun Modifier.trackCircleScrollSelection(selection:CircleScrollSelection
                     mediaWork?.awaitIdle()
                     withContext(mediaPreviewWorker) {
                         val bytes=repo.attachmentBytes(author,file)
-                        MediaMetadataRetriever().use { retriever ->
+                        app.submarine.data.withRetriever { retriever ->
                             retriever.setDataSource(AudioBytes(bytes))
-                            retriever.getScaledFrameAtTime(0L,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,CIRCLE_PREVIEW_FRAME_SIZE,CIRCLE_PREVIEW_FRAME_SIZE)
+                            app.submarine.data.scaledFrame(retriever,0L,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,CIRCLE_PREVIEW_FRAME_SIZE,CIRCLE_PREVIEW_FRAME_SIZE)
                         }
                     }
                 }

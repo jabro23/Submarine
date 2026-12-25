@@ -80,7 +80,7 @@ internal fun rememberAttachmentCamera(onSelect:(List<Uri>)->Unit):()->Unit {
         val bitmap by produceState<android.graphics.Bitmap?>(null,path) {
             value=withContext(Dispatchers.IO) {
                 runCatching {
-                    ImageDecoder.decodeBitmap(ImageDecoder.createSource(File(path))) { decoder,info,_ ->
+                    if(android.os.Build.VERSION.SDK_INT < 28) app.submarine.data.legacyBitmap(File(path), 1200) else ImageDecoder.decodeBitmap(ImageDecoder.createSource(File(path))) { decoder,info,_ ->
                         val sample=(maxOf(info.size.width,info.size.height)/1200).coerceAtLeast(1)
                         decoder.setTargetSampleSize(sample)
                     }

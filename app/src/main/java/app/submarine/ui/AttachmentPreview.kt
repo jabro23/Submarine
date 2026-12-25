@@ -102,12 +102,12 @@ private val videoPosterWorker=Dispatchers.IO.limitedParallelism(1)
                     repo.attachmentCache.loadCirclePoster(posterKey) {
                         try {
                             app.submarine.data.AudioBytes(repo.attachmentBytes(author,file)).use { source ->
-                                android.media.MediaMetadataRetriever().use { retriever ->
+                                app.submarine.data.withRetriever { retriever ->
                                     retriever.setDataSource(source)
                                     val dimensions=app.submarine.data.videoDisplaySize(retriever) ?: return@loadCirclePoster null
                                     repo.attachmentCache.recordDimensions(author,file,dimensions.width,dimensions.height)
                                     val scale=384f/maxOf(dimensions.width,dimensions.height)
-                                    retriever.getScaledFrameAtTime(0L,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                                    app.submarine.data.scaledFrame(retriever,0L,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
                                         (dimensions.width*scale).toInt().coerceAtLeast(1),
                                         (dimensions.height*scale).toInt().coerceAtLeast(1))
                                 }
@@ -161,7 +161,7 @@ private val videoPosterWorker=Dispatchers.IO.limitedParallelism(1)
     produceState<Drawable?>(initial ?: fallback,retry,canPrepare) {
         if(isImage && (canPrepare || initial!=null)) try {
             if(!large && value!=null && initial==null && !replayRequested && !error &&
-                (!file.isGif || still || value is AnimatedImageDrawable)) return@produceState
+                (!file.isGif || still || android.os.Build.VERSION.SDK_INT < 28 || value is AnimatedImageDrawable)) return@produceState
             error = false
             if(initial==null) mediaWork?.awaitIdle()
             if(file.isGif && !large && !still && value==null)
@@ -178,11 +178,11 @@ private val videoPosterWorker=Dispatchers.IO.limitedParallelism(1)
                 repo.attachmentBytes(author,file)
             }
             value=loaded
-            if(!still && loaded !is AnimatedImageDrawable) replayRequested=false
+            if(!still && (android.os.Build.VERSION.SDK_INT < 28 || loaded !is AnimatedImageDrawable)) replayRequested=false
         } catch(e: CancellationException) { throw e } catch(_: Exception) { error = true }
     }.value }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val animated = drawable as? AnimatedImageDrawable
+    val animated = if(android.os.Build.VERSION.SDK_INT >= 28) drawable as? AnimatedImageDrawable else null
     val animationAllowed=!SharedAudio.videoPlaying && (large || (LocalHistoryMediaReady.current && !LocalPauseAttachmentAnimations.current))
     val videoPlayingNow by rememberUpdatedState(SharedAudio.videoPlaying)
     val playbackScope=rememberCoroutineScope()
@@ -204,8 +204,8 @@ private val videoPosterWorker=Dispatchers.IO.limitedParallelism(1)
     }
     // No animation callbacks: Android may dispatch an end callback after unregistering it.
     DisposableEffect(animated,lifecycle,visible,playbackKey,animationAllowed,loop) {
-        val originalRepeat=animated?.repeatCount
-        if(loop) animated?.repeatCount=AnimatedImageDrawable.REPEAT_INFINITE
+        val originalRepeat=if(android.os.Build.VERSION.SDK_INT >= 28) animated?.repeatCount else null
+        if(android.os.Build.VERSION.SDK_INT >= 28 && loop) animated?.repeatCount=AnimatedImageDrawable.REPEAT_INFINITE
         var started = false
         var startJob:Job?=null
         fun startIfNeeded() {
@@ -245,7 +245,7 @@ private val videoPosterWorker=Dispatchers.IO.limitedParallelism(1)
             startJob?.cancel()
             if(videoPlayingNow && animated?.isRunning==true) stoppedForVideo=true
             animated?.stop()
-            if(originalRepeat!=null) animated?.repeatCount=originalRepeat
+            if(android.os.Build.VERSION.SDK_INT >= 28 && originalRepeat!=null) animated?.repeatCount=originalRepeat
             lifecycle.removeObserver(observer)
         }
     }

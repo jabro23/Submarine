@@ -27,7 +27,7 @@ import kotlinx.coroutines.*
     val bitmap by produceState<Bitmap?>(null,uri) {
         try {
             value = withContext(Dispatchers.IO) {
-                ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver,uri)) { decoder,info,_ ->
+                if(android.os.Build.VERSION.SDK_INT < 28) app.submarine.data.legacyBitmap(context.contentResolver,uri, 1536) else ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver,uri)) { decoder,info,_ ->
                     val scale = minOf(1f,1536f/maxOf(info.size.width,info.size.height))
                     decoder.setTargetSize(maxOf(1,(info.size.width*scale).toInt()),maxOf(1,(info.size.height*scale).toInt()))
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE

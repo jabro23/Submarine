@@ -14,7 +14,7 @@ internal class CirclePreviewDecoder(bytes:ByteArray):AutoCloseable {
     private val sourceFrames:Int
     private val batchSize:Int
     val frameCount:Int
-    private val params=MediaMetadataRetriever.BitmapParams().apply { preferredConfig=Bitmap.Config.RGB_565 }
+    private val params=if(android.os.Build.VERSION.SDK_INT>=28) MediaMetadataRetriever.BitmapParams().apply { preferredConfig=Bitmap.Config.RGB_565 } else null
     private val paint=Paint(Paint.FILTER_BITMAP_FLAG)
 
     init {
@@ -22,7 +22,7 @@ internal class CirclePreviewDecoder(bytes:ByteArray):AutoCloseable {
             retriever.setDataSource(AudioBytes(bytes))
             fun metadata(key:Int)=requireNotNull(retriever.extractMetadata(key)?.toLongOrNull())
             duration=metadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-            sourceFrames=metadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT).toInt()
+            sourceFrames=if(android.os.Build.VERSION.SDK_INT>=28) metadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT).toInt() else kotlin.math.ceil(duration.toDouble()*CIRCLE_PREVIEW_FPS/1000).toInt()
             val width=metadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
             val height=metadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
             require(duration>0 && sourceFrames>0 && width in 1..1920 && height in 1..1920)
@@ -43,6 +43,12 @@ internal class CirclePreviewDecoder(bytes:ByteArray):AutoCloseable {
         while(start+result.size<end) {
             currentCoroutineContext().ensureActive()
             awaitIdle()
+            if(android.os.Build.VERSION.SDK_INT<28 || params==null) {
+                val time=(start+result.size)*1_000_000L/CIRCLE_PREVIEW_FPS
+                val frame=requireNotNull(scaledFrame(retriever,time,MediaMetadataRetriever.OPTION_CLOSEST,CIRCLE_PREVIEW_FRAME_SIZE,CIRCLE_PREVIEW_FRAME_SIZE))
+                try { result.add(frame.squarePreview(paint)) } finally { frame.recycle() }
+                continue
+            }
             val first=sourceIndex(start+result.size)
             val requested=minOf(batchSize,sourceIndex(end-1)-first+1)
             val batch=retriever.getFramesAtIndex(first,requested,params)

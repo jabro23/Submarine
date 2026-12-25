@@ -569,10 +569,10 @@ private val videoToolBackground=Color(0xFF19282D)
                 WindowCompat.setDecorFitsSystemWindows(window,false)
                 window.statusBarColor=android.graphics.Color.TRANSPARENT
                 window.navigationBarColor=android.graphics.Color.TRANSPARENT
-                window.isStatusBarContrastEnforced=false
-                window.isNavigationBarContrastEnforced=false
+                if(android.os.Build.VERSION.SDK_INT >= 29) window.isStatusBarContrastEnforced=false
+                if(android.os.Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced=false
                 window.attributes=window.attributes.apply {
-                    layoutInDisplayCutoutMode=android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    if(android.os.Build.VERSION.SDK_INT >= 28) layoutInDisplayCutoutMode=android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                 }
                 controller.systemBarsBehavior=WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 controller.hide(WindowInsetsCompat.Type.systemBars())

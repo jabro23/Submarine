@@ -53,7 +53,7 @@ class IncomingCalls(private val app: SubmarineApp) {
         if(ringingId != id) {
                 stopRinging(); ringingId = id
                 if(AlertSettings.enabled(app,"call_sound")) runCatching {
-                    ringtone = android.media.RingtoneManager.getRingtone(app,android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)).apply { isLooping = true; play() }
+                    ringtone = android.media.RingtoneManager.getRingtone(app,android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)).apply { if(android.os.Build.VERSION.SDK_INT>=28) isLooping = true; play() }
                 }
                 if(AlertSettings.enabled(app,"call_vibration")) app.getSystemService(android.os.Vibrator::class.java).vibrate(android.os.VibrationEffect.createWaveform(longArrayOf(0,350,650),0))
             }

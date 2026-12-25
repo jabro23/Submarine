@@ -126,12 +126,13 @@ class AppLock(private val context: Context,private val record: String = "app-loc
         config.put("autoBiometric",value); save(); mutable.value = mutable.value.copy(autoBiometric = value)
     } }
     fun biometricAvailable(): Boolean {
+        if(Build.VERSION.SDK_INT < 29) return false
         val manager = context.getSystemService(BiometricManager::class.java)
         return (if(Build.VERSION.SDK_INT >= 30) manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) else manager.canAuthenticate()) == BiometricManager.BIOMETRIC_SUCCESS
     }
     fun cancelBiometric() { signal?.cancel(); signal = null }
     fun biometric(activity: android.app.Activity,enrolling: Boolean = false,result: (String?)->Unit) {
-        if(!biometricAvailable()) { result("Настройте отпечаток или другую сильную биометрию в настройках Android."); return }
+        if(Build.VERSION.SDK_INT<29 || !biometricAvailable()) { result("Настройте отпечаток или другую сильную биометрию в настройках Android."); return }
         val attempt = generation
         try {
             val alias = "submarine-biometric-v1"

@@ -29,7 +29,7 @@ class CallService : Service() {
         val types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
             (if(enabled) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0)
         return try {
-            startForeground(2001,notification,types)
+            if(android.os.Build.VERSION.SDK_INT>=29) startForeground(2001,notification,types) else startForeground(2001,notification)
             true
         } catch (_: RuntimeException) {
             Diagnostics.warning { "call camera foreground mode rejected" }
@@ -53,7 +53,7 @@ class CallService : Service() {
         fun notification(visible: Boolean) = NotificationCompat.Builder(this,"calls").setSmallIcon(LauncherIcons.notificationIcon(this)).setContentTitle("Submarine · голосовой вызов").setContentText(if(visible) "Разговор открыт в приложении" else "Нажмите, чтобы вернуться к звонку").setContentIntent(open).setOngoing(true).setSilent(true).setOnlyAlertOnce(true).apply { if(!visible) addAction(0,"Завершить",end) }.build()
         val promoted=try {
             val initial = notification(BackgroundConnection.visible)
-            startForeground(2001,initial,ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            if(android.os.Build.VERSION.SDK_INT>=29) startForeground(2001,initial,ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) else startForeground(2001,initial)
             currentNotification = initial
             true
         } catch(e:RuntimeException) {

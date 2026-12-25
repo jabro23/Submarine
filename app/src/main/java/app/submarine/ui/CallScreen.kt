@@ -202,7 +202,7 @@ import kotlinx.coroutines.launch
             dialogWindow?.let { window ->
                 androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window,false)
                 window.statusBarColor=android.graphics.Color.TRANSPARENT
-                window.isStatusBarContrastEnforced=false
+                if(android.os.Build.VERSION.SDK_INT >= 29) window.isStatusBarContrastEnforced=false
                 androidx.core.view.WindowCompat.getInsetsController(window,window.decorView).isAppearanceLightStatusBars=lightBars
             }
             onDispose {}

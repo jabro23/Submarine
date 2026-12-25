@@ -102,7 +102,7 @@ import kotlinx.coroutines.withContext
                 }
             }
             items(photos,key = { it.toString() }) { uri ->
-                val thumbnail by produceState<android.graphics.Bitmap?>(null,uri) { value = withContext(Dispatchers.IO) { runCatching { context.contentResolver.loadThumbnail(uri,Size(240,240),null) }.getOrNull() } }
+                val thumbnail by produceState<android.graphics.Bitmap?>(null,uri) { value = withContext(Dispatchers.IO) { runCatching { if(android.os.Build.VERSION.SDK_INT>=29) context.contentResolver.loadThumbnail(uri,Size(240,240),null) else app.submarine.data.legacyBitmap(context.contentResolver,uri,240) }.getOrNull() } }
                 Box(Modifier.aspectRatio(1f).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant).clickable(enabled = !busy) { selected = if(uri in selected) selected-uri else if(selected.size < 10) selected+uri else selected }) {
                     thumbnail?.let { Image(it.asImageBitmap(),"Фото",Modifier.fillMaxSize(),contentScale = ContentScale.Crop) }
                     Surface(Modifier.align(Alignment.TopEnd).padding(6.dp).size(26.dp),shape = CircleShape,color = if(uri in selected) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.4f)) {

@@ -104,10 +104,10 @@ internal fun Modifier.viewerPagingFallback(swipe:((Int)->Unit)?):Modifier {
                 WindowCompat.setDecorFitsSystemWindows(window,false)
                 window.statusBarColor=android.graphics.Color.TRANSPARENT
                 window.navigationBarColor=android.graphics.Color.TRANSPARENT
-                window.isStatusBarContrastEnforced=false
-                window.isNavigationBarContrastEnforced=false
+                if(android.os.Build.VERSION.SDK_INT >= 29) window.isStatusBarContrastEnforced=false
+                if(android.os.Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced=false
                 window.attributes=window.attributes.apply {
-                    layoutInDisplayCutoutMode=android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    if(android.os.Build.VERSION.SDK_INT >= 28) layoutInDisplayCutoutMode=android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                 }
                 val controller=WindowCompat.getInsetsController(window,view)
                 controller.isAppearanceLightStatusBars=false

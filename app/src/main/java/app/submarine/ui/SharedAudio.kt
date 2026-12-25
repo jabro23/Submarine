@@ -210,7 +210,7 @@ internal object SharedAudio {
                 current.prepareAsync()
                 val info=withContext(Dispatchers.IO) {
                     runCatching {
-                        MediaMetadataRetriever().use { retriever ->
+                        app.submarine.data.withRetriever { retriever ->
                             retriever.setDataSource(AudioBytes(bytes))
                             TrackMetadata(
                                 retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim()?.takeIf { it.isNotEmpty() },

@@ -110,6 +110,7 @@ private fun assetConnection(url: String): HttpURLConnection {
 private const val UPDATE_LOG = "SubmarineUpdate"
 
 private suspend fun latest(reason: String): Release? = withContext(Dispatchers.IO) {
+    if (Build.VERSION.SDK_INT < 29) return@withContext null
     val http = connection(RELEASE_API)
     http.useCaches = false
     http.setRequestProperty("Cache-Control", "no-cache")
@@ -151,6 +152,7 @@ private suspend fun latest(reason: String): Release? = withContext(Dispatchers.I
     Release(version, code, url, asset.getLong("size"), asset.optString("digest"), json.optString("body", "").takeUnless { json.isNull("body") }.orEmpty())
 }
 
+@androidx.annotation.RequiresApi(29)
 private suspend fun download(context: Context, release: Release, progress: suspend (Float) -> Unit): File = withContext(Dispatchers.IO) {
     val dir = File(context.cacheDir, "updates").apply { mkdirs() }
     val file = File.createTempFile("update-", ".apk", dir)
@@ -229,6 +231,7 @@ internal fun UpdatePrompt(automatic: Boolean, manualRequest: Int, presentationRe
     val update = release ?: return
     var apk by remember(update) { mutableStateOf<File?>(null) }
     fun install() {
+        if(Build.VERSION.SDK_INT < 29) return
         if (busy) return
         busy = true
         error = ""

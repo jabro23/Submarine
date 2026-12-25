@@ -46,8 +46,8 @@ internal const val EXTRA_WIDGET_ONLY="app.submarine.widget.WIDGET_ONLY"
 @Composable internal fun WidgetSettingsTheme(state:VaultState,window:Window,content:@Composable ()->Unit) {
     val dark=resolvedDark(state)
     SideEffect {
-        window.isNavigationBarContrastEnforced=false
-        window.isStatusBarContrastEnforced=false
+        if(android.os.Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced=false
+        if(android.os.Build.VERSION.SDK_INT >= 29) window.isStatusBarContrastEnforced=false
         WindowCompat.getInsetsController(window,window.decorView).apply {
             isAppearanceLightStatusBars=!dark
             isAppearanceLightNavigationBars=!dark
