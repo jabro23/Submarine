@@ -596,6 +596,8 @@ struct Home: View {
     @State private var search = ""
     @State private var landscape = false
     @State private var selectedConversation: Conversation?
+    @StateObject private var pets = ConversationPets()
+    @State private var petsHidden = false
     @State private var homeUnread: [String: Int] = [:]
     @State private var visibleChatIDs = Set<String>()
     @State private var homeScrollPosition = ScrollPosition(idType: String.self)
@@ -687,6 +689,14 @@ struct Home: View {
                 if !landscape && selected == nil { selectedConversation = nil }
             }
         }
+        .overlay {
+            ConversationPetLayer(pets: pets, visible: calls.call == nil && !showSettings && !petsHidden && scenePhase == .active)
+        }
+        .coordinateSpace(name: ConversationPets.space)
+        .simultaneousGesture(TapGesture().onEnded { pets.clearDust() }, isEnabled: pets.dust != nil)
+        .onPreferenceChange(PetsHidden.self) { petsHidden = $0 }
+        .onChange(of: cloud.identityID, initial: true) { pets.activate(cloud.identityID) }
+        .onChange(of: selectedConversation?.id) { pets.clearDust() }
         .background {
             ScreenRotationReporter(onTurn: { screenTurn = $0 }, onOrientation: { orientation in
                 withAnimation(reduceMotion || interfaceOrientation == .unknown ? nil : .easeInOut(duration: 0.24)) {
@@ -748,6 +758,7 @@ struct Home: View {
 
     var body: some View {
         presentedScene
+        .environmentObject(pets)
         .sheet(item: $widgetMacro) { MacroWidgetSettingsPage(kind: $0, trainRouteID: widgetTrainRouteID) }
         .onOpenURL { url in
             if url.scheme == "submarine", url.host() == "push" {
@@ -1251,7 +1262,7 @@ struct Home: View {
             GroupChatView(id: id, showsBack: !landscape, onClose: {
                 selectedConversation = nil
                 compactDetail = nil
-            }, cloud: cloud)
+            }, cloud: cloud, direct: direct)
                 .overlay(alignment: .top) { VPNNotice(network: network, noticeID: "group/" + id).padding(.top, 70).id(id) }
         case .saved:
             ChatView(cloud: cloud, calls: calls, direct: direct, contact: savedContact, showsBack: !landscape,
@@ -2092,7 +2103,10 @@ private struct AddContactSheet: View {
                     }
                 }
                 Section("Контакт или группа по ссылке") {
-                    TextField("Ссылка Submarine", text: $raw)
+                    TextField("Ссылка Submarine", text: $raw, axis: .horizontal)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                     Button("Вставить ссылку", systemImage: "doc.on.clipboard") {
                         let pasteboard = UIPasteboard.general

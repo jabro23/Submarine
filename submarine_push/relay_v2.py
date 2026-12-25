@@ -573,7 +573,7 @@ def run(config, db, remote, fcm, enc, signer, info, account):
                 db.execute("DELETE FROM v2_seen WHERE until<=?",(now,))
                 db.execute("DELETE FROM v2_rate WHERE until<=?",(now,))
                 db.execute("DELETE FROM v2_budget WHERE day<?",(now//86400_000,))
-                expired=db.execute("SELECT device FROM v2_devices WHERE deadline<? LIMIT 1",(now-600_000,)).fetchone()
+                expired=db.execute("SELECT device FROM v2_devices WHERE deadline<? OR (deadline<=? AND token IS NULL AND spki IS NULL AND profile IS NOT NULL) LIMIT 1",(now-600_000,now)).fetchone()
                 if expired:
                     identifier=expired[0]
                     try:
@@ -670,8 +670,9 @@ def admin_devices(db, now):
         LEFT JOIN v2_delivery_totals wake ON wake.device=d.device AND wake.kind='wake'
         LEFT JOIN v2_delivery_totals call ON call.device=d.device AND call.kind='call'
         LEFT JOIN v2_device_statistics stats ON stats.device=d.device
+        WHERE d.deadline>? OR d.token IS NOT NULL OR d.spki IS NOT NULL OR d.profile IS NULL
         ORDER BY d.deadline DESC,d.device
-    """)
+    """,(now,))
     return [{"id": row["device"], "until": row["deadline"],
              **({"platform":row["platform"]} if row["platform"] != "android" else {}),
              "status": ("expired" if row["deadline"] <= now else

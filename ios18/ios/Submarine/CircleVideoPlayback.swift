@@ -39,9 +39,11 @@ struct CirclePresentation {
     var url: URL { file.url }
     let poster: UIImage?
     let player: AVPlayer
+    let outgoing: Bool
     var closing = false
 
-    init(id: String, file: OpenedAttachment, poster: UIImage?) {
+    init(id: String, file: OpenedAttachment, poster: UIImage?, outgoing: Bool = true) {
+        self.outgoing = outgoing
         self.id = id
         self.file = file
         self.poster = poster
@@ -156,6 +158,7 @@ struct InlineVideoCircle: View {
     var motionPreview = false
     var hidden = false
     var sourceID: String? = nil
+    var outgoing = true
     let open: (OpenedAttachment, UIImage?) -> Void
     let load: () async throws -> Data?
 
@@ -224,7 +227,7 @@ struct InlineVideoCircle: View {
                     .allowsHitTesting(false)
                 }
             }
-            .overlay { CirclePorthole(style: PortholeStyle(rawValue: porthole) ?? .thin) }
+            .overlay { CirclePorthole(style: PortholeStyle(rawValue: porthole) ?? .thin, messageTint: outgoing ? colors.outgoing : colors.surface) }
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -434,7 +437,7 @@ struct ExpandedVideoCircle: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                 CircleVideoPlayback(player: presentation.player, url: presentation.url, poster: presentation.poster,
-                                    startsAutomatically: true, presentationReady: ready)
+                                    startsAutomatically: true, presentationReady: ready, outgoing: presentation.outgoing)
                     .frame(width: side, height: side)
                     .scaleEffect(reduceMotion ? 1 : max(0.01, frame.width / side))
                     .position(x: reduceMotion ? center.midX : frame.midX, y: reduceMotion ? center.midY : frame.midY)
@@ -530,6 +533,7 @@ struct CircleVideoPlayback: View {
     var poster: UIImage?
     var startsAutomatically = false
     var presentationReady = true
+    var outgoing = true
     @State private var sound = CircleSoundEnvelope.silent
     @State private var playing = false
     @State private var advancing = false
@@ -563,7 +567,7 @@ struct CircleVideoPlayback: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipShape(Circle())
-            .overlay { if thumbnail != nil || showMovie { CirclePorthole(style: style) } }
+            .overlay { if thumbnail != nil || showMovie { CirclePorthole(style: style, messageTint: outgoing ? colors.outgoing : colors.surface) } }
             .overlay {
                 if revealed && presentationReady && !playing && scrub == nil {
                     Image(systemName: "play.fill").font(.title.weight(.semibold))

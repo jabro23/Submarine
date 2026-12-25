@@ -22,6 +22,17 @@ async function push(data) {let done; handlers.push({data:{json:()=>data},waitUnt
  await push({kind:'badge',event:'old',badge:9,badgeAt:stamp+2}); assert.equal(badges.at(-1),2);
  await push({kind:'badge',event:'e',badge:0,badgeAt:stamp+4}); assert.equal(badges.at(-1),0);
  await push({kind:'test',event:'t',expires:stamp+120000}); assert.equal(badges.at(-1),0);
+ // A worker without Badging API must still persist the count for the installed page.
+ self.navigator = {};
+ await push({kind:'badge',event:'f',badge:4,badgeAt:stamp+5});
+ const restored = [];
+ const page = {navigator:{standalone:true,setAppBadge:async n=>restored.push(n)},window:{caches},
+   document:{visibilityState:'hidden',addEventListener(){},getElementById:()=>({addEventListener(){}})},matchMedia:()=>({matches:true}),
+   location:{search:''},localStorage:{getItem:()=>null},Date,TextDecoder,TextEncoder,URL,URLSearchParams};
+ page.window.addEventListener=()=>{};
+ vm.runInNewContext(fs.readFileSync(root+'app.js','utf8').replace('initialize();',''),page);
+ await vm.runInNewContext("registration={scope:'https://submarine.example/'};restoreBadge()",page);
+ assert.deepEqual(restored,[4]);
  // The launch attempt occurs before service worker readiness, and on reactivation.
  const elements = new Map(), events={}, writes=[];
  const location={search:'',set href(v){writes.push(v)}};

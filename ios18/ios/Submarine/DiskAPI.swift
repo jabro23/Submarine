@@ -8,6 +8,13 @@ struct DiskAccount: Codable, Equatable {
     let path: String
     var publicURL: String
 
+    static func normalizedToken(_ input: String) -> String? {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, value.utf8.count <= 4096,
+              value.utf8.allSatisfy({ (33...126).contains($0) }) else { return nil }
+        return value
+    }
+
     static func load() throws -> Self? {
         guard let data = try ProfileKey.read(key) else { return nil }
         return try JSONDecoder().decode(Self.self, from: data)

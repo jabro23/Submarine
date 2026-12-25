@@ -75,6 +75,100 @@ private final class TestDirectTransport: DirectMessageTransport {
 struct ChatRecovery {
     @MainActor
     static func main() async throws {
+        do {
+            let series = ["disk", "yggdrasil", "disk", "webrtc"].enumerated().map {
+                HistorySeries(author: "peer", time: 120_000 + Int64($0.offset) * 1000, forwarded: false, routes: [$0.element])
+            }
+            let marks = HistorySeries.marks(series, grouping: true, eachTime: false)
+            precondition(marks.map(\.hasNext) == [true, true, true, false])
+            precondition(marks.last?.routes == ["disk", "yggdrasil", "webrtc"])
+            let separate = HistorySeries.marks(series, grouping: false, eachTime: false)
+            precondition(separate.allSatisfy { !$0.joined && !$0.hasNext })
+            let boundary = HistorySeries(author: "peer", time: 180_000, forwarded: false, routes: [])
+            let other = HistorySeries(author: "other", time: 181_000, forwarded: false, routes: ["disk"])
+            let fresh = HistorySeries.marks(series + [boundary, other], grouping: true, eachTime: false)
+            precondition(!fresh[4].joined && !fresh[5].joined && fresh[4].routes.isEmpty)
+            let grouped = HistorySeries.marks(series, grouping: true, eachTime: true)
+            precondition(grouped.last?.routes == ["webrtc"])
+            print("PASS: grouped routes preserve order and deduplicate, row boundaries and individual timestamps.")
+            let steps = (0...4).map { PetGait.frame(distance: Double($0 * 8), running: false) }
+            let runs = (0...4).map { PetGait.frame(distance: Double($0 * 12), running: true) }
+            precondition(steps == [0, 1, 2, 3, 0] && runs == [4, 5, 6, 7, 4])
+            print("PASS: walking and running cycles follow distance.")
+            let signatures: [DancerScene] = [.firefly, .juggle, .stars, .hide, .flower, .ribbon]
+            for index in signatures.indices {
+                precondition(DancerScene.tap(character: index, index: 4) == signatures[index])
+                precondition(DancerScene.tap(character: index, index: 5) == .yoYo)
+                precondition(DancerScene.tap(character: index, index: 8) == .sit)
+                precondition(DancerScene.tap(character: index, index: 9) == DancerScene.tap(character: index, index: 0))
+            }
+            precondition(DancerScene.yoYo.steps.map(\.scene) == [.lookAround, .yoYo, .catchToy, .curtsy])
+            precondition(DancerScene.starCatch.steps.map(\.scene) == [.stars, .starCatch, .shy])
+            precondition(DancerScene.dances.count == 4 && DancerScene.dances.allSatisfy { $0.count == 8 })
+            for scene in DancerScene.allCases {
+                for step in scene.steps {
+                    precondition(step.duration > 0)
+                    for i in 0...100 {
+                        if let frame = step.scene.motionFrame(Double(i) / 100) {
+                            precondition((0...7).contains(frame))
+                        }
+                    }
+                }
+            }
+            print("PASS: six dancer interaction sequences, four dance styles and valid atlas frames.")
+            let profile = UUID().uuidString
+            let pets = ConversationPets()
+            pets.activate(profile)
+            defer { UserDefaults.standard.removeObject(forKey: "conversationPets.v1." + profile) }
+            pets.enable(.cat, true)
+            pets.enable(.octopus, true)
+            pets.enable(.dancer, true)
+            pets.toggle(.cat)
+            pets.toggle(.dancer)
+            pets.choose(5)
+            pets.toggle(.dancer)
+            precondition(pets.preferences.visible == [.cat])
+            let restored = ConversationPets()
+            restored.activate(profile)
+            precondition(restored.preferences.visible == [.cat] && restored.preferences.character == 5)
+            restored.toggle(.dancer)
+            restored.enable(.octopus, false)
+            precondition(restored.preferences.visible == [.cat, .dancer])
+            let row = CGRect(x: 20, y: 200, width: 134, height: 54)
+            restored.update("row", row)
+            restored.sit("row")
+            restored.update("row", row.offsetBy(dx: 4, dy: -22))
+            precondition(restored.seat == row.offsetBy(dx: 4, dy: -22))
+            restored.update("row", nil)
+            precondition(restored.seat == nil)
+            restored.update("row", row)
+            let start = Date(timeIntervalSince1970: 100)
+            restored.inspect("row", start: start)
+            let wipe = restored.dust!
+            precondition(wipe.hand(at: start).x == row.minX)
+            precondition(wipe.hand(at: start.addingTimeInterval(0.1)).y > row.midY)
+            precondition(wipe.hand(at: start.addingTimeInterval(0.3)).y < row.midY)
+            precondition(wipe.hand(at: start.addingTimeInterval(2)).x == row.maxX)
+            restored.update("row", row.offsetBy(dx: 0, dy: 2))
+            precondition(restored.dust == nil)
+            print("PASS: dust follows hand movement and stops when the row scrolls.")
+            restored.activate(nil)
+            precondition(restored.preferences.visible.isEmpty)
+            print("PASS: independent pet controls, hidden character selection, profile restore and tracking the seated row.")
+            let levels: [Double] = (0..<600).map { $0 % 25 == 0 ? 1 : 0 }
+            let bpm = MusicTempo.estimate(levels)
+            precondition(abs((bpm ?? 0) - 120) < 1)
+            precondition(MusicTempo.estimate(Array(repeating: 0, count: 600)) == nil)
+            var phase = MusicTempo.Phase()
+            phase.update(at: 3, bpm: bpm)
+            let before = phase.value(at: 8)
+            phase.update(at: 8, bpm: 90)
+            precondition(phase.value(at: 8) == before)
+            phase.update(at: 8, bpm: nil)
+            precondition(phase.value(at: 10) == before + 3 && phase.value(at: 7) == before - 1.5)
+            print("PASS: 120 BPM attack correlation, silence, tempo continuity and seek.")
+        }
+
         let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         let model = Schema([ChatRecord.self, DiskReceipt.self])
         let storageKey = SymmetricKey(data: Data(repeating: 3, count: 32))

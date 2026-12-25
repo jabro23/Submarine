@@ -122,6 +122,15 @@ struct YggdrasilRouteIcon: View {
 enum MessageTransportIndicator: String, CaseIterable, View {
     case direct, yggdrasil, disk
 
+    init?(route: String) {
+        switch route {
+        case "webrtc", "lan": self = .direct
+        case "disk": self = .disk
+        case "yggdrasil": self = .yggdrasil
+        default: return nil
+        }
+    }
+
     static func established(webRTC: Bool, yggdrasil: Bool, preferYggdrasil: Bool) -> Self? {
         if yggdrasil && (preferYggdrasil || !webRTC) { return .yggdrasil }
         return webRTC ? .direct : nil
@@ -256,5 +265,167 @@ struct ContactPresenceMark: View {
             date = lastSeen.formatted(sameYear ? .dateTime.day().month(.wide) : .dateTime.day().month(.wide).year())
         }
         return "Был(а) \(date) в ~ \(rounded.formatted(date: .omitted, time: .shortened))"
+    }
+}
+
+struct HistoryRouteMarks: View {
+    let routes: [String]
+
+    var body: some View {
+        let icons = routes.compactMap(MessageTransportIndicator.init(route:))
+        HStack(spacing: 3) {
+            ForEach(MessageTransportIndicator.ordered(icons), id: \.self) { icon in
+                icon.frame(width: 14, height: 14)
+            }
+        }
+    }
+}
+
+extension MessageTransportIndicator {
+    static func ordered(_ items: [Self]) -> [Self] {
+        var result: [Self] = []
+        for item in items where !result.contains(item) { result.append(item) }
+        return result
+    }
+}
+
+struct GroupConnectionRing: View {
+    let peers: Set<String>
+    @ObservedObject var direct: DirectMessages
+    @ObservedObject var ygg: YggMessages
+
+    var body: some View {
+        ConnectionAttemptRing(active: peers.contains { peer in
+            let route = direct.routes[peer]
+            return !ygg.activePeers.contains(peer) && route != .connected
+                && (ygg.probing.contains(peer) || route == .checking || route == .negotiating)
+        }, clearsActivity: false)
+    }
+}
+
+struct ConnectionAttemptRing: View {
+    let active: Bool
+    var clearsActivity = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        ZStack {
+            if active && phase == .active {
+                TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { tick in
+                    Canvas { canvas, size in
+                        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+                        let radius = min(size.width, size.height) / 2 - 1.75
+                        let angle = reduceMotion ? 0 : tick.date.timeIntervalSinceReferenceDate / 1.05 * 360
+                        if clearsActivity {
+                            var mask = Path(CGRect(origin: .zero, size: size))
+                            mask.addEllipse(in: CGRect(x: size.width - 13, y: size.height - 13, width: 20, height: 20))
+                            canvas.clip(to: mask, style: FillStyle(eoFill: true))
+                        }
+                        var arc = Path()
+                        arc.addArc(center: center, radius: radius, startAngle: .degrees(angle),
+                                   endAngle: .degrees(angle + 245), clockwise: false)
+                        canvas.stroke(arc, with: .color(.cyan), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                    }
+                }.transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: active)
+        .allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+struct MessageTextWithReactions: View {
+    let text: Text
+    let emoji: [String]
+    let tint: Color
+
+    var body: some View {
+        if emoji.isEmpty {
+            text
+        } else {
+            InlineReactionLayout {
+                text
+                HistoryReactions(emoji: emoji, tint: tint, separate: false)
+            }
+        }
+    }
+}
+
+private struct InlineReactionLayout: Layout {
+    private let gap: CGFloat = 6
+
+    private func frames(_ subviews: Subviews, width: CGFloat?) -> (CGRect, CGRect) {
+        let text = subviews[0].sizeThatFits(.unspecified)
+        let marks = subviews[1].sizeThatFits(.unspecified)
+        let cap = max(0, width ?? (text.width + gap + marks.width))
+        if text.width + gap + marks.width <= cap {
+            let height = max(text.height, marks.height)
+            return (CGRect(x: 0, y: (height - text.height) / 2, width: text.width, height: text.height),
+                    CGRect(x: text.width + gap, y: (height - marks.height) / 2, width: marks.width, height: marks.height))
+        }
+        let fit = ProposedViewSize(width: cap, height: nil)
+        let wrapped = subviews[0].sizeThatFits(fit)
+        let reactions = subviews[1].sizeThatFits(fit)
+        return (CGRect(origin: .zero, size: wrapped),
+                CGRect(x: 0, y: wrapped.height + 4, width: min(cap, reactions.width), height: reactions.height))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let (text, marks) = frames(subviews, width: proposal.width)
+        return text.union(marks).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let (text, marks) = frames(subviews, width: bounds.width)
+        for (index, frame) in [text, marks].enumerated() {
+            subviews[index].place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                                  anchor: .topLeading, proposal: ProposedViewSize(frame.size))
+        }
+    }
+}
+
+struct HistoryReactions: View {
+    let emoji: [String]
+    let tint: Color
+    var separate: Bool
+    @AppStorage("largeReactions") private var large = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .caption) private var size = 15.0
+
+    var body: some View {
+        let counts = Dictionary(grouping: emoji, by: { $0 })
+        let marks = HStack(spacing: 5) {
+            ForEach(counts.keys.sorted(), id: \.self) { mark in
+                let count = counts[mark, default: []].count
+                Text(count > 1 ? "\(mark) \(count)" : mark)
+                    .font(.system(size: size * (large ? 1.2 : 1)))
+                    .transition(.scale(scale: 0.7).combined(with: .opacity))
+            }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 3)
+        .oceanGlass(in: Capsule(), tint: tint, role: .bubble)
+        return VStack(spacing: 0) {
+            if !emoji.isEmpty {
+                ViewThatFits(in: .horizontal) {
+                    marks
+                    ScrollView(.horizontal) { marks }.scrollIndicators(.hidden)
+                }
+                .padding(.top, separate ? 3 : 0)
+                .transition(.opacity.combined(with: .scale(scale: 0.88, anchor: .top)))
+            }
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: emoji)
+    }
+}
+
+struct ReactionChoice: View {
+    let emoji: String
+    @AppStorage("largeReactions") private var large = false
+    @ScaledMetric(relativeTo: .title2) private var size = 28.0
+
+    var body: some View {
+        Text(emoji).font(.system(size: size * (large ? 1.25 : 1)))
+            .frame(minWidth: 44, minHeight: 44)
     }
 }

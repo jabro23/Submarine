@@ -369,7 +369,7 @@ class RelayV2Tests(unittest.TestCase):
         self.assertEqual((method,path),("PUT",f"status/{operator.device}/enrollment"))
         signer.public_key().verify(unb64(record["signature"]),lines("submarine-push/record/v2",record["data"]))
         payload=json.loads(unb64(record["data"]))
-        self.assertEqual(payload,{"device":operator.device,"epoch":operator.epoch,"pending":1,
+        self.assertEqual(payload,{"device":operator.device,"epoch":operator.epoch,"pending":1,"review":[request["nonce"]],
                                   "issuedAt":self.now+2,"until":self.now+90_002,
                                   "missingLabels":sorted([operator.profile.uid,profile.uid])})
         store_profile_labels(self.db,{profile.uid:"S22"})
@@ -396,6 +396,8 @@ class RelayV2Tests(unittest.TestCase):
         ticket=open_response({},signer.public_key(),request,reply,json.loads(response["data"]),approved)
         self.assertEqual(approved+300_000,ticket["until"])
         self.assertEqual(ticket["until"],response["until"])
+        self.assertEqual(admin_devices(self.db,ticket["until"]-1)[0]["status"],"pending")
+        self.assertEqual(admin_devices(self.db,ticket["until"]),[])
         with self.assertRaises(ValueError):
             approve_request(self.config,self.db,remote,account,{},signer,request,profile.spki,ticket["until"]+1)
         with self.assertRaises(ValueError):
@@ -461,6 +463,10 @@ class RelayV2Tests(unittest.TestCase):
         self.assertFalse(prepare_enrollment(self.config,self.db,remote,account,{},signer,self.now))
         self.db.execute("DELETE FROM v2_enrollment WHERE nonce=?",(nonce,))
         enqueue(operator.device,self.now)
+        publish_enrollment_summary(self.db,remote,signer,self.now,None)
+        summary=json.loads(unb64(remote.change.call_args.args[2]["data"]))
+        self.assertEqual(summary["review"],[])
+        self.assertEqual(summary["pending"],0)
         self.assertTrue(prepare_enrollment(self.config,self.db,remote,account,{},signer,self.now))
         store_profile_labels(self.db,{profile.uid:"samsung"})
         permission=next(row for row in admin_enrollment_profiles(self.db) if row["profile"]==profile.uid)

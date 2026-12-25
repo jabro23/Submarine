@@ -82,6 +82,8 @@ internal class PushPairing(private val app:SubmarineApp) {
     private var loaded=false
     private var notice=PairingNotice.NONE
     private var relayQueued=0
+    private var reviewIds:Set<String>?=null
+    private var notified:PendingPair?=null
     private var nextQueueCheck=0L
     private var nextReplyProbe=0L
     private val ui=MutableStateFlow(PairingState())
@@ -120,6 +122,9 @@ internal class PushPairing(private val app:SubmarineApp) {
         lock.withLock {
             refresh()
             relayQueued=summary?.optInt("pending") ?: 0
+            reviewIds=summary?.optJSONArray("review")?.let { ids ->
+                (0 until ids.length()).map { ids.getString(it) }.toSet()
+            }
             publish()
         }
         // The signed summary only lists profiles that already exist in the relay.
@@ -202,8 +207,13 @@ internal class PushPairing(private val app:SubmarineApp) {
     }
     private fun publish() {
         val active=record.operator
-        val deciding=active?.takeIf { it.relayQueued && it.reply.isEmpty() && it.decision.isEmpty() }
-        val incoming=deciding ?: record.waiting.firstOrNull { it.decision.isEmpty() }
+        val incoming=if(signedInForQueue()) record.needingReview(reviewIds,relayQueued) else null
+        val deciding=active?.takeIf { it==incoming }
+        if(notified?.nonce!=incoming?.nonce) {
+            notified?.let { app.getSystemService(NotificationManager::class.java).cancel("push-enrollment/${it.peer}",8) }
+            notified=incoming
+            incoming?.let { contact(it.peer)?.let(::notifyEnrollment) }
+        }
         exchangePeers=listOfNotNull(record.requester?.takeIf { it.reply.isEmpty() }?.peer,
             active?.takeIf { it.reply.isNotEmpty() && !it.sent }?.peer).toSet()
         replyPoll=record.requester?.takeIf { it.sent && it.reply.isEmpty() }?.let { PairingReplyPoll(it.peer,it.nonce) }
@@ -212,7 +222,7 @@ internal class PushPairing(private val app:SubmarineApp) {
             !app.profileSession.signedOut.value,
             waiting=record.requester!=null,incomingName=incoming?.let { contact(it.peer)?.displayName }.orEmpty(),
             requestId=incoming?.nonce.orEmpty(),operatorBusy=active!=null && deciding==null,
-            queued=record.waiting.size+if(deciding!=null) 1 else 0,
+            queued=if(incoming!=null) 1 else 0,
             canCancel=record.requester?.reply?.isEmpty()==true,notice=notice,
             relayQueued=if(repo.identity.id==operator && signedInForQueue()) relayQueued else 0)
     }
@@ -371,6 +381,7 @@ internal class PushPairing(private val app:SubmarineApp) {
                 } else request
                 relay.submitPairing(envelope.toString())
                 updateOperator(work,work.copy(submitted=true).nextStage())
+                nextQueueCheck=0L
             } else if(work.relayQueued && work.decision.isNotEmpty() && !work.decisionSent) {
                 relay.submitPairing(JSONObject().put("intent",work.decision).put("nonce",work.nonce).toString())
                 updateOperator(work,work.copy(decisionSent=true).nextStage())
@@ -470,7 +481,7 @@ internal class PushPairing(private val app:SubmarineApp) {
                         if(next!=record) {
                             save(next)
                             Diagnostics.info { "push pairing request downloaded" }
-                            notifyEnrollment(peer)
+                            nextQueueCheck=0L
                         }
                     }
                 } else if(kind==PAIR_REPLY_FILE && peer.id==operator && contact(peer.id)!=null) {

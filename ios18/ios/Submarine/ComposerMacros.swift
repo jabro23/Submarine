@@ -167,8 +167,10 @@ struct ComposerInputMeasure: View {
 
 struct ComposerMacroSettings: View {
     @AppStorage("showComposerMacros") private var show = false
-    @AppStorage("weatherMacroEnabled") private var weather = true
-    @AppStorage("trainMacroEnabled") private var trains = true
+    @AppStorage("weatherMacroEnabled") private var weather = false
+    @AppStorage("trainMacroEnabled") private var trains = false
+    @AppStorage("showComposerServiceCommands") private var serviceCommands = false
+    @AppStorage("showRadioMacro") private var radio = false
     @AppStorage("composerMacroDefinitions") private var stored = Data()
     @AppStorage("verifiedTrainMacroKeyDigest") private var verifiedKeyDigest = ""
     @State private var key = ""
@@ -186,9 +188,12 @@ struct ComposerMacroSettings: View {
         OceanSettingsForm {
             Section("Кнопка в переписке") {
                 Toggle("Показывать кнопку макросов рядом с эмодзи", isOn: $show)
+                Toggle("Сервисные команды", isOn: $serviceCommands)
+                Toggle("Радиограмма", isOn: $radio)
                 Toggle("Погода", isOn: $weather)
                 Toggle("Электрички", isOn: $trains)
             }
+            PetSettings()
             Section("Виджеты") {
                 NavigationLink {
                     WeatherMacroView(insert: nil).modifier(SettingsBackButton())
@@ -317,8 +322,11 @@ struct ComposerMacrosPicker: View {
     let account: DiskAccount?
     let insert: (String) -> Void
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("weatherMacroEnabled") private var weather = true
-    @AppStorage("trainMacroEnabled") private var trains = true
+    @AppStorage("weatherMacroEnabled") private var weather = false
+    @AppStorage("trainMacroEnabled") private var trains = false
+    @AppStorage("showComposerServiceCommands") private var serviceCommands = false
+    @AppStorage("showRadioMacro") private var radio = false
+    @AppStorage("composerMode") private var composerMode = ComposerMode.voice.rawValue
     @AppStorage("composerMacroDefinitions") private var stored = Data()
     @State private var issue = ""
     @State private var loading = false
@@ -326,7 +334,14 @@ struct ComposerMacrosPicker: View {
     var body: some View {
         NavigationStack {
             OceanSettingsForm {
-                if weather || trains {
+                PetPicker()
+                if radio {
+                    Button("Радиограмма", systemImage: "antenna.radiowaves.left.and.right") {
+                        composerMode = ComposerMode.radio.rawValue
+                        dismiss()
+                    }
+                }
+                if serviceCommands && (weather || trains) {
                     Section("Сервисы") {
                         if weather {
                             NavigationLink {

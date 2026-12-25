@@ -655,9 +655,7 @@ final class CloudSession: ObservableObject {
     #endif
 
     func prepare(token input: String) async throws {
-        let token = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard token.count <= 4096, token.utf8.allSatisfy({ (33...126).contains($0) }),
-              !token.isEmpty, crypto != nil else { throw ImportError.invalid }
+        guard let token = DiskAccount.normalizedToken(input), crypto != nil else { throw ImportError.invalid }
         let api = DiskAPI(token: token)
         let current = account
         var path = "app:/submarine-\(ChatEvent.identifier())"

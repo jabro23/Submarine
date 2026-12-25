@@ -40,10 +40,56 @@ final class VoicePlayback: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private var player: AVAudioPlayer?
     private var analysis: Task<Void, Never>?
     private var isVoiceMessage = false
+    @Published private(set) var musicTempo: Double?
+    var musicTrack: String? { isVoiceMessage || player == nil ? nil : track }
     private(set) var finished = false
 
     var position: TimeInterval { finished ? duration : (player?.currentTime ?? 0) }
     var duration: TimeInterval { player?.duration ?? 0 }
+
+    func analyzeMusicTempo() async {
+        guard let id = musicTrack, let data = player?.data else { return }
+        let work = Task.detached(priority: .utility) { [weak self] in
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".audio")
+            defer { try? FileManager.default.removeItem(at: url) }
+            guard (try? data.write(to: url, options: .completeFileProtection)) != nil,
+                  let file = try? AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false) else { return }
+            let rate = file.processingFormat.sampleRate
+            guard (4000...192000).contains(rate), let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat,
+                frameCapacity: AVAudioFrameCount(rate * 0.02)) else { return }
+            while !Task.isCancelled {
+                guard let time = await self?.position else { return }
+                let start = max(0, time - 6)
+                file.framePosition = min(file.length, AVAudioFramePosition(start * rate))
+                var levels: [Double] = []
+                var low = 0.0
+                let stride = max(1, Int(rate / 4000))
+                let smoothing = 1 - exp(-2 * Double.pi * 150 * Double(stride) / rate)
+                for _ in 0..<600 {
+                    guard !Task.isCancelled, (try? file.read(into: buffer)) != nil,
+                          buffer.frameLength > 0, let channel = buffer.floatChannelData?[0] else { break }
+                    var energy = 0.0
+                    var count = 0
+                    for i in Swift.stride(from: 0, to: Int(buffer.frameLength), by: stride) {
+                        let sample = Double(channel[i])
+                        low += smoothing * (sample - low)
+                        energy += 0.7 * low * low + 0.3 * sample * sample
+                        count += 1
+                    }
+                    levels.append(sqrt(energy / Double(max(1, count))))
+                }
+                if let bpm = MusicTempo.estimate(levels), !Task.isCancelled {
+                    await self?.setTempo(bpm, track: id)
+                }
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            }
+        }
+        await withTaskCancellationHandler(operation: { await work.value }, onCancel: { work.cancel() })
+    }
+
+    private func setTempo(_ bpm: Double, track: String) {
+        if musicTrack == track { musicTempo = bpm }
+    }
 
     var hasPrevious: Bool { index.map { $0 > 0 } ?? false }
     var hasNext: Bool { index.map { $0 + 1 < playlist.count } ?? false }
@@ -85,6 +131,7 @@ final class VoicePlayback: NSObject, ObservableObject, AVAudioPlayerDelegate {
         pause()
         analysis?.cancel()
         track = id
+        musicTempo = nil
         if let title { self.title = title }
         meter = nil
         player = nil
@@ -161,7 +208,7 @@ final class VoicePlayback: NSObject, ObservableObject, AVAudioPlayerDelegate {
         if let player {
             finished = false
             player.currentTime = min(1, max(0, fraction)) * player.duration
-            if !playing { seekVersion &+= 1 }
+            seekVersion &+= 1
         }
     }
 
@@ -190,6 +237,7 @@ final class VoicePlayback: NSObject, ObservableObject, AVAudioPlayerDelegate {
         player = nil
         finished = false
         meter = nil
+        musicTempo = nil
         track = nil
     }
 }
@@ -880,7 +928,7 @@ struct ChatVideoPlayer: View {
     }
 
     private var timeline: some View {
-        TimelineView(.periodic(from: .now, by: 0.15)) { _ in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !playing || seekPosition != nil)) { _ in
             let time = player.currentTime().seconds
             let position = time.isFinite ? min(duration, max(0, time)) : 0
             HStack(spacing: 5) {

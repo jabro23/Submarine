@@ -19,14 +19,28 @@ function showCall() {
 }
 let lastNativeOpen = 0;
 let configuring = false;
+let registration;
 function openNative() {
   const now = Date.now();
   if (now - lastNativeOpen < 1200 || configuring) return;
   lastNativeOpen = now;
   location.href = node('open').href;
 }
+async function restoreBadge() {
+  if (!installed || !registration?.scope || !window.caches) return;
+  const cache = await window.caches.open('submarine-badge-state-v1');
+  const response = await cache.match(new URL('__badge', registration.scope).href);
+  if (!response) return;
+  const state = await response.json();
+  if (!Number.isInteger(state.count) || !Array.isArray(state.pending)) return;
+  const count = Math.min(9999, Math.max(0, state.count + state.pending.length));
+  if (count === 0 && typeof navigator.clearAppBadge === 'function') await navigator.clearAppBadge();
+  else if (typeof navigator.setAppBadge === 'function') await navigator.setAppBadge(count);
+  else throw new Error('Badging API unavailable');
+}
 function openOnLaunch() {
   if (!installed || localStorage.getItem('submarineConfigured') !== '1' || document.visibilityState !== 'visible') return;
+  restoreBadge().catch(() => showError('Не удалось обновить значок. Проверьте «Настройки» → «Уведомления» → «Submarine Push» → «Наклейки».'));
   if (new URLSearchParams(location.search).get('call') === '1') showCall();
   openNative();
 }
@@ -44,7 +58,6 @@ function readCode(value) {
   if (Date.now() >= data.expires) throw new Error('Код устарел. Получите новый в Submarine.');
   return data;
 }
-let registration;
 let subscription;
 let pushManager;
 function permissionError(error, diagnostic = '') {

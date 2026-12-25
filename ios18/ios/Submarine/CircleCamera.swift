@@ -9,6 +9,11 @@ struct CircleCamera: View {
     @AppStorage("circleBubbles") private var bubbles = CircleBubblesMode.audio.rawValue
     @AppStorage("frontCircleCamera") private var preferFront = true
     @AppStorage("mirrorCircleRecording") private var mirrorRecording = false
+    @AppStorage("stabilizeCircleRecording") private var stabilize = true
+    @GestureState private var pinch = false
+    @State private var zoomStart: CGFloat?
+    @State private var captureAngle: CGFloat = 90
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
     @State private var closing = false
@@ -62,8 +67,15 @@ struct CircleCamera: View {
             else { OceanBackground().ignoresSafeArea() }
         }
         .task {
-            await camera.prepare(front: preferFront)
+            await camera.prepare(front: preferFront, stabilized: stabilize)
+            captureAngle = camera.rotationAngle
             if autoStart && hold != .released { camera.start(mirrorSelfie: mirrorRecording) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+            Task {
+                await camera.refreshOrientation()
+                captureAngle = camera.rotationAngle
+            }
         }
         .onChange(of: hold) {
             guard hold == .released else { return }
@@ -132,9 +144,19 @@ struct CircleCamera: View {
                 if let reviewPlayer, let url = camera.recorded {
                     CircleVideoPlayback(player: reviewPlayer, url: url, startsAutomatically: true)
                 } else {
-                    CircleCameraPreview(session: camera.session, front: camera.front)
+                    CircleCameraPreview(session: camera.session, front: camera.front && mirrorRecording, angle: captureAngle)
                         .clipShape(Circle())
-                        .overlay { CirclePorthole(style: PortholeStyle(rawValue: porthole) ?? .thin) }
+                        .gesture(MagnifyGesture()
+                            .updating($pinch) { _, active, _ in active = true }
+                            .onChanged { value in
+                                guard camera.ready else { return }
+                                let start = zoomStart ?? camera.zoomFactor
+                                zoomStart = start
+                                camera.zoom(to: start * value.magnification)
+                            }
+                            .onEnded { _ in zoomStart = nil })
+                        .onChange(of: pinch) { if !pinch { zoomStart = nil } }
+                        .overlay { CirclePorthole(style: PortholeStyle(rawValue: porthole) ?? .thin, messageTint: colors.outgoing) }
                         .overlay {
                             if camera.started != nil && !reduceMotion {
                                 CirclePlaybackBubbles(mode: CircleBubblesMode(rawValue: bubbles) ?? .audio,
@@ -149,14 +171,29 @@ struct CircleCamera: View {
             if camera.ready, camera.recorded == nil {
                 HStack(spacing: 20) {
                     Button("Сменить камеру", systemImage: "camera.rotate") {
-                        Task { if await camera.flip() { preferFront = camera.front } }
+                        Task {
+                            if await camera.flip(stabilized: stabilize) {
+                                preferFront = camera.front
+                                captureAngle = camera.rotationAngle
+                            }
+                        }
                     }
-                    .disabled(camera.started != nil || !camera.canFlip)
+                    .disabled(camera.started != nil || !camera.canFlip || camera.switching)
                     Button(camera.front ? "Подсветка экрана" : "Фонарик",
                            systemImage: camera.light ? "bolt.fill" : "bolt.slash") { camera.toggleLight() }
                         .disabled(!camera.front && !camera.hasTorch)
                 }
                 .labelStyle(.iconOnly).buttonStyle(.bordered)
+                Button {
+                    camera.zoom(to: 1)
+                } label: {
+                    Text(String(format: "%.1f×", camera.zoomFactor)).font(.caption.monospacedDigit())
+                        .padding(.horizontal, 12).padding(.vertical, 5)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("Сбросить масштаб до 1×")
+                .accessibilityValue(String(format: "%.1f×", camera.zoomFactor))
+                .disabled(camera.switching)
             }
             if let started = camera.started {
                 TimelineView(.periodic(from: started, by: 1)) { context in
@@ -191,6 +228,7 @@ struct CircleCamera: View {
 private struct CircleCameraPreview: UIViewRepresentable {
     let session: AVCaptureSession
     let front: Bool
+    let angle: CGFloat
 
     func makeUIView(context: Context) -> Preview {
         let view = Preview()
@@ -201,7 +239,7 @@ private struct CircleCameraPreview: UIViewRepresentable {
 
     func updateUIView(_ uiView: Preview, context: Context) {
         guard let video = uiView.preview.connection else { return }
-        if video.isVideoRotationAngleSupported(90) { video.videoRotationAngle = 90 }
+        if video.isVideoRotationAngleSupported(angle) { video.videoRotationAngle = angle }
         if video.isVideoMirroringSupported {
             video.automaticallyAdjustsVideoMirroring = false
             video.isVideoMirrored = front
@@ -228,13 +266,18 @@ private final class CircleCapture: NSObject, ObservableObject, AVCaptureFileOutp
     @Published private(set) var light = false
     @Published private(set) var front = true
     @Published private(set) var hasTorch = false
+    @Published private(set) var zoomFactor: CGFloat = 1
+    @Published private(set) var switching = false
+    @Published private(set) var rotationAngle: CGFloat = 90
+    private var zoomRequest: CGFloat?
+    private var zooming = false
     let canFlip = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) != nil
         && AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front) != nil
     private var folder: URL?
     private var starting: Task<Void, Never>?
     private var closed = false
 
-    func prepare(front requestedFront: Bool) async {
+    func prepare(front requestedFront: Bool, stabilized: Bool) async {
         guard AVCaptureDevice.default(for: .video) != nil else {
             #if targetEnvironment(simulator)
             issue = "Этот симулятор не предоставляет камеру. Запись можно проверить на iPhone."
@@ -273,9 +316,7 @@ private final class CircleCapture: NSObject, ObservableObject, AVCaptureFileOutp
                     session.addOutput(output)
                     output.maxRecordedDuration = CMTime(seconds: 60, preferredTimescale: 600)
                     output.maxRecordedFileSize = 18 * 1024 * 1024
-                    if let connection = output.connection(with: .video), connection.isVideoRotationAngleSupported(90) {
-                        connection.videoRotationAngle = 90
-                    }
+                    Self.configure(output, device: position, stabilized: stabilized)
                 }
                 session.commitConfiguration()
                 if compatible { session.startRunning() }
@@ -284,19 +325,22 @@ private final class CircleCapture: NSObject, ObservableObject, AVCaptureFileOutp
         }
         guard !Task.isCancelled, !closed else { stopSession(); return }
         ready = camera != nil
-        front = camera?.position == .front
-        hasTorch = camera?.hasTorch == true
+        if let camera { updateActiveDevice(camera) }
         if !ready { issue = "Не удалось запустить камеру." }
     }
 
-    func flip() async -> Bool {
-        guard ready, canFlip, started == nil, !closed else { return false }
-        if light { toggleLight() }
+    func flip(stabilized: Bool) async -> Bool {
+        guard canFlip else { return false }
         let position: AVCaptureDevice.Position = front ? .back : .front
+        guard ready, !switching, starting == nil, started == nil, recorded == nil, !closed else { return false }
+        switching = true
+        defer { switching = false }
+        if light { toggleLight() }
         let (session, output) = (self.session, self.output)
         let camera: AVCaptureDevice? = await withCheckedContinuation { continuation in
             queue.async {
-                guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position),
+                guard !output.isRecording, let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position),
+                      device.isConnected, !device.isSuspended,
                       let input = try? AVCaptureDeviceInput(device: device),
                       let previous = session.inputs.compactMap({ $0 as? AVCaptureDeviceInput })
                         .first(where: { $0.device.hasMediaType(.video) }) else {
@@ -307,17 +351,84 @@ private final class CircleCapture: NSObject, ObservableObject, AVCaptureFileOutp
                 session.removeInput(previous)
                 let switched = session.canAddInput(input)
                 session.addInput(switched ? input : previous)
-                if let connection = output.connection(with: .video), connection.isVideoRotationAngleSupported(90) {
-                    connection.videoRotationAngle = 90
-                }
+                let active = switched ? device : previous.device
+                Self.configure(output, device: active, stabilized: stabilized)
                 session.commitConfiguration()
-                continuation.resume(returning: switched ? device : nil)
+                let confirmed = switched && session.inputs.contains { ($0 as? AVCaptureDeviceInput)?.device.uniqueID == device.uniqueID }
+                continuation.resume(returning: confirmed ? device : nil)
             }
         }
         guard let camera, !closed else { return false }
-        front = camera.position == .front
-        hasTorch = camera.hasTorch
+        updateActiveDevice(camera)
         return true
+    }
+
+    private nonisolated static func configure(_ output: AVCaptureMovieFileOutput, device: AVCaptureDevice, stabilized: Bool) {
+        guard let connection = output.connection(with: .video) else { return }
+        let angle = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil).videoRotationAngleForHorizonLevelCapture
+        if connection.isVideoRotationAngleSupported(angle) { connection.videoRotationAngle = angle }
+        if connection.isVideoStabilizationSupported {
+            let mode: AVCaptureVideoStabilizationMode = device.activeFormat.isVideoStabilizationModeSupported(.auto) ? .auto : .standard
+            connection.preferredVideoStabilizationMode = stabilized && device.activeFormat.isVideoStabilizationModeSupported(mode) ? mode : .off
+        }
+        if (try? device.lockForConfiguration()) != nil {
+            device.videoZoomFactor = max(device.minAvailableVideoZoomFactor, 1)
+            device.unlockForConfiguration()
+        }
+    }
+
+    private func updateActiveDevice(_ device: AVCaptureDevice) {
+        front = device.position == .front
+        hasTorch = device.hasTorch
+        zoomFactor = device.videoZoomFactor
+        rotationAngle = output.connection(with: .video)?.videoRotationAngle ?? 90
+    }
+
+    func refreshOrientation() async {
+        guard ready, !closed, !switching, started == nil, recorded == nil else { return }
+        let (session, output) = (self.session, self.output)
+        let result: CGFloat? = await withCheckedContinuation { continuation in
+            queue.async {
+                guard !output.isRecording, let connection = output.connection(with: .video),
+                      let device = session.inputs.compactMap({ ($0 as? AVCaptureDeviceInput)?.device })
+                        .first(where: { $0.hasMediaType(.video) }) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let angle = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
+                    .videoRotationAngleForHorizonLevelCapture
+                if connection.isVideoRotationAngleSupported(angle) { connection.videoRotationAngle = angle }
+                continuation.resume(returning: connection.videoRotationAngle)
+            }
+        }
+        if let result, !closed, !switching { rotationAngle = result }
+    }
+
+    func zoom(to requested: CGFloat) {
+        guard ready, !switching, !closed, requested.isFinite else { return }
+        zoomRequest = requested
+        guard !zooming else { return }
+        zooming = true
+        Task {
+            defer { zooming = false }
+            while let next = zoomRequest, !closed {
+                zoomRequest = nil
+                let session = self.session
+                let actual: CGFloat? = await withCheckedContinuation { continuation in
+                    queue.async {
+                        guard let device = session.inputs.compactMap({ ($0 as? AVCaptureDeviceInput)?.device })
+                            .first(where: { $0.hasMediaType(.video) }), (try? device.lockForConfiguration()) != nil else {
+                            continuation.resume(returning: nil)
+                            return
+                        }
+                        defer { device.unlockForConfiguration() }
+                        device.videoZoomFactor = min(device.maxAvailableVideoZoomFactor, max(device.minAvailableVideoZoomFactor, next))
+                        continuation.resume(returning: device.videoZoomFactor)
+                    }
+                }
+                if let actual { zoomFactor = actual }
+            }
+        }
     }
 
     func toggleLight() {
@@ -354,7 +465,7 @@ private final class CircleCapture: NSObject, ObservableObject, AVCaptureFileOutp
     }
 
     func start(mirrorSelfie: Bool) {
-        guard ready, !closed, started == nil, recorded == nil, starting == nil else { return }
+        guard ready, !closed, !switching, started == nil, recorded == nil, starting == nil else { return }
         starting = Task {
             defer { starting = nil }
             do { try await RecordingHaptics.beforeStart() } catch { return }

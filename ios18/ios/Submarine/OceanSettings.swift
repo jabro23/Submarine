@@ -37,13 +37,13 @@ struct OceanSettings: View {
 
     private enum Page: String, CaseIterable, Identifiable {
         case quick, profile, general, appearance, privacy, notifications, calls, connection, about
-        case wallpapers, macros, storage, network, profileInvitation, profileDisk, debug
+        case wallpapers, macros, storage, network, profileInvitation, profileDisk, debug, messageAppearance
         var id: String { rawValue }
 
         var parent: Page? {
             switch self {
             case .profileInvitation, .profileDisk: .profile
-            case .wallpapers: .appearance
+            case .wallpapers, .messageAppearance: .appearance
             case .macros, .storage, .debug: .general
             case .network: .connection
             default: nil
@@ -60,11 +60,12 @@ struct OceanSettings: View {
             case .profileDisk, .connection: "облако OAuth свободное место авторизация очередь история"
             case .general: "чаты категории избранное сортировка автоповорот прямое соединение кнопки голосовые вибрация плеер эквалайзер запись GIF гифки пауза прокрутка видео повтор yggdrasil WebRTC"
             case .appearance: "палитра светлая тёмная тема стекло размытие шрифт гирлянда подлодка ободок видеокружка пузырьки"
+            case .messageAppearance: "реакции реакция отдельно крупные сообщения пузырьки время объединять группировка минута"
             case .wallpapers: "обои яркость картинка свой фон"
-            case .macros: "Яндекс расписания API ключ погода электричка станции"
+            case .macros: "Яндекс расписания API ключ погода электричка станции котик осьминог девочка питомцы танец cat pet dancer octopus"
             case .storage: "GIF гифки очистка кэш память экспорт"
             case .privacy: "код пароль блокировка биометрия Face ID Touch ID шифрование хранение вложений кэш расшифрованные копии предпросмотр содержимое текст уведомлений"
-            case .notifications: "баннеры пуши Firebase Relay звук звонок сообщения фоновая доставка проверка диска быстрый обмен контактами PythonAnywhere приглашения"
+            case .notifications: "баннеры способ доставки транспорт уведомления пуши Firebase Relay звук звонок сообщения фоновая доставка проверка диска быстрый обмен контактами PythonAnywhere приглашения"
             case .network: "интернет Google Яндекс доступность диагностика yggdrasil webRTC diagnostic diagnostics"
             case .calls: "ВКонтакте VK TURN авторизация звонки видео ретранслятор диагностика WebRTC STUN UDP доступность задержка"
             case .about: "версия лицензия разработчики"
@@ -80,6 +81,7 @@ struct OceanSettings: View {
             case .profileDisk: ("Яндекс Диск", "", "externaldrive")
             case .general: ("Основные", "Чаты, приватность и хранилище", "slider.horizontal.3")
             case .appearance: ("Оформление", "Тема, шрифты и фон", "paintpalette")
+            case .messageAppearance: ("Оформление сообщений", "Реакции, время и объединение сообщений", "bubble.left.and.bubble.right")
             case .wallpapers: ("Фоны", "Фон списка чатов и фон переписки", "photo.on.rectangle")
             case .macros: ("Макросы", "Погода, электрички и свои шаблоны", "curlybraces")
             case .storage: ("Хранилище", "Кэш вложений и библиотека GIF", "externaldrive")
@@ -270,6 +272,7 @@ struct OceanSettings: View {
             OceanGeneral(openStorage: { self.page = .storage },
                          openMacros: { self.page = .macros }, focusDebug: page == .debug)
         case .appearance: OceanAppearance { self.page = .wallpapers }
+        case .messageAppearance: OceanSettingsForm { MessageAppearanceSettings() }
         case .wallpapers: OceanWallpapers()
         case .macros: ComposerMacroSettings()
         case .storage: MediaStorageSettings { self.page = .connection }
@@ -390,7 +393,7 @@ struct QuickSetupView: View {
                     let center = UNUserNotificationCenter.current()
                     let settings = await center.notificationSettings()
                     if settings.authorizationStatus == .denied { openSettings() }
-                    else { _ = try? await center.requestAuthorization(options: [.alert, .sound]) }
+                    else { await push.requestPermission() }
                 }
             }
             Section("Пуш-уведомления") {
@@ -990,6 +993,26 @@ private struct OceanGeneral: View {
     }
 }
 
+private struct MessageAppearanceSettings: View {
+    @AppStorage("bubbleStyle") private var bubble = "round"
+    @AppStorage("showEachMessageTime") private var showEachTime = true
+    @AppStorage("separateReactions") private var separateReactions = true
+    @AppStorage("largeReactions") private var largeReactions = false
+
+    var body: some View {
+        SettingsChoices("Пузырьки сообщений", selection: $bubble) {
+            Text("Округлые").tag("round")
+            Text("С уголком").tag("corner")
+            Text("Объединять за минуту").tag("grouped")
+        }
+        Section("Сообщения") {
+            Toggle("Показывать время каждого сообщения", isOn: $showEachTime).disabled(bubble != "grouped")
+            Toggle("Реакции отдельно под сообщением", isOn: $separateReactions)
+            Toggle("Крупные реакции", isOn: $largeReactions)
+        }
+    }
+}
+
 private struct OceanAppearance: View {
     let openWallpapers: () -> Void
     @AppStorage("unreadCardWater") private var unreadCardWater = true
@@ -1006,7 +1029,6 @@ private struct OceanAppearance: View {
     @AppStorage("fontScale") private var fontScale = 1.0
     @AppStorage("fontDesign") private var design = "system"
     @AppStorage("boldText") private var bold = false
-    @AppStorage("bubbleStyle") private var bubble = "round"
     @AppStorage("interfaceBlurEnabled") private var blurEnabled = true
     @AppStorage("interfaceBlur") private var blur = 8.0
     @AppStorage("glassStyle") private var glassStyle = GlassStyle.extra.rawValue
@@ -1077,11 +1099,7 @@ private struct OceanAppearance: View {
                 }
             }
             CircleAppearanceSettings()
-            SettingsChoices("Пузырьки сообщений", selection: $bubble) {
-                Text("Округлые").tag("round")
-                Text("С уголком").tag("corner")
-                Text("Сгруппированные").tag("grouped")
-            }
+            MessageAppearanceSettings()
             Section("Оформление чата") {
                 Button("Фоны", systemImage: "photo.on.rectangle", action: openWallpapers)
                 Toggle("Вода в карточках с новыми событиями", isOn: $unreadCardWater)
@@ -1163,6 +1181,8 @@ private struct PortholeChoices: View {
 
 private struct GeneralMediaSettings: View {
     @AppStorage("mirrorCircleRecording") private var mirrorRecording = false
+    @AppStorage("stabilizeCircleRecording") private var stabilizeCircleRecording = true
+
     @AppStorage("closeFloatingVideoOnEnd") private var closeFloatingVideoOnEnd = true
     @AppStorage("previewHeldVoice") private var previewHeldVoice = true
     @AppStorage("previewHeldCircle") private var previewHeldCircle = true
@@ -1203,6 +1223,7 @@ private struct GeneralMediaSettings: View {
             }
             Section("Видеокружки") {
                 Toggle("Зеркальная запись с фронтальной камеры", isOn: $mirrorRecording)
+                Toggle("Стабилизация видеокружков", isOn: $stabilizeCircleRecording)
             }
         }
     }

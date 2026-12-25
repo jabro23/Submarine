@@ -13,6 +13,7 @@ struct DiskSettings: View {
     @State private var authorization: DiskAuthorization?
     @State private var code = ""
     @State private var token = ""
+    @State private var tokenPasteIssue = ""
     @State private var preparation: Task<Void, Never>?
     @State private var confirmSignOut = false
     @AppStorage("internetMessages") private var internetMessages = true
@@ -79,6 +80,21 @@ struct DiskSettings: View {
             Section("Тестовый стенд") {
                 SecureField("OAuth-токен", text: $token)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .onChange(of: token) { tokenPasteIssue = "" }
+                Button("Вставить", systemImage: "doc.on.clipboard") {
+                    guard let text = UIPasteboard.general.string,
+                          let value = DiskAccount.normalizedToken(text) else {
+                        tokenPasteIssue = "Скопируйте OAuth-токен Яндекс Диска и нажмите «Вставить» ещё раз."
+                        return
+                    }
+                    token = value
+                    tokenPasteIssue = ""
+                }
+                .disabled(preparing)
+                .accessibilityLabel("Вставить OAuth-токен Яндекс Диска")
+                if !tokenPasteIssue.isEmpty {
+                    Text(tokenPasteIssue).font(.footnote).foregroundStyle(.secondary)
+                }
                 Button("Подготовить папку по токену") {
                     let submitted = token
                     token = ""
@@ -256,6 +272,9 @@ struct ChatView: View {
     @AppStorage("chatWallpaper") private var wallpaper = false
     @AppStorage("chatWallpaperBrightness") private var brightness = WallpaperBrightness.initial
     @AppStorage("bubbleStyle") private var bubbleStyle = "round"
+    @AppStorage("showEachMessageTime") private var showEachTime = true
+    @AppStorage("separateReactions") private var separateReactions = true
+    @AppStorage("showTransportNotices") private var showTransportNotices = false
     @AppStorage("deliveryStyle") private var deliveryStyle = DeliveryStyle.bubbles.rawValue
     @AppStorage("showDirectDelivery") private var showDirectDelivery = true
     @AppStorage("directProbeOnOpen") private var probeOnOpen = false
@@ -269,6 +288,7 @@ struct ChatView: View {
     @State private var composerInput = ComposerInputSize()
     @State private var lines: [ChatLine] = []
     @State private var didLoadHistory = false
+    @State private var arrivals = ConversationArrivals()
     @State private var pinned: [ChatLine] = []
     @State private var favorites: [ChatLine] = []
     @State private var pageLimit = 50
@@ -297,9 +317,7 @@ struct ChatView: View {
     @AppStorage("showFloatingAudioPlayer") private var showFloatingAudioPlayer = true
     @State private var glass = ConversationGlass()
     @Environment(\.conversationBottomInset) private var bottomInset
-    @State private var measuredComposerHeight: CGFloat = 62
-    @State private var composerResizeUntil = Date.distantPast
-    @State private var composerHeightMeasured = false
+    @State private var composerAccessoryHeight: CGFloat = 0
     @State private var chatHeaderHeight: CGFloat = 56
     private let floatingPlayerWidth: CGFloat = 268
     private let floatingPlayerHeight: CGFloat = 46
@@ -441,7 +459,7 @@ struct ChatView: View {
         .toolbar(.hidden, for: .navigationBar)
         .onChange(of: cloud.version) { reload() }
         .task(id: transportLabel) {
-            transportNotice = transportLabel != nil
+            transportNotice = showTransportNotices && transportLabel != nil
             if !checkingRoute {
                 do { try await Task.sleep(for: .seconds(3.2)) }
                 catch { return }
@@ -449,12 +467,14 @@ struct ChatView: View {
             }
         }
         .task(id: diskIssue) {
-            diskIssueNotice = diskIssue
+            diskIssueNotice = showTransportNotices ? diskIssue : nil
             guard diskIssueNotice != nil else { return }
             do { try await Task.sleep(for: .seconds(4)) } catch { return }
             withAnimation(.easeOut(duration: 0.18)) { diskIssueNotice = nil }
         }
         .onChange(of: composerFocused) { if composerFocused { emojiPicker = false } }
+        .onChange(of: mode) { radiogram = mode == .radio }
+        .preference(key: PetsHidden.self, value: expandedCircle != nil || recordingCircle)
         .onChange(of: showsConversationPlayer) { if !showsConversationPlayer { floatingPlayerCorner = nil } }
         .onChange(of: voicePlayback.playing) { if voicePlayback.playing { closeCircle() } }
         .onChange(of: recordingCircle) { if recordingCircle { closeCircle() } }
@@ -639,7 +659,7 @@ struct ChatView: View {
         .sheet(item: $deliveryDetails) { line in
             NavigationStack {
                 OceanSettingsForm {
-                    LabeledContent("Транспорт", value: messageTransport(line)?.title ?? "Ожидает отправки")
+                    LabeledContent("Транспорт", value: line.confirmedRoutes.compactMap(MessageTransportIndicator.init(route:)).first?.title ?? "Ожидает отправки")
                     LabeledContent("Статус", value: line.outgoing ? delivery(line).label : "Получено")
                     LabeledContent("Время", value: Date(timeIntervalSince1970: Double(line.event.timestamp) / 1000).formatted())
                 }
@@ -682,7 +702,8 @@ struct ChatView: View {
     }
 
     private var showsLatestJump: Bool {
-        pendingBookmark == nil && !lines.isEmpty && (historyBefore != .max || (historyCanScroll && !atChatEnd && !historyTailVisible))
+        pendingBookmark == nil && !lines.isEmpty
+            && (historyBefore != .max || (!followingEnd && historyCanScroll && !atChatEnd && !historyTailVisible))
     }
 
     private var visibleNewestUnread: ChatLine? {
@@ -755,15 +776,14 @@ struct ChatView: View {
         }
     }
 
-    private func historyRow(_ line: ChatLine, older: ChatLine?, peer: Invitation?, reactionToken: String?) -> some View {
+    private func historyRow(_ line: ChatLine, mark: HistorySeries.Mark, peer: Invitation?, reactionToken: String?) -> some View {
         Group {
             if let log = line.event.callHistory { callHistoryRow(log, line: line, peer: peer) }
-            else { message(line, grouped: older?.outgoing == line.outgoing && older?.event.callHistory == nil) }
+            else { message(line, mark: mark) }
         }
         .historySearchHighlight(revealedSearchHit?.id == line.id, tint: colors.accent)
         .conversationRefraction(enabled: line.attachment == nil && line.event.attachment == nil)
         .id(line.id)
-        .transition(.opacity.combined(with: .offset(y: -7)))
         .chatVisibleRead(token: line.outgoing ? reactionToken : (line.read ? nil : line.id),
             settled: !scrollingHistory && selectedMessages.isEmpty && expandedCircle == nil && video == nil,
             topInset: chatHeaderHeight, bottomInset: composerHeight,
@@ -816,13 +836,19 @@ struct ChatView: View {
                         if !selectedMessages.isEmpty { toggleSelection(line.id) }
                         else { openAlbum(row.items, at: line.id) }
                     }
-                    if line.id != first.id, !line.text.isEmpty { Text(line.text).font(.caption) }
                     let emoji = line.reactions.values.flatMap { $0 }
-                    if !emoji.isEmpty { reactionLabels(emoji) }
+                    let caption = line.id != first.id && !line.text.isEmpty
+                    let tint = line.outgoing ? colors.outgoing : colors.surface
+                    if caption {
+                        MessageTextWithReactions(text: Text(line.text).font(.caption), emoji: separateReactions ? [] : emoji, tint: tint)
+                    }
+                    if !emoji.isEmpty && (separateReactions || !caption) {
+                        HistoryReactions(emoji: emoji, tint: tint, separate: separateReactions)
+                    }
                 }
                 if line.outgoing && !saved {
                     HStack {
-                        if showDirectDelivery { Group { if let route = messageTransport(line) { route } else { Color.clear } }.frame(width: 14, height: 14) }
+                        if showDirectDelivery { HistoryRouteMarks(routes: line.confirmedRoutes) }
                         Spacer(minLength: 0)
                         DeliveryMark(stage: delivery(line), style: DeliveryStyle(rawValue: deliveryStyle) ?? .bubbles, showDirect: showDirectDelivery)
                     }.font(.caption2).foregroundStyle(colors.secondary)
@@ -851,35 +877,44 @@ struct ChatView: View {
     private func chatHistory(_ peer: Invitation?, layout: ConversationHistoryLayout) -> some View {
         let reactionTokens = Dictionary(reactionTargets.map { ($0.id, $0.reaction) }, uniquingKeysWith: { first, _ in first })
         let historyEnd = "conversation/history/end"
+        let rows = timelineRows
+        let marks = HistorySeries.marks(rows.map { row in
+            let item = row.items[0]
+            return HistorySeries(author: item.deleted || item.event.callHistory != nil || row.items.count > 1 ? nil : item.event.origin,
+                                 time: item.event.timestamp, forwarded: item.event.forwarded, routes: item.confirmedRoutes)
+        }, grouping: bubbleStyle == "grouped", eachTime: showEachTime)
+        let byID = Dictionary(uniqueKeysWithValues: zip(rows.map(\.id), marks))
         return ScrollViewReader { reader in
             ScrollView {
                 VStack(spacing: 0) {
-                    LazyVStack(spacing: 7) {
+                    LazyVStack(spacing: 0) {
                         if hasOlder, let oldest = lines.last {
                             ConversationOlderPage(version: cloud.version, fetch: {
                                 try cloud.store?.page(peer: contact.fingerprint, before: oldest.ordinal, count: 51) ?? []
                             }, insert: appendOlder, report: { error = $0.localizedDescription })
                             .id("older/\(oldest.id)")
                         }
-                        ForEach(timelineRows) { row in
+                        ConversationRows(rows: rows) { row in
                             if row.items.count > 1 {
                                 albumRow(row, reactionTokens: reactionTokens).id(row.id)
+                                    .messageEntrance(row.items.contains { arrivals.contains($0.id) }, gap: row.id == rows.first?.id && !hasOlder ? 0 : 7)
                                     .trackHistoryPosition(id: row.id, tracker: rowVisibility)
                             } else if let line = row.items.first {
-                                let index = lines.firstIndex { $0.id == line.id } ?? 0
-                                historyRow(line, older: lines.indices.contains(index + 1) ? lines[index + 1] : nil,
+                                historyRow(line, mark: byID[row.id] ?? .init(routes: []),
                                            peer: peer, reactionToken: reactionTokens[line.id]).id(row.id)
+                                    .messageEntrance(arrivals.contains(line.id), gap: row.id == rows.first?.id && !hasOlder ? 0 : 7)
                                     .trackHistoryPosition(id: row.id, tracker: rowVisibility)
                             }
                         }
                         if historyBefore == .max {
                             IncomingAttachmentRows(transfers: incomingAttachments)
+                                .padding(.top, incomingAttachments.isEmpty || rows.isEmpty ? 0 : 7)
                         }
                     }
                     .scrollTargetLayout()
                     .observeConversationHistoryTail { historyTailVisible = $0 }
                     .padding(.horizontal, 12)
-                    .fitConversationHistory(layout)
+                    .fitConversationHistory(layout, followingEnd: followingEnd && !scrollingHistory)
                     .environment(\.preparesConversationMedia, !scrollingHistory)
                     .environment(\.conversationMediaViewport, .init(topInset: chatHeaderHeight, bottomInset: composerHeight))
                     Color.clear.frame(height: 1)
@@ -911,7 +946,7 @@ struct ChatView: View {
             .task(id: endJump) {
                 guard endJump.generation != 0, pendingBookmark == nil, !lines.isEmpty else { return }
                 let request = endJump
-                await Task.yield()
+                guard await request.needsScroll(atEnd: { atExactChatEnd }) else { return }
                 guard !Task.isCancelled, followingEnd, request.interruptsScroll || !circleScrollInProgress else { return }
                 withAnimation(animateEndJump && !reduceMotion ? .easeOut(duration: 0.24) : nil) {
                     reader.scrollTo(historyEnd, anchor: .bottom)
@@ -972,25 +1007,15 @@ struct ChatView: View {
             }
             .onScrollGeometryChange(for: ConversationEndLayout.self) { geometry in
                 ConversationEndLayout(geometry, nearby: 48)
-            } action: { previous, current in
+            } action: { _, current in
                 if atChatEnd != current.nearEnd { atChatEnd = current.nearEnd }
                 if atExactChatEnd != current.atEnd { atExactChatEnd = current.atEnd }
                 if historyCanScroll != current.canScroll { historyCanScroll = current.canScroll }
-                // Keep following late media layout changes once the composer finishes resizing.
-                if followingEnd, !scrollingHistory, pendingBookmark == nil, historyBefore == .max,
-                   !lines.isEmpty, previous.atEnd, current.endOffset > previous.endOffset + 1,
-                   !current.atEnd, Date.now >= composerResizeUntil {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) {
-                        historyPosition.scrollTo(edge: .bottom)
-                    }
-                }
             }
             .oceanScrollBottomFade(depth: layout.fadeDepth)
             // Lay out the rows and apply the saved offset before drawing the history.
             .opacity(pendingBookmark == nil ? 1 : 0)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: pendingBookmark == nil)
-            .allowsHitTesting(pendingBookmark == nil)
-            .accessibilityHidden(pendingBookmark != nil)
             .overlay(alignment: .top) {
                 if didLoadHistory && lines.isEmpty {
                     ContentUnavailableView("Сообщений пока нет", systemImage: "bubble.left.and.bubble.right")
@@ -1004,7 +1029,9 @@ struct ChatView: View {
         GeometryReader { viewport in
             chatHistory(peer, layout: ConversationHistoryLayout(viewportHeight: viewport.size.height,
                                                                   headerHeight: chatHeaderHeight,
-                                                                  composerHeight: composerHeight))
+                                                                  composerHeight: composerHeight,
+                                                                  counterCount: saved || !selectedMessages.isEmpty ? 0 :
+                                                                      (unseenOffscreen.isEmpty ? 0 : 1) + (receivedAttachments.isEmpty ? 0 : 1)))
         }
             .oceanScrollTopShade(depth: max(72, chatHeaderHeight + 14), extendsToScreenTop: true)
             .overlayPreferenceValue(PlayerObstacleBounds.self) { anchors in
@@ -1065,7 +1092,6 @@ struct ChatView: View {
                         .transition(reduceMotion ? .opacity : .emojiPanel)
                     }
                     composer(peer)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { updateComposerHeight($0) }
                 }
                 .offset(y: composerDrop)
             }
@@ -1083,7 +1109,7 @@ struct ChatView: View {
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chatHeaderHeight = $0 }
                 .oceanNoticeOverlay(gap: transportGap) {
-                    if let notice = diskIssueNotice ?? (transportNotice ? transportLabel : nil) {
+                    if showTransportNotices, let notice = diskIssueNotice ?? (transportNotice ? transportLabel : nil) {
                         HStack(spacing: 7) {
                             if diskIssueNotice != nil {
                                 Image(systemName: "exclamationmark.circle").foregroundStyle(.orange).accessibilityHidden(true)
@@ -1128,7 +1154,7 @@ struct ChatView: View {
         video?.player.pause()
         video = nil
         composerFocused = false
-        expandedCircle = CirclePresentation(id: id, file: file, poster: poster)
+        expandedCircle = CirclePresentation(id: id, file: file, poster: poster, outgoing: lines.first { $0.id == id }?.outgoing ?? true)
     }
 
     private func closeCircle() {
@@ -1176,40 +1202,22 @@ struct ChatView: View {
     }
 
     private func restoreLatestPage(sending: Bool = false) {
-        let stayingAtEnd = sending && historyBefore == .max && pendingBookmark == nil
-            && (followingEnd || atChatEnd || historyTailVisible) && !circleScrollInProgress
         if historyBefore != .max {
             historyBefore = .max
             if !waitingForLatest { pageLimit = 50 }
         }
         waitingForLatest = false
         revealedSearchHit = nil
-        followEnd(animated: true, scroll: !stayingAtEnd, interruptingScroll: true)
-        reload(keepingPosition: false, animateChanges: !stayingAtEnd)
-        if stayingAtEnd { historyPosition.scrollTo(edge: .bottom) }
+        followEnd(animated: true, verifyAfterLayout: sending, interruptingScroll: true)
+        reload(keepingPosition: false, sending: sending)
     }
 
     private var composerDrop: CGFloat {
         ConversationHistoryLayout.composerDrop(bottomInset: bottomInset, editing: composerFocused)
     }
 
-    private var composerHeight: CGFloat { max(0, measuredComposerHeight - composerDrop) }
-
-    private func updateComposerHeight(_ height: CGFloat) {
-        guard height > 0 else { return }
-        guard composerHeightMeasured else {
-            composerHeightMeasured = true
-            measuredComposerHeight = height
-            return
-        }
-        guard abs(measuredComposerHeight - height) >= 0.5 else { return }
-        if historyBefore == .max, pendingBookmark == nil, !scrollingHistory, atChatEnd {
-            followingEnd = true
-        }
-        if !reduceMotion { composerResizeUntil = .now.addingTimeInterval(0.25) }
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
-            measuredComposerHeight = height
-        }
+    private var composerHeight: CGFloat {
+        max(0, composerInput.height + 18 + composerAccessoryHeight - composerDrop)
     }
 
     private func resizeComposerInput(to next: ComposerInputSize) {
@@ -1219,14 +1227,12 @@ struct ChatView: View {
         }
     }
 
-    private func followEnd(animated: Bool, scroll: Bool = true, interruptingScroll: Bool = false) {
+    private func followEnd(animated: Bool, verifyAfterLayout: Bool = false, interruptingScroll: Bool = false) {
         followingEnd = true
         pendingBookmark = nil
         positionBookmark = nil
-        if scroll {
-            animateEndJump = animated
-            endJump.request(interruptingScroll: interruptingScroll)
-        }
+        animateEndJump = animated
+        endJump.request(interruptingScroll: interruptingScroll, verifyAfterLayout: verifyAfterLayout)
     }
 
     @ScaledMetric(relativeTo: .body) private var headerHeight = 48.0
@@ -1274,6 +1280,10 @@ struct ChatView: View {
             Button { if !saved { showContact = true } } label: {
                 HStack(spacing: 7) {
                     ContactAvatar(contact: contact, size: 32, direct: establishedRoute != nil)
+                        .overlay {
+                            ConnectionAttemptRing(active: !saved && !showTransportNotices && establishedRoute == nil
+                                                  && (checkingRoute || ygg.probing.contains(contact.fingerprint)))
+                        }
                         .overlay(alignment: .bottomTrailing) {
                             if !saved {
                                 ContactPresenceMark(lastSeen: contact.lastPresence, lastActivity: contact.lastActivity,
@@ -1427,8 +1437,10 @@ struct ChatView: View {
             && !holdingVoice && video == nil && selectedMessages.isEmpty
     }
 
-    private func message(_ line: ChatLine, grouped: Bool) -> some View {
+    private func message(_ line: ChatLine, mark: HistorySeries.Mark) -> some View {
         let circle = !line.deleted && line.attachment?.isVideoCircle == true
+        let tint = line.outgoing ? colors.outgoing : colors.surface
+        let emoji = line.deleted ? [] : line.reactions.values.flatMap { $0 }.sorted()
         return HStack {
             if line.outgoing { Spacer(minLength: 48) }
             let content = ChatBubbleLayout {
@@ -1465,7 +1477,7 @@ struct ChatView: View {
                             } else if attachment.isVideoCircle {
                                 InlineVideoCircle(reference: attachment, size: 176, revision: cloud.version,
                                                   motionPreview: canPreviewCircles && circlePreviews.active == line.id,
-                                                  hidden: expandedCircle?.id == line.id, sourceID: line.id) { file, poster in
+                                                  hidden: expandedCircle?.id == line.id, sourceID: line.id, outgoing: line.outgoing) { file, poster in
                                     openCircle(id: line.id, file: file, poster: poster)
                                 } load: {
                                     try await cloud.store?.attachmentForPreview(eventID: line.attachmentEventID, reference: attachment)
@@ -1483,33 +1495,31 @@ struct ChatView: View {
                                 }
                             }
                         }
+                        let inline = !separateReactions && !emoji.isEmpty
                         if let groupID = groupInvitationID(line.text), let openGroup,
                            let group = try? cloud.store?.group(groupID), !group.closed,
                            line.outgoing || group.owner == contact.fingerprint {
                             Button(group.title, systemImage: "person.3.sequence") { openGroup(groupID) }
                                 .buttonStyle(.bordered)
+                            if inline { HistoryReactions(emoji: emoji, tint: tint, separate: false) }
                         } else if let text = ChatEvent.radiogramText(line.text) {
                             RadiogramPlayer(text: text)
+                            if inline { HistoryReactions(emoji: emoji, tint: tint, separate: false) }
                         } else if !line.text.isEmpty {
-                            Text(line.text)
-                                .font(colors.font(.body))
-                        }
-                        let emoji = line.reactions.values.flatMap { $0 }
-                        if !emoji.isEmpty {
-                            ViewThatFits(in: .horizontal) {
-                                reactionLabels(emoji)
-                                ScrollView(.horizontal) { reactionLabels(emoji) }.scrollIndicators(.hidden)
-                            }
+                            MessageTextWithReactions(text: Text(line.text).font(colors.font(.body)),
+                                                     emoji: inline ? emoji : [], tint: tint)
+                        } else if inline {
+                            HistoryReactions(emoji: emoji, tint: tint, separate: false)
                         }
                     }
                 }
+                if showEachTime || !mark.hasNext {
                 HStack(spacing: 5) {
                     if line.pinned && !line.deleted { Image(systemName: "pin.fill").accessibilityLabel("Закреплено") }
                     if line.favorite && !line.deleted { Image(systemName: "star.fill").accessibilityLabel("В избранном") }
                     if line.edited && !line.deleted { Text("изменено") }
-                    if line.outgoing, !line.deleted, showDirectDelivery, !saved {
-                        Group { if let route = messageTransport(line) { route } else { Color.clear } }
-                            .frame(width: 14, height: 14)
+                    if !line.deleted, showDirectDelivery, !saved, !mark.routes.isEmpty {
+                        HistoryRouteMarks(routes: mark.routes)
                     }
                     Text(Date(timeIntervalSince1970: Double(line.event.timestamp) / 1000), style: .time)
                     if line.outgoing && !saved {
@@ -1519,19 +1529,28 @@ struct ChatView: View {
                 }
                 .font(colors.font(.caption))
                 .foregroundStyle(colors.secondary)
+                .padding(.horizontal, circle ? 8 : 0).padding(.vertical, circle ? 3 : 0)
+                .background(circle ? tint : .clear, in: Capsule())
+                }
             }
-            Group {
+            VStack(alignment: line.outgoing ? .trailing : .leading, spacing: 0) {
+                Group {
                 if circle {
                     content
                         .onLongPressGesture { toggleSelection(line.id) }
                 } else {
                     content
                         .padding(.horizontal, 13).padding(.vertical, 9)
-                        .oceanGlass(in: bubble(line, grouped: grouped),
+                        .oceanGlass(in: bubble(line, grouped: mark.joined),
                                     tint: line.outgoing ? colors.outgoing : colors.surface, role: .bubble)
-                        .contentShape(bubble(line, grouped: grouped))
+                        .modifier(PetRowTracker(id: line.id))
+                        .contentShape(bubble(line, grouped: mark.joined))
                         .onTapGesture { activateMessage(line) }
                         .onLongPressGesture { toggleSelection(line.id) }
+                }
+            }
+                if separateReactions {
+                    HistoryReactions(emoji: emoji, tint: tint, separate: true)
                 }
             }
             .overlay(alignment: .topTrailing) {
@@ -1559,13 +1578,6 @@ struct ChatView: View {
         return ChatEvent.validID(id) ? id : nil
     }
 
-    private func messageTransport(_ line: ChatLine) -> MessageTransportIndicator? {
-        if line.deliveryRoute == "yggdrasil" { return .yggdrasil }
-        if line.directRoute { return .direct }
-        if line.deliveryRoute == "disk" || line.uploaded || !line.outgoing || line.delivered { return .disk }
-        return nil
-    }
-
     private func delivery(_ line: ChatLine) -> DeliveryStage {
         if line.read { return .read }
         if line.delivered { return .delivered }
@@ -1576,24 +1588,12 @@ struct ChatView: View {
     }
 
     private func bubble(_ line: ChatLine, grouped: Bool) -> UnevenRoundedRectangle {
-        let corner: CGFloat = bubbleStyle == "round" ? 19 : 6
+        let corner: CGFloat = bubbleStyle == "corner" ? 6 : 19
         let top: CGFloat = bubbleStyle == "grouped" && grouped ? 6 : 19
         return UnevenRoundedRectangle(topLeadingRadius: line.outgoing ? 19 : top,
             bottomLeadingRadius: line.outgoing ? 19 : corner,
             bottomTrailingRadius: line.outgoing ? corner : 19,
             topTrailingRadius: line.outgoing ? top : 19)
-    }
-
-    private func reactionLabels(_ emoji: [String]) -> some View {
-        let counts = Dictionary(grouping: emoji, by: { $0 })
-        return HStack(spacing: 4) {
-            ForEach(counts.keys.sorted(), id: \.self) { mark in
-                let count = counts[mark, default: []].count
-                Text(count > 1 ? "\(mark) \(count)" : mark)
-                    .font(.caption).padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(colors.accent.opacity(0.13), in: Capsule())
-            }
-        }
     }
 
     @ViewBuilder private func messageActions(_ line: ChatLine) -> some View {
@@ -1679,7 +1679,7 @@ struct ChatView: View {
                                                 perform { try cloud.mutate(line, kind: "REACTION", text: emoji) }
                                             }
                                         } label: {
-                                            Text(emoji).font(.title2).frame(width: 44, height: 44)
+                                            ReactionChoice(emoji: emoji)
                                                 .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
@@ -1729,14 +1729,15 @@ struct ChatView: View {
     private func quote(_ text: String, title: String, source: ChatLine? = nil) -> some View {
         HStack(spacing: 8) {
             Capsule().fill(colors.accent).frame(width: 3)
-            if let source, !source.deleted, let attachment = source.attachment, attachment.mime.hasPrefix("image/") {
-                QuoteImagePreview(id: source.attachmentEventID, revision: cloud.version) {
+            if let source, !source.deleted, let attachment = source.attachment, attachment.isVisualPreview {
+                QuoteImagePreview(id: source.attachmentEventID, revision: cloud.version, reference: attachment) {
                     try await cloud.store?.attachmentForPreview(eventID: source.attachmentEventID, reference: attachment)
                 }
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(colors.font(.caption, weight: .semibold)).foregroundStyle(colors.accent)
-                Text(text).font(colors.font(.caption)).lineLimit(2)
+                Text(source?.attachment?.quoteDescription(caption: source?.text ?? "") ?? text)
+                    .font(colors.font(.caption)).lineLimit(2)
             }
             Spacer(minLength: 0)
         }
@@ -1746,54 +1747,62 @@ struct ChatView: View {
     }
 
     private func composer(_ peer: Invitation?) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if !connected {
-                Button("Подключить Яндекс Диск") { showCallDisk = true }
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                if !connected {
+                    Button("Подключить Яндекс Диск") { showCallDisk = true }
+                        .font(colors.font(.footnote)).foregroundStyle(colors.accent)
+                }
+                if let line = reply ?? editing {
+                    HStack {
+                        quote(line.preview, title: editing == nil ? "Ответ" : "Редактирование", source: line)
+                        Spacer(minLength: 0)
+                        composerCancel(editing == nil ? "Отменить ответ" : "Отменить редактирование") {
+                            if editing != nil { finishEditing() }
+                            else { reply = nil }
+                        }
+                    }
+                }
+                if draftFiles.count > 1 {
+                    AlbumDraftPreview(files: draftFiles) { draftFiles.remove(at: $0) }
+                } else if let file {
+                    let key = "draft-" + Invitation.digest(file.bytes)
+                    let reference = ChatEvent.AttachmentReference(id: CloudPayload.stableID(key), name: file.name,
+                        mime: file.mime, size: file.bytes.count, sha256: Invitation.digest(file.bytes))
+                    attachmentDraft(reference, id: key, load: { file.bytes }, remove: { self.file = nil })
+                } else if let editing, let reference = editing.attachment {
+                    attachmentDraft(reference, id: "edit-" + editing.attachmentEventID, load: {
+                        try await cloud.store?.attachmentForPreview(eventID: editing.attachmentEventID, reference: reference)
+                    })
+                }
+                if convertingMovie { ProgressView("Подготовка видеокружка") }
+                if radiogram {
+                    HStack {
+                        Label("Радиограмма", systemImage: "waveform.path")
+                        Spacer()
+                        if editing == nil {
+                            Button { selectMode(.voice) } label: { Image(systemName: "xmark.circle.fill") }
+                                .accessibilityLabel("Отключить радиограмму")
+                        }
+                    }
                     .font(colors.font(.footnote)).foregroundStyle(colors.accent)
-            }
-            if let line = reply ?? editing {
-                HStack {
-                    quote(line.preview, title: editing == nil ? "Ответ" : "Редактирование", source: line)
-                    Spacer(minLength: 0)
-                    composerCancel(editing == nil ? "Отменить ответ" : "Отменить редактирование") {
-                        if editing != nil { finishEditing() }
-                        else { reply = nil }
+                    .transition(.opacity.combined(with: .offset(y: 5)))
+                }
+                if let started = holdVoice.startedAt {
+                    TimelineView(.periodic(from: started, by: 1)) { context in
+                        let seconds = max(0, 60 - Int(context.date.timeIntervalSince(started)))
+                        Label(String(format: "Запись · %d:%02d", seconds / 60, seconds % 60), systemImage: "mic.fill")
+                            .foregroundStyle(.red).font(.footnote.monospacedDigit())
+                            .accessibilityLabel("Запись голосового сообщения")
                     }
                 }
             }
-            if draftFiles.count > 1 {
-                AlbumDraftPreview(files: draftFiles) { draftFiles.remove(at: $0) }
-            } else if let file {
-                let key = "draft-" + Invitation.digest(file.bytes)
-                let reference = ChatEvent.AttachmentReference(id: CloudPayload.stableID(key), name: file.name,
-                    mime: file.mime, size: file.bytes.count, sha256: Invitation.digest(file.bytes))
-                attachmentDraft(reference, id: key, load: { file.bytes }, remove: { self.file = nil })
-            } else if let editing, let reference = editing.attachment {
-                attachmentDraft(reference, id: "edit-" + editing.attachmentEventID, load: {
-                    try await cloud.store?.attachmentForPreview(eventID: editing.attachmentEventID, reference: reference)
-                })
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                let extra = height > 0 ? height + 8 : 0
+                guard abs(composerAccessoryHeight - extra) >= 0.5 else { return }
+                withAnimation(composerAnimation) { composerAccessoryHeight = extra }
             }
-            if convertingMovie { ProgressView("Подготовка видеокружка") }
-            if radiogram {
-                HStack {
-                    Label("Радиограмма", systemImage: "waveform.path")
-                    Spacer()
-                    if editing == nil {
-                        Button { selectMode(.voice) } label: { Image(systemName: "xmark.circle.fill") }
-                            .accessibilityLabel("Отключить радиограмму")
-                    }
-                }
-                .font(colors.font(.footnote)).foregroundStyle(colors.accent)
-                .transition(.opacity.combined(with: .offset(y: 5)))
-            }
-            if let started = holdVoice.startedAt {
-                TimelineView(.periodic(from: started, by: 1)) { context in
-                    let seconds = max(0, 60 - Int(context.date.timeIntervalSince(started)))
-                    Label(String(format: "Запись · %d:%02d", seconds / 60, seconds % 60), systemImage: "mic.fill")
-                        .foregroundStyle(.red).font(.footnote.monospacedDigit())
-                        .accessibilityLabel("Запись голосового сообщения")
-                }
-            }
+            .padding(.bottom, composerAccessoryHeight > 0 ? 8 : 0)
             HStack(alignment: .center, spacing: 6) {
                 HStack(alignment: .bottom, spacing: 0) {
                     ComposerToolButtons(emoji: showEmoji, macros: showMacros, tall: composerInput.stacked) {
@@ -2040,6 +2049,7 @@ struct ChatView: View {
             radiogram = mode == .radio
             emojiPicker = false
             choosingMacros = false
+            resizeComposerInput(to: .init())
             restoreLatestPage(sending: true)
         }
     }
@@ -2158,7 +2168,7 @@ struct ChatView: View {
                             perform { try cloud.mutate(line, kind: "REACTION", text: emoji) }
                             reacting = nil
                         } label: {
-                            Text(emoji).font(.title2).frame(width: 44, height: 44)
+                            ReactionChoice(emoji: emoji)
                                 .background(colors.raised, in: RoundedRectangle(cornerRadius: 13))
                         }.buttonStyle(.plain)
                     }
@@ -2266,7 +2276,7 @@ struct ChatView: View {
         return entries.reversed()
     }
 
-    private func reload(keepingPosition: Bool = true, animateChanges: Bool = true) {
+    private func reload(keepingPosition: Bool = true, sending: Bool = false) {
         guard let store = cloud.store else { return }
         let previous = lines.first
         let followsIncoming = revealedSearchHit == nil && !circleScrollInProgress && (followingEnd || atExactChatEnd)
@@ -2285,13 +2295,16 @@ struct ChatView: View {
             hasOlder = newest.count > pageLimit
             let updated = Array(newest.prefix(pageLimit))
             if lines != updated {
-                let animateNewest = animateChanges && !reduceMotion && didLoadHistory && lines.map(\.id) != updated.map(\.id)
-                withAnimation(animateNewest ? .easeOut(duration: 0.20) : nil) { lines = updated }
+                if (sending || (keepingPosition && didLoadHistory)), historyBefore == .max,
+                   let latest = updated.first, previous.map({ latest.ordinal > $0.ordinal }) ?? true {
+                    arrivals.record(updated.map(\.id), after: previous?.id)
+                }
+                lines = updated
             }
             if keepingPosition, pendingBookmark == nil, revealedSearchHit == nil, historyBefore == .max,
                let latest = updated.first, previous.map({ latest.id != $0.id && latest.ordinal > $0.ordinal }) ?? true,
                latest.outgoing || followsIncoming {
-                followEnd(animated: previous != nil, scroll: previous == nil || !atExactChatEnd)
+                followEnd(animated: previous != nil, verifyAfterLayout: previous != nil && atExactChatEnd)
             }
             didLoadHistory = true
             let updatedPins = try store.pinned(peer: contact.fingerprint)
@@ -2314,10 +2327,11 @@ struct ChatView: View {
 
 private struct AttachmentVideoPreviewLayout: Layout {
     let maxHeight: CGFloat
+    let aspect: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = min(maxHeight * 16 / 9, 248, proposal.width ?? 248)
-        return CGSize(width: width, height: width * 9 / 16)
+        let width = min(maxHeight * aspect, 248, proposal.width ?? 248)
+        return CGSize(width: width, height: width / aspect)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
@@ -2337,12 +2351,14 @@ struct AttachmentTile: View {
     @Environment(\.preparesConversationMedia) private var preparesMedia
     let load: () async throws -> Data?
     @State private var thumbnail: UIImage?
+    @State private var reservedAspect: CGFloat?
     @State private var unavailable = false
 
     init(reference: ChatEvent.AttachmentReference, thumbnailHeight: CGFloat? = nil, revision: Int = 0, imageOnly: Bool = false,
          load: @escaping () async throws -> Data?) {
         self.reference = reference
         self.thumbnailHeight = thumbnailHeight
+        _reservedAspect = State(initialValue: PreviewDimensions.aspect(for: reference))
         self.revision = revision
         self.imageOnly = imageOnly
         self.load = load
@@ -2356,19 +2372,23 @@ struct AttachmentTile: View {
                 filePreview
             }
         }
-        .onChange(of: reference.sha256) { thumbnail = nil; unavailable = false }
+        .onChange(of: reference.sha256) {
+            thumbnail = nil
+            reservedAspect = PreviewDimensions.aspect(for: reference)
+            unavailable = false
+        }
         .onConversationMediaVisibility(0.35) { visible = $0 }
     }
 
     private var prepareVisibleMedia: Bool { preparesMedia && (viewport == nil || visible) }
 
     private var videoPreview: some View {
-        AttachmentVideoPreviewLayout(maxHeight: thumbnailHeight ?? 145) {
+        AttachmentVideoPreviewLayout(maxHeight: thumbnailHeight ?? 210, aspect: reservedAspect ?? 1) {
             GeometryReader { geometry in
                 ZStack {
                     colors.avatarSurface
                     if let thumbnail {
-                        Image(uiImage: thumbnail).resizable().scaledToFill()
+                        Image(uiImage: thumbnail).resizable().scaledToFit()
                             .frame(width: geometry.size.width, height: geometry.size.height)
                             .transition(.opacity).accessibilityHidden(true)
                     }
@@ -2389,7 +2409,7 @@ struct AttachmentTile: View {
         .task(id: "\(prepareVisibleMedia):\(reference.sha256):\(revision)") {
             guard prepareVisibleMedia, thumbnail == nil else { return }
             if let url = MediaPreviewCache.cachedAttachmentURL(reference), let cached = ChatVideoPlayer.cachedPoster(url) {
-                thumbnail = cached
+                showVideoPoster(cached)
                 return
             }
             let file: OpenedAttachment
@@ -2402,22 +2422,31 @@ struct AttachmentTile: View {
             }
             defer { withExtendedLifetime(file) {} }
             guard let image = await ChatVideoPlayer.preparePoster(file.url), !Task.isCancelled else { return }
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { thumbnail = image }
+            showVideoPoster(image)
+        }
+    }
+
+    private func showVideoPoster(_ image: UIImage) {
+        PreviewDimensions.store(image, for: reference)
+        let aspect = PreviewDimensions.aspect(for: reference)
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+            reservedAspect = aspect
+            thumbnail = image
         }
     }
 
     private var filePreview: some View {
         VStack(alignment: .leading, spacing: 7) {
-            if let thumbnail {
-                Image(uiImage: thumbnail).resizable().scaledToFit()
-                    .frame(maxWidth: imageOnly ? 220 : nil, maxHeight: thumbnailHeight)
+            if reference.isAlbumPhoto {
+                AttachmentVideoPreviewLayout(maxHeight: thumbnailHeight ?? 220, aspect: reservedAspect ?? 1) {
+                    ZStack {
+                        colors.avatarSurface
+                        if let thumbnail { Image(uiImage: thumbnail).resizable().scaledToFit().transition(.opacity) }
+                        else { Image(systemName: "photo").foregroundStyle(colors.secondary) }
+                    }
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .accessibilityLabel("Фото")
-            } else if imageOnly {
-                Image(systemName: "photo").foregroundStyle(colors.secondary)
-                    .frame(width: 166, height: 110)
-                    .background(colors.avatarSurface, in: RoundedRectangle(cornerRadius: 12))
-                    .accessibilityLabel("Фото")
+                }
             }
             if !imageOnly { fileDetails }
             if unavailable {
@@ -2437,7 +2466,10 @@ struct AttachmentTile: View {
                 return
             }
             let image = await ConversationImageThumbnail.decode(data, maximumSize: 700)
-            if let image, !Task.isCancelled { thumbnail = image }
+            if let image, !Task.isCancelled {
+                PreviewDimensions.store(image, for: reference)
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { thumbnail = image }
+            }
         }
     }
 
@@ -2685,6 +2717,7 @@ struct ConversationPhotoAlbum<Message: Identifiable, Header: View, Tile: View, C
             }
             .padding(9).frame(maxWidth: 290)
             .oceanGlass(in: RoundedRectangle(cornerRadius: 19), tint: outgoing ? colors.outgoing : colors.surface, role: .bubble)
+            .modifier(PetRowTracker(id: id))
             .contentShape(RoundedRectangle(cornerRadius: 19))
             .coordinateSpace(name: id)
             .onPreferenceChange(AlbumTileBounds.self) { bounds = $0 }
@@ -2714,16 +2747,17 @@ struct AlbumPhotoTile: View {
     let load: () async throws -> Data?
     @State private var image: UIImage?
     @State private var attemptedRevision: Int?
+    @State private var reservedAspect: CGFloat
     private var colors = OceanColors()
 
     init(reference: ChatEvent.AttachmentReference, revision: Int, load: @escaping () async throws -> Data?) {
         self.reference = reference
         self.revision = revision
         self.load = load
+        _reservedAspect = State(initialValue: PreviewDimensions.aspect(for: reference) ?? 1)
     }
 
     var body: some View {
-        let aspect = image.map { min(2, max(0.55, $0.size.width / max(1, $0.size.height))) } ?? 1
         GeometryReader { proxy in
             ZStack {
                 colors.avatarSurface
@@ -2734,7 +2768,7 @@ struct AlbumPhotoTile: View {
                 } else { Image(systemName: "photo").foregroundStyle(colors.secondary) }
             }
         }
-        .aspectRatio(aspect, contentMode: .fit)
+        .aspectRatio(reservedAspect, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: 13))
         // Static thumbnails use the lazy album row's lifetime. This also covers nested
         // layouts where the scroll visibility coordinate space is unavailable.
@@ -2746,9 +2780,14 @@ struct AlbumPhotoTile: View {
                 if !Task.isCancelled { attemptedRevision = revision }
                 return
             }
+            PreviewDimensions.store(decoded, for: reference)
             withAnimation(.easeOut(duration: 0.19)) { image = decoded }
         }
-        .onChange(of: reference.sha256) { image = nil; attemptedRevision = nil }
+        .onChange(of: reference.sha256) {
+            image = nil
+            attemptedRevision = nil
+            reservedAspect = PreviewDimensions.aspect(for: reference) ?? 1
+        }
         .accessibilityLabel("Фото")
     }
 }
@@ -2815,6 +2854,7 @@ private struct DraftAlbumThumbnail: View {
 struct QuoteImagePreview: View {
     let id: String
     let revision: Int
+    var reference: ChatEvent.AttachmentReference? = nil
     let load: () async throws -> Data?
     @State private var image: UIImage?
 
@@ -2822,7 +2862,7 @@ struct QuoteImagePreview: View {
         ZStack {
             RoundedRectangle(cornerRadius: 8).fill(.secondary.opacity(0.13))
             if let image {
-                Image(uiImage: image).resizable().scaledToFill().transition(.opacity)
+                Image(uiImage: image).resizable().scaledToFit().transition(.opacity)
             } else {
                 Image(systemName: "photo").font(.caption).foregroundStyle(.secondary)
             }
@@ -2830,9 +2870,17 @@ struct QuoteImagePreview: View {
         .frame(width: 42, height: 42)
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .task(id: "\(id):\(revision)") {
-            guard image == nil, let data = try? await load(),
-                  let decoded = await ConversationImageThumbnail.decode(data, maximumSize: 128),
-                  !Task.isCancelled else { return }
+            guard image == nil else { return }
+            let decoded: UIImage?
+            if let reference, reference.mime.hasPrefix("video/") {
+                guard let file = try? await MediaPreviewCache.materializePreview(reference, load: load) else { return }
+                decoded = await ChatVideoPlayer.preparePoster(file.url, maximumSize: 128)
+                withExtendedLifetime(file) {}
+            } else {
+                guard let data = try? await load() else { return }
+                decoded = await ConversationImageThumbnail.decode(data, maximumSize: 128)
+            }
+            guard let decoded, !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.19)) { image = decoded }
         }
     }
@@ -2980,5 +3028,31 @@ struct MessageReplySwipe: ViewModifier {
         let distance = outgoing ? -translation.width : translation.width
         guard distance > 0, distance > abs(translation.height) * 1.5 else { return nil }
         return distance
+    }
+}
+
+enum PreviewDimensions {
+    private static let key = "historyPreviewDimensions.v1"
+    private static let cache = NSCache<NSString, NSNumber>()
+
+    static func aspect(for ref: ChatEvent.AttachmentReference) -> CGFloat? {
+        let digest = ref.sha256 as NSString
+        if let value = cache.object(forKey: digest) { return CGFloat(value.doubleValue) }
+        guard let value = UserDefaults.standard.dictionary(forKey: key)?[ref.sha256] as? NSNumber,
+              (0.25...4).contains(value.doubleValue) else { return nil }
+        cache.setObject(value, forKey: digest)
+        return CGFloat(value.doubleValue)
+    }
+
+    static func store(_ image: UIImage, for ref: ChatEvent.AttachmentReference) {
+        guard image.size.height > 0 else { return }
+        let ratio = min(4, max(0.25, Double(image.size.width / image.size.height)))
+        guard ratio.isFinite, aspect(for: ref) != CGFloat(ratio) else { return }
+        cache.countLimit = 1024
+        cache.setObject(NSNumber(value: ratio), forKey: ref.sha256 as NSString)
+        var values = UserDefaults.standard.dictionary(forKey: key) ?? [:]
+        if values.count >= 1024, let obsolete = values.keys.first { values.removeValue(forKey: obsolete) }
+        values[ref.sha256] = ratio
+        UserDefaults.standard.set(values, forKey: key)
     }
 }

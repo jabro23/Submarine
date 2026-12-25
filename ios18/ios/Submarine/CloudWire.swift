@@ -50,6 +50,20 @@ struct ChatEvent: Codable, Equatable {
         let sha256: String
 
         var isAlbumPhoto: Bool { mime.hasPrefix("image/") && !isGIF }
+        var isVisualPreview: Bool { mime.hasPrefix("image/") || mime.hasPrefix("video/") }
+
+        func quoteDescription(caption: String) -> String {
+            let kind: String
+            if isGIF { kind = "GIF" }
+            else if isAlbumPhoto { kind = "Фото" }
+            else if isVideoCircle { kind = "Видеокружок" }
+            else if mime.hasPrefix("video/") { kind = "Видео" }
+            else if mime == "audio/x-submarine-voice" { kind = "Голосовое сообщение" }
+            else if mime.hasPrefix("audio/") { kind = "Аудио" }
+            else { kind = "Документ" }
+            let filename = isVideoCircle || mime == "audio/x-submarine-voice" ? "" : name
+            return [kind, filename, caption].filter { !$0.isEmpty }.joined(separator: " · ")
+        }
         var isVideoCircle: Bool { mime == "video/x-submarine-circle" }
         var isGIF: Bool { mime.lowercased() == "image/gif" || name.lowercased().hasSuffix(".gif") }
         var displayName: String { isVideoCircle ? "Видеокружок" : isGIF ? "GIF" : name }

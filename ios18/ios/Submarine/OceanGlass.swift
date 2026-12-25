@@ -131,19 +131,19 @@ struct OceanScene: ViewModifier {
                         OceanWallpaperArt(image: outerViewport.image,
                                           size: outerViewport.frame.size, brightness: outerViewport.brightness,
                                           custom: outerViewport.custom)
-                            .conversationRefraction()
                             .clipped()
                             .overlay { Color.black.opacity(outerViewport.shade) }
                             .offset(x: outerViewport.frame.minX - bounds.minX, y: outerViewport.frame.minY - bounds.minY)
                             .frame(width: bounds.width, height: bounds.height, alignment: .topLeading)
                             .clipped()
                     }
+                    .transaction { $0.animation = nil }
                     .ignoresSafeArea(.container)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                 } else {
                     OceanBackground(wallpaper: wallpaper, brightness: brightness, custom: custom)
-                        .conversationRefraction(enabled: wallpaper)
+                        .transaction { $0.animation = nil }
                         .allowsHitTesting(false)
                 }
                 content.environment(\.wallpaperViewport, viewport)
@@ -839,7 +839,8 @@ extension View {
     func oceanScrollBottomFade(depth: CGFloat) -> some View {
         mask {
             GeometryReader { viewport in
-                let height = min(max(0, depth), viewport.size.height)
+                // Keep the fade at the bottom edge while the editor grows upward.
+                let height = min(max(0, depth), ComposerToolButtons.rowHeight + 18, viewport.size.height)
                 VStack(spacing: 0) {
                     Color.white.frame(height: viewport.size.height - height)
                     LinearGradient(stops: [
@@ -996,8 +997,10 @@ struct ConversationHistoryLayout {
     let viewportHeight: CGFloat
     let topPadding: CGFloat
     let fadeDepth: CGFloat
+    let counterInset: CGFloat
 
-    init(viewportHeight: CGFloat, headerHeight: CGFloat, composerHeight: CGFloat) {
+    init(viewportHeight: CGFloat, headerHeight: CGFloat, composerHeight: CGFloat, counterCount: Int = 0) {
+        counterInset = CGFloat(max(0, counterCount)) * 54
         self.viewportHeight = viewportHeight
         topPadding = headerHeight + 4
         fadeDepth = composerHeight
@@ -1007,29 +1010,117 @@ struct ConversationHistoryLayout {
 private struct ConversationHistoryInsets: AnimatableModifier {
     let viewportHeight: CGFloat
     let topPadding: CGFloat
+    let followingEnd: Bool
     var composerHeight: CGFloat
+    var counterInset: CGFloat
 
-    var animatableData: CGFloat {
-        get { composerHeight }
-        set { composerHeight = newValue }
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(composerHeight, counterInset) }
+        set { composerHeight = newValue.first; counterInset = newValue.second }
     }
 
     func body(content: Content) -> some View {
-        let bottomPadding = max(0, composerHeight) + 12
+        let bottomPadding = max(0, composerHeight) + 12 + max(0, counterInset)
         VStack(spacing: 0) {
             Spacer(minLength: 0)
             content
         }
-            .frame(minHeight: max(0, viewportHeight - topPadding - bottomPadding))
-            .padding(.top, topPadding)
-            .padding(.bottom, bottomPadding)
+        .frame(minHeight: max(0, viewportHeight - topPadding - bottomPadding))
+        // The scroll view can apply its bottom anchor a frame after the composer
+        // moves. Compensate only for the outstanding distance in this frame.
+        .visualEffect { rows, geometry in
+            let bottom = geometry.frame(in: .scrollView(axis: .vertical)).maxY
+            let overlap = max(0, bottom + bottomPadding - viewportHeight)
+            return rows.offset(y: followingEnd ? -min(overlap, bottomPadding) : 0)
+        }
+        .padding(.top, topPadding)
+        .padding(.bottom, bottomPadding)
     }
 }
 
 extension View {
-    func fitConversationHistory(_ layout: ConversationHistoryLayout) -> some View {
+    func fitConversationHistory(_ layout: ConversationHistoryLayout, followingEnd: Bool) -> some View {
         modifier(ConversationHistoryInsets(viewportHeight: layout.viewportHeight, topPadding: layout.topPadding,
-                                          composerHeight: layout.fadeDepth))
+                                          followingEnd: followingEnd,
+                                          composerHeight: layout.fadeDepth, counterInset: layout.counterInset))
+            .animation(.easeInOut(duration: 0.22), value: layout.counterInset)
+    }
+}
+
+struct ConversationRows<Row: Identifiable, Content: View>: View {
+    let rows: [Row]
+    @ViewBuilder let content: (Row) -> Content
+
+    var body: some View {
+        // A lazy stack estimates the size of an inserted row before it is measured.
+        // Keep a small, measured tail so that the estimate cannot move the viewport.
+        let tailCount = min(12, rows.count)
+        ForEach(rows.dropLast(tailCount), content: content)
+        VStack(spacing: 0) {
+            ForEach(rows.suffix(tailCount), content: content)
+        }
+    }
+}
+
+struct ConversationArrivals {
+    private var ids = Set<String>()
+    private var observedAt = Date.distantPast
+
+    mutating func record(_ newestFirst: [String], after previous: String?) {
+        let fresh = newestFirst.prefix { $0 != previous }
+        guard !fresh.isEmpty else { return }
+        let now = Date.now
+        if now.timeIntervalSince(observedAt) > 0.35 { ids.removeAll(keepingCapacity: true) }
+        ids.formUnion(fresh)
+        observedAt = now
+    }
+
+    func contains(_ id: String) -> Bool {
+        ids.contains(id) && Date.now.timeIntervalSince(observedAt) < 0.35
+    }
+}
+
+private struct MessageEntranceLayout: Layout {
+    var progress: CGFloat
+    let gap: CGFloat
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let size = subviews[0].sizeThatFits(.init(width: proposal.width, height: nil))
+        return CGSize(width: size.width, height: max(1, (size.height + gap) * progress))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.minY + gap * progress),
+                          anchor: .topLeading, proposal: .init(width: bounds.width, height: nil))
+    }
+}
+
+private struct MessageEntrance: ViewModifier {
+    let arriving: Bool
+    let gap: CGFloat
+    @State private var appeared = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let hidden = arriving && !appeared && !reduceMotion
+        MessageEntranceLayout(progress: hidden ? 0 : 1, gap: gap) {
+            content.opacity(hidden ? 0 : 1)
+        }
+        .clipped()
+        .onAppear {
+            guard !appeared else { return }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { appeared = true }
+        }
+    }
+}
+
+extension View {
+    func messageEntrance(_ arriving: Bool, gap: CGFloat) -> some View {
+        modifier(MessageEntrance(arriving: arriving, gap: gap))
     }
 }
 
@@ -1037,9 +1128,22 @@ struct ConversationEndJump: Equatable {
     private(set) var generation = 0
     private(set) var interruptsScroll = false
 
-    mutating func request(interruptingScroll: Bool = false) {
+    private(set) var verifyAfterLayout = false
+
+    mutating func request(interruptingScroll: Bool = false, verifyAfterLayout: Bool = false) {
         generation &+= 1
         interruptsScroll = interruptingScroll
+        self.verifyAfterLayout = verifyAfterLayout
+    }
+
+    func needsScroll(atEnd: () -> Bool) async -> Bool {
+        guard verifyAfterLayout else {
+            await Task.yield()
+            return !Task.isCancelled
+        }
+        // Let the new row and the shrinking composer finish their animations.
+        do { try await Task.sleep(for: .milliseconds(300)) } catch { return false }
+        return !Task.isCancelled && !atEnd()
     }
 }
 

@@ -220,6 +220,43 @@ struct ChatLine: Identifiable, Equatable {
     }
 }
 
+struct HistorySeries {
+    let author: String?
+    let time: Int64
+    let forwarded: Bool
+    let routes: [String]
+
+    struct Mark {
+        var joined = false
+        var hasNext = false
+        var routes: [String]
+    }
+
+    static func marks(_ rows: [HistorySeries], grouping: Bool, eachTime: Bool) -> [Mark] {
+        var result: [Mark] = []
+        var routes: [String] = []
+        for (index, row) in rows.enumerated() {
+            let previous = index > 0 ? rows[index - 1] : nil
+            let joined = grouping && row.author != nil && previous?.author == row.author
+                && previous?.forwarded == row.forwarded && row.time >= (previous?.time ?? 0)
+                && row.time / 60_000 == (previous?.time ?? 0) / 60_000
+            if !joined || eachTime { routes.removeAll(keepingCapacity: true) }
+            if joined { result[index - 1].hasNext = true }
+            for route in row.routes where !routes.contains(route) { routes.append(route) }
+            result.append(Mark(joined: joined, routes: routes))
+        }
+        return result
+    }
+}
+
+extension ChatLine {
+    var confirmedRoutes: [String] {
+        if let route = deliveryRoute { return [route] }
+        if directRoute { return ["webrtc"] }
+        return uploaded ? ["disk"] : []
+    }
+}
+
 struct GroupDeliveryPacket: Equatable {
     let id: String
     let delivered: Bool
@@ -1520,7 +1557,7 @@ extension ChatStore {
             let ids: [String?] = messages[offset..<min(messages.count, offset + 300)].map(Optional.some)
             let query = FetchDescriptor<ChatRecord>(predicate: #Predicate {
                 $0.wireGroup == group && $0.outgoing && ($0.pending || $0.delivered) && ids.contains($0.groupLineID)
-            })
+            }, sortBy: [SortDescriptor(\.ordinal)])
             for row in try context.fetch(query) {
                 guard let line = row.groupLineID else { continue }
                 let route = row.deliveryRoute ?? (row.directRoute == true ? "webrtc" : row.attempt > 0 ? "disk" : nil)
