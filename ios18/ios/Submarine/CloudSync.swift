@@ -110,6 +110,7 @@ final class CloudSync {
     private let now: () -> Date
     private var knownRoots = Set<String>()
     private var olderOffsets: [String: Int] = [:]
+    private var fileOffsets: [String: Int] = [:]
     private struct Retry {
         let revision: String
         let failures: Int
@@ -406,7 +407,8 @@ final class CloudSync {
     private func receive(peer: Invitation, remote: String, scope: String,
                          onCall: (CallSignal) -> Void, onProfile: (CloudPacket, Date?) -> Void,
                          onMessage: (ChatEvent) -> Void, groupScope: Set<String>?, beforeMessages: () async throws -> Void, onChange: () -> Void) async throws {
-        let first = try await page(peer: peer, remote: remote, offset: 0)
+        let pages = try await inboxPages(peer: peer, remote: remote, scope: scope)
+        let first = pages.prefix(2).flatMap { $0 }
         remoteControls[scope] = Set(first.map(\.name)).intersection(CloudPayload.directFiles)
         if groupScope == nil, let latest = first.first(where: { $0.name.hasPrefix("00000000-") })?.name, readProfiles[scope] != latest,
            let envelope = try? await mailbox.download(publicURL: peer.diskUrl, path: "\(remote)/\(latest)"),
@@ -415,17 +417,6 @@ final class CloudSync {
             readProfiles[scope] = latest
             onProfile(profile, nil)
         }
-        var pages = [first]
-        if first.count == DiskAPI.pageSize {
-            let offset = olderOffsets[scope] ?? DiskAPI.pageSize
-            let older = try await page(peer: peer, remote: remote, offset: offset)
-            pages.append(older)
-            olderOffsets[scope] = older.count == DiskAPI.pageSize && offset < 9900
-                ? offset + DiskAPI.pageSize : DiskAPI.pageSize
-        } else {
-            olderOffsets[scope] = nil
-        }
-
         let now = now()
         fetchBackoff = fetchBackoff.filter { $0.value.due > now.addingTimeInterval(-3600) }
         var pending: [(name: String, marker: String, size: Int?, revision: String, modified: String?)] = []
@@ -436,7 +427,7 @@ final class CloudSync {
                 guard !name.isEmpty, !name.hasPrefix("00000000-"), !CloudPayload.directFiles.contains(name),
                       groupScope == nil || !name.hasPrefix("call-"), visited.insert(name).inserted else { continue }
                 let marker = scope + ":" + name
-                let revision = "\(entry.revision ?? 0):\(entry.modified ?? ""):\(entry.size ?? 0)"
+                let revision = "\(entry.revision ?? 0):\(entry.modified ?? ""):\(entry.size ?? 0):\(entry.md5 ?? "")"
                 if fetchBackoff[marker]?.revision != revision { fetchBackoff[marker] = nil }
                 if let retry = fetchBackoff[marker], retry.due > now { continue }
                 if try !store.hasReceipt(marker) {
@@ -516,9 +507,78 @@ final class CloudSync {
         if let failure { throw failure }
     }
 
-    private func page(peer: Invitation, remote: String, offset: Int) async throws -> [CloudMailboxEntry] {
-        do { return try await mailbox.listEntries(publicURL: peer.diskUrl, path: remote, offset: offset) }
-        catch let error as DiskError where error.status == 404 { return [] }
+    // Disk sorts directories and files independently. Probe both heads on every
+    // poll, even when the rotating history cursor has moved past the boundary.
+    func inboxPages(peer: Invitation, remote: String, scope: String) async throws -> [[CloudMailboxEntry]] {
+        let size = DiskAPI.pageSize
+        func page(_ offset: Int, _ limit: Int) async throws -> MailboxPage {
+            try Task.checkCancellation()
+            do { return try await mailbox.mailboxPage(publicURL: peer.diskUrl, path: remote, offset: offset, limit: limit) }
+            catch let error as DiskError where error.status == 404 { return MailboxPage(entries: [], total: nil) }
+        }
+        let head = try await page(0, size)
+        guard let start = head.next(after: 0, limit: size) else {
+            olderOffsets[scope] = nil
+            fileOffsets[scope] = nil
+            return [head.entries]
+        }
+        var pages = [head.entries]
+        var offset = max(start, olderOffsets[scope] ?? start)
+        if let total = head.total, offset >= total { offset = start }
+        let older = try await page(offset, size)
+        if let next = older.next(after: offset, limit: size), older.total != nil || next < 10000 {
+            olderOffsets[scope] = next
+        } else {
+            olderOffsets[scope] = nil
+        }
+
+        if let index = head.entries.firstIndex(where: { !$0.directory }) {
+            // A mixed page can end immediately after the first file.
+            fileOffsets[scope] = index
+            if index > 0 && offset != start {
+                pages.append(try await page(start, size).entries)
+            }
+        } else if let total = head.total {
+            // Search by ranges, not by walking thousands of old .meta folders.
+            // A cached boundary is only a hint: check both sides after inserts/deletes.
+            var low = start
+            var high = total
+            var hint = fileOffsets[scope].map { max(start, $0 - 1) }.flatMap { $0 < total ? $0 : nil }
+            var boundary: Int?
+            while low < high {
+                let width = min(1000, high - low)
+                let middle = low + (high - low - width) / 2
+                let base = hint ?? middle
+                let limit = min(high - base, hint == nil ? width : size + 1)
+                hint = nil
+                let probe = base == offset && limit <= size ? older : try await page(base, limit)
+                guard !probe.entries.isEmpty else { break }
+                if let index = probe.entries.firstIndex(where: { !$0.directory }) {
+                    if index > 0 || base == low {
+                        boundary = base + index
+                        let files = Array(probe.entries.dropFirst(index).prefix(size))
+                        if files.count >= min(size, total - base - index) {
+                            pages.append(files)
+                        } else {
+                            pages.append(try await page(base + index, size).entries)
+                        }
+                        break
+                    }
+                    high = base
+                } else {
+                    low = base + probe.entries.count
+                }
+            }
+            if boundary == nil, low == high, low < total {
+                boundary = low
+                pages.append(try await page(low, size).entries)
+            }
+            fileOffsets[scope] = boundary ?? total
+        }
+        // Keep a rotating history page out of profile and signaling discovery.
+        if pages.count == 1 && offset != start { pages.append([]) }
+        pages.append(older.entries)
+        return pages
     }
 
     private func upload(_ payload: CloudPayload, to peer: Invitation, path: String) async throws {

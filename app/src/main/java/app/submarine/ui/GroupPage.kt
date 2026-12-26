@@ -1077,7 +1077,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                             bubbleTint=if(mine) state.outgoingBubbleTint else state.incomingBubbleTint,
                                             swipeReply=if(selected.isEmpty() && editingLine==null) { message -> row.firstOrNull { it.id==message.base.id }?.let(::beginReply) } else null,
                                             replyMotion=replyMotion,
-                                            transportFor={ routeMarkers(it.base.id).singleOrNull() },showTransport=state.showDirectDeliveryIndicator,header={
+                                            albumRoutes=row.flatMap { routeMarkers(it.id) }.distinct(),transportFor={ routeMarkers(it.base.id).singleOrNull() },showTransport=state.showDirectDeliveryIndicator,header={
                                                 if(!mine) Text(name(line.author),style=MaterialTheme.typography.labelMedium,
                                                     color=nickColor(line.author,MaterialTheme.colorScheme.surfaceContainer,MaterialTheme.colorScheme.primary))
                                                 if(reply!=null) GroupQuotedMessage(repo,group,reply,name(reply.author),rowVisible) { jumpTo(reply.messageId) }

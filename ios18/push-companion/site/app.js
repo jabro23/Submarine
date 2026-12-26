@@ -17,12 +17,18 @@ function showCall() {
   node('open').textContent = 'Открыть и ответить';
   node('open').href = 'submarine://push/open?call=1';
 }
-let lastNativeOpen = 0;
+let lastNativeOpen = Number(localStorage.getItem('submarineLastLaunch')) || 0;
 let configuring = false;
 let registration;
 function openNative() {
   const now = Date.now();
-  if (now - lastNativeOpen < 1200 || configuring) return;
+  if (configuring) return;
+  // A quick return from the native app must leave the settings reachable,
+  // even when WebKit has recreated the page. A new call still opens immediately.
+  const call = new URLSearchParams(location.search).get('call') === '1';
+  const elapsed = now - lastNativeOpen;
+  if (elapsed >= 0 && elapsed < (call ? 1200 : 15000)) return;
+  localStorage.setItem('submarineLastLaunch', String(now));
   lastNativeOpen = now;
   location.href = node('open').href;
 }
@@ -101,7 +107,7 @@ async function initialize() {
     const complete = Boolean(subscription && localStorage.getItem('submarineConfigured') === '1');
     node('connect').hidden = complete;
     node('settings').hidden = !complete;
-    node('status').textContent = complete ? 'Готов к получению уведомлений' : 'Подключите уведомления';
+    node('status').textContent = complete ? 'Подписка сохранена. Проверьте подтверждение Relay в Submarine.' : 'Подключите уведомления';
     node('subscribe').disabled = false;
     const call = new URLSearchParams(location.search).get('call') === '1';
     if (call) showCall();
@@ -183,6 +189,8 @@ node('subscribe').addEventListener('click', async () => {
 });
 node('finish').addEventListener('click', () => {
   configuring = false;
+  lastNativeOpen = Date.now();
+  localStorage.setItem('submarineLastLaunch', String(lastNativeOpen));
   localStorage.setItem('submarineConfigured', '1');
   node('connect').hidden = true;
   node('settings').hidden = false;

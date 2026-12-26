@@ -17,16 +17,36 @@ function showCall() {
   node('open').textContent = 'Открыть и ответить';
   node('open').href = 'submarine://push/open?call=1';
 }
-let lastNativeOpen = 0;
+let lastNativeOpen = Number(localStorage.getItem('submarineLastLaunch')) || 0;
 let configuring = false;
+let registration;
 function openNative() {
   const now = Date.now();
-  if (now - lastNativeOpen < 1200 || configuring) return;
+  if (configuring) return;
+  // A quick return from the native app must leave the settings reachable,
+  // even when WebKit has recreated the page. A new call still opens immediately.
+  const call = new URLSearchParams(location.search).get('call') === '1';
+  const elapsed = now - lastNativeOpen;
+  if (elapsed >= 0 && elapsed < (call ? 1200 : 15000)) return;
+  localStorage.setItem('submarineLastLaunch', String(now));
   lastNativeOpen = now;
   location.href = node('open').href;
 }
+async function restoreBadge() {
+  if (!installed || !registration?.scope || !window.caches) return;
+  const cache = await window.caches.open('submarine-badge-state-v1');
+  const response = await cache.match(new URL('__badge', registration.scope).href);
+  if (!response) return;
+  const state = await response.json();
+  if (!Number.isInteger(state.count) || !Array.isArray(state.pending)) return;
+  const count = Math.min(9999, Math.max(0, state.count + state.pending.length));
+  if (count === 0 && typeof navigator.clearAppBadge === 'function') await navigator.clearAppBadge();
+  else if (typeof navigator.setAppBadge === 'function') await navigator.setAppBadge(count);
+  else throw new Error('Badging API unavailable');
+}
 function openOnLaunch() {
   if (!installed || localStorage.getItem('submarineConfigured') !== '1' || document.visibilityState !== 'visible') return;
+  restoreBadge().catch(() => showError('Не удалось обновить значок. Проверьте «Настройки» → «Уведомления» → «Submarine Push» → «Наклейки».'));
   if (new URLSearchParams(location.search).get('call') === '1') showCall();
   openNative();
 }
@@ -44,7 +64,6 @@ function readCode(value) {
   if (Date.now() >= data.expires) throw new Error('Код устарел. Получите новый в Submarine.');
   return data;
 }
-let registration;
 let subscription;
 let pushManager;
 function permissionError(error, diagnostic = '') {
@@ -88,7 +107,7 @@ async function initialize() {
     const complete = Boolean(subscription && localStorage.getItem('submarineConfigured') === '1');
     node('connect').hidden = complete;
     node('settings').hidden = !complete;
-    node('status').textContent = complete ? 'Готов к получению уведомлений' : 'Подключите уведомления';
+    node('status').textContent = complete ? 'Подписка сохранена. Проверьте подтверждение Relay в Submarine.' : 'Подключите уведомления';
     node('subscribe').disabled = false;
     const call = new URLSearchParams(location.search).get('call') === '1';
     if (call) showCall();
@@ -170,6 +189,8 @@ node('subscribe').addEventListener('click', async () => {
 });
 node('finish').addEventListener('click', () => {
   configuring = false;
+  lastNativeOpen = Date.now();
+  localStorage.setItem('submarineLastLaunch', String(lastNativeOpen));
   localStorage.setItem('submarineConfigured', '1');
   node('connect').hidden = true;
   node('settings').hidden = false;

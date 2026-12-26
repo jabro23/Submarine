@@ -34,7 +34,7 @@ LIMIT = 21 * 1024 * 1024
 MESSAGE_ID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 COMMAND_FILES = ("weather", "weather_hourly", "weather_daily", "radiation", "radiation_history")
 SOURCE_FILES = {"weather.json": "weather_cache.json", "radiation.json": "rad_history.json"}
-BOT_VERSION = "detailed-format-10"
+BOT_VERSION = "detailed-format-12"
 COMMAND_MAX_AGE_MS = 60 * 60 * 1000
 PROGRESSIVE_GROUP_EPOCH = 1
 SHARED_FEED_CAPABILITY = "shared-feed-v1"
@@ -344,6 +344,7 @@ def mailbox(sender, recipient):
 class Disk:
     def __init__(self, profile, peer=None):
         self.opener = urllib.request.build_opener(NoRedirect())
+        self.ready_folders = set()
         self.token = profile["token"]
         admin = profile["admin"] if peer is None else peer
         self.public = admin["diskUrl"]
@@ -379,11 +380,16 @@ class Disk:
         raise ValueError("Слишком много перенаправлений Диска")
 
     def listing(self, path):
-        for offset in range(0, 100000, 100):
-            rows = self.api("/public/resources", {"public_key": self.public, "path": path, "limit": 100,
-                            "offset": offset, "sort": "-modified"})["_embedded"]["items"]
+        offset = 0
+        while offset < 100000:
+            limit = 1000 if path in (self.incoming, SHARED_FEED_PATH) else 100
+            page = self.api("/public/resources", {"public_key": self.public, "path": path, "limit": limit,
+                            "offset": offset, "sort": "-modified",
+                            "fields": "_embedded.total,_embedded.items.name,_embedded.items.type,_embedded.items.modified"})["_embedded"]
+            rows = page["items"]
             yield from rows
-            if len(rows) < 100:
+            offset += len(rows)
+            if not rows or (offset >= page["total"] if "total" in page else len(rows) < limit):
                 break
 
     def read_packet(self, name):
@@ -422,16 +428,20 @@ class Disk:
         self.send_to(self.outgoing, filename, data)
 
     def send_to(self, folder, filename, data):
-        try:
-            self.api("/resources", {"path": folder}, "PUT", private=True)
-        except urllib.error.HTTPError as error:
-            if error.code != 409:
-                raise
+        if folder not in self.ready_folders:
+            try:
+                self.api("/resources", {"path": folder}, "PUT", private=True)
+            except urllib.error.HTTPError as error:
+                if error.code != 409:
+                    raise
+            self.ready_folders.add(folder)
         path = folder + "/" + filename
         try:
             href = self.api("/resources/upload", {"path": path, "overwrite": "false"}, private=True)["href"]
             self.transfer(href, data, 65536)
         except urllib.error.HTTPError as error:
+            if error.code == 409 or error.code == 404:
+                self.ready_folders.discard(folder)
             if error.code != 409:
                 raise
             info = self.api("/resources", {"path": path, "fields": "sha256,size"}, private=True)
@@ -794,12 +804,20 @@ class GroupMesh:
                 "line": {"id": line_id, "author": self.profile["identity"], "name": self.profile["name"],
                          "text": text, "time": millis()}}
         packets = {peer: packet_for(self.profile, peer, wire, reply_id) for peer in sorted(direct)}
+        shared = set()
         if len(self.members) >= SHARED_FEED_MIN_SIZE:
             compatible = {peer: packet for peer, packet in packets.items() if peer in self.state.get("shared_peers", [])}
             if len(compatible) >= 2 and self.publish_shared(line_id, compatible):
+                shared = set(compatible)
                 packets = {peer: packet for peer, packet in packets.items() if peer not in compatible}
         for peer, packet in packets.items():
             self.queue(peer, reply_id, packet)
+        # A progressive feed uses line_id, which differs from the event UUID.
+        if row["author"] in shared:
+            return line_id+".bin:feed"
+        if row["author"] in packets and row["author"] != admin:
+            return reply_id+".bin:"+row["author"]
+        return reply_id+".bin"
 
 
 def process(profile, disk, envelope, db, commands, cache, source_dir=None, replies=None, mesh=None, sender=None,
@@ -821,7 +839,10 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
     for row in disk.listing(SHARED_FEED_PATH if shared else disk.incoming):
         modified = int(datetime.fromisoformat(row["modified"].replace("Z", "+00:00")).timestamp() * 1000)
         if modified < cutoff:
-            break
+            # Disk returns directories before files, each sorted independently.
+            if row.get("type") == "file":
+                break
+            continue
         name = row["name"]
         if not name.startswith("00000000-") and name.endswith(suffixes) and MESSAGE_ID.fullmatch(name.rsplit(".", 1)[0]):
             candidates.append((modified, name))
@@ -931,6 +952,7 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
         event_key = event_id if sender is None else sender + ":" + event_id
         fingerprint = hashlib.sha256(json.dumps(event, sort_keys=True, separators=(",",":")).encode()).hexdigest()
         ack_name = "ack-" + file_id + ".bin" + ("" if sender is None else ":" + sender)
+        immediate = None
         with db:
             original = db.execute("SELECT digest FROM received_events WHERE id=?", (event_key,)).fetchone()
             if original:
@@ -983,13 +1005,16 @@ def process(profile, disk, envelope, db, commands, cache, source_dir=None, repli
                             text = HELP_TEXT if command == "/help" else response_for(disk, commands[command], cache, source_dir, replies)
                             reply_id = str(uuid.uuid5(uuid.UUID(row["id"]), profile["identity"]))
                             if mesh is not None:
-                                mesh.response(row, text)
+                                immediate = mesh.response(row, text)
                             else:
                                 queue_response(db, envelope, profile, text, reply_id, reply_to=row["id"])
                             db.execute("REPLACE INTO cooldown VALUES (?,?)", (cooldown_key, millis()))
                             print(f"Ответ бота поставлен в очередь, возраст команды {max(0, millis()-row['time'])} мс",
                                   flush=True)
             db.execute("INSERT OR IGNORE INTO outbox VALUES (?,?)", (ack_name, envelope.encode({"ack": event_id})))
+        if immediate is not None:
+            # Commit the command and its reply before network I/O. Keep FIFO per destination.
+            flush_outbox(mesh, db, immediate=immediate)
     if mesh is None:
         flush_outbox(disk, db)
     with db:
@@ -1006,7 +1031,7 @@ def defer_packet_read(retry_by_packet, key, attempts):
     retry_by_packet[key] = (time.monotonic() + (4 << attempts), attempts)
 
 
-def flush_outbox(disk, db):
+def flush_outbox(disk, db, immediate=None):
     with db:
         db.execute("""CREATE TABLE IF NOT EXISTS outbox_retry(
             name TEXT PRIMARY KEY, attempts INTEGER NOT NULL, retry_at INTEGER NOT NULL,
@@ -1030,6 +1055,12 @@ def flush_outbox(disk, db):
         ) WHERE destination_position<=8 ORDER BY destination_position,sequence""").fetchall()
     acks = db.execute(queue + """outbox.name LIKE 'ack-%' AND COALESCE(retry_at, 0) <= ?
         ORDER BY outbox.rowid LIMIT 12""", (now,)).fetchall()
+    if immediate is not None:
+        # Never pass an earlier packet for the same recipient, even if it is in backoff.
+        destination = immediate.partition(":")[2]
+        head = next((r for r in replies if r[0].partition(":")[2] == destination), None)
+        replies = [head] if head and head[0] == immediate else []
+        acks = []
     blocked_destinations = set()
     reply_attempts = 0
     for name, packet, attempts, retry_at in replies + acks:

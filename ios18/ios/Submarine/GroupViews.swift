@@ -743,8 +743,15 @@ struct GroupChatView: View {
         let first = row.items[0]
         let own = first.line.author == cloud.identityID
         return ConversationPhotoAlbum(id: row.id, items: row.items, outgoing: own,
-                                      date: Date(timeIntervalSince1970: Double(row.items.last!.line.time) / 1000),
-                                      canReply: selected.isEmpty && editing == nil,
+                                      date: Date(timeIntervalSince1970: Double(first.line.time) / 1000),
+                                      footer: {
+            if own {
+                if showDirectDelivery { HistoryRouteMarks(routes: row.items.flatMap { groupDeliveryRoutes($0) }) }
+                Spacer(minLength: 0)
+                DeliveryMark(stage: albumDeliveryStage(row.items.map { groupDeliveryStage($0) }),
+                             style: DeliveryStyle(rawValue: deliveryStyle) ?? .bubbles, showDirect: showDirectDelivery)
+            }
+        }, canReply: selected.isEmpty && editing == nil,
                                       isDeleted: { $0.deleted }, reply: { reply = $0; composerFocused = true }) {
             if !own { Text(first.line.name).font(colors.font(.caption, weight: .semibold)).foregroundStyle(colors.accent) }
             if let quoted = first.reply { Text(quoted.excerpt.isEmpty ? quoted.attachmentName : quoted.excerpt).font(.caption).foregroundStyle(colors.secondary) }
@@ -770,7 +777,6 @@ struct GroupChatView: View {
                         HistoryReactions(emoji: reactions, tint: tint, separate: separateReactions)
                     }
                 }
-                if own { groupDeliveryFooter(item) }
             }
             .overlay(alignment: .topTrailing) {
                 if selected.contains(item.id) { Image(systemName: "checkmark.circle.fill").foregroundStyle(colors.accent).padding(4) }

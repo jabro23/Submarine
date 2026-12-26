@@ -1,6 +1,7 @@
 package app.submarine.ui
 
 import androidx.compose.ui.res.stringResource
+import app.submarine.core.reactionSet
 import app.submarine.R.string as LocalizedStrings
 import androidx.compose.foundation.border
 import androidx.compose.foundation.indication
@@ -32,6 +33,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import app.submarine.core.Message
+import app.submarine.core.slowestDelivery
 import app.submarine.core.isAlbumPhoto
 import app.submarine.data.Repository
 import androidx.compose.material.icons.Icons
@@ -60,7 +62,7 @@ import androidx.compose.ui.text.style.TextAlign
     mine:Boolean=group.first().base.origin==repo.identity.id,deliveryFor:((Message)->String?)?=null,reactionAction:((Message,String)->Unit)?=null,
     actorName:((String)->String)?=null,captionMessageId:String?=group.first().base.id,
     joinAbove:Boolean=false,joinBelow:Boolean=false,joinedBubble:JoinedBubble?=null,headerEdge:ConversationHeaderEdge?=null,
-    sendingFor:((Message)->AttachmentSending?)?=null,bubbleTint:Int=-1,header:(@Composable ()->Unit)?=null,swipeReply:((Message)->Unit)?=null,replyMotion:ReplySwipeMotion?=null,replyRun:Any?=null,transportFor:((Message)->MessageTransportMarker?)?=null,showTransport:Boolean=true) {
+    sendingFor:((Message)->AttachmentSending?)?=null,bubbleTint:Int=-1,header:(@Composable ()->Unit)?=null,swipeReply:((Message)->Unit)?=null,replyMotion:ReplySwipeMotion?=null,replyRun:Any?=null,transportFor:((Message)->MessageTransportMarker?)?=null,showTransport:Boolean=true,albumRoutes:List<MessageTransportMarker>?=null) {
     val scope=rememberCoroutineScope()
     val formatter=remember(androidx.compose.ui.platform.LocalConfiguration.current) { java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault()) }
     val presses=remember { MutableInteractionSource() }
@@ -68,20 +70,45 @@ import androidx.compose.ui.text.style.TextAlign
     val captionEdited=caption?.textEdited==true
     val photoAlbum=group.all { it.base.attachment.isAlbumPhoto() }
     val sharedTime=photoAlbum || mode=="Расширенный"
+    val albumDelivery=if(!mine) null else commonDelivery ?: slowestDelivery(group.asSequence(),repo.identity.id,uploaded)
+    val routes=if(mine && showTransport && albumDelivery!="локально")
+        albumRoutes ?: group.mapNotNull { transportFor?.invoke(it) }.distinct() else emptyList()
     val bounds=remember(group.map { it.base.id }) { mutableMapOf<String,androidx.compose.ui.geometry.Rect>() }
     var captionBounds by remember(caption?.base?.id,caption?.text) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var origin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
     val separate=LocalSeparateReactions.current
     val hasReactions=group.any { !it.deleted && it.reactions.isNotEmpty() }
+    val photos=group.filterNot { it.deleted }
+    val common=commonAlbumReactions(photos.map { it.reactions })
+    val failure=stringResource(LocalizedStrings.photo_reaction_error)
+    val feedback=LocalSettingsFeedback.current
+    var choose by remember { mutableStateOf(false) }
+    fun reactAll(emoji:String) {
+        scope.launch {
+            try { repo.reactToPhotos(photos,emoji) }
+            catch(e:kotlinx.coroutines.CancellationException) { throw e }
+            catch(_:Exception) { feedback(failure,false) }
+        }
+    }
+    if(choose && photos.isNotEmpty()) MessageMenuDialog(stringResource(LocalizedStrings.album_all),"",{choose=false},null) {
+        ReactionPicker(common[repo.identity.id]) { reactAll(it) }
+    }
     val albumReactions:@Composable ()->Unit={
+        if(common.isNotEmpty()) Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(LocalizedStrings.album_all),style=MaterialTheme.typography.labelSmall)
+            ReactionList(common,{ actor -> actorName?.invoke(actor) ?: if(actor==repo.identity.id) "Вы"
+                else repo.state.value.peers.find { it.id==actor }?.displayName.orEmpty() },visible=visible) { reactAll(it) }
+        }
         group.forEachIndexed { index,message -> key(message.base.id) {
-            val reactions=message.reactions
+            val reactions=message.reactions.mapValues { (actor,selection) ->
+                (selection.reactionSet()-common[actor].reactionSet()).joinToString(" ")
+            }.filterValues { it.isNotEmpty() }
             var previous by remember { mutableStateOf(reactions) }
             SideEffect { if(reactions.isNotEmpty()) previous=reactions }
             androidx.compose.animation.AnimatedVisibility(!message.deleted && reactions.isNotEmpty(),
                 enter=expandVertically(expandFrom=Alignment.Top)+fadeIn(),
                 exit=shrinkVertically(shrinkTowards=Alignment.Top)+fadeOut()) {
-                Row(Modifier.fillMaxWidth().padding(top=12.dp),verticalAlignment=Alignment.CenterVertically,
+                Row(Modifier.padding(vertical=2.dp),verticalAlignment=Alignment.CenterVertically,
                     horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(LocalizedStrings.ui_photo_1_s, index+1),style=MaterialTheme.typography.labelSmall,
                         color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -111,7 +138,9 @@ import androidx.compose.ui.text.style.TextAlign
         }) { point ->
             val row=(point.y/size.height*((group.size+1)/2)).toInt().coerceIn(0,group.lastIndex/2)
             val index=(row*2+if(mine) 0 else 1).coerceAtMost(group.lastIndex)
-            if(selected.isEmpty()) menu(group[index]) else select(group[index])
+            if(selected.isNotEmpty()) select(group[index])
+            else if(photoAlbum && photos.isNotEmpty()) choose=true
+            else menu(group[index])
         }
     },horizontalArrangement = if(mine) Arrangement.End else Arrangement.Start) {
         CompositionLocalProvider(LocalMessageSurface provides messageColor, LocalBubbleTint provides (bubbleTint)) {
@@ -129,9 +158,8 @@ import androidx.compose.ui.text.style.TextAlign
                 header?.invoke()
                 Text(if(photoAlbum) stringResource(LocalizedStrings.ui_album_1_s_photo, group.size) else stringResource(LocalizedStrings.ui_album_1_s, group.size),
                     style=MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for(column in 0..1) Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                    group.filterIndexed { index,_ -> index%2==column }.forEach { message -> key(message.base.id) { Column(Modifier.fillMaxWidth().onGloballyPositioned { bounds[message.base.id]=it.boundsInRoot() }.clip(RoundedCornerShape(14.dp)).flashPin(highlight==message.base.id).then(if(message.base.id in selected) Modifier.border(2.dp,MaterialTheme.colorScheme.primary,RoundedCornerShape(14.dp)) else Modifier).combinedClickable(onClick = { if(selected.isNotEmpty()) select(message) else menu(message) },onLongClick = { select(message) })) {
+                AlbumColumns {
+                    group.forEach { message -> key(message.base.id) { Column(Modifier.fillMaxWidth().onGloballyPositioned { bounds[message.base.id]=it.boundsInRoot() }.clip(RoundedCornerShape(14.dp)).flashPin(highlight==message.base.id).then(if(message.base.id in selected) Modifier.border(2.dp,MaterialTheme.colorScheme.primary,RoundedCornerShape(14.dp)) else Modifier).combinedClickable(onClick = { if(selected.isNotEmpty()) select(message) else menu(message) },onLongClick = { select(message) })) {
                         if(message.deleted) Text(stringResource(LocalizedStrings.ui_deleted),style = MaterialTheme.typography.bodySmall)
                         else {
                             if(!forwarded && message.base.forwarded) ForwardedLabel()
@@ -149,25 +177,8 @@ import androidx.compose.ui.text.style.TextAlign
                             val delivery=if(!mine) null else if(deliveryFor!=null) deliveryFor(message)
                                 else app.submarine.core.deliveryLabel(message,repo.identity.id,uploaded)
                             val showTime=showTimes && (!lastTimeOnly || message==group.last())
-                            if(!showTimes) {
+                            if(!showTimes || sharedTime) {
                                 if(photoEdited) AlbumEditedLabel()
-                            } else if(sharedTime && !mine && !photoEdited) {
-                                // The album's shared timestamp is drawn below all columns.
-                            } else if(sharedTime || delivery=="локально") {
-                                Column(Modifier.fillMaxWidth().padding(horizontal=3.dp,vertical=2.dp),
-                                    horizontalAlignment=Alignment.End) {
-                                    Row(Modifier.align(Alignment.End),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
-                                        AnimatedTransportMarker(transportFor?.invoke(message),showTransport && mine && delivery!="локально")
-                                        if(photoEdited) AlbumEditedLabel()
-                                    }
-                                    Row(horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically) {
-                                        if(delivery!=null || mine && sharedTime) DeliveryMark(delivery,mode,wrapLabel=true)
-                                    }
-                                    if(!sharedTime && showTime) {
-                                        Text(formatter.format(java.util.Date(message.base.timestamp)),
-                                            style=MaterialTheme.typography.labelSmall,textAlign=TextAlign.End)
-                                    }
-                                }
                             } else {
                                 MessageBubbleContent(Modifier.fillMaxWidth(),2.dp,
                                     formatter.format(java.util.Date(message.base.timestamp)),deliveryFor?.invoke(message) ?: commonDelivery ?: delivery,mode,
@@ -178,24 +189,29 @@ import androidx.compose.ui.text.style.TextAlign
                             }
                         }
                     } } }
-                    }
                 }
                 if(caption!=null && caption.text.isNotBlank()) {
                     EmojiText(caption.text,Modifier.fillMaxWidth().onGloballyPositioned {
                         captionBounds=it.boundsInRoot()
                     }.combinedClickable(
-                        onClick={ if(selected.isEmpty()) menu(caption) else select(caption) },
+                        onClick={ if(selected.isNotEmpty()) select(caption) else if(photoAlbum) choose=true else menu(caption) },
                         onLongClick={ select(caption) }
                     ),style=MaterialTheme.typography.bodyMedium)
                 }
                 Column(Modifier.fillMaxWidth()) {
                     if(sharedTime && showTimes || captionEdited) {
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                            Spacer(Modifier.weight(1f))
                             if(captionEdited) AlbumEditedLabel()
                             if(sharedTime && showTimes) {
-                                Spacer(Modifier.weight(1f))
+                                routes.forEach { marker -> AnimatedTransportMarker(marker) }
+                                if(routes.isNotEmpty() || captionEdited) Spacer(Modifier.width(4.dp))
                                 Text(formatter.format(java.util.Date(group.first().base.timestamp)),
                                     style=MaterialTheme.typography.labelSmall,maxLines=1)
+                                if(mine) {
+                                    Spacer(Modifier.width(4.dp))
+                                    DeliveryMark(albumDelivery,mode)
+                                }
                             }
                         }
                     }
@@ -208,7 +224,7 @@ import androidx.compose.ui.text.style.TextAlign
         if(separate) SeparateReactionBlock(albumReactions.takeIf { hasReactions }) { content ->
             Surface(Modifier.padding(top=4.dp).widthIn(max=290.dp),
                 color=messageTint(messageColor,alpha=.94f),shape=RoundedCornerShape(20.dp)) {
-                Column(Modifier.padding(horizontal=8.dp,vertical=4.dp)) { content() }
+                Column(Modifier.padding(horizontal=10.dp,vertical=4.dp),horizontalAlignment=if(mine) Alignment.End else Alignment.Start) { content() }
             }
         }
     }
@@ -218,4 +234,38 @@ import androidx.compose.ui.text.style.TextAlign
     Row(modifier,verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
         Icon(Icons.Outlined.Edit,stringResource(LocalizedStrings.ui_edited),Modifier.size(12.dp))
     }
+}
+
+
+internal fun albumColumnOffsets(heights:List<Int>,gap:Int):List<Pair<Int,Int>> {
+    val bottom=IntArray(2)
+    return heights.map { height ->
+        val column=if(bottom[0]<=bottom[1]) 0 else 1
+        val top=bottom[column]
+        bottom[column]+=height+gap
+        column to top
+    }
+}
+
+@Composable private fun AlbumColumns(content:@Composable ()->Unit) {
+    androidx.compose.ui.layout.Layout(content=content,modifier=Modifier.fillMaxWidth()) { children,constraints ->
+        val gap=8.dp.roundToPx()
+        val width=(constraints.maxWidth-gap).coerceAtLeast(0)/2
+        val cells=children.map { it.measure(androidx.compose.ui.unit.Constraints.fixedWidth(width)) }
+        val offsets=albumColumnOffsets(cells.map { it.height },6.dp.roundToPx())
+        val height=cells.indices.maxOfOrNull { offsets[it].second+cells[it].height } ?: 0
+        layout(constraints.maxWidth,height) {
+            cells.forEachIndexed { index,cell ->
+                val (column,top)=offsets[index]
+                cell.placeRelative(column*(width+gap),top)
+            }
+        }
+    }
+}
+
+internal fun commonAlbumReactions(rows:List<Map<String,String>>):Map<String,String> {
+    if(rows.size<2) return emptyMap()
+    return rows.first().mapValues { (actor,choices) ->
+        choices.reactionSet().filter { emoji -> rows.all { emoji in it[actor].reactionSet() } }.joinToString(" ")
+    }.filterValues { it.isNotEmpty() }
 }

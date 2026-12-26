@@ -16,6 +16,44 @@ from router_bot import Envelope, GroupMesh, HELP_TEXT, exchange_group, flush_out
 
 
 class RouterOutbox(unittest.TestCase):
+    def test_compact_listing_preserves_pages_when_api_caps_limit(self):
+        from router_bot import Disk
+        disk = Disk.__new__(Disk)
+        disk.public = "public"
+        disk.incoming = "/inbox"
+        rows = [{"name": str(i)} for i in range(2101)]
+        offsets = []
+        def page(endpoint, params):
+            start = params["offset"]
+            offsets.append(start)
+            self.assertEqual(params["limit"], 1000)
+            self.assertIn("_embedded.items.type", params["fields"])
+            return {"_embedded": {"total": len(rows), "items": rows[start:start+800]}}
+        disk.api = page
+        self.assertEqual(list(disk.listing(disk.incoming)), rows)
+        self.assertEqual(offsets, [0,800,1600])
+
+    def test_old_directories_do_not_hide_fresh_commands(self):
+        old = datetime.fromtimestamp((millis()-300_000)/1000, MSK).isoformat()
+        new = datetime.now(MSK).isoformat()
+        name = str(uuid.uuid4())+".bin"
+        class Disk:
+            incoming = "/inbox"
+            reads = []
+            def listing(self, path):
+                for _ in range(101):
+                    yield {"type":"dir","modified":old,"name":str(uuid.uuid4())+".meta"}
+                yield {"type":"file","modified":new,"name":name}
+                yield {"type":"file","modified":old,"name":str(uuid.uuid4())+".bin"}
+                raise AssertionError("Should stop at the old file")
+            def read_packet(self, filename):
+                self.reads.append(filename)
+        with sqlite3.connect(":memory:") as db:
+            db.executescript("CREATE TABLE received(name TEXT PRIMARY KEY, at INTEGER);"
+                             "CREATE TABLE outbox(name TEXT PRIMARY KEY, packet BLOB);")
+            process({"group":{}, "exportedAt":millis()-1000}, Disk(), None, db, {}, {})
+            self.assertEqual(Disk.reads, [name])
+
     def test_incomplete_packet_is_retried_without_repeatedly_reading_disk(self):
         packet_id = str(uuid.uuid4())
         name = packet_id + ".meta"
@@ -92,7 +130,7 @@ class RouterOutbox(unittest.TestCase):
                 mesh.channels[name] = (None, FakeEnvelope(name))
             mesh.state.update(progressive_peers=["ready1", "ready2"], shared_peers=["ready1", "ready2"])
             command = {"id": str(uuid.uuid4()), "author": "ready1", "text": "/help"}
-            mesh.response(command, HELP_TEXT)
+            immediate = mesh.response(command, HELP_TEXT)
             feed = db.execute("SELECT name,packet FROM outbox WHERE name LIKE '%:feed'").fetchall()
             self.assertEqual(len(feed), 1)
             name, post = feed[0]
@@ -104,6 +142,10 @@ class RouterOutbox(unittest.TestCase):
                 self.assertEqual(json.loads(event["text"])["line"]["text"], HELP_TEXT)
             self.assertIsNone(FakeEnvelope("waiting0").decode_shared(post, line_id))
             self.assertEqual(db.execute("SELECT count(*) FROM outbox").fetchone()[0], 2)
+
+            with patch.object(mesh, "send") as send:
+                flush_outbox(mesh, db, immediate=immediate)
+                send.assert_called_once_with(name, post)
 
     def test_partial_routes_send_direct_and_relay_only_for_waiting_members(self):
         members = ["admin", "bot", "ready", "waiting"]
@@ -199,6 +241,25 @@ class RouterOutbox(unittest.TestCase):
                     self.assertEqual(wire["author"], line_id)
                     self.assertEqual(wire["line"]["text"], HELP_TEXT)
                 self.assertEqual(FakeDisk.sent["s22", "ack-"+event_id+".bin"], {"ack": event_id})
+
+    def test_immediate_reply_prefers_author_without_overtaking_older_packets(self):
+        class Disk:
+            def __init__(self):
+                self.sent = []
+            def send(self, name, packet):
+                self.sent.append(name)
+
+        disk = Disk()
+        with sqlite3.connect(":memory:") as db:
+            db.execute("CREATE TABLE outbox(name TEXT PRIMARY KEY, packet BLOB)")
+            for name in ("other.bin:peer", "old.bin:author", "reply.bin:author", "reply.bin:feed"):
+                db.execute("INSERT INTO outbox VALUES (?,?)", (name, b"packet"))
+            flush_outbox(disk, db, immediate="reply.bin:author")
+            self.assertEqual(disk.sent, [])
+            flush_outbox(disk, db, immediate="reply.bin:feed")
+            self.assertEqual(disk.sent, ["reply.bin:feed"])
+            flush_outbox(disk, db)
+            self.assertLess(disk.sent.index("old.bin:author"), disk.sent.index("reply.bin:author"))
 
     def test_failed_object_does_not_block_independent_ack(self):
         class Disk:

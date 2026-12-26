@@ -815,8 +815,15 @@ struct ChatView: View {
     private func albumRow(_ row: AlbumHistoryRow<ChatLine>, reactionTokens: [String: String]) -> some View {
         let first = row.items[0]
         return ConversationPhotoAlbum(id: row.id, items: row.items, outgoing: first.outgoing,
-                                      date: Date(timeIntervalSince1970: Double(row.items.last!.event.timestamp) / 1000),
-                                      canReply: selectedMessages.isEmpty && editing == nil,
+                                      date: Date(timeIntervalSince1970: Double(first.event.timestamp) / 1000),
+                                      footer: {
+            if first.outgoing && !saved {
+                if showDirectDelivery { HistoryRouteMarks(routes: row.items.flatMap(\.confirmedRoutes)) }
+                Spacer(minLength: 0)
+                DeliveryMark(stage: albumDeliveryStage(row.items.map { delivery($0) }),
+                             style: DeliveryStyle(rawValue: deliveryStyle) ?? .bubbles, showDirect: showDirectDelivery)
+            }
+        }, canReply: selectedMessages.isEmpty && editing == nil,
                                       isDeleted: { $0.deleted }, reply: { reply = $0; composerFocused = true }) {
             if first.event.forwarded { Label("Переслано", systemImage: "arrowshape.turn.up.right").font(.caption) }
             if let quoted = first.event.replyTo {
@@ -845,13 +852,6 @@ struct ChatView: View {
                     if !emoji.isEmpty && (separateReactions || !caption) {
                         HistoryReactions(emoji: emoji, tint: tint, separate: separateReactions)
                     }
-                }
-                if line.outgoing && !saved {
-                    HStack {
-                        if showDirectDelivery { HistoryRouteMarks(routes: line.confirmedRoutes) }
-                        Spacer(minLength: 0)
-                        DeliveryMark(stage: delivery(line), style: DeliveryStyle(rawValue: deliveryStyle) ?? .bubbles, showDirect: showDirectDelivery)
-                    }.font(.caption2).foregroundStyle(colors.secondary)
                 }
             }
             .overlay(alignment: .topTrailing) {
@@ -2658,11 +2658,43 @@ private struct AlbumTileBounds: PreferenceKey {
     }
 }
 
-struct ConversationPhotoAlbum<Message: Identifiable, Header: View, Tile: View, Caption: View>: View where Message.ID == String {
+func albumDeliveryStage(_ stages: [DeliveryStage]) -> DeliveryStage {
+    DeliveryStage.allCases.first { stages.contains($0) } ?? .queued
+}
+
+private struct CompactAlbumLayout: Layout {
+    private func positions(_ views: Subviews, width: CGFloat) -> ([CGPoint], CGFloat) {
+        let cell = max(0, (width - 7) / 2)
+        var heights: [CGFloat] = [0, 0]
+        let points = views.map { view in
+            let column = heights[0] <= heights[1] ? 0 : 1
+            let point = CGPoint(x: CGFloat(column) * (cell + 7), y: heights[column])
+            heights[column] += view.sizeThatFits(.init(width: cell, height: nil)).height + 6
+            return point
+        }
+        return (points, max(0, max(heights[0], heights[1]) - 6))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 272
+        return CGSize(width: width, height: positions(subviews, width: width).1)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let points = positions(subviews, width: bounds.width).0
+        for (index, view) in subviews.enumerated() {
+            view.place(at: CGPoint(x: bounds.minX + points[index].x, y: bounds.minY + points[index].y),
+                       anchor: .topLeading, proposal: .init(width: max(0, (bounds.width - 7) / 2), height: nil))
+        }
+    }
+}
+
+struct ConversationPhotoAlbum<Message: Identifiable, Header: View, Tile: View, Caption: View, Footer: View>: View where Message.ID == String {
     let id: String
     let items: [Message]
     let outgoing: Bool
     let date: Date
+    @ViewBuilder let footer: () -> Footer
     let canReply: Bool
     let isDeleted: (Message) -> Bool
     let reply: (Message) -> Void
@@ -2673,7 +2705,7 @@ struct ConversationPhotoAlbum<Message: Identifiable, Header: View, Tile: View, C
     @GestureState(resetTransaction: Transaction(animation: .easeOut(duration: 0.17))) private var displacement: CGFloat = 0
     private var colors = OceanColors()
 
-    init(id: String, items: [Message], outgoing: Bool, date: Date, canReply: Bool,
+    init(id: String, items: [Message], outgoing: Bool, date: Date, @ViewBuilder footer: @escaping () -> Footer, canReply: Bool,
          isDeleted: @escaping (Message) -> Bool, reply: @escaping (Message) -> Void,
          @ViewBuilder header: @escaping () -> Header, @ViewBuilder tile: @escaping (Message) -> Tile,
          @ViewBuilder caption: @escaping () -> Caption) {
@@ -2681,6 +2713,7 @@ struct ConversationPhotoAlbum<Message: Identifiable, Header: View, Tile: View, C
         self.items = items
         self.outgoing = outgoing
         self.date = date
+        self.footer = footer
         self.canReply = canReply
         self.isDeleted = isDeleted
         self.reply = reply
@@ -2696,24 +2729,24 @@ struct ConversationPhotoAlbum<Message: Identifiable, Header: View, Tile: View, C
                 header()
                 Label("Фото · \(items.count)", systemImage: "photo.on.rectangle.angled")
                     .font(.caption).foregroundStyle(colors.secondary)
-                HStack(alignment: .top, spacing: 7) {
-                    ForEach(0..<2, id: \.self) { column in
-                        VStack(spacing: 6) {
-                            ForEach(Array(items.enumerated().filter { $0.offset % 2 == column }), id: \.element.id) { _, item in
-                                tile(item).frame(maxWidth: .infinity)
-                                    .background {
-                                        GeometryReader { proxy in
-                                            Color.clear.preference(key: AlbumTileBounds.self,
-                                                value: [item.id: proxy.frame(in: .named(id))])
-                                        }
-                                    }
+                CompactAlbumLayout {
+                    ForEach(items) { item in
+                        tile(item).frame(maxWidth: .infinity)
+                            .background {
+                                GeometryReader { proxy in
+                                    Color.clear.preference(key: AlbumTileBounds.self,
+                                        value: [item.id: proxy.frame(in: .named(id))])
+                                }
                             }
-                        }.frame(maxWidth: .infinity, alignment: .top)
                     }
                 }
                 caption()
-                Text(date, style: .time).font(.caption2).foregroundStyle(colors.secondary)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+                HStack(spacing: 4) {
+                    footer()
+                    Text(date, style: .time).lineLimit(1)
+                }
+                .font(.caption2).foregroundStyle(colors.secondary)
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .padding(9).frame(maxWidth: 290)
             .oceanGlass(in: RoundedRectangle(cornerRadius: 19), tint: outgoing ? colors.outgoing : colors.surface, role: .bubble)
@@ -2781,7 +2814,10 @@ struct AlbumPhotoTile: View {
                 return
             }
             PreviewDimensions.store(decoded, for: reference)
-            withAnimation(.easeOut(duration: 0.19)) { image = decoded }
+            withAnimation(.easeOut(duration: 0.19)) {
+                reservedAspect = PreviewDimensions.aspect(for: reference) ?? reservedAspect
+                image = decoded
+            }
         }
         .onChange(of: reference.sha256) {
             image = nil

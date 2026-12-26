@@ -3,6 +3,22 @@ import Foundation
 import SwiftData
 
 private final class TestMailbox: CloudMailbox {
+    var listing: [CloudMailboxEntry]?
+    var cap = 1000
+    var requests = [(Int, Int)]()
+    var rateLimited = false
+
+    func mailboxPage(publicURL: String, path: String, offset: Int, limit: Int) async throws -> MailboxPage {
+        if rateLimited { throw DiskError(status: 429) }
+        if let listing {
+            requests.append((offset, limit))
+            let rows = listing.dropFirst(offset).prefix(min(limit, cap))
+            return MailboxPage(entries: Array(rows), total: listing.count)
+        }
+        let names = try await list(publicURL: publicURL, path: path, offset: offset)
+        return MailboxPage(entries: names.map { .init(name: $0, size: nil) }, total: nil)
+    }
+
     var offline = false
     var lostAcknowledgements = false
     var unavailableObjects = Set<String>()
@@ -257,6 +273,39 @@ struct ChatRecovery {
 
         let aliceInvite = try invitation("alice", alice, bob.id)
         let bobInvite = try invitation("bob", bob, alice.id)
+        do {
+            let disk = TestMailbox()
+            let database = try store("split-listing")
+            let sync = CloudSync(mailbox: disk, store: database, crypto: alice, account: account("alice"))
+            let names = ["fresh.bin", "ack-fresh.bin", "call-0-fresh.bin", CloudPayload.directFiles.first!]
+            let fresh = names.map { CloudMailboxEntry(name: $0, size: 12) }
+            let old = CloudMailboxEntry(name: "old.meta", size: nil, directory: true)
+            let tail = CloudMailboxEntry(name: "old.bin", size: 12)
+            for count in [28, 99, 100, 101, 7000, 6950, 7210, 101] {
+                disk.cap = count > 1000 ? 800 : 1000
+                disk.listing = Array(repeating: old, count: count) + fresh + Array(repeating: tail, count: 848)
+                for pass in 0..<4 {
+                    disk.requests.removeAll()
+                    let client = pass < 3 ? sync : CloudSync(mailbox: disk, store: database, crypto: alice, account: account("alice"))
+                    let pages = try await client.inboxPages(peer: bobInvite, remote: "/in", scope: "bob")
+                    let hot = Set(pages.prefix(2).flatMap { $0.map(\.name) })
+                    precondition(Set(names).isSubset(of: hot), "hidden files at \(count), pass \(pass)")
+                    precondition(disk.requests.first?.1 == 100 && disk.requests.allSatisfy { $0.1 <= 1000 })
+                    precondition(disk.requests.count <= 12)
+                }
+            }
+            disk.listing = Array(repeating: old, count: 7852)
+            _ = try await sync.inboxPages(peer: bobInvite, remote: "/in", scope: "bob")
+            disk.listing!.append(contentsOf: fresh)
+            let changed = try await sync.inboxPages(peer: bobInvite, remote: "/in", scope: "bob")
+            precondition(changed.flatMap { $0 }.contains { $0.name == "fresh.bin" })
+            disk.rateLimited = true
+            do {
+                _ = try await sync.inboxPages(peer: bobInvite, remote: "/in", scope: "bob")
+                preconditionFailure("429 swallowed")
+            } catch let error as DiskError { precondition(error.status == 429) }
+            print("PASS: file head, calls, control and ack across split Disk pages, capped responses, cursor, inserts, deletes, restart and HTTP 429.")
+        }
         let message = ChatEvent(peer: bob.id, own: alice.id, text: "Офлайн 🐈")
         do {
             let database = try store("alice")
@@ -966,6 +1015,19 @@ struct ChatRecovery {
         try groupGuest.groupAction(.init(op: "say", group: groupID, value: "Проверка группы"), own: bob.id, name: "Боб")
         let outgoing = try groupGuest.groupMessages(groupID).first { $0.line.author == bob.id && $0.line.system != true }
         precondition(outgoing?.pending == true)
+        if let original = outgoing?.line {
+            let late = GroupWire.Line(id: original.id, author: bob.id, name: "Боб", text: original.text,
+                                      time: original.time + 900_000)
+            let wire = GroupWire(op: "line", group: groupID, line: late, version: 1)
+            let echo = ChatEvent(peer: bob.id, own: alice.id, text: String(decoding: try JSONEncoder().encode(wire), as: UTF8.self),
+                                 messageId: ChatEvent.identifier(), kind: "GROUP", revision: 0)
+            for _ in 0..<2 {
+                _ = try groupGuest.importPacket(.init(packet: .init(name: "Алиса", event: echo)), peer: alice.id, own: bob.id, marker: nil)
+            }
+            let reopened = try groupStore("group-bob").groupMessages(groupID).filter { $0.id == original.id }
+            precondition(reopened.count == 1 && !reopened[0].pending && reopened[0].line.time == original.time)
+            print("PASS: delayed group confirmation (+15 min), replay and reopen preserve original timestamp.")
+        }
         try await guestSend.sync(peer: aliceInvite, name: "Боб") {}
         try await ownerSend.sync(peer: bobInvite, name: "Алиса") {}
         try await guestSend.sync(peer: aliceInvite, name: "Боб") {}
@@ -1190,6 +1252,14 @@ struct ChatRecovery {
         precondition(idle.expired(at: idleStart.addingTimeInterval(20 * 60), localOpen: true, remoteOpen: false, local: localIdle, remote: remoteIdle))
         print("PASS: shared idle policy uses the longer window and keepalive does not count as user activity.")
 
+        do {
+            let text = "Проверка группы"
+            try groupGuest.hideGroupMessage(groupID, message: messageID)
+            try groupGuest.groupAction(.init(op: "say", group: groupID, value: text), own: bob.id, name: "Боб")
+            let repeated = try groupGuest.groupMessages(groupID).filter { $0.line.text == text && !$0.hidden }
+            precondition(repeated.count == 1 && repeated[0].id != messageID)
+            print("PASS: resending identical text after local deletion creates an independent group message.")
+        }
         try groupOwner.groupAction(.init(op: "kick", group: groupID, value: bob.id), own: alice.id, name: "Алиса")
         try await ownerSend.sync(peer: bobInvite, name: "Алиса") {}
         try await guestSend.sync(peer: aliceInvite, name: "Боб") {}

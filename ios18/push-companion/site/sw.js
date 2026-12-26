@@ -1,5 +1,5 @@
 'use strict';
-const CACHE = 'submarine-push-v6';
+const CACHE = 'submarine-push-v7';
 const BADGE_CACHE = 'submarine-badge-state-v1';
 let badgeQueue = Promise.resolve();
 const FILES = ['./', 'index.html', 'app.js', 'app.css', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];

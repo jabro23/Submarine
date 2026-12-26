@@ -92,19 +92,33 @@ struct CloudMailboxEntry {
     let size: Int?
     var modified: String?
     var revision: Int64?
+    var md5: String?
+    var directory = false
+}
+
+struct MailboxPage {
+    let entries: [CloudMailboxEntry]
+    let total: Int?
+
+    func next(after offset: Int, limit: Int) -> Int? {
+        let end = offset + entries.count
+        guard !entries.isEmpty, total.map({ end < $0 }) ?? (entries.count == limit) else { return nil }
+        return end
+    }
 }
 
 protocol CloudMailbox {
     func ensure(_ path: String) async throws
     func list(publicURL: String, path: String, offset: Int) async throws -> [String]
-    func listEntries(publicURL: String, path: String, offset: Int) async throws -> [CloudMailboxEntry]
+    func mailboxPage(publicURL: String, path: String, offset: Int, limit: Int) async throws -> MailboxPage
     func download(publicURL: String, path: String) async throws -> Data
     func upload(path: String, bytes: Data) async throws
 }
 
 extension CloudMailbox {
-    func listEntries(publicURL: String, path: String, offset: Int) async throws -> [CloudMailboxEntry] {
-        try await list(publicURL: publicURL, path: path, offset: offset).map { .init(name: $0, size: nil) }
+    func mailboxPage(publicURL: String, path: String, offset: Int, limit: Int) async throws -> MailboxPage {
+        let names = try await list(publicURL: publicURL, path: path, offset: offset)
+        return MailboxPage(entries: names.map { .init(name: $0, size: nil) }, total: nil)
     }
 }
 
@@ -130,6 +144,7 @@ actor DiskAPI: CloudMailbox, AttachmentArchiveStorage {
             let size: Int?
             let modified: String?
             let revision: Int64?
+            let md5: String?
         }
     }
 
@@ -418,33 +433,37 @@ actor DiskAPI: CloudMailbox, AttachmentArchiveStorage {
     }
 
     func list(publicURL: String, path: String, offset: Int) async throws -> [String] {
-        try await listEntries(publicURL: publicURL, path: path, offset: offset).map(\.name)
+        try await mailboxPage(publicURL: publicURL, path: path, offset: offset, limit: Self.pageSize).entries.map(\.name)
     }
 
-    func listEntries(publicURL: String, path: String, offset: Int) async throws -> [CloudMailboxEntry] {
-        let items = try await listing(publicURL: publicURL, path: path, offset: offset, limit: Self.pageSize)
+    func mailboxPage(publicURL: String, path: String, offset: Int, limit: Int) async throws -> MailboxPage {
+        let page = try await listing(publicURL: publicURL, path: path, offset: offset, limit: limit)
         // Keep the original page boundaries even when the page contains other Android objects.
-        return items.map { item in
+        let entries = page.items.map { item -> CloudMailboxEntry in
             if CloudPayload.directFiles.contains(item.name), item.type == "file",
-               (1...65_536).contains(item.size ?? 0) { return .init(name: item.name, size: item.size) }
+               (1...65_536).contains(item.size ?? 0) { return .init(name: item.name, size: item.size, modified: item.modified, revision: item.revision, md5: item.md5) }
             guard (item.size ?? 0) <= CloudCrypto.maxEnvelope,
                   item.name.range(of: #"^(?:(?:ack|call-[012])-)?[a-f0-9-]{36}\.(?:bin|meta)$"#, options: .regularExpression) != nil,
                   item.name != CloudPayload.liveProfileName,
                   (item.type == "file" && item.name.hasSuffix(".bin"))
-                    || (item.type == "dir" && item.name.hasSuffix(".meta")) else { return .init(name: "", size: nil) }
-            return .init(name: item.name, size: item.size, modified: item.modified, revision: item.revision)
+                    || (item.type == "dir" && item.name.hasSuffix(".meta")) else { return .init(name: "", size: nil, directory: item.type == "dir") }
+            return .init(name: item.name, size: item.size, modified: item.modified, revision: item.revision,
+                         md5: item.md5, directory: item.type == "dir")
         }
+        return MailboxPage(entries: entries, total: page.total)
     }
 
     func download(publicURL: String, path: String) async throws -> Data {
         guard Invitation.validDiskURL(publicURL) else { throw ImportError.invalid }
         if path.hasSuffix(".meta") {
             var names = Set<String>()
-            for offset in stride(from: 0, to: 2000, by: Self.pageSize) {
-                let items = try await listing(publicURL: publicURL, path: path, offset: offset, limit: Self.pageSize)
-                names.formUnion(items.map(\.name))
+            var offset = 0
+            while offset < 2000 {
+                let page = try await listing(publicURL: publicURL, path: path, offset: offset, limit: Self.pageSize)
+                names.formUnion(page.items.map(\.name))
                 if let packet = Self.completeSmallPacket(names) { return packet }
-                if items.count < Self.pageSize { break }
+                offset += page.items.count
+                guard !page.items.isEmpty, page.total.map({ offset < $0 }) ?? (page.items.count == Self.pageSize) else { break }
             }
             throw Self.smallPacketIssue(names)
         }
@@ -541,12 +560,13 @@ actor DiskAPI: CloudMailbox, AttachmentArchiveStorage {
         return nil
     }
 
-    private func listing(publicURL: String, path: String, offset: Int, limit: Int) async throws -> [Resource.Item] {
+    private func listing(publicURL: String, path: String, offset: Int, limit: Int) async throws -> Resource.Embedded {
         guard Invitation.validDiskURL(publicURL) else { throw ImportError.invalid }
         let result = try await request("GET", "/public/resources",
                                        ["public_key": publicURL, "path": path, "offset": String(offset),
-                                        "limit": String(limit), "sort": "-modified"], authorized: false)
-        guard let items = result._embedded?.items else { throw ImportError.invalid }
+                                        "limit": String(limit), "sort": "-modified",
+                                        "fields": "_embedded.total,_embedded.items.name,_embedded.items.type,_embedded.items.size,_embedded.items.modified,_embedded.items.revision,_embedded.items.md5"], authorized: false)
+        guard let items = result._embedded else { throw ImportError.invalid }
         return items
     }
 

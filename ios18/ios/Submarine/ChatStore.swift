@@ -2762,7 +2762,7 @@ extension ChatStore {
                 }
             var message = existing ?? GroupMessage(line: row)
             message.line = GroupWire.Line(id: row.id, author: row.author, name: row.name, text: row.text,
-                                          time: Self.timelineTime(row.time), attachment: row.attachment, album: wire.albumPart(file: event.attachment))
+                                          time: existing?.line.time ?? Self.timelineTime(row.time), attachment: row.attachment, album: wire.albumPart(file: event.attachment))
             message.packet = event.id
             message.reply = reply
             message.pending = false

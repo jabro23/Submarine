@@ -591,13 +591,39 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         val visible=s.groups.filterNot { it.closed }.map { "group-"+it.id } + s.peers.map { it.id }
         s.copy(chatOrder=orderedChatKeys(visible,keys))
     }
-    suspend fun react(message:Message,emoji:String)=change { s ->
+    suspend fun react(message:Message,emoji:String)=change { s -> reacted(s,message,emoji) }
+
+    private fun reacted(s:VaultState,message:Message,emoji:String):VaultState {
         require(emoji in reactionChoices)
         val e=message.base
         val previous=s.events.filter { it.kind==Kind.REACTION && it.chatId==e.chatId && it.origin==identity.id && it.targetAuthor==e.origin && it.messageId==e.messageId }.maxByOrNull { it.revision }
         val next=toggleReaction(previous?.reactionSelection(),emoji)
-        append(s,Event(chatId=e.chatId,origin=identity.id,kind=Kind.REACTION,targetAuthor=e.origin,messageId=e.messageId,revision=(previous?.revision?:0)+1,text=next.substringAfterLast(' '),quote=if(' ' in next) next else ""))
+        return append(s,Event(chatId=e.chatId,origin=identity.id,kind=Kind.REACTION,targetAuthor=e.origin,messageId=e.messageId,revision=(previous?.revision?:0)+1,text=next.substringAfterLast(' '),quote=if(' ' in next) next else ""))
     }
+
+    internal fun ownReaction(state:VaultState,message:Message):String? {
+        val e=message.base
+        val group=state.groups.firstOrNull { it.id==e.chatId }
+        if(group!=null) return group.reactions[e.id]?.get(identity.id)
+        return state.events.asSequence().filter { it.kind==Kind.REACTION && it.chatId==e.chatId &&
+            it.origin==identity.id && it.targetAuthor==e.origin && it.messageId==e.messageId }
+            .maxByOrNull { it.revision }?.reactionSelection()
+    }
+
+    suspend fun reactToPhotos(photos:List<Message>,emoji:String)=change { state ->
+        val chat=photos.first().base.chatId
+        val group=state.groups.firstOrNull { it.id==chat }
+        require(photos.all { it.base.chatId==chat && !it.deleted })
+        val targets=photos.distinctBy { it.base.id }
+        val marked=targets.filter { emoji in ownReaction(state,it).reactionSet() }.toSet()
+        val remove=marked.size==targets.size
+        targets.fold(state) { current,photo ->
+            if(!remove && photo in marked) current
+            else if(group!=null) groupActionState(current,chat,"react",emoji,photo.base.id)
+            else reacted(current,photo,emoji)
+        }
+    }
+
     private fun putGroup(s:VaultState,g:SubGroup):VaultState {
         val old=s.groups.firstOrNull { it.id==g.id }
         val clean=if(old?.lines===g.lines) g else {
@@ -1678,26 +1704,28 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         updateSentGroupProposals(revoked,id,target,GroupProposalStatus.REVOKED)
     }
 
-    suspend fun groupAction(id:String,op:String,value:String="",target:String="")=change { s ->
+    suspend fun groupAction(id:String,op:String,value:String="",target:String="")=change { s -> groupActionState(s,id,op,value,target) }
+
+    private fun groupActionState(s:VaultState,id:String,op:String,value:String,target:String):VaultState = run {
         val g=s.groups.first { it.id==id }; check(!g.closed)
-        if(op=="join" && (!g.invited || s.groupJoinRequested(g,identity.id))) return@change s
-        if(op=="join" && g.relayBroker!=null) return@change answerGroupInvitationGrant(s,g,true)
+        if(op=="join" && (!g.invited || s.groupJoinRequested(g,identity.id))) return@run s
+        if(op=="join" && g.relayBroker!=null) return@run answerGroupInvitationGrant(s,g,true)
         if(op=="leave" && identity.id!=g.admin && !s.canNotifyGroupLeave(g,identity.id)) {
             val cancelled=s.events.asSequence().filter { it.kind==Kind.GROUP && it.id in s.outbox }
                 .filter { codec.decodeFromString<GroupWire>(it.text).group==id }.map { it.id }.toSet()
-            return@change putGroup(s.copy(outbox=s.outbox-cancelled),g.copy(closed=true,members=g.members-identity.id))
+            return@run putGroup(s.copy(outbox=s.outbox-cancelled),g.copy(closed=true,members=g.members-identity.id))
         }
         require(op!="editLine" || g.lines.none { it.id==target && it.attachment?.isVideoCircle==true })
         val w=GroupWire(op,id,if(op=="say" || op=="editLine") s.snapshotMessage(value) else value,
             version=if(op=="join") g.invitationVersion else 0,author=target)
-        if(op=="say") return@change enqueueGroupMessage(s,g,w,null)
+        if(op=="say") return@run enqueueGroupMessage(s,g,w,null)
         if(op=="react" && directGroupReady(s,g) && target in g.directLines) {
             require(value in reactionChoices && g.lines.any { it.id==target })
             val selected=toggleReaction(g.reactions[target]?.get(identity.id),value)
             val revision=maxOf(System.currentTimeMillis(),(g.directReactionVersions["$target/${identity.id}"] ?: 0L)+1)
             val packet=GroupWire("meshReaction",g.id,value=selected,members=setOf(requireNotNull(g.deliveryRoster).version.toString()),
                 version=revision,author=target)
-            return@change (g.members-identity.id).fold(applyDirectGroupReaction(s,g,identity.id,packet)) { next,peer ->
+            return@run (g.members-identity.id).fold(applyDirectGroupReaction(s,g,identity.id,packet)) { next,peer ->
                 groupSend(next,peer,packet)
             }
         }
@@ -2071,7 +2099,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                 val oldId=pending?.id ?: it.id
                 val change=g.lineChanges[it.id]
                 val lines=g.lines.filterNot { line -> line.id==oldId } + if(change!=null && change.text==null) emptyList() else
-                    listOf(it.copy(text=change?.text ?: it.text,album=w.albumPart(it.attachment) ?: pending?.album))
+                    listOf(it.copy(time=pending?.time ?: it.time,text=change?.text ?: it.text,album=w.albumPart(it.attachment) ?: pending?.album))
                 putGroup(s,g.copy(pendingLineIds=g.pendingLineIds-oldId,replies=(g.replies-oldId)+(reference?.let { ref -> mapOf(it.id to ref) } ?: emptyMap()),
                     forwardedLines=(g.forwardedLines-oldId)+if(w.author=="forwarded") setOf(it.id) else emptySet(),
                     hiddenLines=if(oldId in g.hiddenLines) g.hiddenLines-oldId+it.id else g.hiddenLines,

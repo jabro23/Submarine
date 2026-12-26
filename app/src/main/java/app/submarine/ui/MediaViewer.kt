@@ -14,6 +14,9 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.ui.graphics.graphicsLayer
+import app.submarine.core.reactionSet
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.Forward
@@ -82,6 +85,7 @@ internal fun Modifier.viewerPagingFallback(swipe:((Int)->Unit)?):Modifier {
     pages:List<T>,initialPage:Int,pageKey:(T)->Any,close:()->Unit,
     title:@Composable (T)->String,subtitle:@Composable (T)->String,
     bookmarked:((T)->Boolean)?=null,toggleBookmark:(suspend (T,Boolean)->Unit)?=null,
+    liked:(@Composable (T)->Boolean?)?=null,toggleLike:(suspend (T)->Unit)?=null,
     actions:(T,()->Unit)->List<ImageViewerAction>,
     info:@Composable (T)->Unit,
     image:@Composable (T,Boolean,((Float)->Unit)?,((Int)->Unit)?,()->Unit)->Unit
@@ -94,6 +98,7 @@ internal fun Modifier.viewerPagingFallback(swipe:((Int)->Unit)?):Modifier {
     var controls by remember { mutableStateOf(true) }
     var more by remember(pageKey(page)) { mutableStateOf(false) }
     var showingInfo by remember(pageKey(page)) { mutableStateOf(false) }
+    var savingLike by remember { mutableStateOf(false) }
     var savingBookmark by remember { mutableStateOf(false) }
     var pendingBookmark by remember { mutableStateOf<Pair<Any,Boolean>?>(null) }
     MediaDialogWithAction(close,blurBehind=false,dimBehind=false) { active,dismiss ->
@@ -162,6 +167,33 @@ internal fun Modifier.viewerPagingFallback(swipe:((Int)->Unit)?):Modifier {
                             }
                         }
                         ViewerPill(Modifier,backdrop) {
+                            val heart=liked?.invoke(page)
+                            if(heart!=null && toggleLike!=null) key(pageKey(page)) {
+                                val scale=remember { androidx.compose.animation.core.Animatable(1f) }
+                                val failure=stringResource(R.string.photo_reaction_error)
+                                IconToggleButton(checked=heart,onCheckedChange={
+                                    if(!savingLike) {
+                                        savingLike=true
+                                        scope.launch {
+                                            try { toggleLike(page) }
+                                            catch(e:CancellationException) { throw e }
+                                            catch(_:Exception) { feedback(failure,false) }
+                                            finally { savingLike=false }
+                                        }
+                                        scope.launch {
+                                            scale.animateTo(if(heart) .8f else 1.26f,tween(95))
+                                            scale.animateTo(1f,tween(155))
+                                        }
+                                    }
+                                },enabled=active && !pager.isScrollInProgress,modifier=Modifier.size(42.dp)) {
+                                    val label=stringResource(if(heart) R.string.photo_unlike else R.string.photo_like)
+                                    Crossfade(heart,modifier=Modifier.graphicsLayer { scaleX=scale.value;scaleY=scale.value },
+                                        animationSpec=tween(160),label="Photo reaction") { filled ->
+                                        Icon(if(filled) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                            label,Modifier.size(24.dp),tint=if(filled) Color(0xFFFF647F) else Color.White)
+                                    }
+                                }
+                            }
                             if(bookmarked!=null && toggleBookmark!=null) {
                                 val id=pageKey(page)
                                 val stored=bookmarked(page)
@@ -290,6 +322,12 @@ internal fun Modifier.viewerPagingFallback(swipe:((Int)->Unit)?):Modifier {
     ImageViewer(photos,photos.indexOfFirst { it.base.id==message.base.id },{it.base.id},close,
         title={stringResource(if(author(it)==repo.identity.id) R.string.image_sent else R.string.image_received)},
         subtitle={attachmentDate(it.timelineTime)},bookmarked={ it.base.id in favorites.chatFavorites[it.base.chatId].orEmpty() },
+        liked={ photo ->
+            val g=favorites.groups.firstOrNull { it.id==photo.base.chatId }
+            if(photo.deleted || g?.closed==true || g?.invited==true) null
+            else remember(favorites.events,g,photo.base.id) { "❤️" in repo.ownReaction(favorites,photo).reactionSet() }
+        },
+        toggleLike={ repo.reactToPhotos(listOf(it),"❤️") },
         toggleBookmark={ photo,marked -> repo.favoriteMessage(photo.base.chatId,photo.base.id,marked) },
         actions={photo,showInfo -> buildList {
             add(ImageViewerAction(R.string.ui_forward,Icons.AutoMirrored.Outlined.Forward,{forward(photo)},true))
