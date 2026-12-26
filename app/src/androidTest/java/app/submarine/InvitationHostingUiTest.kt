@@ -121,9 +121,9 @@ class InvitationHostingUiTest {
     }
 
     @Test fun hostingKeepsDeadlineOnTemporaryFailureAndRecoversApiAccess() = kotlinx.coroutines.runBlocking<Unit> {
-        val app=InstrumentationRegistry.getInstrumentation().targetContext
-        val root=kotlin.io.path.createTempDirectory(app.cacheDir.toPath(),"hosting-api").toFile()
-        val context=object:android.content.ContextWrapper(app) { override fun getFilesDir()=root }
+        val target=InstrumentationRegistry.getInstrumentation().targetContext
+        val root=kotlin.io.path.createTempDirectory(target.cacheDir.toPath(),"hosting-api").toFile()
+        val context=object:android.content.ContextWrapper(target) { override fun getFilesDir()=root }
         val origin="https://submarine.pythonanywhere.com"
         val day=java.time.LocalDate.now().toEpochDay()+14
         try {
