@@ -54,7 +54,7 @@ import java.util.Date
 import java.util.Locale
 
 @OptIn(ExperimentalFoundationApi::class)
-@Composable internal fun ChatScreen(repo: Repository,chat: String,peer: Peer?,messages: List<Message>,link: LinkState?,draft: String,onDraft: (String)->Unit,quote: String,editing: Boolean,files: List<Attachment>,busy: Boolean,back: ()->Unit,cancel: ()->Unit,attach: ()->Unit,send: (Boolean)->Unit,call: ()->Unit,exportHistory: ()->Unit,clearHistory: ()->Unit,replySelection: ()->Unit,forwardSelection: ()->Unit,selected: Set<String>,toggle: (Message)->Unit,clearSelection: ()->Unit,deleteSelection: ()->Unit,editSelection: ()->Unit,menu: (Message)->Unit,open: (Message)->Unit,save: (Message)->Unit,info: ()->Unit,openGroup:(String)->Unit={},removeContact: ()->Unit = {},manualRead: Boolean = false,reportRead: ()->Unit = {},videoCall:()->Unit={},attachmentPickerOpen:Boolean=false,discardAttachment:(Attachment)->Unit={cancel()},onGif:((Attachment)->Unit)?=null,videoOverlay:@Composable ((String)->Boolean)->Unit={},preparing:Boolean=false,clearAttachments:()->Unit={files.forEach(discardAttachment)},readingVisible:Boolean=true,messageMenuOpen:Boolean=false,sendCircle:(suspend (Attachment)->Unit)?=null,cancelReply:()->Unit=cancel,sharedHistoryBackdrop:ScrolledBackdrop?=null,preparedHistory:PreparedChatHistory?=null,showAudioPlayer:Boolean=true,replyTarget:ReplyReference?=null,navigationInset:Dp=0.dp,statusInset:Dp=0.dp,attachmentJump:String?=null,onAttachmentJump:()->Unit={},showContactMarks:Boolean?=null,onContactMarksShown:()->Unit={},swipeReply:((Message)->Unit)?=null,otherUnread:Int=0) {
+@Composable internal fun ChatScreen(repo: Repository,chat: String,peer: Peer?,messages: List<Message>,link: LinkState?,draft: String,onDraft: (String)->Unit,quote: String,editing: Boolean,files: List<Attachment>,busy: Boolean,back: ()->Unit,cancel: ()->Unit,attach: ()->Unit,send: (Boolean)->Unit,call: ()->Unit,exportHistory: ()->Unit,clearHistory: ()->Unit,replySelection: ()->Unit,forwardSelection: ()->Unit,selected: Set<String>,toggle: (Message)->Unit,clearSelection: ()->Unit,deleteSelection: ()->Unit,editSelection: ()->Unit,menu: (Message)->Unit,open: (Message)->Unit,save: (Message)->Unit,info: ()->Unit,openGroup:(String)->Unit={},removeContact: ()->Unit = {},manualRead: Boolean = false,reportRead: ()->Unit = {},videoCall:()->Unit={},attachmentPickerOpen:Boolean=false,discardAttachment:(Attachment)->Unit={cancel()},onGif:((Attachment)->Unit)?=null,videoOverlay:@Composable ((String)->Boolean)->Unit={},preparing:Boolean=false,clearAttachments:()->Unit={files.forEach(discardAttachment)},readingVisible:Boolean=true,sendCircle:(suspend (Attachment)->Unit)?=null,cancelReply:()->Unit=cancel,sharedHistoryBackdrop:ScrolledBackdrop?=null,preparedHistory:PreparedChatHistory?=null,showAudioPlayer:Boolean=true,replyTarget:ReplyReference?=null,navigationInset:Dp=0.dp,statusInset:Dp=0.dp,attachmentJump:String?=null,onAttachmentJump:()->Unit={},showContactMarks:Boolean?=null,onContactMarksShown:()->Unit={},swipeReply:((Message)->Unit)?=null,otherUnread:Int=0) {
     val deliveryState by repo.state.collectAsStateWithLifecycle()
     val cloudKey=peer?.encryptionKey.orEmpty()
     val postQuantumKey by produceState<String?>(null,cloudKey) {
@@ -222,16 +222,16 @@ import java.util.Locale
             }
         }
     }
+    val showJumpButtons=!pins.listing && selected.isEmpty()
+    val canReadHistory=readingVisible && showJumpButtons
     val newReactions=offscreenReactions(repo,chat,list,pendingReactions.filter { it.message in reactionTargets },
-        readingVisible && !pins.listing,topOverlap,bottomOverlap) { key ->
+        canReadHistory,topOverlap,bottomOverlap) { key ->
         currentTimeline[key]?.messages.orEmpty().map { it.base.messageId }
     }
-    val showJumpButtons=(readingVisible || messageMenuOpen) && !pins.listing && selected.isEmpty()
-    val delayedAttachments=rememberDelayedAttachments(chat,showJumpButtons,
+    val delayedAttachments=rememberDelayedAttachments(chat,canReadHistory,
         isPresent={ id -> messages.any { it.base.id==id && !it.deleted } },
         visibleIds={ list.layoutInfo.visibleItemsInfo.flatMap { item -> timeline.getOrNull(item.index)?.messages.orEmpty().map { it.base.id } }.toSet() })
-    val jumpInset=historyJumpInset(showJumpButtons && newReactions.isNotEmpty(),
-        showJumpButtons && delayedAttachments.isNotEmpty())
+    val jumpInset=historyJumpInset(!pins.listing,newReactions.size,delayedAttachments.size)
     LaunchedEffect(chat,peer?.id,readingVisible,windowFocused,readLifecycle,list,pins.listing,obscuredTop,obscuredBottom) {
         if(peer==null || !readingVisible || !windowFocused || pins.listing) return@LaunchedEffect
         readLifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -742,7 +742,7 @@ import java.util.Locale
                 modifier=Modifier.heightIn(min=48.dp)) { if(!busy) discardAttachment(it) }
         }
         ConversationJumpButtons(showScroll,pendingNew.size,compact=hasBadge,reactionCount=newReactions.size,
-            showReactions=showJumpButtons,reactionsEnabled=!messageMenuOpen && pins.temporaryTarget==null,
+            showReactions=showJumpButtons,reactionsEnabled=canReadHistory && pins.temporaryTarget==null,
             modifier=Modifier.align(Alignment.BottomEnd),attachmentCount=delayedAttachments.size,jumpToAttachment={
                 delayedAttachments.firstOrNull()?.let { hint ->
                     val index=fullTimeline.indexOfFirst { row -> row.messages.any { it.base.id==hint.id } }

@@ -1197,7 +1197,12 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         val keys=state.publicGroupReceiverProvisionKeys
         val dates=state.publicGroupReceiverRenewalDays
         val signedOut=state.publicGroupHostingSignedOut
-        state.copy(publicGroupReceiverOrigins=state.publicGroupReceiverOrigins+(id to server),
+        val hosting=state.invitationHosting
+        val connect=hosting?.origin.isNullOrBlank() && !provision.isNullOrBlank() &&
+            app.submarine.net.pythonAnywherePanel(server)!=null
+        state.copy(invitationHosting=if(connect) InvitationHosting(server,groupsEnabled=true,
+            contactsEnabled=state.publicContactOrigin==server) else hosting,
+            publicGroupReceiverOrigins=state.publicGroupReceiverOrigins+(id to server),
             publicGroupReceiverProvisionKeys=if(provision==null) keys else keys+(server to provision),
             publicGroupReceiverRenewalDays=if(renewalDay==null) dates else dates+(server to renewalDay),
             publicGroupHostingSignedOut=if(provision!=null && app.submarine.net.pythonAnywherePanel(server)!=null)
@@ -1205,7 +1210,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     }
 
     internal suspend fun signOutPublicGroupHosting(id:String,origin:String) {
-        if(state.value.invitationHosting?.origin==origin) {
+        if(state.value.invitationHosting?.origin==origin && state.value.publicContactOrigin==origin) {
             signOutPublicContactHosting(origin)
             return
         }
@@ -1214,7 +1219,8 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         val server=groupJoinOrigin(origin)
         require((state.publicGroupReceiverOrigins[id]==server || state.publicContactOrigin==server) &&
             app.submarine.net.pythonAnywherePanel(server)!=null)
-        state.copy(publicGroupHostingSignedOut=state.publicGroupHostingSignedOut+server)
+        state.copy(publicGroupHostingSignedOut=state.publicGroupHostingSignedOut+server,
+            invitationHosting=if(state.invitationHosting?.origin==server) InvitationHosting() else state.invitationHosting)
         }
     }
 
@@ -1265,6 +1271,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         val previous=state.invitationHosting
         val same=previous?.origin==server
         val account=if(same) previous!!.copy(token=token.ifBlank { previous.token },
+            apiRejected=token.isBlank() && previous.apiRejected,
             lastExpiryCheck=if(renewalDay!=null) System.currentTimeMillis() else previous.lastExpiryCheck)
             else InvitationHosting(server,contactsEnabled=true,groupsEnabled=true,token=token,
                 lastExpiryCheck=if(renewalDay!=null) System.currentTimeMillis() else 0)
@@ -1280,11 +1287,20 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         state.copy(invitationHosting=next,publicContactOrigin=origin.takeIf { next.contactsEnabled })
     }
 
-    internal suspend fun updateHostingExpiry(origin:String,day:Long?,checked:Long,renewed:Boolean=false)=change { state ->
-        val account=state.invitationHosting?.takeIf { it.origin==origin && it.token.isNotBlank() } ?: return@change state
+    internal suspend fun updateHostingExpiry(origin:String,token:String,day:Long?,checked:Long,renewed:Boolean=false)=change { state ->
+        val account=state.invitationHosting?.takeIf { it.origin==origin && it.token==token && it.hasApiAccess } ?: return@change state
         state.copy(invitationHosting=account.copy(lastExpiryCheck=checked,
             nextRenewalDay=if(renewed) account.renewalIntervalDays?.let { java.time.LocalDate.now().toEpochDay()+it } else account.nextRenewalDay),
             publicGroupReceiverRenewalDays=if(day==null) state.publicGroupReceiverRenewalDays-origin else state.publicGroupReceiverRenewalDays+(origin to day))
+    }
+
+    internal suspend fun connectHostingApi(origin:String,previousToken:String,token:String,expiry:Long?)=change { state ->
+        val account=state.invitationHosting?.takeIf { it.origin==origin && it.token==previousToken }
+            ?: error("Аккаунт изменился")
+        val now=System.currentTimeMillis()
+        state.copy(invitationHosting=account.copy(token=token,apiRejected=false,lastExpiryCheck=now,lastExpiryAttempt=now),
+            publicGroupReceiverRenewalDays=if(expiry==null) state.publicGroupReceiverRenewalDays-origin
+                else state.publicGroupReceiverRenewalDays+(origin to expiry))
     }
 
     internal suspend fun saveContactHostingRenewal(origin:String,day:Long?)=change { state ->

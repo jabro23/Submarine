@@ -30,6 +30,7 @@ internal class GroupJoinHttpError(val code:Int,val reason:String):IllegalStateEx
 internal class PublicGroupJoinClient(
     private val repo:Repository,
     private val openConnection:(URL)->HttpURLConnection={ it.openConnection() as HttpURLConnection },
+    private val readExpiry:suspend (PythonAnywhereAccount,String)->Long?={ account,token -> account.expiry(token) },
     private val notify:(String,List<GroupJoinReview>)->Unit={_,_->}
 ) {
     private val mutation=Mutex()
@@ -82,26 +83,43 @@ internal class PublicGroupJoinClient(
         error("Сервер приглашений не отвечает")
     }
 
+    suspend fun connectHostingApi(origin:String,token:String)=hostingMaintenance.withLock {
+        val settings=repo.state.value.invitationHosting?.takeIf { it.origin==origin } ?: error("Аккаунт изменился")
+        val account=requireNotNull(PythonAnywhereAccount.from(origin))
+        val expiry=readExpiry(account,token)
+        repo.connectHostingApi(origin,settings.token,token,expiry)
+    }
+
+    private suspend fun expiry(account:PythonAnywhereAccount,settings:InvitationHosting):Long? {
+        return try { readExpiry(account,settings.token) }
+        catch(e:PythonAnywhereApiDenied) {
+            repo.updateInvitationHosting(settings.origin) {
+                if(it.token==settings.token) it.copy(apiRejected=true) else it
+            }
+            throw e
+        }
+    }
+
     suspend fun refreshHosting(force:Boolean=false) = hostingMaintenance.withLock {
         val settings=repo.state.value.invitationHosting ?: return@withLock
         val account=PythonAnywhereAccount.from(settings.origin) ?: return@withLock
-        if(settings.token.isBlank()) return@withLock
+        if(!settings.hasApiAccess) return@withLock
         val time=System.currentTimeMillis()
         if(force || (settings.lastExpiryCheck==0L || time-settings.lastExpiryCheck>=86_400_000L) &&
             (settings.lastExpiryAttempt==0L || time-settings.lastExpiryAttempt>=86_400_000L)) {
             repo.updateInvitationHosting(settings.origin) { it.copy(lastExpiryAttempt=time) }
-            val expiry=account.expiry(settings.token)
-            repo.updateHostingExpiry(settings.origin,expiry,time)
+            val expiry=expiry(account,settings)
+            repo.updateHostingExpiry(settings.origin,settings.token,expiry,time)
         }
         val current=repo.state.value.invitationHosting ?: return@withLock
-        if(current.origin==settings.origin && current.renewalDue(java.time.LocalDate.now().toEpochDay(),
+        if(current.origin==settings.origin && current.token==settings.token && current.renewalDue(java.time.LocalDate.now().toEpochDay(),
                 repo.state.value.publicGroupReceiverRenewalDays[current.origin],time))
             renewHostingLocked(current)
     }
 
     suspend fun confirmHostingSession(origin:String,cookie:String) = hostingMaintenance.withLock {
         val current=repo.state.value.invitationHosting?.takeIf { it.origin==origin } ?: error("Аккаунт изменился")
-        require(current.token.isNotBlank())
+        require(current.hasApiAccess)
         val account=requireNotNull(PythonAnywhereAccount.from(origin))
         val verified=account.verify(cookie)
         repo.updateInvitationHosting(origin) { it.copy(webCookie=verified,webVerified=true) }
@@ -114,24 +132,26 @@ internal class PublicGroupJoinClient(
 
     private suspend fun renewHostingLocked(current:InvitationHosting) {
         val account=requireNotNull(PythonAnywhereAccount.from(current.origin))
+        require(current.hasApiAccess) { "Подключите API для автопродления" }
         require(current.webVerified && current.webCookie.isNotBlank()) { "Войдите для автопродления" }
         repo.updateInvitationHosting(current.origin) { it.copy(lastRenewalAttempt=System.currentTimeMillis()) }
-        val before=account.expiry(current.token) ?: error("Сайт не имеет даты истечения")
+        val before=expiry(account,current) ?: error("Сайт не имеет даты истечения")
         val verified=try { account.verify(current.webCookie) }
         catch(e:CancellationException) { throw e }
         catch(e:PythonAnywhereSessionExpired) {
             repo.updateInvitationHosting(current.origin) { it.copy(webVerified=false,webCookie="") }
             throw e
         }
-        if(repo.state.value.invitationHosting?.origin!=current.origin) return
+        val saved=repo.state.value.invitationHosting
+        if(saved?.origin!=current.origin || saved.token!=current.token || saved.webCookie!=current.webCookie) return
         val refreshed=try { account.extend(verified) }
         catch(e:PythonAnywhereSessionExpired) {
             repo.updateInvitationHosting(current.origin) { it.copy(webVerified=false,webCookie="") }
             throw e
         }
         repo.updateInvitationHosting(current.origin) { it.copy(webCookie=refreshed) }
-        val after=account.expiry(current.token)
-        repo.updateHostingExpiry(current.origin,after,System.currentTimeMillis(),renewed=after!=null && after>before)
+        val after=expiry(account,current)
+        repo.updateHostingExpiry(current.origin,current.token,after,System.currentTimeMillis(),renewed=after!=null && after>before)
         check(after!=null && after>before) { "PythonAnywhere не подтвердил продление срока" }
     }
 

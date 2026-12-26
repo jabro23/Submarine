@@ -417,6 +417,8 @@ class ChatInteractionTest {
             me.addPeer(me.parseInvitation(other.invitation()),"127.0.0.1")
             repeat(36) { me.send(chat,"Reaction fixture $it") }
             val target=me.state.value.events.first { it.kind==Kind.MESSAGE }.messageId
+            val uncovered=mutableStateOf(true)
+            val selected=mutableStateOf(emptySet<String>())
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { activity -> activity.setContent {
                     MaterialTheme {
@@ -424,8 +426,8 @@ class ChatInteractionTest {
                         ChatScreen(repo=me,chat=chat,peer=state.peers.first(),messages=messages(state,chat,me.identity.id),
                             link=null,draft="",onDraft={},quote="",editing=false,files=emptyList(),busy=false,back={},
                             cancel={},attach={},send={},call={},exportHistory={},clearHistory={},replySelection={},
-                            forwardSelection={},selected=emptySet(),toggle={},clearSelection={},deleteSelection={},
-                            editSelection={},menu={},open={},save={},info={})
+                            forwardSelection={},selected=selected.value,toggle={},clearSelection={},deleteSelection={},
+                            editSelection={},menu={},open={},save={},info={},readingVisible=uncovered.value)
                     }
                 } }
                 waitFor("Reaction fixture 35")
@@ -438,6 +440,19 @@ class ChatInteractionTest {
                 val latest=android.graphics.Rect().also(waitFor("Reaction fixture 35")::getBoundsInScreen)
                 val badge=android.graphics.Rect().also(waitFor(label)::getBoundsInScreen)
                 assertTrue("The unread counter must stay below the last message: $latest $badge",latest.bottom<=badge.top)
+                for(covered in listOf(true,false)) {
+                    scenario.onActivity { uncovered.value=!covered }
+                    Thread.sleep(450)
+                    assertEquals(latest,Rect().also(waitFor("Reaction fixture 35")::getBoundsInScreen))
+                    assertEquals(badge,Rect().also(waitFor(label)::getBoundsInScreen))
+                    assertEquals(1,me.state.value.unreadReactions[chat]?.size)
+                }
+                scenario.onActivity { selected.value=setOf(me.state.value.events.last { it.kind==Kind.MESSAGE }.id) }
+                Thread.sleep(450)
+                assertEquals(latest,Rect().also(waitFor("Reaction fixture 35")::getBoundsInScreen))
+                scenario.onActivity { selected.value=emptySet() }
+                Thread.sleep(450)
+                button=waitFor(label)
                 while(!button.isClickable && button.parent!=null) button=button.parent
                 assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
                 waitFor("Reaction fixture 0")

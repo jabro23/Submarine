@@ -133,8 +133,9 @@ internal suspend fun LazyListState.followGrowingTail(index:Int,following:()->Boo
 
 private val latestMessagesButtonSize=48.dp
 
-@Composable internal fun historyJumpInset(reactions:Boolean,attachments:Boolean):Dp {
-    val count=(if(reactions) 1 else 0)+(if(attachments) 1 else 0)
+// Reserve space for pending targets even when an overlay or selection blocks interaction.
+@Composable internal fun historyJumpInset(history:Boolean,reactions:Int,attachments:Int):Dp {
+    val count=if(history) (if(reactions>0) 1 else 0)+(if(attachments>0) 1 else 0) else 0
     return animateDpAsState(50.dp*count,tween(220),label="History jump button space").value
 }
 
@@ -162,11 +163,11 @@ private val latestMessagesButtonSize=48.dp
             }
         }
         UnreadReactionsButton(reactionCount,showReactions,reactionsEnabled,Modifier.padding(bottom=reactionInset),jumpToReaction)
-        LatestMessagesButton(showLatest,pending,compact,jump=jumpToLatest)
+        LatestMessagesButton(showLatest,pending,compact,enabled=reactionsEnabled,jump=jumpToLatest)
     }
 }
 
-@Composable internal fun LatestMessagesButton(visible:Boolean,pending:Int,compact:Boolean,modifier:Modifier=Modifier,jump:()->Unit) {
+@Composable internal fun LatestMessagesButton(visible:Boolean,pending:Int,compact:Boolean,modifier:Modifier=Modifier,enabled:Boolean=true,jump:()->Unit) {
     val obstacles=LocalPlayerObstacles.current
     val expanded by androidx.compose.animation.core.animateFloatAsState(
         if(compact || pending==0) 0f else 1f,tween(220),label="Latest messages button width")
@@ -190,7 +191,7 @@ private val latestMessagesButtonSize=48.dp
         DisposableEffect(obstacles) { onDispose { obstacles?.scrollBounds=null } }
         Surface(shape=CircleShape,
             modifier=Modifier.height(latestMessagesButtonSize).width(lerp(latestMessagesButtonSize,regularWidth,expanded)).conversationControlBackdrop()
-                .clickable(role=Role.Button,onClick=jump)
+                .clickable(enabled=enabled,role=Role.Button,onClick=jump)
                 .onGloballyPositioned { obstacles?.scrollBounds=it.boundsInWindow() },
             color=frostedTint(MaterialTheme.colorScheme.floatingSurface),contentColor=MaterialTheme.colorScheme.onSurface) {
             BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {

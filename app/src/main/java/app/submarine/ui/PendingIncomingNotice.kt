@@ -80,7 +80,9 @@ internal const val PENDING_INCOMING_ROW="incoming-placeholder"
             items.filter { it.id in now || !present(it.id) }.mapTo(hashSetOf()) { it.id }
         }.collectLatest { app.pendingIncoming.seenAttachments(chat,it) }
     }
-    return if(active) items.filter { isPresent(it.id) && it.id !in visibleIds() } else emptyList()
+    if(items.isEmpty()) return emptyList()
+    val visibleNow=visibleIds()
+    return items.filter { isPresent(it.id) && it.id !in visibleNow }
 }
 
 internal fun LazyListScope.pendingIncomingRows(rows:List<PendingIncoming>,state:VaultState) {

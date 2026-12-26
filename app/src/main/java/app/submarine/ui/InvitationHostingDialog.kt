@@ -50,11 +50,11 @@ internal fun hostingSummary(state:VaultState):String {
 
 @Composable internal fun HostingRenewalControls(repo:Repository,settings:app.submarine.core.InvitationHosting,
     expiry:Long?,busy:Boolean,perform:(suspend ()->Unit)->Unit) {
-    Toggle("Автопродление",settings.renewalIntervalDays!=null,enabled=!busy) { enabled ->
+    Toggle("Автопродление",settings.renewalIntervalDays!=null,enabled=!busy && settings.hasApiAccess) { enabled ->
         perform { repo.updateInvitationHosting(settings.origin) { it.copy(renewalIntervalDays=20.takeIf { enabled },
             nextRenewalDay=(LocalDate.now().toEpochDay()+20).takeIf { enabled }) } }
     }
-    AnimatedVisibility(settings.renewalIntervalDays!=null) {
+    AnimatedVisibility(settings.renewalIntervalDays!=null && settings.hasApiAccess) {
         Column {
             var expanded by remember { mutableStateOf(false) }
             Box {
@@ -83,14 +83,16 @@ internal fun hostingSummary(state:VaultState):String {
     val scope=rememberCoroutineScope()
     var name by remember(settings.origin) { mutableStateOf(account?.name.orEmpty()) }
     var europe by remember(settings.origin) { mutableStateOf(account?.europe ?: false) }
-    var token by remember { mutableStateOf("") }
+    var token by remember(settings.origin) { mutableStateOf("") }
+    var editApi by remember(settings.origin) { mutableStateOf(false) }
+    var health by remember(settings.origin) { mutableStateOf<String?>(null) }
     var server by remember(settings.origin) { mutableStateOf(if(account==null) settings.origin else "") }
     var provision by remember { mutableStateOf("") }
     var advanced by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var webLogin by remember { mutableStateOf(false) }
-    var returnedFromPanel by remember { mutableStateOf(false) }
+    var webLogin by remember(settings.origin) { mutableStateOf(false) }
+    var returnedFromPanel by androidx.compose.runtime.saveable.rememberSaveable(settings.origin) { mutableStateOf(false) }
     val clipboard=context.getSystemService(ClipboardManager::class.java)
     fun perform(block:suspend ()->Unit) {
         if(busy) return
@@ -104,13 +106,13 @@ internal fun hostingSummary(state:VaultState):String {
     }
     fun open(url:String) { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url))) }
         .onFailure { error="Не удалось открыть браузер" } }
-    LifecycleResumeEffect(settings.origin) {
+    LifecycleResumeEffect(settings.origin,settings.hasApiAccess) {
         val force=returnedFromPanel
         returnedFromPanel=false
-        if(settings.origin.isNotBlank() && settings.token.isNotBlank()) perform { client.refreshHosting(force) }
+        if(settings.hasApiAccess) perform { client.refreshHosting(force) }
         onPauseOrDispose {}
     }
-    if(webLogin && account!=null) HostingWebLogin(account,close={webLogin=false}) { cookie ->
+    if(webLogin && account!=null && settings.hasApiAccess) HostingWebLogin(account,close={webLogin=false}) { cookie ->
         perform {
             client.confirmHostingSession(settings.origin,cookie)
             webLogin=false
@@ -121,11 +123,11 @@ internal fun hostingSummary(state:VaultState):String {
         minimumContainerOpacity=.65f,text={
             val scroll=rememberScrollState()
             Column(Modifier.fillMaxWidth().heightIn(max=550.dp).verticalEdgeFade(scroll).verticalScroll(scroll),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                if(account!=null && settings.token.isNotBlank()) {
+                if(account!=null) {
                     Text(account.name,style=MaterialTheme.typography.titleLarge)
                     Text(if(account.europe) "Европейский регион (EU)" else "Международный регион (US)")
                     Text(settings.origin,style=MaterialTheme.typography.bodySmall)
-                    FilledTonalButton(modifier=Modifier.fillMaxWidth(),enabled=!busy,onClick={
+                    if(settings.hasApiAccess) FilledTonalButton(modifier=Modifier.fillMaxWidth(),enabled=!busy,onClick={
                         perform {
                             val updated=PythonAnywhereGroupInstaller(context.assets).install(account.name,settings.token,account.europe,upgrade=true)
                             client.configureSharedHosting(updated.origin,updated.provision,settings.token,updated.renewalDay)
@@ -135,12 +137,36 @@ internal fun hostingSummary(state:VaultState):String {
                         Text("Срок действия: ${LocalDate.ofEpochDay(expiry)}")
                         Text("Осталось ${(expiry-LocalDate.now().toEpochDay()).coerceAtLeast(0)} дн.")
                     } else SettingsHint("Срок действия не получен.")
-                    FilledTonalButton(modifier=Modifier.fillMaxWidth(),enabled=!busy,onClick={perform { client.refreshHosting(force=true) }},colors=popupButtonColors()) {
-                        Text("Проверить срок действия сервера")
+                    FilledTonalButton(modifier=Modifier.fillMaxWidth(),enabled=!busy,onClick={perform {
+                        if(settings.groupsEnabled || !settings.contactsEnabled) client.checkReceiver(settings.origin)
+                        if(settings.contactsEnabled) client.checkContactReceiver(settings.origin)
+                        health="Сервер доступен"
+                        if(settings.hasApiAccess) client.refreshHosting(force=true)
+                    }},colors=popupButtonColors()) {
+                        Text(if(settings.hasApiAccess) "Проверить сервер и срок действия" else "Проверить сервер")
                     }
+                    health?.let { Text(it) }
                     FilledTonalButton(modifier=Modifier.fillMaxWidth(),enabled=!busy,onClick={returnedFromPanel=true;open(account.panel)},
                         colors=ButtonDefaults.filledTonalButtonColors(containerColor=Color(0xFF317047),contentColor=Color.White)) { Text("Продлить сервер") }
-                    if(settings.webVerified) {
+                    if(!settings.hasApiAccess) {
+                        SettingsHint(if(settings.apiRejected) "Доступ к API отклонён. Обновите токен для проверки срока и автопродления."
+                            else "Сервер подключён. Для автоматической проверки срока и продления нужен доступ к API.")
+                        FilledTonalButton(modifier=Modifier.fillMaxWidth(),enabled=!busy,colors=popupButtonColors(),
+                            onClick={editApi=!editApi; token=""}) {
+                            Text(if(editApi) "Скрыть настройки API" else if(settings.apiRejected) "Обновить токен" else "Подключить API")
+                        }
+                        if(editApi) {
+                            OutlinedTextField(token,{token=it},label={Text("API-токен")},singleLine=true,
+                                visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth(),
+                                trailingIcon={TextButton(onClick={token=clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()}) { Text("Вставить") }})
+                            FilledTonalButton(modifier=Modifier.fillMaxWidth(),enabled=!busy && token.isNotBlank(),
+                                colors=popupButtonColors(),onClick={perform {
+                                    client.connectHostingApi(settings.origin,token.trim())
+                                    editApi=false
+                                    token=""
+                                }}) { Text("Проверить и сохранить токен") }
+                        }
+                    } else if(settings.webVerified) {
                         Text("Веб-сессия подтверждена",color=Color(0xFF4CAF70))
                         FilledTonalButton(modifier=Modifier.fillMaxWidth(),enabled=!busy,onClick={perform { client.renewHosting() }},colors=popupButtonColors()) {
                             Text("Продлить автоматически сейчас")
@@ -152,11 +178,10 @@ internal fun hostingSummary(state:VaultState):String {
                         }
                     }
                     HostingRenewalControls(repo,settings,expiry,busy,::perform)
-                } else if(settings.origin.isNotBlank() && account==null) {
+                } else if(settings.origin.isNotBlank()) {
                     Text("Свой сервер",style=MaterialTheme.typography.titleLarge)
                     Text(settings.origin)
                 } else {
-                    if(account!=null) SettingsHint("Сервер уже настроен. Подключите API-токен для проверки срока и обновления.")
                     FilledTonalButton(onClick={open("https://${if(europe) "eu" else "www"}.pythonanywhere.com/account/#api_token")},colors=popupButtonColors(),modifier=Modifier.fillMaxWidth()) {
                         Text("Войти в аккаунт и получить API-токен")
                     }

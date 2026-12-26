@@ -714,9 +714,11 @@ class MainActivity : ComponentActivity() {
         val splitLayout=wideLandscape && forwarding==null && groupPage!=""
         // An open group and its pets must share a window for the entire entrance and exit.
         val inlineGroup=petKinds.isNotEmpty() && (state.showComposerMacros || activePets.isNotEmpty())
+        val historyUncovered=media==null && !callScreenVisible && messageMenu==null && !attachmentSheet &&
+            editHost==null && attachmentLibrary==null && confirmDelete==null
         val groupPanel:@Composable (String,Boolean,Boolean)->Unit={ groupId,embedded,active ->
             GroupPage(repo,state,groupId.ifEmpty { null },open={media=it},save=::requestSave,forward=::beginForward,
-                preparedPackets=groupPacketHistory,
+                preparedPackets=groupPacketHistory,historyUncovered=historyUncovered,
                 shareLarge=::shareLarge,chooseLarge={ publicChat=it; publicWarning=true },videoOverlay=chatVideo,
                 openDiskSignIn=::openDiskSignIn,sharedWallpaper={chatWallpaper},composer=groupComposers.getOrPut(groupId,::GroupComposeState),
                 openLibraryPhoto=::openLibraryPhoto,libraryViewerOpen=mediaLibraryPhotos.isNotEmpty(),
@@ -989,8 +991,7 @@ class MainActivity : ComponentActivity() {
                         showContactMarks=contactMarksRequest?.takeIf { isCurrentChat && requestedHistory!=null && it.first==chat }?.second,
                         onContactMarksShown={ contactMarksRequest=null },
                         showAudioPlayer=dialogSettled && isCurrentChat && groupPage==null,
-                        messageMenuOpen=isCurrentChat && messageMenu!=null,
-                        readingVisible=isCurrentChat && groupPage==null && media==null && !callScreenVisible && messageMenu==null && !attachmentSheet && editHost==null && attachmentLibrary==null && confirmDelete==null,
+                        readingVisible=isCurrentChat && groupPage==null && historyUncovered,
                         preparing=preparing && oversized==null,clearAttachments={selectedFiles=emptyList()},discardAttachment={ voice -> selectedFiles=selectedFiles.filterNot { it.id==voice.id } },
                         sendCircle={ file ->
                             if(peer!=null) remindDiskSignIn()

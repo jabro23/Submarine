@@ -149,7 +149,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
     attachmentJump:String?=null,onAttachmentJump:()->Unit={},
     openApplications:Boolean=false,onApplicationsOpened:()->Unit={},onInvitationPresented:(()->Unit)?=null,
     groupJoinClient:PublicGroupJoinClient=(androidx.compose.ui.platform.LocalContext.current.applicationContext as app.submarine.SubmarineApp).publicGroupJoin,
-    embedded:Boolean=false,inlineGroup:Boolean=false,active:Boolean=true,otherUnread:Int=0,preparedPackets:State<GroupPacketHistory?>?=null,close:()->Unit) {
+    embedded:Boolean=false,inlineGroup:Boolean=false,active:Boolean=true,historyUncovered:Boolean=true,otherUnread:Int=0,preparedPackets:State<GroupPacketHistory?>?=null,close:()->Unit) {
     val scope=rememberCoroutineScope()
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -937,21 +937,22 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                             val reactionRows=remember(timeline,pendingReactions.isNotEmpty()) {
                                 if(pendingReactions.isEmpty()) emptyMap() else timeline.associateBy(::groupTimelineKey)
                             }
+                            val showJumpButtons=!leaving && !pins.listing && selected.isEmpty()
+                            val readingVisible=active && groupEntered && !leaving && section==GroupSection.Chat && historyUncovered
+                            val canReadHistory=readingVisible && showJumpButtons && chosen.isEmpty() && !picking && !showAttachments
                             val newReactions=offscreenReactions(repo,group.id,scroll,
                                 pendingReactions.filter { it.message in timelineIndexes },
-                                section==GroupSection.Chat && !leaving && !pins.listing && chosen.isEmpty(),historyTopOverlap,bottomOverlap) { key ->
+                                canReadHistory,historyTopOverlap,bottomOverlap) { key ->
                                 reactionRows[key].orEmpty().map { it.id }
                             }
-                            val delayedAttachments=rememberDelayedAttachments(group.id,selected.isEmpty() && !pins.listing,
+                            val delayedAttachments=rememberDelayedAttachments(group.id,canReadHistory,
                                 isPresent={ it in timelineIndexes },
                                 visibleIds={ scroll.layoutInfo.visibleItemsInfo.flatMap { item -> timeline.getOrNull(item.index).orEmpty().map { it.id } }.toSet() })
-                            val jumpInset=historyJumpInset(!leaving && !pins.listing && selected.isEmpty() && newReactions.isNotEmpty(),
-                                !leaving && !pins.listing && selected.isEmpty() && delayedAttachments.isNotEmpty())
+                            val jumpInset=historyJumpInset(!pins.listing,newReactions.size,delayedAttachments.size)
                             val currentUnread by rememberUpdatedState(state.groupUnread[group.id].orEmpty())
                             val currentTimeline by rememberUpdatedState(timeline)
-                            val readingVisible=active && groupEntered && !leaving && section==GroupSection.Chat
-                            LaunchedEffect(group.id,scroll,readingVisible,lifecycle) {
-                                if(!readingVisible) return@LaunchedEffect
+                            LaunchedEffect(group.id,scroll,canReadHistory,lifecycle) {
+                                if(!canReadHistory) return@LaunchedEffect
                                 lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
                                     snapshotFlow {
                                         val unread=currentUnread
@@ -1260,7 +1261,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                     }
                                 }
                                 ConversationJumpButtons(showLatest,pendingNew.size,compact=hasBanner,reactionCount=newReactions.size,
-                                    showReactions=!leaving && !pins.listing && selected.isEmpty(),reactionsEnabled=chosen.isEmpty() && pins.temporaryTarget==null,
+                                    showReactions=showJumpButtons,reactionsEnabled=canReadHistory && pins.temporaryTarget==null,
                                     modifier=Modifier.align(Alignment.BottomEnd),attachmentCount=delayedAttachments.size,jumpToAttachment={
                                         delayedAttachments.firstOrNull()?.let { hint -> timelineIndexes[hint.id]?.let { pins.reveal(hint.id,it) } }
                                     },jumpToReaction={

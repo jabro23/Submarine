@@ -42,6 +42,18 @@ class PythonAnywhereAccountTest {
         assertEquals("",loggedOut.migrateInvitationHosting().invitationHosting?.origin)
     }
 
+    @Test fun savedGroupOnlyHostingRecoversItsAccountAndExpiry() {
+        val origin="https://submarine.eu.pythonanywhere.com"
+        val state=VaultState(invitationHosting=InvitationHosting(),publicGroupReceiverOrigins=mapOf("group" to origin),
+            publicGroupReceiverProvisionKeys=mapOf(origin to "secret"),publicGroupReceiverRenewalDays=mapOf(origin to 21500L))
+        val restored=state.migrateInvitationHosting()
+        assertEquals(origin,restored.invitationHosting?.origin)
+        assertTrue(restored.invitationHosting?.groupsEnabled==true)
+        assertFalse(restored.invitationHosting?.contactsEnabled==true)
+        assertEquals(21500L,restored.publicGroupReceiverRenewalDays[origin])
+        assertEquals("",state.copy(publicGroupHostingSignedOut=setOf(origin)).migrateInvitationHosting().invitationHosting?.origin)
+    }
+
     @Test fun iosAndAndroidLoaderLineEndingsAreCompatible() {
         assertTrue(compatibleHostingLoader("import sys\r\napplication = 1\r\n".encodeToByteArray(),"import sys\napplication = 1\n".encodeToByteArray()))
         assertFalse(compatibleHostingLoader("application = 2".encodeToByteArray(),"application = 1".encodeToByteArray()))
