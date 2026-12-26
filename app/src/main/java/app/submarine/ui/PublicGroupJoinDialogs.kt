@@ -705,7 +705,7 @@ private const val GROUP_LINK_NETWORK_HINT="Подача и рассмотрен�
                     if(hosting!=null && PythonAnywhereAccount.from(origin)!=null) {
                         HostingRenewalControls(repo,hosting,state.publicGroupReceiverRenewalDays[origin],busy,::perform)
                         if(!hosting.hasApiAccess) SettingsHint("Настройте доступ к API в разделе PythonAnywhere.")
-                        else if(hosting.renewalIntervalDays!=null && !hosting.webVerified)
+                        else if(!hosting.canAutoRenew)
                             SettingsHint("Для автопродления войдите в PythonAnywhere.")
                     }
                 }

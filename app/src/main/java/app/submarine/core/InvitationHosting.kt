@@ -14,9 +14,10 @@ data class InvitationHosting(
     val apiRejected:Boolean=false
 ) {
     val hasApiAccess:Boolean get()=token.isNotBlank() && !apiRejected
+    val canAutoRenew:Boolean get()=hasApiAccess && webVerified && webCookie.isNotBlank()
     override fun toString()="InvitationHosting(origin=$origin, contactsEnabled=$contactsEnabled, groupsEnabled=$groupsEnabled, webVerified=$webVerified)"
     fun renewalDue(today:Long,expiry:Long?,now:Long):Boolean =
-        renewalIntervalDays!=null && webVerified && hasApiAccess && webCookie.isNotBlank() &&
+        renewalIntervalDays!=null && canAutoRenew &&
             expiry!=null && today>=minOf(nextRenewalDay ?: today,expiry-1) &&
             (lastRenewalAttempt==0L || now-lastRenewalAttempt>=86_400_000L)
 }

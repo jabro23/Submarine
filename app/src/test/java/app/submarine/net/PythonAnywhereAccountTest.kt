@@ -26,6 +26,11 @@ class PythonAnywhereAccountTest {
         assertTrue(value.renewalDue(109,110,now))
         assertFalse(value.copy(lastRenewalAttempt=now-1000).renewalDue(109,110,now))
         assertFalse(value.copy(webVerified=false).renewalDue(109,110,now))
+        assertTrue(value.canAutoRenew)
+        assertFalse(value.copy(token="").canAutoRenew)
+        assertFalse(value.copy(apiRejected=true).canAutoRenew)
+        assertFalse(value.copy(webVerified=false).canAutoRenew)
+        assertFalse(value.copy(webCookie="").canAutoRenew)
     }
 
     @Test fun migratedAccountStaysSignedOutAndSeparateServersRemain() {

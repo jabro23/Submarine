@@ -50,15 +50,15 @@ internal fun hostingSummary(state:VaultState):String {
 
 @Composable internal fun HostingRenewalControls(repo:Repository,settings:app.submarine.core.InvitationHosting,
     expiry:Long?,busy:Boolean,perform:(suspend ()->Unit)->Unit) {
-    Toggle("Автопродление",settings.renewalIntervalDays!=null,enabled=!busy && settings.hasApiAccess) { enabled ->
+    Toggle("Автопродление",settings.renewalIntervalDays!=null,enabled=!busy && settings.canAutoRenew) { enabled ->
         perform { repo.updateInvitationHosting(settings.origin) { it.copy(renewalIntervalDays=20.takeIf { enabled },
             nextRenewalDay=(LocalDate.now().toEpochDay()+20).takeIf { enabled }) } }
     }
-    AnimatedVisibility(settings.renewalIntervalDays!=null && settings.hasApiAccess) {
+    AnimatedVisibility(settings.renewalIntervalDays!=null && settings.canAutoRenew) {
         Column {
             var expanded by remember { mutableStateOf(false) }
             Box {
-                FilledTonalButton(onClick={expanded=true},colors=popupButtonColors()) { Text("Каждые ${settings.renewalIntervalDays} дн.") }
+                FilledTonalButton(onClick={expanded=true},enabled=!busy && settings.canAutoRenew,colors=popupButtonColors()) { Text("Каждые ${settings.renewalIntervalDays} дн.") }
                 FrostedDropdownMenu(expanded=expanded,onDismissRequest={expanded=false}) {
                     (1..30).forEach { day -> DropdownMenuItem(text={Text("$day дн.")},onClick={
                         expanded=false
@@ -166,7 +166,7 @@ internal fun hostingSummary(state:VaultState):String {
                                     token=""
                                 }}) { Text("Проверить и сохранить токен") }
                         }
-                    } else if(settings.webVerified) {
+                    } else if(settings.canAutoRenew) {
                         Text("Веб-сессия подтверждена",color=Color(0xFF4CAF70))
                         FilledTonalButton(modifier=Modifier.fillMaxWidth(),enabled=!busy,onClick={perform { client.renewHosting() }},colors=popupButtonColors()) {
                             Text("Продлить автоматически сейчас")

@@ -133,7 +133,7 @@ internal class PublicGroupJoinClient(
     private suspend fun renewHostingLocked(current:InvitationHosting) {
         val account=requireNotNull(PythonAnywhereAccount.from(current.origin))
         require(current.hasApiAccess) { "Подключите API для автопродления" }
-        require(current.webVerified && current.webCookie.isNotBlank()) { "Войдите для автопродления" }
+        require(current.canAutoRenew) { "Войдите для автопродления" }
         repo.updateInvitationHosting(current.origin) { it.copy(lastRenewalAttempt=System.currentTimeMillis()) }
         val before=expiry(account,current) ?: error("Сайт не имеет даты истечения")
         val verified=try { account.verify(current.webCookie) }

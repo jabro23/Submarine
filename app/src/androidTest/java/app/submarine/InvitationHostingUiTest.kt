@@ -79,6 +79,42 @@ class InvitationHostingUiTest {
         }
     }
 
+    @Test fun renewalToggleRequiresApiAndVerifiedWebSession() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val account=app.submarine.core.InvitationHosting("https://submarine.pythonanywhere.com")
+        val settings=androidx.compose.runtime.mutableStateOf(account)
+        fun find(node:AccessibilityNodeInfo?):AccessibilityNodeInfo? {
+            if(node==null) return null
+            if(node.isCheckable && node.text?.toString()?.contains("Автопродление")==true) return node
+            for(index in 0 until node.childCount) find(node.getChild(index))?.let { return it }
+            return null
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { screen ->
+            screen.onActivity { activity ->
+                val repo=(activity.application as SubmarineApp).repository
+                activity.setContent { MaterialTheme {
+                    app.submarine.ui.HostingRenewalControls(repo,settings.value,null,false) { }
+                } }
+            }
+            fun checkAccess(value:app.submarine.core.InvitationHosting,expected:Boolean) {
+                screen.onActivity { settings.value=value }
+                repeat(40) {
+                    val toggle=find(ins.uiAutomation.rootInActiveWindow)
+                    if(toggle!=null && toggle.isEnabled==expected) return
+                    SystemClock.sleep(100)
+                }
+                error("Unexpected auto-renew toggle state, expected enabled=$expected")
+            }
+            val api=account.copy(token="a".repeat(40))
+            val verified=api.copy(webVerified=true,webCookie="session")
+            checkAccess(account,false)
+            checkAccess(api,false)
+            checkAccess(verified,true)
+            checkAccess(verified.copy(webVerified=false,webCookie=""),false)
+            checkAccess(verified.copy(apiRejected=true),false)
+        }
+    }
+
     @Test fun restoredHostingShowsManagementInsteadOfLogin() = kotlinx.coroutines.runBlocking<Unit> {
         val ins=InstrumentationRegistry.getInstrumentation()
         val root=kotlin.io.path.createTempDirectory(ins.targetContext.cacheDir.toPath(),"hosting-ui").toFile()
