@@ -79,31 +79,37 @@ class InvitationHostingUiTest {
         }
     }
 
+    @OptIn(androidx.compose.ui.InternalComposeUiApi::class)
     @Test fun renewalToggleRequiresApiAndVerifiedWebSession() {
-        val ins=InstrumentationRegistry.getInstrumentation()
         val account=app.submarine.core.InvitationHosting("https://submarine.pythonanywhere.com")
         val settings=androidx.compose.runtime.mutableStateOf(account)
-        fun find(node:AccessibilityNodeInfo?):AccessibilityNodeInfo? {
-            if(node==null) return null
-            if(node.isCheckable && node.text?.toString()?.contains("Автопродление")==true) return node
-            for(index in 0 until node.childCount) find(node.getChild(index))?.let { return it }
-            return null
+        val root=java.util.concurrent.CompletableFuture<androidx.compose.ui.node.RootForTest>()
+        fun find(node:androidx.compose.ui.semantics.SemanticsNode):androidx.compose.ui.semantics.SemanticsNode? {
+            if(node.config.contains(androidx.compose.ui.semantics.SemanticsProperties.ToggleableState)) return node
+            return node.children.firstNotNullOfOrNull(::find)
         }
         ActivityScenario.launch(MainActivity::class.java).use { screen ->
             screen.onActivity { activity ->
                 val repo=(activity.application as SubmarineApp).repository
                 activity.setContent { MaterialTheme {
+                    val view=androidx.compose.ui.platform.LocalView.current
+                    androidx.compose.runtime.SideEffect { root.complete(view as androidx.compose.ui.node.RootForTest) }
                     app.submarine.ui.HostingRenewalControls(repo,settings.value,null,false) { }
                 } }
             }
+            val compose=root.get(5,java.util.concurrent.TimeUnit.SECONDS)
             fun checkAccess(value:app.submarine.core.InvitationHosting,expected:Boolean) {
                 screen.onActivity { settings.value=value }
                 repeat(40) {
-                    val toggle=find(ins.uiAutomation.rootInActiveWindow)
-                    if(toggle!=null && toggle.isEnabled==expected) return
+                    var enabled=false
+                    screen.onActivity {
+                        val toggle=checkNotNull(find(compose.semanticsOwner.rootSemanticsNode))
+                        enabled=!toggle.config.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled)
+                    }
+                    if(enabled==expected) return
                     SystemClock.sleep(100)
                 }
-                error("Unexpected auto-renew toggle state, expected enabled=$expected")
+                error("Auto-renewal switch did not reach enabled=$expected")
             }
             val api=account.copy(token="a".repeat(40))
             val verified=api.copy(webVerified=true,webCookie="session")
