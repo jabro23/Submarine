@@ -51,23 +51,69 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.offset
+import androidx.compose.ui.unit.constrainHeight
+
+internal class SendViewport {
+    var height by mutableIntStateOf(0)
+        private set
+    var interrupted=false
+        private set
+
+    fun start(list:LazyListState,atTail:Boolean) {
+        interrupted=false
+        height=if(atTail && !list.isScrollInProgress) list.layoutInfo.viewportSize.height else 0
+    }
+
+    fun finish():Boolean {
+        height=0
+        val resume=!interrupted
+        interrupted=false
+        return resume
+    }
+
+    fun interrupt() {
+        if(height>0) interrupted=true
+        height=0
+    }
+}
+
+@Composable internal fun rememberSendViewport(list:LazyListState,busy:Boolean):SendViewport {
+    val hold=remember(list) { SendViewport() }
+    LaunchedEffect(list) {
+        list.interactionSource.interactions.collect { event ->
+            if(event is androidx.compose.foundation.interaction.DragInteraction.Start) hold.interrupt()
+        }
+    }
+    LaunchedEffect(hold.height,busy) {
+        if(hold.height>0 && !busy) {
+            // Allow the history projection to catch up after the repository commit.
+            kotlinx.coroutines.delay(750)
+            hold.finish()
+        }
+    }
+    return hold
+}
 
 /** Apply the viewport delta in the same measure pass as the composer resize. */
-internal fun Modifier.followComposer(list: LazyListState): Modifier = layout { measurable, constraints ->
+internal fun Modifier.followComposer(list: LazyListState,tailIndex:Int=-1,hold:SendViewport?=null): Modifier = layout { measurable, constraints ->
+    val heldHeight=hold?.height ?: 0
+    val height=if(heldHeight>0) minOf(heldHeight,constraints.maxHeight) else constraints.maxHeight
     Snapshot.withoutReadObservation {
         val previous = list.layoutInfo
-        val delta = previous.viewportSize.height - constraints.maxHeight
+        val delta = previous.viewportSize.height - height
         if (delta != 0 && previous.viewportSize.height > 0 && !list.isScrollInProgress) {
             val last = previous.visibleItemsInfo.lastOrNull()
             val visibleEnd = previous.viewportEndOffset - previous.afterContentPadding
             if (last != null && last.index == previous.totalItemsCount - 1 &&
                 last.offset + last.size - visibleEnd <= 72.dp.roundToPx()) {
-                list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset + delta)
+                if(delta>0 || tailIndex<previous.totalItemsCount) {
+                    list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset + delta)
+                }
             }
         }
     }
-    val child = measurable.measure(constraints)
-    layout(child.width, child.height) { child.placeRelative(0, 0) }
+    val child = measurable.measure(constraints.copy(minHeight=minOf(constraints.minHeight,height),maxHeight=height))
+    layout(child.width, constraints.constrainHeight(child.height)) { child.placeRelative(0, 0) }
 }
 
 /** Wait until the committed message and footer belong to the measured list before jumping. */

@@ -28,6 +28,49 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MessageCheckLayoutTest {
+    @Test fun circleTimeAndHeightStayFixedWithReactionsOnBothSides() {
+        val mine=mutableStateOf(false)
+        val large=mutableStateOf(false)
+        val reacting=mutableStateOf(false)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                CompositionLocalProvider(app.submarine.ui.LocalLargeReactions provides large.value,
+                    app.submarine.ui.LocalSeparateReactions provides !large.value) {
+                    val reactions: (@androidx.compose.runtime.Composable () -> Unit)? = if(reacting.value) {
+                        { app.submarine.ui.ReactionList(mapOf("peer" to "👍"),{it}) {} }
+                    } else null
+                    app.submarine.ui.MessageReactionLayout(mine.value,reactions,inline=true) { inline ->
+                        MessageBubbleContent(Modifier.fillMaxWidth().semantics { contentDescription="circle" },
+                            6.dp,"12:34",if(mine.value) "доставлено" else null,"Галочки",
+                            mine=mine.value,floatingMetadata=true,reactions=inline) {
+                            androidx.compose.foundation.layout.Box(Modifier.size(120.dp))
+                        }
+                    }
+                }
+            } } }
+            for(outgoing in listOf(false,true)) {
+                for(big in listOf(false,true)) {
+                    scenario.onActivity { mine.value=outgoing; large.value=big; reacting.value=false }
+                    Thread.sleep(450)
+                    val initial=bounds("circle").height()
+                    val timeBefore=bounds("12:34")
+                    scenario.onActivity { reacting.value=true }
+                    Thread.sleep(550)
+                    val time=bounds("12:34")
+                    val emoji=bounds("👍")
+                    assertTrue(kotlin.math.abs(time.centerY()-emoji.centerY())<=2)
+                    assertEquals(outgoing,emoji.right<time.left)
+                    assertEquals(timeBefore, time)
+                    assertEquals(initial,bounds("circle").height())
+                    scenario.onActivity { reacting.value=false }
+                    Thread.sleep(450)
+                    assertEquals(initial,bounds("circle").height())
+                    assertEquals(timeBefore,bounds("12:34"))
+                }
+            }
+        }
+    }
+
     @Test fun separateReactionsAnimateBothDimensionsWithoutResizingMessage() {
         val reactions=mutableStateOf("")
         val heights=mutableListOf<Int>()
@@ -180,7 +223,7 @@ class MessageCheckLayoutTest {
     }
 
     @OptIn(androidx.compose.ui.InternalComposeUiApi::class)
-    @Test fun localAlbumStatusesFitUnderEachPhotoAtLargeFontSize() = kotlinx.coroutines.runBlocking<Unit> {
+    @Test fun localAlbumStatusFitsOnceAtLargeFontSize() = kotlinx.coroutines.runBlocking<Unit> {
         val ins=InstrumentationRegistry.getInstrumentation()
         val root=kotlin.io.path.createTempDirectory(ins.targetContext.cacheDir.toPath(),"saved-album").toFile()
         val context=object:android.content.ContextWrapper(ins.targetContext) { override fun getFilesDir()=root }
@@ -216,51 +259,83 @@ class MessageCheckLayoutTest {
                         }
                         inspect(composeView.semanticsOwner.rootSemanticsNode)
                     }
-                    if(results.size==2) break
+                    if(results.size==1) break
                 }
-                assertEquals(2,results.size)
-                assertTrue(results.all { !it.hasVisualOverflow })
+                assertEquals(1,results.size)
+                assertTrue("Local status must fit: $results",results.all { !it.hasVisualOverflow })
             }
         } finally { root.deleteRecursively() }
     }
 
-    @Test fun expandedAlbumHasIndividualStatusesAndOneClock() = kotlinx.coroutines.runBlocking<Unit> {
+    @Test fun expandedAlbumHasSharedStatusAndOneClock() = kotlinx.coroutines.runBlocking<Unit> {
         val ins=InstrumentationRegistry.getInstrumentation()
         val root=kotlin.io.path.createTempDirectory(ins.targetContext.cacheDir.toPath(),"album-layout").toFile()
         val context=object:android.content.ContextWrapper(ins.targetContext) { override fun getFilesDir()=root }
         try {
             val repo=app.submarine.data.Repository(context).also { it.load() }
             val time=System.currentTimeMillis()
-            val first=app.submarine.core.Event(chatId="peer",origin=repo.identity.id,timestamp=time,albumId="album",text="Первое")
+            val photo=app.submarine.core.Attachment(app.submarine.core.newId(),"first.jpg","image/jpeg",1,"a".repeat(64))
+            val first=app.submarine.core.Event(chatId="peer",origin=repo.identity.id,timestamp=time,albumId="album",
+                text="Первое",attachment=photo)
             val a=app.submarine.core.Message(first,first.text,false,false,true,true)
-            val b=a.copy(base=first.copy(id=app.submarine.core.newId(),timestamp=time+60000),text="Второе",delivered=false,read=false)
+            val second=photo.copy(id=app.submarine.core.newId(),name="second.jpg",sha256="b".repeat(64))
+            val b=a.copy(base=first.copy(id=app.submarine.core.newId(),timestamp=time+60000,attachment=second),
+                text="",delivered=false,read=false)
             val reacted=mutableStateOf(false)
+            val separate=mutableStateOf(true)
+            val narrow=mutableStateOf(false)
             val captionText=mutableStateOf(first.text)
             val formatter=java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault())
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { activity -> activity.setContent { MaterialTheme {
                     val density=androidx.compose.ui.platform.LocalDensity.current
-                    CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density,1.8f)) {
+                    CompositionLocalProvider(
+                        app.submarine.ui.LocalSeparateReactions provides separate.value,
+                        androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density,1.8f)
+                    ) {
                         val edited=captionText.value!=first.text
-                        val caption=a.copy(text=captionText.value,edited=edited,textEdited=edited)
-                        app.submarine.ui.AlbumBubble(repo,listOf(caption,if(reacted.value) b.copy(reactions=mapOf("peer" to "👍")) else b),true,{},{},{},{},mode="Расширенный",commonDelivery="в очереди")
+                        val reactions=if(reacted.value) mapOf("peer" to "👍") else emptyMap()
+                        val caption=a.copy(text=captionText.value,edited=edited,textEdited=edited,reactions=reactions)
+                        app.submarine.ui.AlbumBubble(repo,listOf(caption,b.copy(reactions=reactions)),false,
+                            {},{},{},{},mode=if(narrow.value) "Расширенный" else "Галочки",
+                            modifier=Modifier.widthIn(max=if(narrow.value) 135.dp else 290.dp)
+                                .semantics { contentDescription="album" },commonDelivery="в очереди")
                     }
                 } } }
-                val read=bounds("прочитано")
                 val queued=bounds("в очереди")
                 val caption=bounds("Первое")
                 val clock=bounds(formatter.format(java.util.Date(time)))
-                assertTrue(read.right<=queued.left)
-                assertTrue(caption.top>=maxOf(read.bottom,queued.bottom))
+                assertTrue("The status must follow the caption: status=$queued caption=$caption",queued.centerY()>caption.centerY())
                 assertTrue("The clock is below the caption: caption=$caption clock=$clock",clock.centerY()>caption.centerY())
+                for(mode in listOf(true,false)) {
+                    scenario.onActivity { separate.value=mode }
+                    Thread.sleep(400)
+                    val before=bounds("album")
+                    val timeBefore=bounds(formatter.format(java.util.Date(time)))
+                    scenario.onActivity { reacted.value=true }
+                    Thread.sleep(500)
+                    assertEquals(timeBefore,bounds(formatter.format(java.util.Date(time))))
+                    val emoji=bounds("👍")
+                    if(mode) assertTrue(emoji.top>=timeBefore.bottom)
+                    else {
+                        assertTrue(emoji.right<timeBefore.left)
+                        assertTrue(kotlin.math.abs(emoji.centerY()-timeBefore.centerY())<=2)
+                        assertEquals(before.height(),bounds("album").height())
+                    }
+                    scenario.onActivity { reacted.value=false }
+                    Thread.sleep(500)
+                    assertEquals(before,bounds("album"))
+                    assertNull(find(ins.uiAutomation.rootInActiveWindow,"👍"))
+                }
+                scenario.onActivity { narrow.value=true }
+                Thread.sleep(400)
+                val narrowHeight=bounds("album").height()
                 scenario.onActivity { reacted.value=true }
                 Thread.sleep(500)
-                assertEquals(clock,bounds(formatter.format(java.util.Date(time))))
-                assertTrue(bounds("👍").top>clock.bottom)
-                assertTrue(bounds("Фото №2").right<=bounds("👍").left)
-                scenario.onActivity { reacted.value=false }
+                assertTrue(bounds("👍").top>=bounds(formatter.format(java.util.Date(time))).bottom)
+                assertTrue(bounds("album").height()>narrowHeight)
+                scenario.onActivity { reacted.value=false; narrow.value=false }
                 Thread.sleep(500)
-                assertEquals(clock,bounds(formatter.format(java.util.Date(time))))
                 assertNull(find(ins.uiAutomation.rootInActiveWindow,formatter.format(java.util.Date(time+60000))))
                 scenario.onActivity { captionText.value="Новая подпись" }
                 val editedCaption=bounds("Новая подпись")
@@ -269,7 +344,7 @@ class MessageCheckLayoutTest {
                     editedMarker.centerY()>editedCaption.centerY())
                 scenario.onActivity { captionText.value="" }
                 Thread.sleep(350)
-                assertTrue(bounds("Изменено").top>=maxOf(bounds("прочитано").bottom,bounds("в очереди").bottom))
+                assertTrue(bounds("Изменено").right<=bounds("в очереди").left)
             }
         } finally { root.deleteRecursively() }
     }
@@ -505,7 +580,8 @@ class MessageCheckLayoutTest {
             val heightBefore=bounds("bubble").height()
             scenario.onActivity { reacting.value=true }
             Thread.sleep(400)
-            val reaction=bounds("👍 2")
+            val reaction=bounds("👍")
+            assertTrue(reaction.right<=bounds("2").left)
             assertTrue(heightBefore<bounds("bubble").height())
             assertEquals(bodyBefore.top,bounds("я").top)
             val clock=bounds("12:34")

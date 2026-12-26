@@ -508,7 +508,9 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                     var draft by rememberChatDraft(repo,group.id)
                     if(group.invited) {
                         val publicJoin=state.outgoingGroupJoins.firstOrNull { it.descriptor.group==group.id && !it.declined }
-                        val joining=remember(state.events,group.id,group.relayAccepted) { state.groupJoinRequested(group,repo.identity.id) }
+                        val joining=state.groupJoinRequested(group,repo.identity.id)
+                        var submitting by remember(group.id) { mutableStateOf(false) }
+                        LaunchedEffect(joining) { if(joining) submitting=false }
                         Box(Modifier.fillMaxSize().windowInsetsPadding(bottomInsets).padding(24.dp),contentAlignment=Alignment.Center) {
                             Surface(shape=RoundedCornerShape(32.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh) {
                                 Column(Modifier.fillMaxWidth().padding(24.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(14.dp)) {
@@ -517,7 +519,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                     Text(if(publicJoin!=null) "Администратор: ${publicJoin.descriptor.admin.name}"
                                         else stringResource(LocalizedStrings.ui_you_re_invited)+name(group.admin),
                                         style=MaterialTheme.typography.bodyMedium)
-                                    androidx.compose.animation.AnimatedContent(joining,Modifier.fillMaxWidth(),
+                                    androidx.compose.animation.AnimatedContent(joining || submitting,Modifier.fillMaxWidth(),
                                         label="Invitation confirmation",transitionSpec={
                                             (fadeIn(tween(220)) togetherWith fadeOut(tween(180))).using(
                                                 SizeTransform(clip=true) { _,_ -> tween(240) })
@@ -527,12 +529,21 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                                 Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically,
                                                     horizontalArrangement=Arrangement.spacedBy(10.dp,Alignment.CenterHorizontally)) {
                                                     WaitingWave()
-                                                    Text(if(publicJoin!=null && !publicJoin.submitted) "Отправляем заявку"
+                                                    Text(if(!joining || publicJoin!=null && !publicJoin.submitted) "Отправляем заявку"
                                                         else stringResource(LocalizedStrings.ui_waiting_for_confirmation))
                                                 }
                                             }
                                         } else Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                                            Button(modifier=Modifier.fillMaxWidth(),enabled=!busy,onClick={run {repo.groupAction(group.id,"join")}}) {
+                                            Button(modifier=Modifier.fillMaxWidth(),enabled=!busy && !submitting,onClick={
+                                                submitting=true
+                                                run {
+                                                    try { repo.groupAction(group.id,"join") }
+                                                    catch(error:Exception) {
+                                                        submitting=false
+                                                        throw error
+                                                    }
+                                                }
+                                            }) {
                                                 Text(stringResource(LocalizedStrings.ui_join_a_group))
                                             }
                                             FilledTonalButton(modifier=Modifier.fillMaxWidth(),enabled=!busy,
@@ -563,6 +574,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                         val position=rememberChatScrollPosition(scrollKey,
                             remember(timeline){ timeline.map(::groupTimelineKey) },openingIndex)
                         val chatList=position.list
+                        val sendViewport=rememberSendViewport(chatList,busy)
                         val measurements=rememberChatMeasurements(repo.identity.id,group.id,"group",state.showEachMessageTime)
                         val displayedWidths=measurements.displayed
                         val lineIndexes=remember(group.lines) { group.lines.mapIndexed { index,line -> line.id to index }.toMap() }
@@ -927,7 +939,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                             }
                             val newReactions=offscreenReactions(repo,group.id,scroll,
                                 pendingReactions.filter { it.message in timelineIndexes },
-                                section==GroupSection.Chat && !leaving && !pins.listing,historyTopOverlap,bottomOverlap) { key ->
+                                section==GroupSection.Chat && !leaving && !pins.listing && chosen.isEmpty(),historyTopOverlap,bottomOverlap) { key ->
                                 reactionRows[key].orEmpty().map { it.id }
                             }
                             val delayedAttachments=rememberDelayedAttachments(group.id,selected.isEmpty() && !pins.listing,
@@ -995,11 +1007,13 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 val added=group.lines.filter { it.id !in knownIds && !it.system }
                                 knownIds=lineIndexes.keys.toSet()
                                 if(added.any { it.author==repo.identity.id }) {
+                                    if(!sendViewport.finish()) return@LaunchedEffect
                                     pins.close()
                                     expandingRadio=null
+                                    val wasFollowing=follow
                                     follow=true
                                     pendingNew=emptySet()
-                                    scrollRequest++
+                                    if(!wasFollowing) scrollRequest++
                                 } else {
                                     pendingNew=if(follow && pins.selected==null && !pins.listing) emptySet()
                                         else pendingNew.intersect(knownIds)+added.map { it.id }
@@ -1028,11 +1042,11 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 .captureScrolledBackdrop(scrolledBackdrop,header=headerEdge.takeIf { overlap>=52.dp && !deepFloatingHeader }) {
                                     requestNoticeBounds.takeIf { noticeVisible }
                                 }
-                                .trackCircleScrollSelection(circleScrollSelection).revealMeasuredHistory(scroll).followComposer(scroll)
+                                .trackCircleScrollSelection(circleScrollSelection).revealMeasuredHistory(scroll).followComposer(scroll,tailIndex,sendViewport)
                                 .replySwipeHistory(replyMotion)
                                 .scrollDecoration(scroll,true,topFade=historyTopOverlap,
                                     bottomFade=bottomOverlap.takeIf { it>0.dp } ?: 22.dp,
-                                    topFadePlateau=0f,bottomFadePlateau=if(bottomOverlap>0.dp) 0f else .44f),
+                                    topFadePlateau=0f,bottomFadePlateau=if(bottomOverlap>0.dp) 0f else .44f,smoothBottom=true),
                                 state=scroll,overscrollEffect=historyOverscroll,contentPadding=PaddingValues(
                                     start=12.dp,end=12.dp,top=12.dp+historyTopOverlap,bottom=12.dp+bottomOverlap+jumpInset)) { itemsIndexed(timeline,key={_,row -> groupTimelineKey(row)},contentType={ _,row ->
                                     when {
@@ -1072,7 +1086,6 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                             mode=state.deliveryMode,modifier=measure,highlight=pins.highlight,mine=mine,
                                             deliveryFor={ stages[it.base.id]?.label },sendingFor={ sending(it.base.id) },
                                             commonDelivery=row.mapNotNull { stages[it.id] }.minOrNull()?.label,
-                                            reactionAction={ message,emoji -> toggleReaction(group.id,message.base.id,emoji) },
                                             actorName=::name,captionMessageId=row.firstOrNull { it.album?.position==0 }?.id,headerEdge=bubbleShadeEdge,
                                             bubbleTint=if(mine) state.outgoingBubbleTint else state.incomingBubbleTint,
                                             swipeReply=if(selected.isEmpty() && editingLine==null) { message -> row.firstOrNull { it.id==message.base.id }?.let(::beginReply) } else null,
@@ -1118,7 +1131,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 val bubbleBackdrop=if(bareCircle) Modifier else Modifier.messageHeaderShade(bubbleShadeEdge,shape).messageBackdrop(shape,joinAbove,joinBelow,joinedBubble)
                                 val reactions=group.reactions[line.id].orEmpty()
                                 CompositionLocalProvider(LocalMessageSurface provides messageColor, LocalBubbleTint provides (if(mine) state.outgoingBubbleTint else state.incomingBubbleTint)) {
-                                MessageReactionLayout(mine,if(reactions.isEmpty()) null else { { ReactionList(reactions,::name,photo={ actor -> if(actor==repo.identity.id) repo.state.value.avatar else repo.state.value.peers.find {it.id==actor}?.avatar.orEmpty() },visible=rowVisible) { emoji -> toggleReaction(group.id,line.id,emoji) } } }) { inlineReactions ->
+                                MessageReactionLayout(mine,if(reactions.isEmpty()) null else { { ReactionList(reactions,::name,photo={ actor -> if(actor==repo.identity.id) repo.state.value.avatar else repo.state.value.peers.find {it.id==actor}?.avatar.orEmpty() },visible=rowVisible) { emoji -> toggleReaction(group.id,line.id,emoji) } } },inline=bareCircle) { inlineReactions ->
                                 Surface(modifier=measure.widthIn(max=290.dp).replySwipe(mine,if(selected.isEmpty() && editingLine==null) { { beginReply(line) } } else null,replyMotion,run?.let { group.lines[it.first].id }).then(bubbleBackdrop).clip(shape).flashPin(pins.highlight==line.id).combinedClickable(
                                     interactionSource=null,indication=messageIndication,onClick={if(selected.isEmpty()) chosen=line.id else toggleLine(line.id)},
                                     onLongClick={toggleLine(line.id)}),shape=shape,border=if(line.id in selected) BorderStroke(1.5.dp,MaterialTheme.colorScheme.primary) else null,color=if(bareCircle) androidx.compose.ui.graphics.Color.Transparent else messageTint(if(line.id in selected) MaterialTheme.colorScheme.primaryContainer else messageColor)) {
@@ -1134,7 +1147,9 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                             spacing=4.dp,timestamp=if(tightBottom) null else remember(line.time) {java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault()).format(java.util.Date(line.time))},
                                             delivery=if(!mine) null else stages[line.id]?.label,mode=state.deliveryMode,mine=mine,edited=group.lineChanges[line.id]?.text!=null,
                                             transportHistory=if(!tightBottom && !state.showEachMessageTime && run!=null)
-                                                run.flatMap { routeMarkers(group.lines[it].id) }.distinct() else routeMarkers(line.id),
+                                                confirmedRunRoutes(routeMarkers(line.id)) {
+                                                    run.flatMap { routeMarkers(group.lines[it].id) }
+                                                } else routeMarkers(line.id),
                                             showTransport=state.showDirectDeliveryIndicator,
                                             saveGif=null,
                                             reactions=inlineReactions
@@ -1204,9 +1219,8 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                 val single=picked.singleOrNull()
                 val copyText=remember(picked) { selectedMessageText(picked.asSequence().filterNot { it.system }.map { it.text }) }
                 val canEdit=single?.author==repo.identity.id && single?.attachment?.isVideoCircle!=true
-                val slots=listOf(single!=null,copyText.isNotEmpty(),group!=null,canEdit).count { it }
-                Column(Modifier.align(Alignment.TopCenter),horizontalAlignment=Alignment.CenterHorizontally) {
-                SelectionHeaderExtension(selected.size,group?.lines?.size ?: 0,slots,{selected=emptySet()},delete={
+                Box(Modifier.align(Alignment.TopCenter).zIndex(2f)) {
+                SelectionHeaderExtension(selected.size,group?.lines?.size ?: 0,{selected=emptySet()},delete={
                     group?.let { removingLines=it.lines.filter { line -> line.id in selected } }
                 },showLabels=state.showMessageActionLabels,actions={
                     if(group!=null) {
@@ -1218,6 +1232,8 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                         }
                     }
                 })
+                }
+                Column(Modifier.align(Alignment.TopCenter),horizontalAlignment=Alignment.CenterHorizontally) {
                 HistoryScrollDate(scroll,Modifier.padding(top=6.dp),
                     hidden=autoScrolling || historySearch || pins.listing || editingLine!=null) { index ->
                     timeline.getOrNull(index)?.firstOrNull()?.time
@@ -1244,7 +1260,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                     }
                                 }
                                 ConversationJumpButtons(showLatest,pendingNew.size,compact=hasBanner,reactionCount=newReactions.size,
-                                    showReactions=!leaving && !pins.listing && selected.isEmpty(),reactionsEnabled=pins.temporaryTarget==null,
+                                    showReactions=!leaving && !pins.listing && selected.isEmpty(),reactionsEnabled=chosen.isEmpty() && pins.temporaryTarget==null,
                                     modifier=Modifier.align(Alignment.BottomEnd),attachmentCount=delayedAttachments.size,jumpToAttachment={
                                         delayedAttachments.firstOrNull()?.let { hint -> timelineIndexes[hint.id]?.let { pins.reveal(hint.id,it) } }
                                     },jumpToReaction={
@@ -1276,13 +1292,14 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                             }
                             }
                             MessageComposer(group.id,draft,{draft=it},false,reply?.let {radiogramPreview(it.text).ifBlank {it.attachment?.name.orEmpty()}}.orEmpty(),attachments,busy,{if(reply!=null) reply=null else attachments=emptyList()},{picking=true},{ radio ->
+                                sendViewport.start(chatList,follow && pins.selected==null && !pins.listing)
                                 val outgoing=draft; val files=attachments
                                 remindDiskSignIn()
                                 run {
                                     repo.sendGroup(group.id,outgoing,files,reply?.id,radiogram=radio)
                                     reply=null; draft=""; attachments=emptyList()
                                 }
-                            },limit=3000,repo=repo,groupMacros=true,onVideoRecordingChanged={recordingCircle=it},showDraftOverlay=false,showReplyOverlay=false,panelOpacity=if(hasWallpaper) state.conversationPanelOpacity else 0f,sendCircle={ file ->
+                            },limit=3000,repo=repo,groupMacros=true,replyId=reply?.id,onVideoRecordingChanged={recordingCircle=it},showDraftOverlay=false,showReplyOverlay=false,panelOpacity=if(hasWallpaper) state.conversationPanelOpacity else 0f,sendCircle={ file ->
                                 remindDiskSignIn()
                                 try { repo.sendGroup(group.id,"",listOf(file)) }
                                 catch(e:GroupRouteNotReady) {
@@ -1565,8 +1582,8 @@ private fun GroupProposalStatus.label()=when(this) {
     Surface(shape=RoundedCornerShape(12.dp),color=MaterialTheme.colorScheme.surfaceVariant,modifier=Modifier.clickable(onClick=jump)) {
         Row(Modifier.padding(8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             if(original!=null) ReplyAttachmentThumbnail(repo,original.attachmentOwner(group),original.attachment,visible)
-            Column {
-                Text(author,style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)
+            Column(Modifier.weight(1f,fill=false).width(IntrinsicSize.Max)) {
+                QuotedAuthor(author)
                 Text(original?.attachment?.let { chatPreview(reference.excerpt,it) } ?: reference.excerpt.ifBlank { reference.attachmentName },maxLines=2,overflow=TextOverflow.Ellipsis)
             }
         }

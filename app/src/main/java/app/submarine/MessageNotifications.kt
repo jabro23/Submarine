@@ -165,6 +165,7 @@ object MessageNotifications {
                 message.base.attachment?.let { file ->
                     if(isNotEmpty()) append("\n")
                     append(when {
+                        file.mime=="audio/x-submarine-voice" -> context.getString(R.string.ui_voice_message)
                         file.isVideoCircle -> context.getString(R.string.ui_video_message)
                         file.mime=="image/gif" -> "GIF"
                         file.mime.startsWith("image/") -> context.getString(R.string.notification_photo)
@@ -197,7 +198,11 @@ object MessageNotifications {
             post(group.id,group.title,unread.map { it.id }+proposals.map { it.id }+listOfNotNull(relayInvite),
                 headline,group=true,canReply=unread.isNotEmpty()) {
                 (unread.map { line ->
-                    PreviewLine(line.name,(if(radiogramText(line.text)!=null) "Радиограмма" else line.text).ifBlank { line.attachment?.name ?: context.getString(R.string.extra_message) }.take(1000),line.time)
+                    PreviewLine(line.name,(if(radiogramText(line.text)!=null) "Радиограмма" else line.text).ifBlank { when {
+                        line.attachment?.isVideoCircle==true -> context.getString(R.string.ui_video_message)
+                        line.attachment?.mime=="audio/x-submarine-voice" -> context.getString(R.string.ui_voice_message)
+                        else -> line.attachment?.name ?: context.getString(R.string.extra_message)
+                    } }.take(1000),line.time)
                 }+proposals.map { request ->
                     PreviewLine(group.contactApplicantName(request.proposer),
                         context.getString(R.string.group_proposal_notification,request.name),request.updatedAt)

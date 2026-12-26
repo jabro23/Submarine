@@ -465,10 +465,12 @@ class MainActivity : ComponentActivity() {
         }
     }
     fun copy(value: String) { (context.getSystemService(ClipboardManager::class.java)).setPrimaryClip(ClipData.newPlainText("Submarine",value)); action { snack.showSnackbar("Приглашение скопировано") } }
+    var notificationFolderTarget by rememberSaveable { mutableStateOf<String?>(null) }
     val notificationGroup=state.groups.any { it.id==requestedChat && !it.closed }
     val notificationPeer=state.peers.any { it.id==requestedChat }
     LaunchedEffect(requestedChat,ready,notificationGroup,notificationPeer) {
         if(!ready || requestedChat==null || !notificationGroup && !notificationPeer) return@LaunchedEffect
+        notificationFolderTarget=if(notificationGroup) "group-$requestedChat" else requestedChat
         groupPage=requestedChat.takeIf { notificationGroup }
         groupApplications=requestedChat.takeIf { notificationGroup && requestedGroupApplications }
         chat=requestedChat.takeIf { !notificationGroup }
@@ -831,7 +833,15 @@ class MainActivity : ComponentActivity() {
         }
         if(screenId==null) {
             val settingsCover=animateFloatAsState(if(tab=="chats") 0f else 1f,tween(300),label="Settings background")
-            Box(Modifier.matchParentSize().drawBehind { drawRect(colors.background,alpha=settingsCover.value) })
+            if(tab!="chats" || settingsCover.value>0f) {
+                val themeKey="$OCEAN_WALLPAPER/${state.themePalette}"
+                val themeWallpaper=if(listWallpaperKey==themeKey) listWallpaper else
+                    rememberLoadedWallpaper(repo,themeKey,eagerPreview=true)
+                Box(Modifier.matchParentSize().graphicsLayer { alpha=settingsCover.value }) {
+                    SceneWallpaper(themeWallpaper,brightness=.80f,oceanBase=true,blurRadius=0f)
+                    Box(Modifier.matchParentSize().background(colors.background.copy(alpha=.78f)))
+                }
+            }
         }
         val screenInsets=if(screenId!=null) WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
             else ScaffoldDefaults.contentWindowInsets.union(WindowInsets.displayCutout)
@@ -979,6 +989,7 @@ class MainActivity : ComponentActivity() {
                         showContactMarks=contactMarksRequest?.takeIf { isCurrentChat && requestedHistory!=null && it.first==chat }?.second,
                         onContactMarksShown={ contactMarksRequest=null },
                         showAudioPlayer=dialogSettled && isCurrentChat && groupPage==null,
+                        messageMenuOpen=isCurrentChat && messageMenu!=null,
                         readingVisible=isCurrentChat && groupPage==null && media==null && !callScreenVisible && messageMenu==null && !attachmentSheet && editHost==null && attachmentLibrary==null && confirmDelete==null,
                         preparing=preparing && oversized==null,clearAttachments={selectedFiles=emptyList()},discardAttachment={ voice -> selectedFiles=selectedFiles.filterNot { it.id==voice.id } },
                         sendCircle={ file ->
@@ -1018,7 +1029,7 @@ class MainActivity : ComponentActivity() {
                     }
                 } else when(destination.first) {
                     "chats" -> {
-                        ChatsScreen(repo,state,links,serviceAccess,networkStatus,onChat = ::chooseRecipient,forwarding = forwarding,forwardingBusy = forwardingBusy,cancelForward = ::cancelForward,add = { folder -> addingToFolder=folder; if(folder==null) addChoice=true else invite=true },openGroup=::openGroup,dive = { dive = true },network = { tab = "network" },listContentBackdrop=listContentBackdrop,contactHistories=contactHistories,navigationInset=padding.calculateBottomPadding(),unreadJump=unreadJump,
+                        ChatsScreen(repo,state,links,serviceAccess,networkStatus,notificationFolderTarget=notificationFolderTarget,consumeFolderTarget={notificationFolderTarget=null},onChat = ::chooseRecipient,forwarding = forwarding,forwardingBusy = forwardingBusy,cancelForward = ::cancelForward,add = { folder -> addingToFolder=folder; if(folder==null) addChoice=true else invite=true },openGroup=::openGroup,dive = { dive = true },network = { tab = "network" },listContentBackdrop=listContentBackdrop,contactHistories=contactHistories,navigationInset=padding.calculateBottomPadding(),unreadJump=unreadJump,
                             openPublicApplications={ id -> openGroup(id); groupApplications=id },
                             openSidebarGroup=groupPage.takeIf { splitLayout && tab=="chats" },
                             audioHeaderActive=tab=="chats" && (splitLayout || (groupPage==null && shownChat==null)),
@@ -1555,7 +1566,7 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable private fun ChatsScreen(repo: Repository,state: VaultState,links: Map<String,LinkState>,serviceAccess: ServiceAccess,networkStatus: app.submarine.net.NetworkStatus,onChat: (String)->Unit,forwarding: List<Message>?,forwardingBusy: Boolean,cancelForward: ()->Unit,add: (String?)->Unit,openGroup:(String)->Unit,dive: ()->Unit,network: ()->Unit,listContentBackdrop:ScrolledBackdrop?,contactHistories:androidx.compose.runtime.State<Map<String,ContactHistorySummary>?>,navigationInset:androidx.compose.ui.unit.Dp,unreadJump:UnreadChatJump,
-    openPublicApplications:(String)->Unit,openSidebarGroup:String?,audioHeaderActive:Boolean,onPortholeBounds:(Rect?)->Unit,scrollState:LazyListState?=null) {
+    notificationFolderTarget:String?,consumeFolderTarget:()->Unit,openPublicApplications:(String)->Unit,openSidebarGroup:String?,audioHeaderActive:Boolean,onPortholeBounds:(Rect?)->Unit,scrollState:LazyListState?=null) {
     val orderScope=rememberCoroutineScope()
     var ordering by remember { mutableStateOf(false) }
     var ordered by remember { mutableStateOf(emptyList<String>()) }
@@ -1582,6 +1593,11 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
     var selectedFolder by rememberSaveable { mutableStateOf<String?>(null) }
     var folderEditor by rememberSaveable { mutableStateOf<String?>(null) }
     val showFolders=state.showContactFolders && forwarding==null
+    LaunchedEffect(notificationFolderTarget,showFolders) {
+        val target=notificationFolderTarget ?: return@LaunchedEffect
+        if(showFolders) selectedFolder=state.contactFolders.firstOrNull { target in it.members }?.id
+        consumeFolderTarget()
+    }
     val currentFolder=state.contactFolders.firstOrNull { it.id==selectedFolder }
     val assigned=remember(state.contactFolders) { state.contactFolders.flatMap { it.members }.toSet() }
     val visibleChats=when {

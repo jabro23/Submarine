@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.foundation.border
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -208,7 +209,10 @@ private val videoToolBackground=Color(0xFF19282D)
     val requestClose by rememberUpdatedState(close)
     var rotated by remember { mutableStateOf(false) }
     var controls by remember { mutableStateOf(true) }
-    var aspect by remember { mutableFloatStateOf(16f/9) }
+    var aspect by remember(file.sha256) {
+        val dimensions=repo.attachmentCache.peekPreviewDimensions(message.base.origin,file)
+        mutableFloatStateOf(dimensions?.let { it.width.toFloat()/it.height } ?: 16f/9)
+    }
     var position by remember { mutableIntStateOf(0) }
     var duration by remember { mutableIntStateOf(0) }
     var seekPending by remember(player) { mutableStateOf(false) }
@@ -378,7 +382,15 @@ private val videoToolBackground=Color(0xFF19282D)
         if(covering) obstacles?.coveredVideo=id
         onDispose { if(covering && obstacles?.coveredVideo==id) obstacles.coveredVideo=null }
     }
-    val targetWidth=with(density) { attached?.width?.toDp()?.coerceAtLeast(140.dp) ?: 244.dp }
+    val availableHeight=if(overlayBottom>0f) with(density) {
+        ((overlayBottom-topLimit).toDp()-restingBottom-6.dp).coerceAtLeast(0.dp)
+    } else 340.dp
+    val preferredWidth=with(density) { attached?.width?.toDp()?.coerceAtLeast(140.dp) ?: 244.dp }
+    val compactWidthLimit=with(density) { (overlayRight-overlayLeft).toDp()-16.dp }
+    val widthLimit=if(compactWidthLimit>0.dp) minOf(preferredWidth,compactWidthLimit) else preferredWidth
+    val heightLimit=minOf(availableHeight,if(attached!=null) 340.dp else 290.dp)
+    val targetWidth=minOf(widthLimit,heightLimit*aspect)
+    val targetHeight=targetWidth/aspect
     val compactWidth by animateDpAsState(targetWidth,tween(220),label="video width")
     val targetSide=with(density) {
         val padding=if(onLeft) attached?.let { it.left-overlayLeft } else attached?.let { overlayRight-it.right }
@@ -386,12 +398,6 @@ private val videoToolBackground=Color(0xFF19282D)
         (padding?.toDp() ?: 8.dp).coerceIn(8.dp,room)
     }
     val compactSide by animateDpAsState(targetSide,tween(220),label="video horizontal position")
-    val idealHeight=if(attached!=null) with(density) {
-        maxOf(attached.height.toDp(),(targetWidth/aspect.coerceAtLeast(.4f)).coerceAtMost(290.dp))
-    } else 164.dp
-    val availableHeight=if(overlayBottom>0f) with(density) { ((overlayBottom-topLimit).toDp()-restingBottom-6.dp).coerceAtLeast(0.dp) }
-        else idealHeight
-    val targetHeight=minOf(idealHeight,availableHeight)
     val compactHeight by animateDpAsState(targetHeight,tween(220),label="video height")
     val targetBottom=with(density) {
         val gap=8.dp.toPx()
@@ -402,8 +408,8 @@ private val videoToolBackground=Color(0xFF19282D)
         val chosenBottom=if(anchor!=null) {
             (anchor.center.y+height/2f).coerceIn(highestBottom,lowestBottom)
         } else {
-            val left=if(onLeft) overlayLeft+gap else overlayRight-gap-244.dp.toPx()
-            val resting=Rect(left,lowestBottom-height,left+244.dp.toPx(),lowestBottom)
+            val left=if(onLeft) overlayLeft+gap else overlayRight-gap-targetWidth.toPx()
+            val resting=Rect(left,lowestBottom-height,left+targetWidth.toPx(),lowestBottom)
             val last=obstacles?.lastMessage
             if(last!=null && resting.overlaps(last)) (last.top-gap).coerceIn(highestBottom,lowestBottom) else lowestBottom
         }
@@ -436,6 +442,8 @@ private val videoToolBackground=Color(0xFF19282D)
                 videoWidth,videoWidth/aspect,{angle},Modifier.matchParentSize())
             Box(Modifier.requiredSize(width,height).graphicsLayer { rotationZ=angle; alpha=opacity }
                 .background(if(circle) Color.Transparent else Color.Black),contentAlignment=Alignment.Center) {
+            val circleAccent=portholeAccent(if(onLeft) settings.incomingBubbleTint else settings.outgoingBubbleTint)
+            if(circle) Box(Modifier.size(circleSide).circleShadow(7.dp))
             Box(if(circle) Modifier.size(circleSide).onGloballyPositioned {
                 val origin=it.localToScreen(Offset.Zero)
                 val end=it.localToScreen(Offset(it.size.width.toFloat(),it.size.height.toFloat()))
@@ -474,7 +482,7 @@ private val videoToolBackground=Color(0xFF19282D)
             }
             if(porthole!=null) {
                 VideoPorthole(porthole,Modifier.fillMaxSize(),if(onLeft) settings.incomingBubbleTint else settings.outgoingBubbleTint)
-                if(ready) CirclePlaybackProgress(position,duration,playing,porthole.rimFraction,Modifier.fillMaxSize(),::seek)
+                if(ready) CirclePlaybackProgress(position,duration,playing,porthole.rimFraction,circleAccent,Modifier.fillMaxSize(),::seek)
             }
             if(!ready && !failed) CircularProgressIndicator()
             if(failed) TextButton(onClick=external) { Text(stringResource(LocalizedStrings.ui_open_in_another_player)) }
@@ -486,8 +494,8 @@ private val videoToolBackground=Color(0xFF19282D)
                     modifier=Modifier.align(Alignment.Center).offset(x=distance,y=-distance),
                     enter=fadeIn(tween(160))+scaleIn(initialScale=.8f),exit=fadeOut(tween(150))+scaleOut(targetScale=.8f)) {
                     FilledTonalIconButton(onClick=closePlayer,
-                        modifier=Modifier.size(buttonSize).border(1.dp,Color.White.copy(alpha=.24f),CircleShape),
-                        colors=IconButtonDefaults.filledTonalIconButtonColors(containerColor=videoToolBackground,contentColor=Color.White)) {
+                        modifier=Modifier.size(buttonSize).circleShadow(5.dp).border(1.dp,Color.White.copy(alpha=.24f),CircleShape),
+                        colors=IconButtonDefaults.filledTonalIconButtonColors(containerColor=lerp(videoToolBackground,circleAccent,.46f),contentColor=Color.White)) {
                         Icon(Icons.Rounded.Close,stringResource(LocalizedStrings.ui_close_the_video_circle),Modifier.size(20.dp))
                     }
                 }
@@ -585,8 +593,20 @@ private val videoToolBackground=Color(0xFF19282D)
     }
 }
 
+private fun Modifier.circleShadow(blur:Dp):Modifier = drawBehind {
+    val radius=size.minDimension/2f
+    val spread=blur.toPx()
+    val origin=center+Offset(0f,spread*.38f)
+    val outer=radius+spread
+    drawCircle(Brush.radialGradient(
+        0f to Color.Black.copy(alpha=.30f),
+        (radius/outer) to Color.Black.copy(alpha=.24f),
+        1f to Color.Transparent,center=origin,radius=outer
+    ),radius=outer,center=origin)
+}
+
 @Composable private fun CirclePlaybackProgress(
-    position:Int,duration:Int,playing:Boolean,rim:Float,modifier:Modifier,onSeek:(Int)->Unit
+    position:Int,duration:Int,playing:Boolean,rim:Float,accent:Color,modifier:Modifier,onSeek:(Int)->Unit
 ) {
     val fraction by animateFloatAsState((position.toFloat()/duration.coerceAtLeast(1)).coerceIn(0f,1f),
         if(playing) tween(180,easing=LinearEasing) else snap(),label="Circle playback progress")
@@ -594,7 +614,6 @@ private val videoToolBackground=Color(0xFF19282D)
     val inset by animateDpAsState(if(playing) 2.dp else 5.dp,tween(220),label="Circle progress inset")
     val alpha by animateFloatAsState(if(playing) .55f else 1f,tween(220),label="Circle progress opacity")
     val thumb by animateFloatAsState(if(playing) 0f else 1f,tween(160),label="Circle slider thumb")
-    val accent=MaterialTheme.colorScheme.primary
     val progressColor=lerp(accent,Color.White,.22f)
     val thumbColor=lerp(accent,Color.White,.45f)
     val trackColor=lerp(Color.Black,accent,.18f)

@@ -11,6 +11,7 @@ import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.ui.followComposer
+import app.submarine.ui.SendViewport
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.junit.Assert.*
@@ -20,6 +21,7 @@ class ComposerViewportTest {
     @Test fun panelResizeFollowsLastMessageAndKeepsHistoryPosition() {
         val ins=InstrumentationRegistry.getInstrumentation()
         val panel=mutableIntStateOf(0)
+        val hold=SendViewport()
         lateinit var list:LazyListState
         lateinit var scope:CoroutineScope
         var step=0
@@ -29,7 +31,7 @@ class ComposerViewportTest {
                 scope=rememberCoroutineScope()
                 step=with(LocalDensity.current){16.dp.roundToPx()}
                 Column(Modifier.fillMaxSize().systemBarsPadding()) {
-                    LazyColumn(Modifier.fillMaxWidth().weight(1f).followComposer(list),state=list,contentPadding=PaddingValues(12.dp)) {
+                    LazyColumn(Modifier.fillMaxWidth().weight(1f).followComposer(list,hold=hold),state=list,contentPadding=PaddingValues(12.dp)) {
                         items(80) {Text("Сообщение "+it,Modifier.height(48.dp))}
                     }
                     Spacer(Modifier.height(panel.intValue.dp))
@@ -46,6 +48,23 @@ class ComposerViewportTest {
                 return info.viewportEndOffset-info.afterContentPadding-last.offset-last.size
             }
             val gap=endGap()
+            resize(128)
+            val beforeSend=list.layoutInfo.viewportSize.height
+            val lastOffset=list.layoutInfo.visibleItemsInfo.last().offset
+            scenario.onActivity { hold.start(list,true) }
+            resize(0)
+            assertEquals(beforeSend,list.layoutInfo.viewportSize.height)
+            assertEquals(lastOffset,list.layoutInfo.visibleItemsInfo.last().offset)
+            scenario.onActivity { assertTrue(hold.finish()) }
+            settle()
+            assertTrue(list.layoutInfo.viewportSize.height>beforeSend)
+            assertTrue(kotlin.math.abs(endGap()-gap)<=2)
+            scenario.onActivity {
+                hold.start(list,true)
+                hold.interrupt()
+                assertFalse(hold.finish())
+                assertEquals(0,hold.height)
+            }
             for(i in listOf(16,32,64,128,192,128,64,32,0)) {resize(i);assertTrue(kotlin.math.abs(endGap()-gap)<=2)}
             scenario.onActivity {scope.launch {list.scrollToItem(list.firstVisibleItemIndex,list.firstVisibleItemScrollOffset-step)}};settle()
             val near=endGap()

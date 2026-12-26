@@ -17,12 +17,12 @@ class SettingsPersistenceTest {
   try {
    val repo=Repository(context).also { it.load() }
    assertFalse(repo.state.value.largeReactions)
-   assertTrue(repo.state.value.separateReactions)
+   assertFalse(repo.state.value.separateReactions)
    repo.largeReactions(true)
-   repo.separateReactions(false)
+   repo.separateReactions(true)
    val restored=Repository(context).also { it.load() }
    assertTrue(restored.state.value.largeReactions)
-   assertFalse(restored.state.value.separateReactions)
+   assertTrue(restored.state.value.separateReactions)
   } finally { directory.deleteRecursively() }
  }
 

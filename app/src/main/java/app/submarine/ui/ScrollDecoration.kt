@@ -231,7 +231,7 @@ private fun Modifier.scrollEdgeFade(scroll:ScrollableState,vertical:Boolean):Mod
 }
 
 private data class ScrollPosition(val before: Boolean,val after: Boolean,val start: Float,val extent: Float,val moving: Boolean,
-    val firstItemOffset:Int?=null)
+    val firstItemOffset:Int?=null,val remainingPixels:Int?=null)
 
 fun Modifier.scrollDecoration(state: ScrollState,fadeEdges:Boolean=true,transparentEdges:Boolean=false): Modifier =
     scrollDecoration(fadeEdges=fadeEdges,transparentEdges=transparentEdges) {
@@ -246,8 +246,8 @@ internal fun lazyScrollItemCoordinate(index:Int,offset:Int,size:Int,viewportEdge
 }
 
 fun Modifier.scrollDecoration(state: LazyListState,transparentEdges: Boolean = false,bottomFade:Dp=22.dp,bottomStrength:Float=1f,
-    topFade:Dp=22.dp,topFadePlateau:Float=.44f,bottomFadePlateau:Float=.44f,topFadeRamp:Dp=0.dp): Modifier =
-    scrollDecoration(transparentEdges,bottomFade,bottomStrength,topFade,topFadePlateau,bottomFadePlateau,topFadeRamp=topFadeRamp) {
+    topFade:Dp=22.dp,topFadePlateau:Float=.44f,bottomFadePlateau:Float=.44f,topFadeRamp:Dp=0.dp,smoothBottom:Boolean=false): Modifier =
+    scrollDecoration(transparentEdges,bottomFade,bottomStrength,topFade,topFadePlateau,bottomFadePlateau,topFadeRamp=topFadeRamp,smoothBottom=smoothBottom) {
     val layout = state.layoutInfo
     val first = layout.visibleItemsInfo.firstOrNull()
     val last = layout.visibleItemsInfo.lastOrNull()
@@ -260,7 +260,10 @@ fun Modifier.scrollDecoration(state: LazyListState,transparentEdges: Boolean = f
     val start=first?.let { coordinate(it,layout.viewportStartOffset) } ?: 0f
     val end=last?.let { coordinate(it,layout.viewportEndOffset) } ?: count.toFloat()
     ScrollPosition(state.canScrollBackward,state.canScrollForward,start/count,((end-start)/count).coerceIn(0f,1f),state.isScrollInProgress,
-        state.firstVisibleItemScrollOffset.takeIf { state.firstVisibleItemIndex==0 && topFadeRamp>0.dp })
+        state.firstVisibleItemScrollOffset.takeIf { state.firstVisibleItemIndex==0 && topFadeRamp>0.dp },
+        last?.takeIf { it.index==count-1 }?.let {
+            (it.offset+it.size+layout.afterContentPadding-layout.viewportEndOffset).coerceAtLeast(0)
+        })
 }
 
 fun Modifier.scrollDecoration(state: LazyGridState): Modifier = scrollDecoration {
@@ -273,7 +276,7 @@ fun Modifier.scrollDecoration(state: LazyGridState): Modifier = scrollDecoration
 
 private fun Modifier.scrollDecoration(transparentEdges:Boolean=false,bottomFade:Dp=22.dp,bottomStrength:Float=1f,
     topFade:Dp=22.dp,topFadePlateau:Float=.44f,bottomFadePlateau:Float=.44f,fadeEdges:Boolean=true,topFadeRamp:Dp=0.dp,
-    position:()->ScrollPosition):Modifier = composed {
+    smoothBottom:Boolean=false,position:()->ScrollPosition):Modifier = composed {
     val moving by remember { derivedStateOf { position().moving } }
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(moving) {
@@ -302,7 +305,18 @@ private fun Modifier.scrollDecoration(transparentEdges:Boolean=false,bottomFade:
         val strength=if(fadeRamp>0f) p.firstItemOffset?.let { (it/fadeRamp).coerceIn(0f,1f) } ?: 1f else 1f
         drawRect(top,size=Size(size.width,fade),alpha=strength,blendMode=blend)
     }
-    if(fadeEdges && bottomHeight>0 && p.after) drawRect(bottom,topLeft=Offset(0f,size.height-bottomHeight),size=Size(size.width,bottomHeight),blendMode=blend)
+    val strength=when {
+        !p.after -> 0f
+        smoothBottom && p.remainingPixels!=null -> {
+            val fraction=(p.remainingPixels/96.dp.toPx()).coerceIn(0f,1f)
+            fraction*fraction*(3f-2f*fraction)
+        }
+        else -> 1f
+    }
+    if(fadeEdges && bottomHeight>0 && strength>0f) {
+        drawRect(bottom,topLeft=Offset(0f,size.height-bottomHeight),size=Size(size.width,bottomHeight),
+            alpha=strength,blendMode=blend)
+    }
     if(alpha > 0f && (p.before || p.after) && size.height > 0) {
         val inset = 8.dp.toPx()
         val track = (size.height-inset*2).coerceAtLeast(1f)

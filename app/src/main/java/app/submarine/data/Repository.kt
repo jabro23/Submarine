@@ -355,6 +355,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     suspend fun showActivity(enabled:Boolean)=change { it.copy(showActivity=enabled) }
     suspend fun bubbleStyle(style:BubbleStyle)=change { it.copy(bubbleStyle=style) }
     suspend fun showEachMessageTime(enabled:Boolean)=change { it.copy(showEachMessageTime=enabled) }
+    suspend fun openKeyboardOnReply(enabled:Boolean)=change { it.copy(openKeyboardOnReply=enabled) }
     suspend fun showMessageActionLabels(enabled:Boolean)=change { it.copy(showMessageActionLabels=enabled) }
     internal suspend fun closeVoicePlayerOnEnd(enabled:Boolean)=change { it.copy(closeVoicePlayerOnEnd=enabled) }
     internal suspend fun closeFloatingVideoOnEnd(enabled:Boolean)=change { it.copy(closeFloatingVideoOnEnd=enabled) }

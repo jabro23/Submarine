@@ -49,7 +49,7 @@ class ChatSelectionLayoutTest {
       expectedGap=with(density) { 6.dp.toPx() }
      })
      CompositionLocalProvider(LocalPlayerObstacles provides obstacles) {
-      SelectionHeaderExtension(selected.value,3,1,{},{}) {}
+      SelectionHeaderExtension(selected.value,3,{},{}) {}
      }
     }
    } } }
@@ -375,7 +375,7 @@ class ChatSelectionLayoutTest {
   ActivityScenario.launch(MainActivity::class.java).use { scenario ->
    scenario.onActivity { activity -> activity.setContent {
     Box(Modifier.statusBarsPadding().padding(top=32.dp).width(220.dp).onGloballyPositioned { fixed.clear(); fixed.add(it) }) {
-     app.submarine.ui.SelectionHeaderExtension(2,20,7,{closed.value=true},{}) {
+     app.submarine.ui.SelectionHeaderExtension(2,20,{closed.value=true},{}) {
       repeat(7) { index ->
        Spacer(Modifier.size(48.dp).onGloballyPositioned { if(index==0) { actions.clear(); actions.add(it) } })
       }
@@ -575,7 +575,7 @@ class ChatSelectionLayoutTest {
     scenario.onActivity { assertTrue(obstacles.edit!!.center.y>obstacles.viewport.center.y) }
     scenario.onActivity { preparing.value=true }
     bounds("Подготовка")
-    Thread.sleep(400)
+    Thread.sleep(700)
     val loadingBounds=requireNotNull(obstacles.draft)
     scenario.onActivity { preparing.value=false; files.value=listOf("draft.txt","second.txt").map { Attachment(newId(),it,"text/plain",1,"") } }
     Thread.sleep(500)

@@ -40,9 +40,10 @@ import app.submarine.data.Repository
 import app.submarine.ui.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.first
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable internal fun MessageComposer(chat:String,draft:String,onDraft:(String)->Unit,editing:Boolean,quote:String,files:List<Attachment>,busy:Boolean,cancel:()->Unit,attach:()->Unit,send:(Boolean)->Unit,limit:Int=16_000,repo:Repository?=null,onGif:((Attachment)->Unit)?=null,discardAttachment:(Attachment)->Unit={cancel()},attachmentPickerOpen:Boolean=false,clearAttachments:()->Unit={files.forEach(discardAttachment)},attachmentInHeader:Boolean=false,onRecordingChanged:(Boolean)->Unit={},showDraftOverlay:Boolean=true,preparing:Boolean=false,sendCircle:(suspend (Attachment)->Unit)?=null,panelOpacity:Float=0f,cancelReply:()->Unit=cancel,showReplyOverlay:Boolean=true,attachmentInside:Boolean=false,scrolledBackdrop:ScrolledBackdrop?=null,onVideoRecordingChanged:(Boolean)->Unit={},groupMacros:Boolean=false,navigationInset:Dp=0.dp,conversationWallpaper:Boolean=false) {
+@Composable internal fun MessageComposer(chat:String,draft:String,onDraft:(String)->Unit,editing:Boolean,quote:String,files:List<Attachment>,busy:Boolean,cancel:()->Unit,attach:()->Unit,send:(Boolean)->Unit,limit:Int=16_000,repo:Repository?=null,onGif:((Attachment)->Unit)?=null,discardAttachment:(Attachment)->Unit={cancel()},attachmentPickerOpen:Boolean=false,clearAttachments:()->Unit={files.forEach(discardAttachment)},attachmentInHeader:Boolean=false,onRecordingChanged:(Boolean)->Unit={},showDraftOverlay:Boolean=true,preparing:Boolean=false,sendCircle:(suspend (Attachment)->Unit)?=null,panelOpacity:Float=0f,cancelReply:()->Unit=cancel,showReplyOverlay:Boolean=true,attachmentInside:Boolean=false,scrolledBackdrop:ScrolledBackdrop?=null,onVideoRecordingChanged:(Boolean)->Unit={},groupMacros:Boolean=false,replyId:String?=null,navigationInset:Dp=0.dp,conversationWallpaper:Boolean=false) {
     var editorValue by remember(chat) { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(draft)) }
     // Keep fast sends visually stable while synchronously blocking another action.
     var showBusy by remember(chat,busy) { mutableStateOf(false) }
@@ -113,6 +114,18 @@ import kotlinx.coroutines.flow.MutableSharedFlow
     val emojiHeight=minOf(occupiedInputHeight,if(emojiOpen && emojiFromKeyboard) lastKeyboardHeight else panelHeight)
     val keyboardSpace=occupiedInputHeight-emojiHeight
     val recordingSettings=repo?.state?.collectAsState()?.value
+    val windowInfo=androidx.compose.ui.platform.LocalWindowInfo.current
+    LaunchedEffect(chat,replyId) {
+        if(replyId==null || editing || recordingSettings?.openKeyboardOnReply==false) return@LaunchedEffect
+        if(emojiOpen) {
+            handoffHeight=occupiedInputHeight
+            keyboardHandoff=emojiFromKeyboard
+            emojiOpen=false
+        }
+        snapshotFlow { windowInfo.isWindowFocused }.first { it }
+        withFrameNanos { }
+        if(editorFocus.requestFocus()) keyboard?.show()
+    }
     val trainReminders by TrainReminders.active.collectAsState()
     val trainCountdownActive=trainReminders.any { it.profile==repo?.identity?.id }
     var trainLaunch by remember(chat) { mutableStateOf<TrainCommand?>(null) }
@@ -172,7 +185,6 @@ import kotlinx.coroutines.flow.MutableSharedFlow
         Column(Modifier.fillMaxWidth().then(panel)) {
         BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal=panelHorizontalPadding,vertical=ComposerActionBottomInset)) {
             val density=androidx.compose.ui.platform.LocalDensity.current
-            val measurer=androidx.compose.ui.text.rememberTextMeasurer()
             val bodyStyle=MaterialTheme.typography.bodyLarge
             val textStyle=bodyStyle.copy(lineHeight=bodyStyle.fontSize*1.2f)
             val separateAttachment=!attachmentInHeader && !attachmentInside
@@ -183,7 +195,6 @@ import kotlinx.coroutines.flow.MutableSharedFlow
                 focusManager.clearFocus(); keyboard?.hide()
                 attach()
             }
-            // Always test the original horizontal layout, so widening the field cannot immediately undo stacking.
             val macrosEnabled=recordingSettings?.showComposerMacros==true
             val serviceMacros=recordingSettings?.takeIf { macrosEnabled && it.showComposerServiceCommands }
             val selfChat=chat==repo?.identity?.id
@@ -201,25 +212,35 @@ import kotlinx.coroutines.flow.MutableSharedFlow
             val showMacros=macrosEnabled && (radioMacroAvailable || enableTrains || enableWeather || pixelPet!=null ||
                 commands.isNotEmpty() || !serviceMacros?.localMacroValues().isNullOrEmpty())
             val toolsCount=1+(if(separateAttachment) 1 else 0)+(if(showMacros) 1 else 0)
-            val baseline=with(density) {(maxWidth-48.dp*toolsCount-86.dp).roundToPx().coerceAtLeast(1)}
-            val text=editorValue.text
-            val stacked=remember(text,baseline,textStyle,measurer,toolsCount) {
-                toolsCount>1 && text.isNotEmpty() && measurer.measure(text,textStyle,maxLines=toolsCount,
-                    constraints=androidx.compose.ui.unit.Constraints(maxWidth=baseline)).lineCount>=toolsCount
+            // Decide against the compact layout, then measure the editor only at its final width.
+            val measurer=androidx.compose.ui.text.rememberTextMeasurer()
+            val compactWidth=with(density) {
+                val actions=48.dp.roundToPx()*toolsCount
+                val sendWidth=6.dp.roundToPx()+ComposerActionTargetSize.roundToPx()
+                (constraints.maxWidth-actions-sendWidth-2*16.dp.roundToPx()).coerceAtLeast(1)
             }
-            val stack by androidx.compose.animation.core.animateFloatAsState(if(stacked) 1f else 0f,tween(220),label="composerStack")
-            val toolsWidth=48.dp*(toolsCount-(toolsCount-1)*stack)
-            fun toolOffset(index:Int)=Modifier.offset(
-                x=48.dp*index*(1f-stack),y=48.dp*(index-toolsCount+1)*stack-4.dp*(1f-stack)
+            val text=editorValue.text
+            val stacked=remember(text,compactWidth,textStyle,measurer,toolsCount) {
+                toolsCount>1 && text.isNotEmpty() && measurer.measure(
+                    text,style=textStyle,maxLines=toolsCount,
+                    constraints=androidx.compose.ui.unit.Constraints(maxWidth=compactWidth)
+                ).lineCount>=toolsCount
+            }
+            val toolsWidth=48.dp*(if(stacked) 1 else toolsCount)
+            // Only the icons travel. The editor uses the destination width on the first frame.
+            val stackProgress=androidx.compose.animation.core.animateFloatAsState(
+                if(stacked) 1f else 0f,tween(180),label="Composer tools"
             )
+            fun toolOffset(index:Int)=composerToolOffset(index,toolsCount,stackProgress)
             val extraWidth=minOf(60.dp,toolsWidth)*recordingFraction
             if(repo!=null && showDraftOverlay) DraftAttachmentsOverlay(repo,files,preparing=preparing,clearAll={ if(!busy) clearAttachments() },busy=busy) {if(!busy) discardAttachment(it)}
             var inputPixels by remember {mutableIntStateOf(0)}
-            val minInputHeight=56.dp+(48.dp*toolsCount-56.dp)*stack
-            val inputHeight=maxOf(minInputHeight,with(density) {inputPixels.toDp()})
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                Box(Modifier.width(toolsWidth-extraWidth).height(inputHeight).clipToBounds()
-                    .graphicsLayer { alpha=1f-recordingFraction }) {
+            val minInputHeight=if(stacked) 48.dp*toolsCount else 56.dp
+            val inputHeight=maxOf(56.dp,with(density) {inputPixels.toDp()})
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Bottom) {
+                Box(Modifier.width(toolsWidth-extraWidth).height(inputHeight)
+                    .graphicsLayer { alpha=1f-recordingFraction; clip=recordingFraction>0f }
+                    .zIndex(1f)) {
                     if(separateAttachment) IconButton(modifier=Modifier.align(Alignment.BottomStart).then(toolOffset(0)).size(48.dp),
                         onClick=::pickAttachment,enabled=!showBusy && !recording) {
                         Icon(Icons.Outlined.AttachFile,stringResource(LocalizedStrings.ui_attach_a_photo_gif_or_file))
@@ -264,7 +285,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
                     OutlinedTextField(editorValue,{ if(!busy && it.text.length<=limit) {editorValue=it;onDraft(it.text)} },
                         placeholder={Text(stringResource(LocalizedStrings.ui_message),style=textStyle,maxLines=1,overflow=TextOverflow.Ellipsis)},
                         modifier=Modifier.fillMaxWidth().onSizeChanged {inputPixels=it.height}
-                            .animateContentSize(tween(180)).heightIn(min=minInputHeight).focusRequester(editorFocus)
+                            .animateContentSize(tween(180),alignment=Alignment.TopStart).heightIn(min=minInputHeight).focusRequester(editorFocus)
                             .pointerInput(editorPresses,floating) {
                                 if(floating) awaitEachGesture {
                                     awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
@@ -363,4 +384,10 @@ import kotlinx.coroutines.flow.MutableSharedFlow
         }
         }
         Spacer(Modifier.height(keyboardSpace+navigationInset-navigationInPanel))
+}
+
+private fun composerToolOffset(index:Int,count:Int,stack:State<Float>):Modifier = Modifier.graphicsLayer {
+    val progress=stack.value
+    translationX=48.dp.toPx()*index*(1f-progress)
+    translationY=48.dp.toPx()*(index-count+1)*progress-4.dp.toPx()*(1f-progress)
 }

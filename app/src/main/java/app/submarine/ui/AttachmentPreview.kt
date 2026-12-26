@@ -118,12 +118,15 @@ private val videoPosterWorker=Dispatchers.IO.limitedParallelism(1)
                 }
             }
         }
+        // The placeholder is temporary. Do not retain it after decoding the first frame.
         val targetAspect=remember(repo,author,file.id,file.sha256,poster) {
             val dimensions=repo.attachmentCache.peekPreviewDimensions(author,file)
-            val ratio=poster?.let { it.width.toFloat()/it.height } ?: dimensions?.let { it.width.toFloat()/it.height }
-            (ratio ?: 16f/9).coerceIn(.5f,2.4f)
+            val ratio=dimensions?.let { it.width.toFloat()/it.height } ?: poster?.let { it.width.toFloat()/it.height }
+            (ratio ?: 16f/9).coerceIn(.4f,2.4f)
         }
-        val aspect by androidx.compose.animation.core.animateFloatAsState(targetAspect,tween(200),label="Video preview aspect")
+        val aspect by androidx.compose.animation.core.animateFloatAsState(
+            targetAspect,tween(240),label="Video preview aspect"
+        )
         Box(modifier.widthIn(max=minOf(248.dp,340.dp*aspect)).fillMaxWidth().aspectRatio(aspect).clip(RoundedCornerShape(16.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .combinedClickable(onClick=open,onLongClick=onLongPress),contentAlignment=Alignment.Center) {
@@ -254,24 +257,25 @@ private val videoPosterWorker=Dispatchers.IO.limitedParallelism(1)
         if(isImage && !large) repo.attachmentCache.peekPreviewDimensions(author,file) else null
     }
     val fixedHistoryAspect=remember(repo,author,file.id,file.sha256,mediaWork) {
-        if(mediaWork!=null && isImage) {
+        if(!large && isImage) {
             val width=previewDimensions?.width ?: drawable?.intrinsicWidth?.coerceAtLeast(1) ?: 1
             val height=previewDimensions?.height ?: drawable?.intrinsicHeight?.coerceAtLeast(1) ?: 1
-            width.toFloat()/height
+            val initial=(width.toFloat()/height).coerceIn(.3f,3f)
+            mediaWork?.historyAspect(file.sha256,initial) ?: initial
         } else null
     }
     val frame=when {
         large -> Modifier
         isImage -> {
-            val width=previewDimensions?.width ?: drawable?.intrinsicWidth?.coerceAtLeast(1) ?: 1
-            val height=previewDimensions?.height ?: drawable?.intrinsicHeight?.coerceAtLeast(1) ?: 1
-            Modifier.sizeIn(maxWidth=240.dp,maxHeight=340.dp).aspectRatio(fixedHistoryAspect ?: (width.toFloat()/height))
+            val aspect=checkNotNull(fixedHistoryAspect)
+            val maxWidth=if(aspect>=1f) 274.dp else 240.dp
+            Modifier.sizeIn(maxWidth=maxWidth,maxHeight=340.dp).aspectRatio(aspect)
         }
         else -> Modifier
     }
-    Column(modifier,verticalArrangement = Arrangement.spacedBy(if(fitAnimation) 2.dp else 5.dp)) {
+    Column(modifier,horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement = Arrangement.spacedBy(if(fitAnimation) 2.dp else 5.dp)) {
         val frameModifier=if(large) Modifier.fillMaxWidth().weight(1f) else frame
-        if(isImage && (large || drawable!=null || !error || previewDimensions!=null || fixedHistoryAspect!=null)) {
+        if(isImage) {
             val loadingTap=if(file.isGif && drawable==null) Modifier.semantics { contentDescription="Воспроизвести GIF" }
                 .combinedClickable(onClickLabel="Воспроизвести GIF",onLongClick=onLongPress,onClick=::tapPreview) else Modifier
             Box(frameModifier.clip(RoundedCornerShape(12.dp)).clipToBounds().then(loadingTap)

@@ -998,6 +998,9 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         Toggle(stringResource(LocalizedStrings.ui_chosen_button_in_dialogues),state.favoriteShortcut) { enabled -> action { repo.setFavoriteShortcut(enabled) } }
         Toggle(stringResource(LocalizedStrings.ui_the_anchoring_button_in_the_dialogues),state.pinShortcut) { enabled -> action { repo.setPinShortcut(enabled) } }
         SettingsHint(stringResource(LocalizedStrings.ui_the_buttons_lead_to_the_last_message))
+        Toggle(stringResource(LocalizedStrings.open_keyboard_on_reply),state.openKeyboardOnReply) { enabled ->
+            action { repo.openKeyboardOnReply(enabled) }
+        }
         SettingsHeading(stringResource(LocalizedStrings.ui_location_of_the_paper_clip))
         RadioSetting(stringResource(LocalizedStrings.extra_next_to_the_emoji),!state.attachmentShortcut && !state.attachmentInsideComposer) {
             action { repo.setAttachmentShortcut(false); repo.setAttachmentInsideComposer(false) }
@@ -1594,19 +1597,16 @@ private val LocalActionWidth=compositionLocalOf { 48.dp }
 private val LocalSelectionActionsEnabled=compositionLocalOf { true }
 private val LocalSelectionActionLabels=compositionLocalOf { true }
 
-@Composable internal fun SelectionHeaderExtension(count:Int,total:Int,slots:Int,close:()->Unit,delete:()->Unit,showLabels:Boolean=true,actions:@Composable RowScope.()->Unit) {
+@Composable internal fun SelectionHeaderExtension(count:Int,total:Int,close:()->Unit,delete:()->Unit,showLabels:Boolean=true,actions:@Composable RowScope.()->Unit) {
     var previousCount by remember { mutableIntStateOf(count) }
-    var previousSlots by remember { mutableIntStateOf(slots) }
     val previousActions=remember { arrayOf(actions) }
     SideEffect {
         if(count>0) {
             previousCount=count
-            previousSlots=slots
             previousActions[0]=actions
         }
     }
     val visibleCount=if(count>0) count else previousCount
-    val visibleSlots=if(count>0) slots else previousSlots
     AnimatedVisibility(count>0,
         enter=slideInVertically(tween(260,easing=FastOutSlowInEasing)) { -it/3 }+
             scaleIn(tween(260),initialScale=.965f,transformOrigin=TransformOrigin(.5f,0f))+fadeIn(tween(190))+
@@ -1625,18 +1625,16 @@ private val LocalSelectionActionLabels=compositionLocalOf { true }
         Surface(modifier=Modifier.padding(horizontal=4.dp).onGloballyPositioned {
             obstacles?.selectionBounds=it.boundsInWindow()
         }.shadow(panelShadow,panelShape,clip=false).cardBackdrop(panelShape),shape=panelShape,
-            color=frostedTint(panelColor).copy(alpha=(frostedTint(panelColor).alpha+.12f).coerceAtMost(1f))) {
-            BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal=4.dp)) {
+            color=frostedTint(panelColor).copy(alpha=(frostedTint(panelColor).alpha+.24f).coerceAtMost(1f))) {
+            Box(Modifier.padding(horizontal=4.dp)) {
                 val endGap by animateDpAsState(
                     targetValue=if(visibleCount>1) 0.dp else 4.dp,
                     animationSpec=tween(240),label="Selection action spacing")
-                val slotWidth by animateDpAsState(
-                    if(visibleCount==1) ((maxWidth-64.dp-endGap)/(visibleSlots+1).coerceAtLeast(1)).coerceAtLeast(48.dp) else 48.dp,
-                    tween(240),label="Selection action width")
+                val slotWidth=if(showLabels) 60.dp else 48.dp
                 CompositionLocalProvider(LocalActionWidth provides slotWidth,LocalSelectionActionsEnabled provides (count>0),
                     LocalSelectionActionLabels provides showLabels) {
-                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                        Row(Modifier.weight(1f).horizontalEdgeFade(actionScroll).horizontalScroll(actionScroll),
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        Row(Modifier.weight(1f,fill=false).horizontalEdgeFade(actionScroll).horizontalScroll(actionScroll),
                             horizontalArrangement=Arrangement.End,verticalAlignment=Alignment.CenterVertically) {
                             val displayedActions=if(count>0) actions else previousActions[0]
                             displayedActions()
@@ -1649,7 +1647,7 @@ private val LocalSelectionActionLabels=compositionLocalOf { true }
                             val colors=MaterialTheme.colorScheme
                             val counterFill=popupControlFill(panelColor,colors.onSurface)
                                 .copy(alpha=if(useLightControlTransparency()) .90f else 1f)
-                            Row(Modifier.offset(y=(-3).dp).background(counterFill,RoundedCornerShape(50))
+                            Row(Modifier.background(counterFill,RoundedCornerShape(50))
                                 .padding(horizontal=10.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically,
                                 horizontalArrangement=Arrangement.spacedBy(4.dp)) {
                                 val labelStyle=MaterialTheme.typography.labelLarge.copy(fontFeatureSettings="tnum")

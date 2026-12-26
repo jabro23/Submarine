@@ -148,4 +148,5 @@
     <string name="group_no_admin_relay_router">Роутер не поддерживает запрет пересылки через администратора для этого профиля.</string>
     <string name="group_no_admin_relay_public_file">В этом режиме нельзя отправлять файлы по публичным ссылкам. Прикрепите файл как зашифрованное вложение.</string>
     <string name="other_conversations_unread">Непрочитанные сообщения в других диалогах: %1$d</string>
+    <string name="open_keyboard_on_reply">Открывать клавиатуру при ответе</string>
 </resources>

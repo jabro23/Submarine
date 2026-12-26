@@ -15,8 +15,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.runtime.*
@@ -59,7 +59,7 @@ import androidx.compose.ui.text.style.TextAlign
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun AlbumBubble(repo: Repository, group: List<Message>, visible: Boolean, menu: (Message)->Unit, open: (Message)->Unit,select: (Message)->Unit,save: (Message)->Unit,selected: Set<String> = emptySet(),uploaded: Set<String> = emptySet(),mode:String="Галочки",shape:RoundedCornerShape=RoundedCornerShape(18.dp),modifier:Modifier=Modifier,runWidth:Int=0,naturalWidth:((Int)->Unit)?=null,showTimes:Boolean=true,lastTimeOnly:Boolean=false,highlight:String?=null,commonDelivery:String?=null,
-    mine:Boolean=group.first().base.origin==repo.identity.id,deliveryFor:((Message)->String?)?=null,reactionAction:((Message,String)->Unit)?=null,
+    mine:Boolean=group.first().base.origin==repo.identity.id,deliveryFor:((Message)->String?)?=null,
     actorName:((String)->String)?=null,captionMessageId:String?=group.first().base.id,
     joinAbove:Boolean=false,joinBelow:Boolean=false,joinedBubble:JoinedBubble?=null,headerEdge:ConversationHeaderEdge?=null,
     sendingFor:((Message)->AttachmentSending?)?=null,bubbleTint:Int=-1,header:(@Composable ()->Unit)?=null,swipeReply:((Message)->Unit)?=null,replyMotion:ReplySwipeMotion?=null,replyRun:Any?=null,transportFor:((Message)->MessageTransportMarker?)?=null,showTransport:Boolean=true,albumRoutes:List<MessageTransportMarker>?=null) {
@@ -69,7 +69,7 @@ import androidx.compose.ui.text.style.TextAlign
     val caption=group.firstOrNull { it.base.id==captionMessageId && !it.deleted }
     val captionEdited=caption?.textEdited==true
     val photoAlbum=group.all { it.base.attachment.isAlbumPhoto() }
-    val sharedTime=photoAlbum || mode=="Расширенный"
+    val sharedTime=photoAlbum || mode=="Расширенный" || group.first().base.chatId==repo.identity.id
     val albumDelivery=if(!mine) null else commonDelivery ?: slowestDelivery(group.asSequence(),repo.identity.id,uploaded)
     val routes=if(mine && showTransport && albumDelivery!="локально")
         albumRoutes ?: group.mapNotNull { transportFor?.invoke(it) }.distinct() else emptyList()
@@ -77,9 +77,10 @@ import androidx.compose.ui.text.style.TextAlign
     var captionBounds by remember(caption?.base?.id,caption?.text) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var origin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
     val separate=LocalSeparateReactions.current
-    val hasReactions=group.any { !it.deleted && it.reactions.isNotEmpty() }
+
     val photos=group.filterNot { it.deleted }
     val common=commonAlbumReactions(photos.map { it.reactions })
+    val hasReactions=common.isNotEmpty()
     val failure=stringResource(LocalizedStrings.photo_reaction_error)
     val feedback=LocalSettingsFeedback.current
     var choose by remember { mutableStateOf(false) }
@@ -93,32 +94,10 @@ import androidx.compose.ui.text.style.TextAlign
     if(choose && photos.isNotEmpty()) MessageMenuDialog(stringResource(LocalizedStrings.album_all),"",{choose=false},null) {
         ReactionPicker(common[repo.identity.id]) { reactAll(it) }
     }
+    fun displayName(actor:String)=actorName?.invoke(actor) ?: if(actor==repo.identity.id) "Вы"
+        else repo.state.value.peers.find { it.id==actor }?.displayName.orEmpty()
     val albumReactions:@Composable ()->Unit={
-        if(common.isNotEmpty()) Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(LocalizedStrings.album_all),style=MaterialTheme.typography.labelSmall)
-            ReactionList(common,{ actor -> actorName?.invoke(actor) ?: if(actor==repo.identity.id) "Вы"
-                else repo.state.value.peers.find { it.id==actor }?.displayName.orEmpty() },visible=visible) { reactAll(it) }
-        }
-        group.forEachIndexed { index,message -> key(message.base.id) {
-            val reactions=message.reactions.mapValues { (actor,selection) ->
-                (selection.reactionSet()-common[actor].reactionSet()).joinToString(" ")
-            }.filterValues { it.isNotEmpty() }
-            var previous by remember { mutableStateOf(reactions) }
-            SideEffect { if(reactions.isNotEmpty()) previous=reactions }
-            androidx.compose.animation.AnimatedVisibility(!message.deleted && reactions.isNotEmpty(),
-                enter=expandVertically(expandFrom=Alignment.Top)+fadeIn(),
-                exit=shrinkVertically(shrinkTowards=Alignment.Top)+fadeOut()) {
-                Row(Modifier.padding(vertical=2.dp),verticalAlignment=Alignment.CenterVertically,
-                    horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(LocalizedStrings.ui_photo_1_s, index+1),style=MaterialTheme.typography.labelSmall,
-                        color=MaterialTheme.colorScheme.onSurfaceVariant)
-                    ReactionList(reactions.ifEmpty { previous },{ actor -> actorName?.invoke(actor) ?: if(actor==repo.identity.id) "Вы"
-                        else repo.state.value.peers.find { it.id==actor }?.displayName.orEmpty() },visible=visible) { emoji ->
-                        if(reactionAction!=null) reactionAction(message,emoji) else scope.launch { repo.react(message,emoji) }
-                    }
-                }
-            }
-        } }
+        ReactionList(common,::displayName,visible=visible) { reactAll(it) }
     }
     val forwarded=group.all { it.base.forwarded && !it.deleted }
     val base=when {
@@ -164,8 +143,32 @@ import androidx.compose.ui.text.style.TextAlign
                         else {
                             if(!forwarded && message.base.forwarded) ForwardedLabel()
                             message.base.attachment?.let { file ->
-                                AttachmentWithSending(file,sendingFor?.invoke(message)) {
-                                    AttachmentPreview(repo,message.base.origin,file,messageId=message.base.id,visible = visible,onLongPress = { select(message) },selecting = selected.isNotEmpty(),save = { save(message) }) { if(selected.isNotEmpty()) select(message) else open(message) }
+                                Box {
+                                    AttachmentWithSending(file,sendingFor?.invoke(message)) {
+                                        AttachmentPreview(repo,message.base.origin,file,messageId=message.base.id,visible=visible,
+                                            onLongPress={select(message)},selecting=selected.isNotEmpty(),save={save(message)}) {
+                                            if(selected.isNotEmpty()) select(message) else open(message)
+                                        }
+                                    }
+                                    val individual=message.reactions.mapValues { (actor,choices) ->
+                                        (choices.reactionSet()-common[actor].reactionSet()).joinToString(" ")
+                                    }.filterValues { it.isNotEmpty() }
+                                    Box(Modifier.matchParentSize(),contentAlignment=Alignment.BottomEnd) {
+                                        androidx.compose.animation.AnimatedVisibility(individual.isNotEmpty() && selected.isEmpty(),
+                                            modifier=Modifier.padding(5.dp),
+                                            enter=fadeIn()+androidx.compose.animation.scaleIn(initialScale=.8f),
+                                            exit=fadeOut()+androidx.compose.animation.scaleOut(targetScale=.8f)) {
+                                            var previous by remember { mutableStateOf(individual) }
+                                            SideEffect { if(individual.isNotEmpty()) previous=individual }
+                                            ReactionList(individual.ifEmpty { previous },::displayName,visible=visible,photoOverlay=true) { emoji ->
+                                                scope.launch {
+                                                    try { repo.reactToPhotos(listOf(message),emoji) }
+                                                    catch(e:kotlinx.coroutines.CancellationException) { throw e }
+                                                    catch(_:Exception) { feedback(failure,false) }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             val captionOwner=message.base.id==captionMessageId
@@ -198,34 +201,54 @@ import androidx.compose.ui.text.style.TextAlign
                         onLongClick={ select(caption) }
                     ),style=MaterialTheme.typography.bodyMedium)
                 }
-                Column(Modifier.fillMaxWidth()) {
-                    if(sharedTime && showTimes || captionEdited) {
-                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                            Spacer(Modifier.weight(1f))
-                            if(captionEdited) AlbumEditedLabel()
-                            if(sharedTime && showTimes) {
-                                routes.forEach { marker -> AnimatedTransportMarker(marker) }
-                                if(routes.isNotEmpty() || captionEdited) Spacer(Modifier.width(4.dp))
-                                Text(formatter.format(java.util.Date(group.first().base.timestamp)),
-                                    style=MaterialTheme.typography.labelSmall,maxLines=1)
-                                if(mine) {
-                                    Spacer(Modifier.width(4.dp))
-                                    DeliveryMark(albumDelivery,mode)
-                                }
-                            }
+                AlbumFooter(inline=!separate,reactions=albumReactions.takeIf { hasReactions }) {
+                    if(captionEdited) AlbumEditedLabel()
+                    if(sharedTime && showTimes) {
+                        routes.forEach { marker -> AnimatedTransportMarker(marker) }
+                        if(routes.isNotEmpty() || captionEdited) Spacer(Modifier.width(4.dp))
+                        Text(formatter.format(java.util.Date(group.first().base.timestamp)),
+                            style=MaterialTheme.typography.labelSmall,maxLines=1)
+                        if(mine) {
+                            Spacer(Modifier.width(4.dp))
+                            DeliveryMark(albumDelivery,mode,wrapLabel=true)
                         }
                     }
-                    if(!separate) albumReactions()
                 }
             }
         }
     }
     }
         if(separate) SeparateReactionBlock(albumReactions.takeIf { hasReactions }) { content ->
-            Surface(Modifier.padding(top=4.dp).widthIn(max=290.dp),
-                color=messageTint(messageColor,alpha=.94f),shape=RoundedCornerShape(20.dp)) {
-                Column(Modifier.padding(horizontal=10.dp,vertical=4.dp),horizontalAlignment=if(mine) Alignment.End else Alignment.Start) { content() }
-            }
+            Box(Modifier.padding(top=4.dp).widthIn(max=290.dp)) { content() }
+        }
+    }
+}
+
+@Composable private fun AlbumFooter(
+    inline:Boolean,
+    reactions:(@Composable ()->Unit)?,
+    metadata:@Composable RowScope.()->Unit
+) {
+    val minHeight=if(inline) reactionRowHeight() else 0.dp
+    androidx.compose.ui.layout.Layout(
+        modifier=Modifier.fillMaxWidth().animateContentSize(tween(190),alignment=Alignment.TopStart),
+        content={
+            Row(Modifier.heightIn(min=minHeight),verticalAlignment=Alignment.CenterVertically,content=metadata)
+            if(inline && reactions!=null) Box { reactions() }
+        }
+    ) { children,constraints ->
+        val available=constraints.copy(minWidth=0,minHeight=0)
+        val info=children.first().measure(available)
+        val actions=children.getOrNull(1)?.measure(available)
+        val gap=4.dp.roundToPx()
+        val width=constraints.maxWidth
+        val actionHeight=actions?.height ?: 0
+        val secondLine=actions!=null && info.width>0 && actions.width+gap+info.width>width
+        val rowHeight=if(secondLine) info.height else maxOf(info.height,actionHeight)
+        val height=rowHeight+if(secondLine) gap+actionHeight else 0
+        layout(width,height) {
+            info.placeRelative(width-info.width,(rowHeight-info.height)/2)
+            actions?.placeRelative(0,if(secondLine) rowHeight+gap else (rowHeight-actions.height)/2)
         }
     }
 }

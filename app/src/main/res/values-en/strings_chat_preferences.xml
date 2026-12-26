@@ -148,4 +148,5 @@
     <string name="group_no_admin_relay_router">The router bot does not support disabling admin relay for this profile.</string>
     <string name="group_no_admin_relay_public_file">Public file links are unavailable in this mode. Attach the file as an encrypted attachment.</string>
     <string name="other_conversations_unread">Unread messages in other chats: %1$d</string>
+    <string name="open_keyboard_on_reply">Open keyboard when replying</string>
 </resources>
