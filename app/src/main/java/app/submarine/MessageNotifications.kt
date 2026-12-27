@@ -19,6 +19,48 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 
 object MessageNotifications {
+    internal const val BADGE_DISMISSED="app.submarine.BADGE_DISMISSED"
+    private val vivo=Build.MANUFACTURER.equals("vivo",ignoreCase=true)
+    private var lastBadge:Pair<String,Int>?=null
+
+    internal fun dismissal(context:Context,id:String):PendingIntent? {
+        if(!vivo) return null
+        val intent=Intent(context,NotificationActionReceiver::class.java).setAction(BADGE_DISMISSED)
+            .setData(Uri.fromParts("submarine",id,null))
+        return PendingIntent.getBroadcast(context,0,intent,PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    @Synchronized internal fun updateBadge(context:Context,clear:Boolean=false) {
+        if(!vivo) return
+        val manager=context.getSystemService(NotificationManager::class.java)
+        val count=if(clear || !manager.areNotificationsEnabled()) 0 else manager.activeNotifications.sumOf { entry ->
+            val notice=entry.notification
+            if(entry.tag==null || notice.flags and Notification.FLAG_GROUP_SUMMARY!=0 ||
+                manager.getNotificationChannel(notice.channelId)?.canShowBadge()!=true) 0
+            else when {
+                entry.id==1 && notice.category==Notification.CATEGORY_MESSAGE -> notice.number.coerceAtLeast(0)
+                entry.id==CONTACT_REQUEST_ID && entry.tag?.startsWith("contact-request/")==true -> 1
+                entry.id==4 && notice.channelId in listOf("public_contact_applications","public_group_applications") ->
+                    notice.number.coerceAtLeast(1)
+                notice.category==Notification.CATEGORY_MISSED_CALL -> 1
+                else -> 0
+            }
+        }
+        val component=context.packageName+if(LauncherIcons.usesPixel(context)) ".LauncherPixel" else ".LauncherRounded"
+        val badge=component to count
+        if(badge==lastBadge) return
+        val intent=Intent("launcher.action.CHANGE_APPLICATION_NOTIFICATION_NUM")
+            .setPackage("com.vivo.abe")
+            .putExtra("packageName",context.packageName)
+            .putExtra("className",component)
+            .putExtra("notificationNum",count)
+        try {
+            context.sendBroadcast(intent)
+            lastBadge=badge
+        } catch (_:SecurityException) {
+            // Some Vivo firmware versions restrict launcher broadcasts.
+        }
+    }
     private data class InvitationAction(val group:String,val message:String)
     private data class Posted(val ids:List<String>,val protected:Boolean,val preview:Boolean,val silent:Boolean,val suppressed:Boolean,
         val invitation:InvitationAction?)
@@ -115,6 +157,7 @@ object MessageNotifications {
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setPublicVersion(public)
                 .setContentIntent(openAction)
                 .setAutoCancel(true)
+                .setDeleteIntent(dismissal(context,id))
             if(preview) {
                 if(invitation!=null) {
                     val accept=action("accept_invitation",false)
@@ -254,6 +297,7 @@ object MessageNotifications {
                     .setContentTitle(if(preview) group.title else appName)
                     .setContentText(if(preview) context.getString(R.string.group_contact_request_from,group.contactApplicantName(actor)) else generic)
                     .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setPublicVersion(public).setAutoCancel(true)
+                    .setDeleteIntent(dismissal(context,tag))
                     .setOnlyAlertOnce(updating)
                     .setContentIntent(PendingIntent.getActivity(context,0,open,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
                 if(preview) notice
@@ -275,6 +319,7 @@ object MessageNotifications {
             manager.cancel(tag,CONTACT_REQUEST_ID)
             postedContactRequests.remove(tag)
         }
+        updateBadge(context)
         if(ledger.changed) {
             ledgerStore.edit().putString("recency",ledger.serialize()).apply()
             ledger.persisted()
@@ -289,6 +334,10 @@ object MessageNotifications {
 
 class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context,intent: Intent) {
+        if(intent.action==MessageNotifications.BADGE_DISMISSED) {
+            MessageNotifications.updateBadge(context)
+            return
+        }
         val peer = intent.getStringExtra("chat") ?: return
         val kind = intent.action ?: return
         val contactAction=kind=="accept_group_contact" || kind=="decline_group_contact"

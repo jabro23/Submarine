@@ -56,6 +56,7 @@ class SubmarineApp : Application() {
         transport.stop()
         DiskSyncJob.pause(this)
         MessageNotifications.resetPostedState()
+        MessageNotifications.updateBadge(this,clear=true)
         getSystemService(android.app.NotificationManager::class.java).cancelAll()
         incomingScope.launch(Dispatchers.IO) { TrainReminders.refresh(this@SubmarineApp) }
     }
