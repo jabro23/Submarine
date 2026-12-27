@@ -101,6 +101,7 @@ import app.submarine.data.Repository
 import app.submarine.net.DirectTransport
 import app.submarine.net.CallPhase
 import app.submarine.net.LinkState
+import app.submarine.net.confirmedDirect
 import app.submarine.net.ServiceAccess
 import app.submarine.ui.*
 import kotlinx.coroutines.*
@@ -1424,7 +1425,7 @@ private data class DiskSignInSnackbarVisuals(
                 Column(Modifier.fillMaxWidth().padding(14.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
                         Avatar(peer.displayName,photo=peer.avatar,size=62.dp,actor=peer.id,
-                            directLink=link!=null && link.internetDetails?.relayed!=true)
+                            directLink=link.confirmedDirect())
                         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)) {
                             Text(peer.displayName,Modifier.nickShimmer(peer.id,identityBackground),
                                 color=nickColor(peer.id,identityBackground),style=MaterialTheme.typography.headlineSmall)
@@ -1524,6 +1525,7 @@ private data class DiskSignInSnackbarVisuals(
         if(!saved && image != null) Image(image,if(previewEnabled) "Аватар контакта" else null,Modifier.fillMaxSize(),contentScale = androidx.compose.ui.layout.ContentScale.Crop)
         else if(saved) Icon(Icons.Outlined.BookmarkBorder,null,tint = MaterialTheme.colorScheme.primary) else Text(name.take(1).uppercase(),fontSize = 21.sp,color = MaterialTheme.colorScheme.primary)
     }
+        DirectAvatarRing(directLink && !saved)
         val activity=LocalActivityTimes.current
         val hasActivityDot=actor!=null && (activity!=null || directLink || activityTime!=null || callOnline)
         if(hasActivityDot) ActivityDot(activityTime ?: activity?.get(actor) ?: 0L,Modifier.align(Alignment.BottomEnd),animateActivityChanges,directLink,callOnline)
@@ -2050,7 +2052,7 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
                     val last=history?.last
                     val lastCall=lastCalls[peer.id]
             val peerStatus=macroStatusLabel(state.peerMacroStatus(peer,macroClock(state.macroProfiles[peer.id]?.text?.isNotEmpty()==true)))
-            val directLink=links[peer.id]?.let { it.connected && it.internetDetails?.relayed!=true }==true
+            val directLink=links[peer.id].confirmedDirect()
             ChatRow(peer.displayName + remember(peerStatus) { statusEmoji(peerStatus) },if(lastCall != null && lastCall.timestamp > (last?.timelineTime ?: 0)) callDescription(lastCall) else last?.let { if(it.deleted) "Сообщение удалено" else chatPreview(it.text,it.base.attachment,incoming=it.base.origin!=repo.identity.id) } ?: peerStatus.ifBlank { stringResource(LocalizedStrings.chat_list_empty_preview) },false,directLink,unread,peer.avatar,peer.id,
                 opacity=state.chatCardOpacity,eventPreview=(lastCall!=null && lastCall.timestamp>(last?.timelineTime ?: 0)) || last?.text?.let(::groupInvitationPreview)!=null,
                 compact=compactContactRow,redBadge=state.redUnreadBadges,

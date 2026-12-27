@@ -2,7 +2,7 @@ package app.submarine.net
 
 internal data class CallPresence(val online:Boolean,val direct:Boolean)
 
-internal fun LinkState?.confirmedDirectForCall():Boolean =
+internal fun LinkState?.confirmedDirect():Boolean =
     this!=null && connected && (viaYggdrasil || lastLanActivity>0 || internetDetails?.relayed==false)
 
 internal fun callPresence(call:CallState, participant:String, directChat:Boolean):CallPresence {

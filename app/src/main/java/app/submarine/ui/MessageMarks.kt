@@ -414,6 +414,36 @@ internal val LocalLargeReactions=staticCompositionLocalOf { false }
     return with(LocalDensity.current) { height.toDp()+6.dp }
 }
 
+@Composable private fun PhotoReactionHeart() {
+    val diameter=if(LocalLargeReactions.current) 23.dp else 19.dp
+    Box(Modifier.size(diameter).semantics { contentDescription="❤️" }.drawWithCache {
+        val heart=android.graphics.Path().apply {
+            moveTo(12f,22f)
+            cubicTo(9f,19f,1f,14f,1f,8f)
+            cubicTo(1f,1f,9f,0f,12f,5f)
+            cubicTo(15f,0f,23f,1f,23f,8f)
+            cubicTo(23f,14f,15f,19f,12f,22f)
+            close()
+            val factor=size.minDimension/24f
+            transform(android.graphics.Matrix().apply { setScale(factor,factor) })
+        }
+        val outline=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style=android.graphics.Paint.Style.STROKE
+            strokeJoin=android.graphics.Paint.Join.ROUND
+            strokeWidth=2.dp.toPx()
+            color=0xcc301521.toInt()
+            setShadowLayer(1.5.dp.toPx(),0f,1.dp.toPx(),0x99000000.toInt())
+        }
+        val paint=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color=0xfff04455.toInt()
+        }
+        onDrawBehind {
+            drawContext.canvas.nativeCanvas.drawPath(heart,outline)
+            drawContext.canvas.nativeCanvas.drawPath(heart,paint)
+        }
+    })
+}
+
 @OptIn(ExperimentalFoundationApi::class,ExperimentalLayoutApi::class)
 @Composable fun ReactionList(actors:Map<String,String>,name:(String)->String,photo:(String)->String={""},visible:Boolean=true,photoOverlay:Boolean=false,onTap:(String)->Unit) {
     val labelStyle=MaterialTheme.typography.labelMedium
@@ -461,14 +491,15 @@ internal val LocalLargeReactions=staticCompositionLocalOf { false }
                 exit=shrinkHorizontally(tween(190),shrinkTowards=Alignment.Start)+fadeOut(tween(130))) {
                 val base=LocalMessageSurface.current
                 val surface=base ?: MaterialTheme.colorScheme.surfaceVariant
-                val fill=if(photoOverlay && emoji=="❤️") Color.Transparent else
+                val photoHeart=photoOverlay && emoji=="❤️"
+                val fill=if(photoHeart) Color.Transparent else
                     androidx.compose.ui.graphics.lerp(surface,MaterialTheme.colorScheme.onSurface,.13f)
                     .copy(alpha=.96f)
                 Surface(shape=CircleShape,color=fill,modifier=Modifier.animateContentSize(tween(190))) {
                     Row(Modifier.combinedClickable(enabled=shown,onClick={onTap(emoji)},onLongClick={inspect=emoji})
                         .padding(horizontal=if(people.size>1) 6.dp else 7.dp,vertical=3.dp),
                         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(2.dp)) {
-                        Text(emoji,maxLines=1,style=emojiStyle)
+                        if(photoHeart) PhotoReactionHeart() else Text(emoji,maxLines=1,style=emojiStyle)
                         if(people.size>1) Text(people.size.toString(),
                             maxLines=1,style=MaterialTheme.typography.labelSmall.copy(
                                 fontSize=labelStyle.fontSize*.68f,lineHeight=labelStyle.lineHeight*.70f))

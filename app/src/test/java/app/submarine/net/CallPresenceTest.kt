@@ -17,12 +17,12 @@ class CallPresenceTest {
     }
 
     @Test fun probeAndUnconfirmedInternetRouteAreNotDirect() {
-        assertEquals(false,LinkState(connecting=true).confirmedDirectForCall())
-        assertEquals(false,LinkState(connected=true).confirmedDirectForCall())
-        assertEquals(false,LinkState(connected=true,internetDetails=InternetLinkDetails("udp",true,10)).confirmedDirectForCall())
-        assertEquals(true,LinkState(connected=true,internetDetails=InternetLinkDetails("udp",false,10)).confirmedDirectForCall())
-        assertEquals(true,LinkState(connected=true,viaYggdrasil=true).confirmedDirectForCall())
-        assertEquals(true,LinkState(connected=true,lastLanActivity=1).confirmedDirectForCall())
+        assertEquals(false,LinkState(connecting=true).confirmedDirect())
+        assertEquals(false,LinkState(connected=true).confirmedDirect())
+        assertEquals(false,LinkState(connected=true,internetDetails=InternetLinkDetails("udp",true,10)).confirmedDirect())
+        assertEquals(true,LinkState(connected=true,internetDetails=InternetLinkDetails("udp",false,10)).confirmedDirect())
+        assertEquals(true,LinkState(connected=true,viaYggdrasil=true).confirmedDirect())
+        assertEquals(true,LinkState(connected=true,lastLanActivity=1).confirmedDirect())
     }
 
     @Test fun ringingConnectingAndEndedUseKnownChatRoute() {

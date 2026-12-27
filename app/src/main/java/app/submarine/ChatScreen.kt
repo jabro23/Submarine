@@ -42,6 +42,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.submarine.core.*
 import app.submarine.data.Repository
 import app.submarine.net.LinkState
+import app.submarine.net.confirmedDirect
 import app.submarine.net.ATTACHMENT_BYTES_SENT
 import app.submarine.ui.*
 import kotlinx.coroutines.*
@@ -390,11 +391,11 @@ import java.util.Locale
             val identityPanel=Modifier.weight(1f).then(if(floating) Modifier.heightIn(min=48.dp) else Modifier)
             ConversationHeaderPart(floating,scrolledBackdrop,opacity,identityPanel,spacing=8.dp) {
             Box(Modifier.padding(start=if(floating) 4.dp else 0.dp)) {
-            val directLink=link?.connected==true && link.internetDetails?.relayed!=true
+            val directLink=link.confirmedDirect()
             Avatar(peer?.displayName ?: stringResource(LocalizedStrings.chat_list_saved_messages),peer==null,peer?.avatar.orEmpty(),
                 size=if(floating) 40.dp else 50.dp,actor=peer?.id,previewEnabled=true,
                 directLink=directLink)
-            if(peer!=null) AvatarConnectionRing(!deliveryState.showTransportNotices && connecting,
+            if(peer!=null) AvatarConnectionRing(!directLink && !deliveryState.showTransportNotices && connecting,
                 hasActivityDot=LocalActivityTimes.current!=null || directLink)
             }
             Box(Modifier.weight(1f),contentAlignment=Alignment.CenterStart) {

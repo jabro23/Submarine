@@ -60,7 +60,7 @@ import kotlinx.coroutines.launch
         if(avatar!=null && member.id==state.peer && state.continuingWith==null && state.member==null) avatar()
         else key(member.id) {
             val link=latestLinks[member.id]
-            val presence=callPresence(state,member.id,link.confirmedDirectForCall())
+            val presence=callPresence(state,member.id,link.confirmedDirect())
             val last=maxOf(LocalActivityTimes.current?.get(member.id) ?: 0L,latestContactPresence[member.id] ?: 0L)
             app.submarine.Avatar(name(member),photo=contact(member.id)?.avatar.orEmpty(),size=size,
                 actor=member.id.takeIf { latestShowActivity },directLink=latestShowActivity && presence.direct,

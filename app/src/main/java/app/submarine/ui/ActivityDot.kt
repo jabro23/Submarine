@@ -16,6 +16,15 @@ import app.submarine.core.*
 import kotlinx.coroutines.delay
 
 internal val ActivityDotSize=14.dp
+private val directActivityColor=Color(0xff29b6f6)
+
+@Composable internal fun BoxScope.DirectAvatarRing(active:Boolean) {
+    val opacity by androidx.compose.animation.core.animateFloatAsState(
+        if(active) 1f else 0f,tween(240),label="Direct connection ring")
+    if(opacity>0f) {
+        Box(Modifier.matchParentSize().border(2.dp,directActivityColor.copy(alpha=opacity),CircleShape))
+    }
+}
 internal val LocalActivityTimes=compositionLocalOf<Map<String,Long>?> { null }
 
 internal fun activityLevel(age:Long)=when {
@@ -36,7 +45,7 @@ internal fun activityLevel(age:Long)=when {
         }
     }
     val effectiveLevel=if(online) 2 else level
-    val target=if(direct) Color(0xff29b6f6) else when(effectiveLevel) {2->Color(0xff38b86d);1->Color(0xffe3af39);else->Color(0xff879099)}
+    val target=if(direct) directActivityColor else when(effectiveLevel) {2->Color(0xff38b86d);1->Color(0xffe3af39);else->Color(0xff879099)}
     val color=if(animateChanges) animateColorAsState(target,tween(600),label="activity").value else target
     val directLabel=androidx.compose.ui.res.stringResource(app.submarine.R.string.direct_transfer)
     Box(modifier.size(ActivityDotSize).background(color,CircleShape).border(1.dp,MaterialTheme.colorScheme.surface,CircleShape).semantics {
