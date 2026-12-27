@@ -14,7 +14,7 @@ private fun transliterate(text:String):String=buildString {
 private val settingsAliases=mapOf(
     "quick" to "quick setup permissions PythonAnywhere API token Firebase push relay Yggdrasil WebRTC auto priority",
     "profile" to "profile name avatar status account QR invitation login logout contact",
-    "general" to "Стабилизация видео stabilization Супер-зум видеокружки zoom general chat privacy cache storage GIF voice audio player keyboard Открывать клавиатуру при ответе reply",
+    "general" to "Меню сообщения долгое нажатие размытие действия iOS message menu long press actions Стабилизация видео stabilization Супер-зум видеокружки zoom general chat privacy cache storage GIF voice audio player keyboard Открывать клавиатуру при ответе reply",
     "appearance" to "Реакции отдельно под сообщением appearance theme glass blur wallpaper fonts colors bubble",
     "privacy" to "privacy security lock PIN biometric password encryption",
     "security" to "security cryptography encryption PQ X-Wing post quantum",

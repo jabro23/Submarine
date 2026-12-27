@@ -335,7 +335,8 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
             LocalHistoryMediaReady provides (active && groupEntered && !leaving),LocalAudioMiniPlayerOverlay provides audioPlayerOverlay) {
         ConversationWallpaperTheme(loadedWallpaper,state.conversationWallpaperAccent &&
             (customGroupWallpaper!=null || state.chatWallpaper.isNotEmpty()),dark) {
-        Box(Modifier.fillMaxSize().captureScrolledBackdrop(updateBackdrop)) {
+        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().menuScene().captureScrolledBackdrop(updateBackdrop)) {
         Surface(Modifier.fillMaxSize().graphicsLayer {
             alpha=if(packetsReady) pageProgress.value else 0f
             translationX=size.width*(1f-pageProgress.value)*0.1f
@@ -1123,10 +1124,15 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 }.trackVideoAnchor(listOfNotNull(line.id.takeIf {
                                     line.attachment?.let { file -> file.mime.startsWith("video/") && !file.isVideoCircle }==true
                                 }),mine)
+                                val zoom=LocalMessageZoom.current
+                                val hold:()->Unit={
+                                    if(zoom!=null && selected.isEmpty()) { zoom.focused=line.id; chosen=line.id }
+                                    else toggleLine(line.id)
+                                }
                                 val bareCircle=line.attachment?.isVideoCircle==true
                                 val messageIndication=if(bareCircle) null else LocalIndication.current
                                 Row(Modifier.fillMaxWidth().clip(shape).combinedClickable(interactionSource=null,indication=messageIndication,
-                                    onLongClick={toggleLine(line.id)},onClick={if(selected.isEmpty()) chosen=line.id else toggleLine(line.id)}),horizontalArrangement=if(mine) Arrangement.End else Arrangement.Start) {
+                                    onLongClick=hold,onClick={if(selected.isEmpty()) chosen=line.id else toggleLine(line.id)}),horizontalArrangement=if(mine) Arrangement.End else Arrangement.Start) {
                                 val base=if(mine) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer
                                 val messageColor=messageBubbleColor(base,if(mine) state.outgoingBubbleTint else state.incomingBubbleTint)
                                 val bubbleBackdrop=if(bareCircle) Modifier else Modifier.messageHeaderShade(bubbleShadeEdge,shape).messageBackdrop(shape,joinAbove,joinBelow,joinedBubble)
@@ -1135,7 +1141,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 MessageReactionLayout(mine,if(reactions.isEmpty()) null else { { ReactionList(reactions,::name,photo={ actor -> if(actor==repo.identity.id) repo.state.value.avatar else repo.state.value.peers.find {it.id==actor}?.avatar.orEmpty() },visible=rowVisible) { emoji -> toggleReaction(group.id,line.id,emoji) } } },inline=bareCircle) { inlineReactions ->
                                 Surface(modifier=measure.widthIn(max=290.dp).replySwipe(mine,if(selected.isEmpty() && editingLine==null) { { beginReply(line) } } else null,replyMotion,run?.let { group.lines[it.first].id }).then(bubbleBackdrop).clip(shape).flashPin(pins.highlight==line.id).combinedClickable(
                                     interactionSource=null,indication=messageIndication,onClick={if(selected.isEmpty()) chosen=line.id else toggleLine(line.id)},
-                                    onLongClick={toggleLine(line.id)}),shape=shape,border=if(line.id in selected) BorderStroke(1.5.dp,MaterialTheme.colorScheme.primary) else null,color=if(bareCircle) androidx.compose.ui.graphics.Color.Transparent else messageTint(if(line.id in selected) MaterialTheme.colorScheme.primaryContainer else messageColor)) {
+                                    onLongClick=hold).menuCard(line.id),shape=shape,border=if(line.id in selected) BorderStroke(1.5.dp,MaterialTheme.colorScheme.primary) else null,color=if(bareCircle) androidx.compose.ui.graphics.Color.Transparent else messageTint(if(line.id in selected) MaterialTheme.colorScheme.primaryContainer else messageColor)) {
                                         val attachmentMessage=line.attachment?.let { file ->
                                             remember(line,origin) { line.asMessage(group) }
                                         }
@@ -1163,7 +1169,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                             attachmentMessage?.takeUnless {it.base.attachment?.mime==app.submarine.net.LINK_PREVIEW_MIME}?.let { message ->
                                                 val file=checkNotNull(message.base.attachment)
                                                 AttachmentWithSending(file,sending(line.id)) {
-                                                    AttachmentPreview(repo,origin,file,messageId=line.id,visible=rowVisible,onLongPress={toggleLine(line.id)},save={ save(message) },circleBubbleVisits=circleBubbleVisits,circleAutoplay=autoplayCircle==line.id) { open(message) }
+                                                    AttachmentPreview(repo,origin,file,messageId=line.id,visible=rowVisible,onLongPress=hold,save={ save(message) },circleBubbleVisits=circleBubbleVisits,circleAutoplay=autoplayCircle==line.id) { open(message) }
                                                 }
                                             }
                                             if(line.text.isNotEmpty()) {
@@ -1313,7 +1319,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                         } }
                         val chosenId=chosen
                         if(chosenId.isNotEmpty()) MessageMenuDialog(stringResource(LocalizedStrings.extra_action_with_the_message),
-                            group.lines.find {it.id==chosenId}?.text?.let { if(radiogramText(it)!=null) RADIOGRAM_TITLE else it }.orEmpty(),{chosen=""},historyBackdrop=scrolledBackdrop) {
+                            group.lines.find {it.id==chosenId}?.text?.let { if(radiogramText(it)!=null) RADIOGRAM_TITLE else it }.orEmpty(),{chosen=""},historyBackdrop=scrolledBackdrop,focusId=chosenId) {
                             ReactionPicker(group.reactions[chosenId]?.get(repo.identity.id)) { emoji -> toggleReaction(group.id,chosenId,emoji) }
                             group.lines.find {it.id==chosen}?.let { line ->
                                 radiogramText(line.text)?.takeUnless { radioSoundRequired(context) }?.let { text ->
@@ -1326,7 +1332,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 PinQuickAction(active) { chosen=""; run {repo.groupAction(group.id,"pin",(!active).toString(),line.id)} }
                                 CopyMessageLinkCommand(line.text) { showNotice -> chosen=""; if(showNotice) feedback("Ссылка скопирована",true) }
                             }
-                            if(state.extraQuickActions) group.lines.find {it.id==chosen}?.let { line ->
+                            if(state.extraQuickActions || LocalMessageZoom.current?.focused==chosenId) group.lines.find {it.id==chosen}?.let { line ->
                                 QuickCommand(stringResource(LocalizedStrings.ui_select),Icons.Outlined.CheckCircle) {chosen=""; selected=setOf(line.id)}
                                 QuickCommand(stringResource(LocalizedStrings.ui_answer_2),Icons.AutoMirrored.Outlined.Reply) { beginReply(line) }
                                 QuickCommand(stringResource(LocalizedStrings.ui_forward),Icons.AutoMirrored.Outlined.Forward) { chosen=""; forward(listOf(line.asMessage(group))) }
@@ -1412,6 +1418,8 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
         }
         }
         if(section==GroupSection.Chat) AudioMiniPlayerLayer(audioPlayerOverlay,groupWindow=true)
+        }
+        if(active) MessageZoomOverlay()
         }
         }
     }

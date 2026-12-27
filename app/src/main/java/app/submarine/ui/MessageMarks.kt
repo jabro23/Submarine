@@ -35,9 +35,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -183,31 +186,128 @@ internal fun Modifier.revealMessageRow(progress:()->Float,edgeFade:()->Float):Mo
     }
 }
 
+internal class MessageZoom {
+    val layers=mutableMapOf<String,androidx.compose.ui.graphics.layer.GraphicsLayer>()
+    var focused by mutableStateOf<String?>(null)
+    var dialogProgress by mutableStateOf<State<Float>?>(null)
+    var overlay by mutableStateOf<(@Composable ()->Unit)?>(null)
+}
+
+internal val LocalMessageZoom=staticCompositionLocalOf<MessageZoom?> { null }
+
+@Composable internal fun MessageZoomOverlay() {
+    val overlay=LocalMessageZoom.current?.overlay ?: return
+    Box(Modifier.fillMaxSize().zIndex(30f)) { overlay() }
+}
+
+@Composable internal fun Modifier.menuScene():Modifier {
+    val zoom=LocalMessageZoom.current ?: return this
+    if(android.os.Build.VERSION.SDK_INT<31) return this
+    val progress=zoom.dialogProgress ?: return this
+    val scene=rememberGraphicsLayer()
+    val blurred=rememberGraphicsLayer()
+    return drawWithCache {
+        val scale=.33f
+        val width=(size.width*scale).roundToInt().coerceAtLeast(1)
+        val height=(size.height*scale).roundToInt().coerceAtLeast(1)
+        val radius=20.dp.toPx()*scale
+        blurred.renderEffect=BlurEffect(radius,radius,TileMode.Clamp)
+        var recorded=false
+        onDrawWithContent {
+            val fraction=progress.value.coerceIn(0f,1f)
+            if(!recorded) {
+                // Capture the original display list before scaling it into the blur layer.
+                scene.record { this@onDrawWithContent.drawContent() }
+                blurred.record(this,layoutDirection,IntSize(width,height)) {
+                    withTransform({ scale(scale,scale,Offset.Zero) }) { drawLayer(scene) }
+                }
+                recorded=true
+            }
+            drawLayer(scene)
+            if(fraction>0f) {
+                blurred.alpha=fraction
+                withTransform({ scale(1f/scale,1f/scale,Offset.Zero) }) { drawLayer(blurred) }
+            }
+        }
+    }
+}
+
+@Composable internal fun Modifier.menuCard(id:String):Modifier {
+    val zoom=LocalMessageZoom.current ?: return this
+    val layer=rememberGraphicsLayer()
+    DisposableEffect(zoom,id,layer) {
+        zoom.layers[id]=layer
+        onDispose { zoom.layers.remove(id,layer) }
+    }
+    return drawWithContent {
+        layer.record { this@drawWithContent.drawContent() }
+        drawLayer(layer)
+    }
+}
+
+@Composable private fun FocusedMenuCard(layer:androidx.compose.ui.graphics.layer.GraphicsLayer) {
+    val density=LocalDensity.current
+    val size=layer.size
+    if(size.width<=0 || size.height<=0) return
+    BoxWithConstraints(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
+        val zoomFactor=minOf(1.10f,with(density) { maxWidth.toPx()/size.width },
+            with(density) { maxHeight.toPx()*.35f/size.height })
+        val width=with(density) { (size.width*zoomFactor).toDp() }
+        val height=with(density) { (size.height*zoomFactor).toDp() }
+        Canvas(Modifier.size(width,height)) {
+            val factor=zoomFactor
+            withTransform({ scale(factor,factor,Offset.Zero) }) {
+                drawLayer(layer)
+            }
+        }
+    }
+}
+
 private val LocalMenuAction=staticCompositionLocalOf<((()->Unit)->Unit)?> { null }
 
 @Composable internal fun MessageMenuDialog(title:String,preview:String,close:()->Unit,
-    historyBackdrop:ScrolledBackdrop?,content:@Composable ColumnScope.()->Unit) {
-    MediaDialogWithAction(close,blurBehind=false) { _,dismiss ->
+    historyBackdrop:ScrolledBackdrop?,focusId:String?=null,content:@Composable ColumnScope.()->Unit) {
+    val zoom=LocalMessageZoom.current
+    val focused=focusId!=null && zoom?.focused==focusId
+    val layer=if(focused) zoom?.layers?.get(focusId) else null
+    val progress=remember(focusId) { Animatable(0f) }
+    DisposableEffect(focusId,zoom,focused) {
+        if(focused) zoom?.dialogProgress=progress.asState()
+        onDispose {
+            if(focused && zoom?.focused==focusId) {
+                zoom?.dialogProgress=null
+                zoom?.focused=null
+            }
+        }
+    }
+    CompositionLocalProvider(LocalBlurRadius provides (if(focused) 18f else LocalBlurRadius.current),
+        LocalPopupGlassSource provides (if(focused) PopupGlassSource.SCREEN else LocalPopupGlassSource.current)) {
+    MediaDialogWithAction(close,blurBehind=false,fixedWindowSize=focused,progress=progress,
+        inlineHost=zoom.takeIf { focused }) { _,dismiss ->
+        Column(if(focused) Modifier.widthIn(max=340.dp).windowInsetsPadding(WindowInsets.safeDrawing).padding(10.dp) else Modifier,
+            horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        if(layer!=null) FocusedMenuCard(layer)
         val shape=androidx.compose.foundation.shape.RoundedCornerShape(28.dp)
         val surface=MaterialTheme.colorScheme.surfaceContainer
         val contrast=if(surface.luminance()<.5f) Color.Black else Color.White
         val tint=if(LocalCardBackdrop.current!=null) lerp(surface,contrast,.18f).copy(alpha=.80f) else surface
-        Surface(modifier=Modifier.popupBackdrop(shape,historyBackdrop,minimumBlur=10.dp),
-            shape=shape,color=tint) {
+        Surface(modifier=if(focused) Modifier else Modifier.popupBackdrop(shape,historyBackdrop,minimumBlur=10.dp),
+            shape=shape,color=if(focused) surface.copy(alpha=.96f) else tint) {
             Column(Modifier.widthIn(max=320.dp).verticalScroll(rememberScrollState()).padding(12.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Text(title,Modifier.weight(1f).padding(start=4.dp),style=MaterialTheme.typography.titleMedium)
                     IconButton(onClick={dismiss(null)}) {Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_close),Modifier.size(20.dp))}
                 }
-                if(preview.isNotBlank()) Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
+                if(preview.isNotBlank() && layer==null) Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
                     Spacer(Modifier.size(3.dp,24.dp).background(MaterialTheme.colorScheme.primary,CircleShape))
                     Text(preview,Modifier.padding(start=8.dp),maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 CompositionLocalProvider(LocalMenuAction provides { action -> dismiss(action) }) { content() }
-
             }
         }
+        }
+    }
     }
 }
 

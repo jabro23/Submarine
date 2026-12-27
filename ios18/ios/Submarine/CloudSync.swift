@@ -646,9 +646,10 @@ final class CloudSession: ObservableObject {
 
     func sendCall(_ signal: CallSignal, to peer: Invitation) async throws {
         guard let sync, peer.version >= 2 else { throw ImportError.transport }
-        let name = UserDefaults.standard.string(forKey: "profileName") ?? ""
+        let rawName = UserDefaults.standard.string(forKey: "profileName")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let name = rawName.isEmpty ? "Submarine" : String(decoding: rawName.utf16.prefix(32), as: UTF16.self)
         let status = UserDefaults.standard.string(forKey: "profileStatus") ?? ""
-        guard (1...32).contains(name.utf16.count), signal.isValid(at: .now) else { throw ImportError.invalid }
+        guard signal.isValid(at: .now) else { throw ImportError.invalid }
         if signal.kind == .offer, !peer.isPostQuantum, await direct?.sendCallOffer(signal, to: peer) == true { return }
         let publishedStatus = String(decoding: status.utf16.prefix(80), as: UTF16.self)
         #if os(iOS)
@@ -842,7 +843,10 @@ final class CloudSession: ObservableObject {
 
     func mutate(_ line: ChatLine, kind: String, text: String = "", file: OutgoingFile? = nil) throws {
         guard let crypto, let store else { throw ImportError.invalid }
-        if line.event.chatId != ChatStore.savedPeer, account?.publicURL.isEmpty != false { throw ImportError.transport }
+        // Reactions can wait in the encrypted outbox for an available route.
+        if kind != "REACTION", line.event.chatId != ChatStore.savedPeer, account?.publicURL.isEmpty != false {
+            throw ImportError.transport
+        }
         try store.mutate(line, own: crypto.id, kind: kind, text: text, file: file)
         version += 1
     }
@@ -883,12 +887,13 @@ final class CloudSession: ObservableObject {
     var nextFreshRetry: Date? { sync?.nextFreshRetry }
 
     func tick(contacts: [String], name: String, status: String = "", focusedPeer: String? = nil,
-              onProfile: @escaping (String, CloudPacket, Date?) -> Void = { _, _, _ in }) async {
+              onProfile: @escaping (String, CloudPacket, Date?) -> Void = { _, _, _ in }) async -> Bool {
         direct?.focus(focusedPeer)
         #if os(iOS)
         YggMessages.shared.setFocus(focusedPeer)
         #endif
-        guard !syncing, let sync, let own = crypto?.id, (1...32).contains(name.utf16.count) else { return }
+        guard !syncing, let sync, let own = crypto?.id, (1...32).contains(name.utf16.count),
+              !Task.isCancelled else { return false }
         syncing = true
         defer { syncing = false }
         var issues: [String: String] = [:]
@@ -923,6 +928,8 @@ final class CloudSession: ObservableObject {
             ygg.configure(crypto: crypto, store: store, contacts: peers.map(\.0), groupScopes: scopes)
         }
         #endif
+        // A failed check cannot be reported as a successful refresh with no new messages.
+        var exchanged = peers.isEmpty && contacts.isEmpty && diskSignedIn
         @MainActor func exchange(_ peer: Invitation, scope: Set<String>?) async {
             guard !Task.isCancelled, self.sync === sync else { return }
             #if os(iOS)
@@ -955,6 +962,7 @@ final class CloudSession: ObservableObject {
                 }
                 return
             }
+            exchanged = true
             issues.removeValue(forKey: peer.id)
         }
         let preferred = peers.first { $0.0.id == focusedPeer }
@@ -981,7 +989,7 @@ final class CloudSession: ObservableObject {
                 }
             }
         }
-        guard !Task.isCancelled, self.sync === sync else { return }
+        guard !Task.isCancelled, self.sync === sync else { return false }
         if peerIssues != issues { peerIssues = issues }
         let issue = issues.values.sorted().first ?? temporaryIssue ?? ""
         if lastIssue != issue { lastIssue = issue }
@@ -992,6 +1000,7 @@ final class CloudSession: ObservableObject {
                 _ = try? await cleanDiskCopies()
             }
         }
+        return exchanged && !Task.isCancelled && self.sync === sync
     }
 
     func cleanDiskCopies() async throws -> Int {

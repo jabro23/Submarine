@@ -58,14 +58,14 @@ struct OceanSettings: View {
             case .profile: "аватар имя статус аккаунт выход импорт экспорт перенос профиль backup"
             case .profileInvitation: "поделиться ссылка QR постквантовое приглашение"
             case .profileDisk, .connection: "облако OAuth свободное место авторизация очередь история"
-            case .general: "чаты категории избранное сортировка автоповорот прямое соединение кнопки голосовые вибрация плеер эквалайзер запись GIF гифки пауза прокрутка видео повтор yggdrasil WebRTC"
+            case .general: "открывать клавиатуру при ответе скрепка чаты категории избранное сортировка автоповорот прямое соединение кнопки голосовые вибрация плеер эквалайзер запись GIF гифки пауза прокрутка видео повтор yggdrasil WebRTC"
             case .appearance: "палитра светлая тёмная тема стекло размытие шрифт гирлянда подлодка ободок видеокружка пузырьки"
             case .messageAppearance: "реакции реакция отдельно крупные сообщения пузырьки время объединять группировка минута"
             case .wallpapers: "обои яркость картинка свой фон"
             case .macros: "Яндекс расписания API ключ погода электричка станции котик осьминог девочка питомцы танец cat pet dancer octopus"
             case .storage: "GIF гифки очистка кэш память экспорт"
             case .privacy: "код пароль блокировка биометрия Face ID Touch ID шифрование хранение вложений кэш расшифрованные копии предпросмотр содержимое текст уведомлений"
-            case .notifications: "баннеры способ доставки транспорт уведомления пуши Firebase Relay звук звонок сообщения фоновая доставка проверка диска быстрый обмен контактами PythonAnywhere приглашения"
+            case .notifications: "баннеры способ доставки транспорт уведомления пуши Firebase Relay звук звонок сообщения фоновая доставка проверка диска команды автоматизация расписание быстрый обмен контактами PythonAnywhere приглашения"
             case .network: "интернет Google Яндекс доступность диагностика yggdrasil webRTC diagnostic diagnostics"
             case .calls: "ВКонтакте VK TURN авторизация звонки видео ретранслятор диагностика WebRTC STUN UDP доступность задержка"
             case .about: "версия лицензия разработчики"
@@ -617,7 +617,7 @@ struct OceanSettingsForm<Content: View>: View {
     }
 
     private func form(bottomInset: CGFloat) -> some View {
-        let surface = colors.surface.mix(with: colors.accent, by: colors.scheme == .light ? 0.13 : 0.07)
+        let surface = colors.background.mix(with: colors.accent, by: colors.scheme == .light ? 0.12 : 0.09)
         return Form {
             if let scrollInsets {
                 Color.clear
@@ -647,11 +647,8 @@ struct OceanSettingsForm<Content: View>: View {
         .oceanSettingsTopFade(depth: onboarding ? onboardingFade : (scrollInsets?.top ?? 38),
                               shade: colors.scheme == .dark ? 0.28 : 0.13)
         .background {
-            if viewport == nil {
-                OceanBackground(wallpaper: wallpaper, brightness: brightness, custom: customWallpaper)
-            } else {
-                Color.clear
-            }
+            colors.background.opacity(viewport == nil ? 1 : 0.82)
+                .ignoresSafeArea()
         }
         .tint(colors.accent)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -1190,6 +1187,7 @@ private struct GeneralMediaSettings: View {
     @AppStorage("showAudioCallButton") private var showAudioCall = true
     @AppStorage("showVideoCallButton") private var showVideoCall = true
     @AppStorage("showAttachmentButton") private var showAttachment = true
+    @AppStorage("openKeyboardOnReply") private var openKeyboardOnReply = true
     @AppStorage("attachmentPlacement") private var attachmentPlacement = AttachmentPlacement.insideInput.rawValue
     @AppStorage("showEmojiButton") private var showEmoji = true
 
@@ -1206,6 +1204,7 @@ private struct GeneralMediaSettings: View {
                     ForEach(AttachmentPlacement.allCases, id: \.self) { Text($0.title).tag($0.rawValue) }
                 }
             }
+            Toggle("Открывать клавиатуру при ответе", isOn: $openKeyboardOnReply)
             AudioPlayerSettings()
             Section("Проигрыватель видео") {
                 Toggle("Закрывать плавающее видео после просмотра", isOn: $closeFloatingVideoOnEnd)
@@ -1748,14 +1747,14 @@ private struct OceanLockScreen: View {
                         .frame(maxWidth: 250)
                         .disabled(busy)
                         .onSubmit { unlock() }
-                    Button("Разблокировать") { unlock() }.buttonStyle(.borderedProminent)
+                    Button("Разблокировать") { unlock() }.buttonStyle(OceanProminentActionStyle())
                         .disabled(input.isEmpty || busy)
                     if biometry {
                         Button(biometricTitle) { authenticate(.deviceOwnerAuthenticationWithBiometrics) }
                             .disabled(busy)
                     }
                 } else if credentialReadable {
-                    Button("Разблокировать") { authenticate(.deviceOwnerAuthentication) }.buttonStyle(.borderedProminent)
+                    Button("Разблокировать") { authenticate(.deviceOwnerAuthentication) }.buttonStyle(OceanProminentActionStyle())
                         .disabled(busy)
                 }
                 if !issue.isEmpty { Text(issue).font(.footnote).foregroundStyle(.secondary) }

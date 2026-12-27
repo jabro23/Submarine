@@ -588,7 +588,7 @@ struct ConversationJumpButtons: View {
             }
             if unread > 0, let jumpToUnread {
                 FloatingCountButton(title: "К непрочитанным сообщениям", icon: showLatest ? "arrow.down" : "arrow.up",
-                                    count: unread, emphasized: true, action: jumpToUnread)
+                                    count: unread, emphasized: true, action: showLatest ? jumpToLatest : jumpToUnread)
                     .transition(appearance)
             } else if showLatest {
                 FloatingCountButton(title: "К последним сообщениям",
@@ -840,7 +840,7 @@ extension View {
         mask {
             GeometryReader { viewport in
                 // Keep the fade at the bottom edge while the editor grows upward.
-                let height = min(max(0, depth), ComposerToolButtons.rowHeight + 18, viewport.size.height)
+                let height = min(max(0, depth), ComposerToolButtons<EmptyView>.rowHeight + 18, viewport.size.height)
                 VStack(spacing: 0) {
                     Color.white.frame(height: viewport.size.height - height)
                     LinearGradient(stops: [
@@ -917,28 +917,40 @@ struct UnreadCardWater: View {
     let seed: Int
     let accent: Color
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var raisedAt = Date.now
+    var active: Bool
+    @State private var changedAt = Date.now
+    @State private var initialFill = 0.0
+    @State private var delayedTilt = 0.0
+
+    private func level(at now: Date, filling: Bool) -> Double {
+        let duration = filling ? 0.46 + Double(seed & 255) / 850 : 0.34 + Double((seed >> 8) & 255) / 700
+        let elapsed = min(1, max(0, now.timeIntervalSince(changedAt) / duration))
+        let progress = 1 - pow(1 - elapsed, 3)
+        return initialFill + ((filling ? 1 : 0) - initialFill) * progress
+    }
+
+    private var orientationTilt: Double {
+        switch orientation {
+        case .landscapeLeft: motion.y
+        case .landscapeRight: -motion.y
+        case .portraitUpsideDown: -motion.x
+        default: motion.x
+        }
+    }
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { tick in
-            let elapsed = max(0, min(1, tick.date.timeIntervalSince(raisedAt) / 0.58))
-            let fill = reduceMotion ? 1 : 1 - pow(1 - elapsed, 3)
+            let fill = reduceMotion ? (active ? 1.0 : 0.0) : level(at: tick.date, filling: active)
             Canvas { context, size in
                 let t = reduceMotion ? 0 : tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 4096)
                 let phase = Double(seed & 255) * 0.19
-                let orientationTilt = switch orientation {
-                case .landscapeLeft: motion.y
-                case .landscapeRight: -motion.y
-                case .portraitUpsideDown: -motion.x
-                default: motion.x
-                }
-                let slope = reduceMotion ? 0 : min(1, max(-1, orientationTilt / 0.46))
+                let slope = reduceMotion ? 0 : min(1, max(-1, delayedTilt * 1.58 / 0.46))
                 let base = size.height * (1 - fill * 2 / 3)
                 let blue = Color(rgb: 0x1E9ABD).mix(with: accent, by: 0.26)
                 let glint = Color(rgb: 0xB2F6FF).mix(with: accent, by: 0.20)
                 func boundary(_ x: CGFloat) -> CGFloat {
                     let waves = sin(x * 2 * .pi + t * 2.2 + phase) + 0.42 * sin(x * 5 * .pi - t * 2.9)
-                    return base - (x - 0.5) * slope * size.height * 0.62 * fill + waves * size.height * 0.035 * fill
+                    return max(0, min(size.height, base - (x - 0.5) * slope * size.height * 0.62 * fill + waves * size.height * 0.035 * fill))
                 }
                 var surface = Path()
                 surface.move(to: CGPoint(x: 0, y: boundary(0)))
@@ -973,6 +985,16 @@ struct UnreadCardWater: View {
         .clipShape(Capsule())
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+        .onChange(of: active) { old, _ in
+            let now = Date.now
+            initialFill = level(at: now, filling: old)
+            changedAt = now
+        }
+        .onChange(of: orientationTilt, initial: true) {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: Double(seed & 255) * 0.18 / 255)) {
+                delayedTilt = orientationTilt
+            }
+        }
     }
 }
 
@@ -1113,7 +1135,7 @@ private struct MessageEntrance: ViewModifier {
         .clipped()
         .onAppear {
             guard !appeared else { return }
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { appeared = true }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.34)) { appeared = true }
         }
     }
 }
@@ -1142,13 +1164,14 @@ struct ConversationEndJump: Equatable {
             return !Task.isCancelled
         }
         // Let the new row and the shrinking composer finish their animations.
-        do { try await Task.sleep(for: .milliseconds(300)) } catch { return false }
+        do { try await Task.sleep(for: .milliseconds(360)) } catch { return false }
         return !Task.isCancelled && !atEnd()
     }
 }
 
 struct ConversationEndLayout: Equatable {
     let endOffset: CGFloat
+    let fade: CGFloat
     let atEnd: Bool
     let nearEnd: Bool
     let canScroll: Bool
@@ -1156,6 +1179,7 @@ struct ConversationEndLayout: Equatable {
     init(_ geometry: ScrollGeometry, nearby: CGFloat) {
         endOffset = geometry.conversationEndOffset
         let distance = endOffset - geometry.contentOffset.y
+        fade = min(1, max(0, distance / 96))
         canScroll = endOffset + geometry.contentInsets.top > 2
         atEnd = !canScroll || distance <= 2
         nearEnd = !canScroll || distance <= nearby

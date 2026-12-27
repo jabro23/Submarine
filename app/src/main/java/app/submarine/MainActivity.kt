@@ -647,7 +647,8 @@ class MainActivity : ComponentActivity() {
     } else null
     val dancer=activePets.firstOrNull { it.dancer>=0 }
     val dancerScene=remember(dancer,profileId) { if(dancer!=null) DancerScene() else null }
-    CompositionLocalProvider(LocalDancerScene provides dancerScene,LocalPixelPetMacro provides petMacro,
+    val messageZoom=remember(profileId,state.zoomMessageMenu) { if(state.zoomMessageMenu) MessageZoom() else null }
+    CompositionLocalProvider(LocalMessageZoom provides messageZoom,LocalDancerScene provides dancerScene,LocalPixelPetMacro provides petMacro,
         LocalPlayerObstacles provides playerObstacles,LocalAudioMiniPlayerTravel provides audioPlayerTravel,LocalAudioMiniPlayerOverlay provides audioPlayerOverlay,
         LocalNickTints provides state.nickTints,LocalAudioChat provides (groupPage ?: chat),
         LocalActivityTimes provides (if(state.showActivity) activity ?: state.statusActivity else null),
@@ -744,7 +745,9 @@ class MainActivity : ComponentActivity() {
             activePets else emptySet()
         val petTaps=rememberPixelPetTaps()
         val petTapObserver=if(visiblePets.isNotEmpty()) Modifier.observePixelPetTaps(petTaps) else Modifier
-        Box(Modifier.fillMaxSize().then(petTapObserver).captureScrolledBackdrop(updateBackdrop.takeIf { groupPage==null })) {
+        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().then(if(groupPage==null) Modifier.menuScene() else Modifier)
+            .then(petTapObserver).captureScrolledBackdrop(updateBackdrop.takeIf { groupPage==null })) {
         val setupScreens=remember { setOf("profile","setupOffer","restoredOffer") }
         val setupBackdrop=remember { WallpaperBackdrop() }
         val showEntryWallpaper=wideLandscape || listWallpaperKey.isNotEmpty()
@@ -1026,7 +1029,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         },
-                        videoCall={chat?.let {calls.start(it,true)}},call = { chat?.let {calls.start(it)} }, exportHistory = { exportChat = chat; historySaver.launch("Submarine-${java.time.LocalDate.now()}.txt") }, clearHistory = { clearChat = chat }, swipeReply={ composer.startReply(it) }, replySelection = { items.singleOrNull { it.base.id in selectedMessages }?.let { message -> composer.startReply(message); selectedMessages = emptySet() } }, forwardSelection = { items.filter { it.base.id in selectedMessages }.takeIf { it.size in 1..20 && it.none { m->m.deleted } }?.let(::beginForward) }, selected = selectedMessages, toggle = { message -> selectedMessages = if(message.base.id in selectedMessages) selectedMessages - message.base.id else selectedMessages + message.base.id }, clearSelection = { selectedMessages = emptySet() }, deleteSelection = { confirmDelete = items.filter { it.base.id in selectedMessages } }, editSelection = { items.singleOrNull { it.base.id in selectedMessages }?.let { composer.startEdit(it); selectedMessages = emptySet() } }, menu = { if(!it.deleted || state.extraQuickActions) messageMenu = it }, open = { media = it }, save = ::requestSave, info = { if(peer != null) editHost = peer },openGroup=::openGroup,removeContact = { deletingPeer = peer },manualRead = peer != null && !state.sendReadReceipts,reportRead = { action { repo.reportRead(chat); snack.showSnackbar("Подтверждения прочтения добавлены в очередь") } })
+                        videoCall={chat?.let {calls.start(it,true)}},call = { chat?.let {calls.start(it)} }, exportHistory = { exportChat = chat; historySaver.launch("Submarine-${java.time.LocalDate.now()}.txt") }, clearHistory = { clearChat = chat }, swipeReply={ composer.startReply(it) }, replySelection = { items.singleOrNull { it.base.id in selectedMessages }?.let { message -> composer.startReply(message); selectedMessages = emptySet() } }, forwardSelection = { items.filter { it.base.id in selectedMessages }.takeIf { it.size in 1..20 && it.none { m->m.deleted } }?.let(::beginForward) }, selected = selectedMessages, toggle = { message -> selectedMessages = if(message.base.id in selectedMessages) selectedMessages - message.base.id else selectedMessages + message.base.id }, clearSelection = { selectedMessages = emptySet() }, deleteSelection = { confirmDelete = items.filter { it.base.id in selectedMessages } }, editSelection = { items.singleOrNull { it.base.id in selectedMessages }?.let { composer.startEdit(it); selectedMessages = emptySet() } }, menu = { if(!it.deleted || state.extraQuickActions || messageZoom?.focused==it.base.id) messageMenu = it }, open = { media = it }, save = ::requestSave, info = { if(peer != null) editHost = peer },openGroup=::openGroup,removeContact = { deletingPeer = peer },manualRead = peer != null && !state.sendReadReceipts,reportRead = { action { repo.reportRead(chat); snack.showSnackbar("Подтверждения прочтения добавлены в очередь") } })
                     }
                 } else when(destination.first) {
                     "chats" -> {
@@ -1227,7 +1230,7 @@ class MainActivity : ComponentActivity() {
         }
         messageMenu?.let { message ->
             MessageMenuDialog(stringResource(LocalizedStrings.extra_message),if(message.deleted) "Сообщение удалено" else radiogramPreview(message.text).ifBlank { message.base.attachment?.name.orEmpty() },
-                {messageMenu=null},historyBackdrop=menuHistoryBackdrop) {
+                {messageMenu=null},historyBackdrop=menuHistoryBackdrop,focusId=message.base.id) {
                 radiogramText(message.text)?.takeUnless { message.deleted || radioSoundRequired(context) }?.let { text ->
                     QuickCommand("Показать текст без воспроизведения",Icons.Outlined.Visibility) {
                         RadiogramPlayer.reveal(context,radioKey(repo.identity.id,message.base.id,text),text.length)
@@ -1252,7 +1255,7 @@ class MainActivity : ComponentActivity() {
                 if(!message.deleted && message.base.attachment?.canSaveFromQuickMenu()==true)
                     QuickCommand(if(message.base.attachment.isGif && state.saveGifInCache) stringResource(LocalizedStrings.gif_library_save)
                         else if(message.base.attachment.isGif) "Скачать GIF" else "Сохранить",Icons.Outlined.SaveAlt) { messageMenu=null;requestSave(message) }
-                if(state.extraQuickActions) {
+                if(state.extraQuickActions || messageZoom?.focused==message.base.id) {
                     QuickCommand(stringResource(LocalizedStrings.ui_answer_2),Icons.AutoMirrored.Outlined.Reply) { composer.startReply(message); messageMenu = null }
                     QuickCommand(stringResource(LocalizedStrings.ui_select),Icons.Outlined.CheckCircle) { selectedMessages = setOf(message.base.id); messageMenu = null }
                     QuickCommand(stringResource(LocalizedStrings.ui_delete_2),Icons.Outlined.DeleteOutline,danger=true) { confirmDelete = listOf(message); messageMenu = null }
@@ -1338,6 +1341,8 @@ class MainActivity : ComponentActivity() {
                 val child=measurable.measure(constraints)
                 layout(child.width,child.height) { if(petOpacity>0f) child.placeRelative(0,0) }
             }) { ConversationPets(visiblePets,petTaps) }
+        }
+        if(groupPage==null) MessageZoomOverlay()
         }
         }
     }

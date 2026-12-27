@@ -77,6 +77,11 @@ import androidx.compose.ui.text.style.TextAlign
     var captionBounds by remember(caption?.base?.id,caption?.text) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var origin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
     val separate=LocalSeparateReactions.current
+    val zoom=LocalMessageZoom.current
+    fun hold(message:Message) {
+        if(zoom!=null && selected.isEmpty()) { zoom.focused=message.base.id; menu(message) }
+        else select(message)
+    }
 
     val photos=group.filterNot { it.deleted }
     val common=commonAlbumReactions(photos.map { it.reactions })
@@ -138,7 +143,7 @@ import androidx.compose.ui.text.style.TextAlign
                 Text(if(photoAlbum) stringResource(LocalizedStrings.ui_album_1_s_photo, group.size) else stringResource(LocalizedStrings.ui_album_1_s, group.size),
                     style=MaterialTheme.typography.labelMedium)
                 AlbumColumns {
-                    group.forEach { message -> key(message.base.id) { Column(Modifier.fillMaxWidth().onGloballyPositioned { bounds[message.base.id]=it.boundsInRoot() }.clip(RoundedCornerShape(14.dp)).flashPin(highlight==message.base.id).then(if(message.base.id in selected) Modifier.border(2.dp,MaterialTheme.colorScheme.primary,RoundedCornerShape(14.dp)) else Modifier).combinedClickable(onClick = { if(selected.isNotEmpty()) select(message) else menu(message) },onLongClick = { select(message) })) {
+                    group.forEach { message -> key(message.base.id) { Column(Modifier.fillMaxWidth().onGloballyPositioned { bounds[message.base.id]=it.boundsInRoot() }.clip(RoundedCornerShape(14.dp)).flashPin(highlight==message.base.id).then(if(message.base.id in selected) Modifier.border(2.dp,MaterialTheme.colorScheme.primary,RoundedCornerShape(14.dp)) else Modifier).combinedClickable(onClick = { if(selected.isNotEmpty()) select(message) else menu(message) },onLongClick = { hold(message) }).menuCard(message.base.id)) {
                         if(message.deleted) Text(stringResource(LocalizedStrings.ui_deleted),style = MaterialTheme.typography.bodySmall)
                         else {
                             if(!forwarded && message.base.forwarded) ForwardedLabel()
@@ -146,7 +151,7 @@ import androidx.compose.ui.text.style.TextAlign
                                 Box {
                                     AttachmentWithSending(file,sendingFor?.invoke(message)) {
                                         AttachmentPreview(repo,message.base.origin,file,messageId=message.base.id,visible=visible,
-                                            onLongPress={select(message)},selecting=selected.isNotEmpty(),save={save(message)}) {
+                                            onLongPress={hold(message)},selecting=selected.isNotEmpty(),save={save(message)}) {
                                             if(selected.isNotEmpty()) select(message) else open(message)
                                         }
                                     }
@@ -198,7 +203,7 @@ import androidx.compose.ui.text.style.TextAlign
                         captionBounds=it.boundsInRoot()
                     }.combinedClickable(
                         onClick={ if(selected.isNotEmpty()) select(caption) else if(photoAlbum) choose=true else menu(caption) },
-                        onLongClick={ select(caption) }
+                        onLongClick={ hold(caption) }
                     ),style=MaterialTheme.typography.bodyMedium)
                 }
                 AlbumFooter(inline=!separate,reactions=albumReactions.takeIf { hasReactions }) {

@@ -557,10 +557,15 @@ import java.util.Locale
                     } else null)
                 else {
                 val message = group.single()
+                val zoom=LocalMessageZoom.current
+                val hold:()->Unit={
+                    if(zoom!=null && selected.isEmpty()) { zoom.focused=message.base.id; menu(message) }
+                    else toggle(message)
+                }
                 val bareCircle=!message.deleted && message.base.attachment?.isVideoCircle==true
                 val messageIndication=if(bareCircle) null else LocalIndication.current
                 Row(Modifier.fillMaxWidth().clip(bubbleShape).combinedClickable(interactionSource=null,indication=messageIndication,
-                    onClick={if(selected.isNotEmpty()) toggle(message) else menu(message)},onLongClick={toggle(message)}),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = if(mine) Arrangement.End else Arrangement.Start) {
+                    onClick={if(selected.isNotEmpty()) toggle(message) else menu(message)},onLongClick=hold),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = if(mine) Arrangement.End else Arrangement.Start) {
                     val base=when {
                         message.base.forwarded && !message.deleted -> forwardedBackground()
                         mine -> MaterialTheme.colorScheme.secondaryContainer
@@ -571,7 +576,7 @@ import java.util.Locale
                     CompositionLocalProvider(LocalMessageSurface provides messageColor, LocalBubbleTint provides (if(mine) deliveryState.outgoingBubbleTint else deliveryState.incomingBubbleTint)) {
                     MessageReactionLayout(mine,if(message.deleted || message.reactions.isEmpty()) null else { { ReactionList(message.reactions,{ if(it==repo.identity.id) "Вы" else peer?.displayName.orEmpty() },photo={ id -> if(id==repo.identity.id) repo.state.value.avatar else repo.state.value.peers.find {it.id==id}?.avatar.orEmpty() },visible=rowVisible) { emoji -> chatScope.launch { repo.react(message,emoji) } } } },inline=bareCircle) { inlineReactions ->
                     Surface(shape = bubbleShape,border = if(message.base.id in selected) BorderStroke(1.5.dp,MaterialTheme.colorScheme.primary) else null,color=if(bareCircle) androidx.compose.ui.graphics.Color.Transparent else messageTint(if(message.base.id in selected) MaterialTheme.colorScheme.primaryContainer else messageColor),modifier = measure.widthIn(max = 290.dp).replySwipe(mine,swipeReply?.takeIf { selected.isEmpty() && !editing && !message.deleted }?.let { reply -> { reply(message) } },replyMotion,run?.let { timeline[it.first].key }).then(bubbleBackdrop).clip(bubbleShape).flashPin(pins.highlight==message.base.id).combinedClickable(
-                        interactionSource=null,indication=messageIndication,onClick = { if(selected.isNotEmpty()) toggle(message) else menu(message) },onLongClick = { toggle(message) })) {
+                        interactionSource=null,indication=messageIndication,onClick = { if(selected.isNotEmpty()) toggle(message) else menu(message) },onLongClick = hold).menuCard(message.base.id)) {
                         val gifMessage = !message.deleted && message.base.attachment?.isGif==true
                         val radio=radiogramText(message.text).takeUnless { message.deleted }
                         MessageBubbleContent(
@@ -605,7 +610,7 @@ import java.util.Locale
                                 } else if(message.base.quote.isNotEmpty()) Surface(color = MaterialTheme.colorScheme.surfaceVariant,shape = RoundedCornerShape(14.dp)) { Text(message.base.quote,Modifier.padding(10.dp),maxLines = 3,overflow = TextOverflow.Ellipsis,style = MaterialTheme.typography.bodySmall) }
                                 message.base.attachment?.takeUnless { it.mime==app.submarine.net.LINK_PREVIEW_MIME }?.let { file ->
                                     AttachmentWithSending(file,sending(message)) {
-                                        AttachmentPreview(repo,message.base.origin,file,messageId=message.base.id,visible = rowVisible,onLongPress = { toggle(message) },selecting = selected.isNotEmpty(),save = { save(message) },circleBubbleVisits=circleBubbleVisits,circleAutoplay=autoplayCircle==entry.key) { if(selected.isNotEmpty()) toggle(message) else open(message) }
+                                        AttachmentPreview(repo,message.base.origin,file,messageId=message.base.id,visible = rowVisible,onLongPress = hold,selecting = selected.isNotEmpty(),save = { save(message) },circleBubbleVisits=circleBubbleVisits,circleAutoplay=autoplayCircle==entry.key) { if(selected.isNotEmpty()) toggle(message) else open(message) }
                                     }
                                 }
                                 val invitePreview=groupInvitationPreview(message.text)

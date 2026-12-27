@@ -66,6 +66,9 @@ struct ChatEvent: Codable, Equatable {
         }
         var isVideoCircle: Bool { mime == "video/x-submarine-circle" }
         var isGIF: Bool { mime.lowercased() == "image/gif" || name.lowercased().hasSuffix(".gif") }
+        var notificationName: String {
+            mime == "audio/x-submarine-voice" ? "Голосовое сообщение" : displayName
+        }
         var displayName: String { isVideoCircle ? "Видеокружок" : isGIF ? "GIF" : name }
     }
 

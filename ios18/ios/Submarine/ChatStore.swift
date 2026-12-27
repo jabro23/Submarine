@@ -243,7 +243,7 @@ struct HistorySeries {
             if !joined || eachTime { routes.removeAll(keepingCapacity: true) }
             if joined { result[index - 1].hasNext = true }
             for route in row.routes where !routes.contains(route) { routes.append(route) }
-            result.append(Mark(joined: joined, routes: routes))
+            result.append(Mark(joined: joined, routes: row.routes.isEmpty ? [] : routes))
         }
         return result
     }
@@ -544,21 +544,37 @@ final class ChatStore {
         }
     }
 
+    func albumPhoto(_ id: String) throws -> ChatLine? {
+        guard let row = try record(id), row.hidden != true else { return nil }
+        return try project([row], peer: row.peer).first
+    }
+
+    func reactToAlbum(_ ids: [String], own: String, emoji: String) throws {
+        let items = try ids.compactMap { try albumPhoto($0) }.filter { !$0.deleted }
+        let changes = AlbumReactions.targets(items, emoji: emoji) { $0.reactions[own]?.contains(emoji) == true }
+        try queueBatch(changes.map { (try reactionEvent($0, own: own, text: emoji), nil) })
+    }
+
+    private func reactionEvent(_ line: ChatLine, own: String, text: String) throws -> ChatEvent {
+        guard let row = try record(line.id), !line.deleted, ChatEvent.reactions.contains(text) else { throw ImportError.invalid }
+        let base = line.event
+        let previous = try changes(peer: row.peer, messageIDs: [base.messageId])
+        let last = newest(previous.filter { $0.kind == "REACTION" && $0.origin == own && $0.targetAuthor == base.origin })
+        var emojis = last?.selectedReactions ?? []
+        if let index = emojis.firstIndex(of: text) { emojis.remove(at: index) }
+        else { emojis.append(text) }
+        return ChatEvent(peer: row.peer, own: own, text: emojis.last ?? "", messageId: base.messageId,
+                         kind: "REACTION", revision: (last?.revision ?? 0) + 1, targetAuthor: base.origin,
+                         quote: emojis.count > 1 ? emojis.joined(separator: " ") : "")
+    }
+
     func mutate(_ line: ChatLine, own: String, kind: String, text: String, file: OutgoingFile? = nil) throws {
         guard !line.deleted, line.event.callHistory == nil, let row = try record(line.id) else { throw ImportError.invalid }
         let base = line.event
-        let previous = try changes(peer: row.peer, messageIDs: [base.messageId])
         if kind == "REACTION" {
-            guard ChatEvent.reactions.contains(text) else { throw ImportError.invalid }
-            let last = newest(previous.filter { $0.kind == kind && $0.origin == own && $0.targetAuthor == base.origin })
-            var emojis = last?.selectedReactions ?? []
-            if let index = emojis.firstIndex(of: text) { emojis.remove(at: index) }
-            else { emojis.append(text) }
-            let event = ChatEvent(peer: row.peer, own: own, text: emojis.last ?? "", messageId: base.messageId,
-                                  kind: kind, revision: (last?.revision ?? 0) + 1, targetAuthor: base.origin,
-                                  quote: emojis.count > 1 ? emojis.joined(separator: " ") : "")
-            try queue(event)
+            try queue(reactionEvent(line, own: own, text: text))
         } else {
+            let previous = try changes(peer: row.peer, messageIDs: [base.messageId])
             guard base.origin == own, ["EDIT", "DELETE"].contains(kind),
                   kind == "DELETE" || !text.isEmpty || line.attachment != nil || file != nil,
                   kind == "EDIT" || file == nil else { throw ImportError.invalid }
@@ -1978,6 +1994,17 @@ extension ChatStore {
         }
     }
 
+    func reactToGroupAlbum(_ group: String, ids: [String], own: String, name: String, emoji: String) throws {
+        let items = try ids.compactMap { try groupMessage(group, $0) }.filter { !$0.deleted && !$0.hidden }
+        let changes = AlbumReactions.targets(items, emoji: emoji) { $0.reactions[own]?.contains(emoji) == true }
+        try transaction {
+            for item in changes {
+                try applyGroupAction(.init(op: "react", group: group, value: emoji, author: item.id),
+                                     own: own, name: name, file: nil)
+            }
+        }
+    }
+
     func groupAction(_ wire: GroupWire, own: String, name: String, file: OutgoingFile? = nil) throws {
         try transaction { try applyGroupAction(wire, own: own, name: name, file: file) }
     }
@@ -2187,7 +2214,7 @@ extension ChatStore {
         return message
     }
 
-    private func groupMessage(_ group: String, _ id: String) throws -> GroupMessage? {
+    func groupMessage(_ group: String, _ id: String) throws -> GroupMessage? {
         try groupMessageRecord(group, id).map(decodeGroupMessage)
     }
 
@@ -2335,7 +2362,11 @@ extension ChatStore {
             let reply = try groupReply(group.id, target: action.author)
             let replyText = try reply.map { String(decoding: try encoder.encode($0), as: UTF8.self) } ?? ""
             outgoing = .init(op: "line", group: group.id, value: replyText, line: row, version: rev, author: action.author)
-            let copy = try broadcast(outgoing, targets: targets, own: own, reference: reference, file: file)
+            var copy = try broadcast(outgoing, targets: targets, own: own, reference: reference, file: file)
+            if copy == nil, packet == nil, reference != nil, file != nil {
+                // A group with only its owner still needs a local encrypted attachment.
+                copy = try queueGroup(outgoing, to: Self.savedPeer, own: own, reference: reference, file: file)
+            }
             if previous == nil {
                 try saveGroupMessage(.init(line: row, packet: packet ?? copy, reply: reply), in: group.id)
             }
@@ -2849,5 +2880,22 @@ private struct HistoryReadFailure: LocalizedError {
     let reason: String
     var errorDescription: String? {
         "Не удалось прочитать защищённую историю (\(stage), \(reason)). Данные сохранены."
+    }
+}
+
+enum AlbumReactions {
+    static func targets<T>(_ items: [T], emoji: String, contains: (T) -> Bool) -> [T] {
+        let missing = items.filter { !contains($0) }
+        return missing.isEmpty ? items : missing
+    }
+
+    static func common(_ photos: [[String: Set<String>]]) -> [String: Set<String>] {
+        guard var result = photos.first else { return [:] }
+        for photo in photos.dropFirst() {
+            for actor in result.keys {
+                result[actor]?.formIntersection(photo[actor] ?? [])
+            }
+        }
+        return result.filter { !$0.value.isEmpty }
     }
 }

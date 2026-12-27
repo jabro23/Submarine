@@ -998,6 +998,9 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         Toggle(stringResource(LocalizedStrings.ui_chosen_button_in_dialogues),state.favoriteShortcut) { enabled -> action { repo.setFavoriteShortcut(enabled) } }
         Toggle(stringResource(LocalizedStrings.ui_the_anchoring_button_in_the_dialogues),state.pinShortcut) { enabled -> action { repo.setPinShortcut(enabled) } }
         SettingsHint(stringResource(LocalizedStrings.ui_the_buttons_lead_to_the_last_message))
+        SettingsHeading(stringResource(LocalizedStrings.message_menu))
+        RadioSetting(stringResource(LocalizedStrings.message_menu_classic),!state.zoomMessageMenu) { action { repo.zoomMessageMenu(false) } }
+        RadioSetting(stringResource(LocalizedStrings.message_menu_focus),state.zoomMessageMenu) { action { repo.zoomMessageMenu(true) } }
         Toggle(stringResource(LocalizedStrings.open_keyboard_on_reply),state.openKeyboardOnReply) { enabled ->
             action { repo.openKeyboardOnReply(enabled) }
         }

@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInParent
@@ -107,8 +108,9 @@ internal const val DESTRUCTIVE_CONFIRMATION_SECONDS=5
     blurBehind:Boolean=true,
     dimBehind:Boolean=true,
     fixedWindowSize:Boolean=false,
+    progress:Animatable<Float,androidx.compose.animation.core.AnimationVector1D> = remember { Animatable(0f) },
+    inlineHost:MessageZoom?=null,
     content:@Composable (Boolean,((()->Unit)?)->Unit)->Unit) {
-    val progress=remember { Animatable(0f) }
     val finish by rememberUpdatedState(close)
     var leaving by remember { mutableStateOf(false) }
     var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -124,6 +126,28 @@ internal const val DESTRUCTIVE_CONFIRMATION_SECONDS=5
             finish()
             pendingAction?.invoke()
         }
+    }
+    if(inlineHost!=null) {
+        val currentContent by rememberUpdatedState(content)
+        androidx.activity.compose.BackHandler(enabled=allowDismiss) { dismiss() }
+        DisposableEffect(inlineHost,progress) {
+            val panel:@Composable ()->Unit = {
+                var bounds by remember { mutableStateOf(Rect.Zero) }
+                Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black,alpha=.32f*progress.value) }
+                    .pointerInput(Unit) {
+                        detectTapGestures { point -> if(!bounds.contains(point)) dismiss() }
+                    },contentAlignment=Alignment.Center) {
+                    Box(Modifier.onPlaced { bounds=it.boundsInParent() }.graphicsLayer {
+                        alpha=progress.value
+                        scaleX=.96f+.04f*alpha
+                        scaleY=scaleX
+                    }) { currentContent(!leaving,::dismiss) }
+                }
+            }
+            inlineHost.overlay=panel
+            onDispose { if(inlineHost.overlay===panel) inlineHost.overlay=null }
+        }
+        return
     }
     Dialog(onDismissRequest={if(allowDismiss) dismiss()},properties=DialogProperties(usePlatformDefaultWidth=false,
         decorFitsSystemWindows=false,dismissOnBackPress=allowDismiss,dismissOnClickOutside=allowDismiss)) {

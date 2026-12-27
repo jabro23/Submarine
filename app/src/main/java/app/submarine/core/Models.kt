@@ -225,6 +225,8 @@ internal fun parseNickTint(data:String?):NickTint? {
     // Retained for strict decoding of profiles saved with the retired Origin option.
     private val originSplitPlayer: Boolean = false,
     val extraQuickActions:Boolean = false,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val zoomMessageMenu:Boolean=true,
     val pinShortcut:Boolean = true,
     val favoriteShortcut:Boolean = false,
     val attachmentShortcut:Boolean = false,

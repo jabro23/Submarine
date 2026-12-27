@@ -149,4 +149,7 @@
     <string name="group_no_admin_relay_public_file">Public file links are unavailable in this mode. Attach the file as an encrypted attachment.</string>
     <string name="other_conversations_unread">Unread messages in other chats: %1$d</string>
     <string name="open_keyboard_on_reply">Open keyboard when replying</string>
+    <string name="message_menu">Message menu</string>
+    <string name="message_menu_classic">Classic</string>
+    <string name="message_menu_focus">Zoom and blur</string>
 </resources>

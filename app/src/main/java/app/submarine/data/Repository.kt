@@ -587,6 +587,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         state.copy(chatFavorites=if(updated.isEmpty()) state.chatFavorites-chat else state.chatFavorites+(chat to updated))
     }
     suspend fun setPinShortcut(enabled:Boolean)=change { it.copy(pinShortcut=enabled) }
+    suspend fun zoomMessageMenu(enabled:Boolean)=change { it.copy(zoomMessageMenu=enabled) }
     suspend fun setExtraQuickActions(enabled:Boolean)=change { it.copy(extraQuickActions=enabled) }
     suspend fun orderChats(keys:List<String>)=change { s ->
         val visible=s.groups.filterNot { it.closed }.map { "group-"+it.id } + s.peers.map { it.id }

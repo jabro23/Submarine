@@ -801,8 +801,10 @@ struct ChatVideoPlayer: View {
     }
 
     private func dockedFrame(in frame: CGRect, viewport: CGRect) -> CGRect {
-        let width = max(1, min(frame.width - 18, 244))
-        let height = max(1, min(220, viewport.height, max(112, width / max(0.55, aspect))))
+        let ratio = rotated ? 1 / aspect : aspect
+        let heightLimit = max(1, min(220, viewport.height))
+        let width = max(1, min(frame.width - 18, 244, heightLimit * ratio))
+        let height = min(heightLimit, width / ratio)
         let left = video.outgoing ? frame.width - width - 9 : 9
         return CGRect(x: max(0, left), y: viewport.maxY - height, width: width, height: height)
     }
@@ -1104,9 +1106,9 @@ struct VoiceCapture: View {
                         Text(String(format: "%02d:%02d", seconds / 60, seconds % 60))
                             .font(.title.monospacedDigit())
                     }
-                    Button("Прикрепить запись") { finish() }.buttonStyle(.borderedProminent)
+                    Button("Прикрепить запись") { finish() }.buttonStyle(OceanProminentActionStyle())
                 } else {
-                    Button("Начать запись") { Task { await start() } }.buttonStyle(.borderedProminent)
+                    Button("Начать запись") { Task { await start() } }.buttonStyle(OceanProminentActionStyle())
                         .disabled(preparing)
                 }
                 if !issue.isEmpty {

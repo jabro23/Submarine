@@ -389,6 +389,13 @@ struct HistoryReactions: View {
     let emoji: [String]
     let tint: Color
     var separate: Bool
+    var individualPhoto = false
+    var participants: [String: [String]] = [:]
+    var inAlbumFooter = false
+    var toggle: ((String) -> Void)?
+    @State private var selectedMark = ""
+    @State private var showParticipants = false
+    @State private var measuredHeight: CGFloat = 0
     @AppStorage("largeReactions") private var large = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .caption) private var size = 15.0
@@ -398,24 +405,47 @@ struct HistoryReactions: View {
         let marks = HStack(spacing: 5) {
             ForEach(counts.keys.sorted(), id: \.self) { mark in
                 let count = counts[mark, default: []].count
-                Text(count > 1 ? "\(mark) \(count)" : mark)
-                    .font(.system(size: size * (large ? 1.2 : 1)))
-                    .transition(.scale(scale: 0.7).combined(with: .opacity))
-            }
-        }
-        .padding(.horizontal, 8).padding(.vertical, 3)
-        .oceanGlass(in: Capsule(), tint: tint, role: .bubble)
-        return VStack(spacing: 0) {
-            if !emoji.isEmpty {
-                ViewThatFits(in: .horizontal) {
-                    marks
-                    ScrollView(.horizontal) { marks }.scrollIndicators(.hidden)
+                HStack(spacing: 3) {
+                    Text(mark).font(.system(size: size * (large ? 1.2 : 1)))
+                    if count > 1 { Text(String(count)).font(.caption2.weight(.semibold)) }
                 }
-                .padding(.top, separate ? 3 : 0)
-                .transition(.opacity.combined(with: .scale(scale: 0.88, anchor: .top)))
+                .padding(.horizontal, 7).padding(.vertical, 3)
+                .background(individualPhoto && mark == "❤️" && count == 1 ? Color.clear : tint, in: Capsule())
+                .contentShape(Capsule())
+                .onTapGesture { toggle?(mark) }
+                .onLongPressGesture {
+                    guard participants[mark]?.isEmpty == false else { return }
+                    selectedMark = mark
+                    showParticipants = true
+                }
+                .transition(.scale(scale: 0.7).combined(with: .opacity))
             }
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: emoji)
+        let targetHeight = emoji.isEmpty ? 0 : max(measuredHeight, size + 9)
+        return ViewThatFits(in: .horizontal) {
+            marks
+            ScrollView(.horizontal) { marks }.scrollIndicators(.hidden)
+        }
+        .padding(.top, separate ? 3 : 0)
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            if height > 0 { measuredHeight = height }
+        }
+        .frame(height: inAlbumFooter ? nil : targetHeight, alignment: .top)
+        .clipped()
+        .opacity(emoji.isEmpty ? 0 : 1)
+        .allowsHitTesting(!emoji.isEmpty)
+        .accessibilityHidden(emoji.isEmpty)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: emoji)
+        .animation(reduceMotion || inAlbumFooter ? nil : .easeInOut(duration: 0.24), value: measuredHeight)
+        .sheet(isPresented: $showParticipants) {
+            NavigationStack {
+                let names = participants[selectedMark] ?? []
+                List(names.indices, id: \.self) { index in Text(names[index]) }
+                    .navigationTitle(selectedMark)
+                    .toolbar { Button("Готово") { showParticipants = false } }
+            }.presentationDetents([.medium])
+        }
     }
 }
 

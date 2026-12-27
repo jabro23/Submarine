@@ -154,7 +154,7 @@ private struct ProfileWelcome: View {
             Image(systemName: "person.crop.circle").font(.system(size: 60))
                 .foregroundStyle(OceanColors().accent)
             Text(profileName.isEmpty ? "Профиль Submarine" : profileName).font(.title2.weight(.semibold))
-            Button("Войти в профиль", action: enter).buttonStyle(.borderedProminent)
+            Button("Войти в профиль", action: enter).buttonStyle(OceanProminentActionStyle())
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -812,6 +812,9 @@ struct Home: View {
         .onChange(of: contacts.map(\.fingerprint)) { refreshHomeUnread() }
         .onChange(of: push.openChat, initial: true) {
             guard let id = push.openChat else { return }
+            selectedFolder = showFolders ? ContactFolder.arranged(folders).first { $0.members.contains(id) }?.persistentModelID : nil
+            search = ""
+            showSearch = false
             if let contact = contacts.first(where: { $0.fingerprint == id }) {
                 showSettings = false
                 select(.contact(contact))
@@ -1035,7 +1038,7 @@ struct Home: View {
         guard let current = try? context.fetch(FetchDescriptor<Contact>()) else { return .failed }
         let focusedPeer = UIApplication.shared.applicationState == .active && !showSettings
             ? selectedConversation?.id : nil
-        await cloud.tick(contacts: current.map(\.invitation), name: profileName,
+        let exchanged = await cloud.tick(contacts: current.map(\.invitation), name: profileName,
                          status: String(decoding: profileStatus.utf16.prefix(80), as: UTF16.self), focusedPeer: focusedPeer) { peer, packet, pulse in
             guard let contact = current.first(where: { $0.fingerprint == peer }) else { return }
             if let nickname = packet.nickname {
@@ -1069,7 +1072,8 @@ struct Home: View {
         } else {
             AttachmentVaultCoordinator.shared.schedule()
         }
-        return cloud.version == version ? .noData : .newData
+        if cloud.version != version { return .newData }
+        return exchanged ? .noData : .failed
     }
 
     private func notify(peer: String, event: ChatEvent) {
@@ -1086,7 +1090,7 @@ struct Home: View {
         if NotificationPrivacy.showsPreviews {
             if ChatEvent.radiogramText(event.text) != nil { body = "Радиограмма" }
             else if !event.text.isEmpty { body = String(event.text.prefix(140)) }
-            else if let file = event.attachment { body = file.displayName }
+            else if let file = event.attachment { body = file.notificationName }
         }
         postNotification(id: event.id, title: contact.displayName, body: body, peer: peer,
                          sound: contact.notificationSoundMuted != true, isMessage: true, includesPreview: body != "Новое сообщение")
@@ -1111,7 +1115,7 @@ struct Home: View {
         if let line = note.line {
             let age = Date().timeIntervalSince1970 - Double(line.time) / 1000
             guard (-15...180).contains(age) else { return }
-            if NotificationPrivacy.showsPreviews, let snippet = line.text.isEmpty ? line.attachment?.displayName : String(line.text.prefix(140)) {
+            if NotificationPrivacy.showsPreviews, let snippet = line.text.isEmpty ? line.attachment?.notificationName : String(line.text.prefix(140)) {
                 body = line.name + " · " + snippet
             } else { body = "Новое сообщение" }
         } else { body = "Приглашение в группу" }
@@ -1445,9 +1449,10 @@ struct Home: View {
             .background {
                 ZStack {
                     Color.clear.oceanGlass(in: Capsule(), tint: tint)
-                    if unreadCardWater, !editingChatOrder, homeUnread[id, default: 0] > 0 {
+                    if unreadCardWater, !editingChatOrder {
+                        let seed = id.utf8.reduce(0) { ($0 &* 31) &+ Int($1) }
                         UnreadCardWater(motion: unreadMotion, orientation: interfaceOrientation,
-                                        seed: id.hashValue, accent: colors.accent)
+                                        seed: seed, accent: colors.accent, active: homeUnread[id, default: 0] > 0)
                     }
                 }
                 .allowsHitTesting(false)

@@ -24,7 +24,7 @@ struct InvitationQR: View {
                             Spacer()
                             Button { expanded = false } label: {
                                 Label("Закрыть", systemImage: "xmark.circle.fill").font(.headline)
-                            }.buttonStyle(.borderedProminent)
+                            }.buttonStyle(OceanProminentActionStyle())
                         }
                         Spacer(minLength: 0)
                         qrCode.frame(width: max(0, min(geometry.size.width - 16, geometry.size.height - 70)),

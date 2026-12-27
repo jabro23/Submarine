@@ -205,12 +205,12 @@ struct CircleCamera: View {
                 if hold == .holding {
                     Text("Отпустите для завершения").font(.footnote).foregroundStyle(.secondary)
                 } else {
-                    Button("Остановить запись", systemImage: "stop.fill") { camera.stop() }.buttonStyle(.borderedProminent)
+                    Button("Остановить запись", systemImage: "stop.fill") { camera.stop() }.buttonStyle(OceanProminentActionStyle())
                 }
             } else if camera.recorded != nil {
                 Button("Прикрепить видеокружок", systemImage: "checkmark") {
                     completion(camera.takeRecording())
-                }.buttonStyle(.borderedProminent)
+                }.buttonStyle(OceanProminentActionStyle())
                 Button("Перезаписать", systemImage: "arrow.counterclockwise") {
                     reviewPlayer?.pause()
                     reviewPlayer = nil
@@ -218,7 +218,7 @@ struct CircleCamera: View {
                     camera.start(mirrorSelfie: mirrorRecording)
                 }
             } else if camera.ready {
-                Button("Начать запись", systemImage: "record.circle") { camera.start(mirrorSelfie: mirrorRecording) }.buttonStyle(.borderedProminent)
+                Button("Начать запись", systemImage: "record.circle") { camera.start(mirrorSelfie: mirrorRecording) }.buttonStyle(OceanProminentActionStyle())
             } else if camera.issue.isEmpty { ProgressView() }
             if !camera.issue.isEmpty { Text(camera.issue).font(.footnote).foregroundStyle(.secondary) }
         }

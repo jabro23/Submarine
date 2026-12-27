@@ -95,6 +95,10 @@ struct ChatRecovery {
             let series = ["disk", "yggdrasil", "disk", "webrtc"].enumerated().map {
                 HistorySeries(author: "peer", time: 120_000 + Int64($0.offset) * 1000, forwarded: false, routes: [$0.element])
             }
+            let common = AlbumReactions.common([["a": ["❤️", "🌊"], "b": ["🌊"]], ["a": ["❤️"], "c": ["🌊"]]])
+            precondition(common == ["a": ["❤️"]])
+            let waiting = HistorySeries(author: "peer", time: 125_000, forwarded: false, routes: [])
+            precondition(HistorySeries.marks(series + [waiting], grouping: true, eachTime: false).last?.routes.isEmpty == true)
             let marks = HistorySeries.marks(series, grouping: true, eachTime: false)
             precondition(marks.map(\.hasNext) == [true, true, true, false])
             precondition(marks.last?.routes == ["disk", "yggdrasil", "webrtc"])
@@ -227,6 +231,10 @@ struct ChatRecovery {
             precondition(arbiter.acquire(peer: "peer", event: "two", route: .webRTC, timeout: 30))
             print("PASS: RTC control wire, remote clock tolerance, hysteresis, and exclusive direct claims.")
         }
+        let inactiveSession = CloudSession()
+        let checked = await inactiveSession.tick(contacts: [], name: "Test")
+        precondition(!checked)
+        print("PASS: an uninitialized session cannot report a successful background refresh.")
         let mailbox = TestMailbox()
 
         func store(_ name: String) throws -> ChatStore {
@@ -1208,6 +1216,20 @@ struct ChatRecovery {
             ChatEvent(peer: bob.id, own: alice.id, text: index == 0 ? "Альбом" : "", attachment: file.reference, albumId: albumID)
         }
         try localAlbum.queueBatch(zip(albumEvents, albumFiles).map { ($0.0, $0.1.bytes) })
+        let ids = albumEvents.map(\.id)
+        let mark = ChatEvent.reactions[0]
+        try localAlbum.reactToAlbum([ids[0]], own: alice.id, emoji: mark)
+        try localAlbum.reactToAlbum(ids, own: alice.id, emoji: mark)
+        for id in ids {
+            let photo = try localAlbum.albumPhoto(id)
+            precondition(photo?.reactions[alice.id]?.contains(mark) == true)
+        }
+        try localAlbum.reactToAlbum(ids, own: alice.id, emoji: mark)
+        for id in ids {
+            let photo = try localAlbum.albumPhoto(id)
+            precondition(photo?.reactions[alice.id]?.contains(mark) != true)
+        }
+        print("PASS: partial album reaction, toggle all, per-actor intersection and missing last route.")
         let personalRows = try localAlbum.page(peer: bob.id)
         let personalTimeline = AlbumHistoryRow<ChatLine>.grouped(Array(personalRows.reversed()), album: \.albumKey, position: \.event.timestamp)
         precondition(personalTimeline.count == 1 && personalTimeline[0].items.count == 2)
@@ -1268,6 +1290,17 @@ struct ChatRecovery {
         print("PASS: group invitation, joining, moderated message echo, shared pin, silence preference, and removal.")
 
         let publicID = try groupOwner.createGroup(title: "Без списка контактов", invitees: [:], own: alice.id, name: "Алиса")
+        try groupOwner.groupAlbum(.init(op: "say", group: publicID, value: "Локальный альбом"), own: alice.id, name: "Алиса", files: albumFiles)
+        let localPhotos = try groupOwner.groupMessages(publicID).filter { $0.line.album != nil }
+        precondition(localPhotos.count == 2)
+        for photo in localPhotos {
+            let bytes = try groupOwner.attachment(eventID: photo.packet!)
+            precondition(bytes == albumFiles[photo.line.album!.position].bytes)
+        }
+        try groupOwner.reactToGroupAlbum(publicID, ids: localPhotos.map(\.id), own: alice.id, name: "Алиса", emoji: "❤️")
+        let reacted = try groupOwner.groupMessages(publicID).filter { $0.line.album != nil }
+        precondition(reacted.allSatisfy { $0.reactions[alice.id]?.contains("❤️") == true })
+        print("PASS: local group album retains encrypted images and common reactions.")
         let publicGroup = try groupOwner.group(publicID)!
         let client = PublicGroupJoinClient()
         let draft = try client.draft(group: publicGroup, origin: "https://submarine.example", admin: aliceInvite,

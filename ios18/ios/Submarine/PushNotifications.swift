@@ -1,3 +1,4 @@
+import AppIntents
 import UniformTypeIdentifiers
 import BackgroundTasks
 import SwiftUI
@@ -112,6 +113,7 @@ final class PushNotifications: ObservableObject {
     private var registrationTimeout: Task<Void, Never>?
     private var wakeTask: Task<UIBackgroundFetchResult, Never>?
     private var refreshingInBackground = false
+    private var scheduleRevision = 0
 
     static var enabled: Bool { UserDefaults.standard.bool(forKey: preference) }
 
@@ -280,6 +282,8 @@ final class PushNotifications: ObservableObject {
     }
 
     func scheduleRefresh(replace: Bool = false) {
+        scheduleRevision &+= 1
+        let revision = scheduleRevision
         let checksDisk = allowsScheduledDiskCheck
         guard checksDisk || MediaPreviewCache.retentionHours > 0 || AttachmentVaultCoordinator.shared.needsMaintenance || hostingMaintenanceNeeded?() == true else {
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshID)
@@ -287,10 +291,12 @@ final class PushNotifications: ObservableObject {
         }
         let deadline = Date().addingTimeInterval(checksDisk ? Double(DiskBackgroundMode.minutes * 60) : 3600)
         if replace { BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshID) }
-        BGTaskScheduler.shared.getPendingTaskRequests { pending in
-            if !pending.contains(where: {
-                $0.identifier == Self.refreshID && ($0.earliestBeginDate ?? .distantPast) <= deadline
-            }) {
+        BGTaskScheduler.shared.getPendingTaskRequests { [weak self] pending in
+            Task { @MainActor in
+                guard self?.scheduleRevision == revision else { return }
+                guard !pending.contains(where: {
+                    $0.identifier == Self.refreshID && ($0.earliestBeginDate ?? .distantPast) <= deadline
+                }) else { return }
                 let request = BGAppRefreshTaskRequest(identifier: Self.refreshID)
                 request.earliestBeginDate = deadline
                 try? BGTaskScheduler.shared.submit(request)
@@ -303,13 +309,16 @@ final class PushNotifications: ObservableObject {
         _ = await synchronize()
     }
 
-    func checkDiskNow() async {
+    @discardableResult
+    func checkDiskNow() async -> Bool {
         guard !checkingDisk, !UserDefaults.standard.bool(forKey: "profileSignedOut"),
-              (try? DiskAccount.load()) != nil else { return }
+              (try? DiskAccount.load()) != nil else { return false }
         checkingDisk = true
         defer { checkingDisk = false }
         let result = await synchronize()
-        if result != .failed { lastDiskCheck = .now }
+        guard refresh != nil, result != .failed else { return false }
+        lastDiskCheck = .now
+        return true
     }
 
     private func synchronize() async -> UIBackgroundFetchResult {
@@ -320,7 +329,7 @@ final class PushNotifications: ObservableObject {
                 if let refresh { return await refresh() }
                 try? await Task.sleep(for: .milliseconds(150))
             }
-            return UIBackgroundFetchResult.noData
+            return UIBackgroundFetchResult.failed
         }
         wakeTask = job
         let result = await job.value
@@ -337,11 +346,11 @@ final class PushNotifications: ObservableObject {
             _ = await cleanup.value
             let checksDisk = allowsScheduledDiskCheck && !Task.isCancelled
             let result: UIBackgroundFetchResult = checksDisk ? await synchronize() : .noData
-            if checksDisk, result != .failed { lastDiskCheck = .now }
+            if checksDisk, !Task.isCancelled, result != .failed { lastDiskCheck = .now }
             if !Task.isCancelled { await AttachmentVaultCoordinator.shared.runInBackground() }
             if !Task.isCancelled { await refreshHosting?() }
             refreshingInBackground = false
-            task.setTaskCompleted(success: result != .failed)
+            task.setTaskCompleted(success: !Task.isCancelled && result != .failed)
         }
         task.expirationHandler = { [weak self] in
             cleanup.cancel()
@@ -623,7 +632,42 @@ struct PushNotificationSettings: View {
 }
 
 
+struct CheckSubmarineDiskIntent: AppIntent {
+    static let title: LocalizedStringResource = "Проверить Яндекс Диск"
+    static let description = IntentDescription("Проверяет новые сообщения и отправляет очередь Submarine.")
+    static let openAppWhenRun = false
+
+    private struct CheckFailed: LocalizedError {
+        var errorDescription: String? {
+            "Проверка недоступна. Откройте Submarine и проверьте подключение Диска."
+        }
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        let success = await PushNotifications.shared.checkDiskNow()
+        UserDefaults.standard.set(success, forKey: "lastShortcutDiskSuccess")
+        if !success && UserDefaults.standard.bool(forKey: "showShortcutDiskErrors") {
+            throw CheckFailed()
+        }
+        return .result()
+    }
+}
+
+struct SubmarineAppShortcuts: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(intent: CheckSubmarineDiskIntent(),
+                    phrases: ["Проверить сообщения в \(.applicationName)"],
+                    shortTitle: "Проверить Яндекс Диск", systemImageName: "arrow.clockwise")
+    }
+}
+
 struct DiskBackgroundSettings: View {
+    @Environment(\.openURL) private var openURL
+    private func colorsForShortcutStatus(_ success: Bool) -> Color { success ? .secondary : .red }
+    @State private var showShortcutsHelp = false
+    @AppStorage("showShortcutDiskErrors") private var showShortcutDiskErrors = false
+    @AppStorage("lastShortcutDiskSuccess") private var lastShortcutDiskSuccess: Bool?
     @ObservedObject private var push = PushNotifications.shared
     @State private var diskReady = false
     @AppStorage(DiskBackgroundMode.modeKey) private var mode = DiskBackgroundMode.economical.rawValue
@@ -647,6 +691,24 @@ struct DiskBackgroundSettings: View {
                 Task { await push.checkDiskNow() }
             }
             .disabled(push.checkingDisk || !diskReady)
+            DisclosureGroup("Проверка по расписанию через «Команды»", isExpanded: $showShortcutsHelp) {
+                Toggle("Сообщать об ошибках проверки", isOn: $showShortcutDiskErrors)
+                if let lastShortcutDiskSuccess {
+                    Text(lastShortcutDiskSuccess ? "Последний запуск через «Команды» завершён" : "Последняя проверка через «Команды» не выполнена")
+                        .font(.footnote).foregroundStyle(colorsForShortcutStatus(lastShortcutDiskSuccess))
+                }
+                Text("1. Откройте «Команды» → «Автоматизация» → «+» → «Время суток». Выберите время, «Ежедневно» и «Запускать немедленно». Если доступно, выключите уведомление о запуске.")
+                Text("2. Создайте автоматизацию и добавьте действие Submarine → «Проверить Яндекс Диск». Сохраните и проверьте запуск вручную.")
+                Text("3. Для нескольких проверок создайте отдельную автоматизацию на каждое время. iOS может ограничить работу при блокировке или после принудительного закрытия приложения.")
+                Button("Открыть «Команды»", systemImage: "arrow.up.forward.app") {
+                    openURL(URL(string: "shortcuts://")!) { accepted in
+                        if !accepted { openURL(URL(string: "https://apps.apple.com/app/id1462947752")!) }
+                    }
+                }
+                Button("«Команды» в App Store", systemImage: "square.and.arrow.down") {
+                    openURL(URL(string: "https://apps.apple.com/app/id1462947752")!)
+                }
+            }
             if let date = push.lastDiskCheck {
                 LabeledContent("Последняя проверка", value: date.formatted(date: .numeric, time: .shortened))
             }
