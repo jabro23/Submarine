@@ -35,6 +35,7 @@ MAX_BOX = 20_000
 LEASE = 7 * 86400_000
 TICKET = 50 * 60_000
 PAIRING_TICKET = 5 * 60_000
+AUTO_PAIRING_TICKET = 55 * 60_000
 PAIRING_REQUEST_TTL = 7 * 24 * 60 * 60_000
 DAILY_SLOTS = {"register":24,"call":120,"wake":600}
 FIELDS = ("epoch", "id", "op", "iat", "exp", "box", "sig")
@@ -611,7 +612,7 @@ def reserve_tickets(config, db, remote, account, info, count, *, approval=None, 
             if (count!=1 or not hex_id(profile,64) or not hex_id(nonce,32)
                     or not now<approval_until<=now+PAIRING_REQUEST_TTL+5_000):
                 raise ValueError("pairing approval")
-            deadline=min(approval_until,now+PAIRING_TICKET)
+            deadline=min(approval_until,now+(AUTO_PAIRING_TICKET if automatic else PAIRING_TICKET))
             if automatic and not db.execute(f"""SELECT 1 FROM v2_enrollment q
                 WHERE q.nonce=? AND q.profile=? AND q.decision='pending' AND q.result IS NULL
                 AND {AUTO_ENROLLMENT_SQL}""",
@@ -818,6 +819,7 @@ def main():
         with process_lock(config,".v2-run.lock" if args.command=="run" else ".v2-admin.lock"), closing(connect(config.state_db)) as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
+            db.execute("INSERT OR IGNORE INTO v2_meta VALUES ('enrollment-mode','first-time')")
             enc=key_file(config.relay_key,x25519.X25519PrivateKey,args.command=="init")
             key=key_file(config.relay_key.with_suffix(".signing.pem"),ed25519.Ed25519PrivateKey,args.command=="init")
             info=descriptor(config,enc,key)

@@ -49,7 +49,8 @@ internal fun pairingFileKind(name:String):String? = when(name) {
 }
 internal fun pairingMetadataFile(file:String,nonce:String)="${file.removeSuffix(".bin")}-$nonce.meta"
 private const val RECORD="push-pairing-v1"
-private const val REPLY_RETRY_INTERVAL=10*60_000L
+// Keep the reply key valid for the entire automatic registration window.
+private const val REPLY_RETRY_INTERVAL=60*60_000L
 private const val MAX_REQUEST_RENEWALS=2
 
 internal enum class PairingNotice { NONE, EXPIRED, FAILED, DECLINED }
@@ -322,8 +323,7 @@ internal class PushPairing(private val app:SubmarineApp) {
             val active=record.operator
             if(pending!=null && (!pending.sent || pending.reply.isNotEmpty()) &&
                 pending.attempts>=MAX_PAIRING_ATTEMPTS && now>=pending.nextAttempt) {
-                notice=PairingNotice.FAILED
-                save(record.copy(requester=null))
+                save(record.copy(requester=pending.copy(attempts=0,nextAttempt=now+120_000L)))
             }
             if(pending!=null && pending.sent && pending.reply.isEmpty() && pending.renewals<MAX_REQUEST_RENEWALS &&
                 now-(pending.sentAt.takeIf { it>0 } ?: (pending.expires-PAIRING_TTL))>=REPLY_RETRY_INTERVAL*(pending.renewals+1)) {
@@ -333,12 +333,7 @@ internal class PushPairing(private val app:SubmarineApp) {
                 app.disk.wakePairing()
             }
             if(active!=null && active.attempts>=MAX_PAIRING_ATTEMPTS && now>=active.nextAttempt) {
-                if(active.relayQueued && active.submitted && active.reply.isEmpty()) {
-                    save(record.copy(operator=active.copy(attempts=0,nextAttempt=now+120_000L)))
-                } else {
-                    notice=PairingNotice.FAILED
-                    save(record.copy(operator=null))
-                }
+                save(record.copy(operator=active.copy(attempts=0,nextAttempt=now+120_000L)))
             }
             record.requester?.takeIf { it.reply.isNotEmpty() && it.ready(now) }?.let {
                 return@withLock it.attempted(now).also { work -> save(record.copy(requester=work)) }

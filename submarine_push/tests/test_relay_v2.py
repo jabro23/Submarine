@@ -472,6 +472,8 @@ class RelayV2Tests(unittest.TestCase):
         permission=next(row for row in admin_enrollment_profiles(self.db) if row["profile"]==profile.uid)
         self.assertTrue(permission["allowed"])
         self.assertEqual(permission["label"],"samsung")
+        self.assertEqual(self.db.execute("SELECT deadline FROM v2_devices WHERE profile=?",
+                                         (profile.uid,)).fetchone()[0],self.now+55*60_000)
         device=self.db.execute("SELECT device FROM v2_devices WHERE profile=?",(profile.uid,)).fetchone()[0]
         # A profile with a prior approval can reconnect using the same trusted operator.
         later=self.now+360_000
