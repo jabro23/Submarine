@@ -1063,7 +1063,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 val rowVisible by remember(rowIndex,visibleRows) { derivedStateOf(structuralEqualityPolicy()) { rowIndex in visibleRows.value } }
                                 val mine=line.author==repo.identity.id
                                 val hint=incomingHints.firstOrNull { hint -> row.any { it.id==hint.id } }
-                                IncomingBubbleHandoff(hint,state) {
+                                IncomingBubbleHandoff(hint) {
                                 val reveal=if(hint==null) Modifier.expandNewRow(rowKey,appended) else Modifier
                                 fun jumpTo(id:String) {
                                     timelineIndexes[id]?.let { index -> pins.reveal(id,index) }
@@ -1202,7 +1202,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 }
                             }
                             }
-                            pendingIncomingRows(waitingRows,state)
+                            pendingIncomingRows(waitingRows)
                             items(applications,key={ "group-request/${it.url}/${it.request}" },contentType={ "group-request" }) { request ->
                                 Row(Modifier.fillMaxWidth().animateItem().padding(top=8.dp),
                                     horizontalArrangement=Arrangement.Center) {
@@ -1241,6 +1241,11 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                 })
                 }
                 Column(Modifier.align(Alignment.TopCenter),horizontalAlignment=Alignment.CenterHorizontally) {
+                if(state.showTransportNotices) {
+                    val loading=waitingRows.filterNot { it.failed }
+                    IncomingAttachmentProgress(!historySearch && !pins.listing && editingLine==null,
+                        loading.isNotEmpty(),attachment=loading.any { it.attachment })
+                }
                 HistoryScrollDate(scroll,Modifier.padding(top=6.dp),
                     hidden=autoScrolling || historySearch || pins.listing || editingLine!=null) { index ->
                     timeline.getOrNull(index)?.firstOrNull()?.time

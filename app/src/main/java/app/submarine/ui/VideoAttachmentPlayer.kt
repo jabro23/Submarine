@@ -12,6 +12,9 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -387,18 +390,21 @@ private val videoToolBackground=Color(0xFF19282D)
     } else 340.dp
     val preferredWidth=with(density) { attached?.width?.toDp()?.coerceAtLeast(140.dp) ?: 244.dp }
     val compactWidthLimit=with(density) { (overlayRight-overlayLeft).toDp()-16.dp }
-    val widthLimit=if(compactWidthLimit>0.dp) minOf(preferredWidth,compactWidthLimit) else preferredWidth
-    val heightLimit=minOf(availableHeight,if(attached!=null) 340.dp else 290.dp)
-    val targetWidth=minOf(widthLimit,heightLimit*aspect)
+    var zoom by remember(message.base.id) { mutableFloatStateOf(1f) }
+    val widthLimit=if(compactWidthLimit>0.dp) compactWidthLimit else preferredWidth
+    val heightLimit=if(attached!=null) 340.dp else 290.dp
+    val baseWidth=minOf(preferredWidth,heightLimit*aspect)
+    val zoomWidthLimit=minOf(widthLimit,availableHeight*aspect)
+    val targetWidth=minOf(baseWidth*zoom,zoomWidthLimit)
     val targetHeight=targetWidth/aspect
-    val compactWidth by animateDpAsState(targetWidth,tween(220),label="video width")
+    val compactWidth by animateDpAsState(targetWidth,tween(120),label="video width")
     val targetSide=with(density) {
         val padding=if(onLeft) attached?.let { it.left-overlayLeft } else attached?.let { overlayRight-it.right }
         val room=((overlayRight-overlayLeft).toDp()-targetWidth-8.dp).coerceAtLeast(8.dp)
         (padding?.toDp() ?: 8.dp).coerceIn(8.dp,room)
     }
     val compactSide by animateDpAsState(targetSide,tween(220),label="video horizontal position")
-    val compactHeight by animateDpAsState(targetHeight,tween(220),label="video height")
+    val compactHeight=compactWidth/aspect
     val targetBottom=with(density) {
         val gap=8.dp.toPx()
         val height=targetHeight.toPx()
@@ -424,6 +430,23 @@ private val videoToolBackground=Color(0xFF19282D)
             .graphicsLayer { if(mini) { scaleX=miniReveal.value; scaleY=miniReveal.value; alpha=((miniReveal.value-.86f)/.14f).coerceIn(0f,1f) } }
             .then(if(mini) Modifier.shadow(8.dp,RoundedCornerShape(18.dp)).border(1.dp,MaterialTheme.colorScheme.primary.copy(alpha=.42f*opacity),RoundedCornerShape(18.dp)) else Modifier)
             .clip(RoundedCornerShape(if(mini) 18.dp else 0.dp))
+            .pointerInput(mini,message.base.id,baseWidth,zoomWidthLimit) {
+                if(mini && baseWidth>0.dp && zoomWidthLimit>0.dp) awaitEachGesture {
+                    var pinching=false
+                    do {
+                        val event=awaitPointerEvent(PointerEventPass.Initial)
+                        if(event.changes.count { it.pressed }>=2) pinching=true
+                        if(pinching) {
+                            val factor=event.calculateZoom()
+                            if(factor.isFinite() && factor>0f && factor!=1f) {
+                                val limit=zoomWidthLimit/baseWidth
+                                zoom=(minOf(zoom,limit)*factor).coerceIn(minOf(.65f,limit),limit)
+                            }
+                            event.changes.forEach { it.consume() }
+                        }
+                    } while(event.changes.any { it.pressed })
+                }
+            }
             .then(if(circle) Modifier else Modifier.clickable(enabled=ready,onClick=::togglePlayback)),
             contentAlignment=Alignment.Center) {
             val turn=rotated && !mini

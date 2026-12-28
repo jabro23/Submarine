@@ -131,7 +131,7 @@ import kotlinx.coroutines.flow.first
     var trainLaunch by remember(chat) { mutableStateOf<TrainCommand?>(null) }
     var sendRadio by remember(chat) { mutableStateOf(false) }
     val radioEnabled=radioSendingEnabled()
-    val radioAvailable=radioEnabled && repo!=null && !editing && files.isEmpty()
+    val radioAvailable=radioEnabled && repo!=null && !editing && files.isEmpty() && !preparing
     val radioMacroAvailable=radioMacroEnabled() && radioAvailable
     LaunchedEffect(radioAvailable) { if(!radioAvailable) sendRadio=false }
     var weatherOpen by remember(chat) { mutableStateOf(false) }
@@ -337,7 +337,7 @@ import kotlinx.coroutines.flow.first
                         sendCircle=sendCircle,onVideoRecording=onVideoRecordingChanged,
                         enabled=!busy && !preparing && (canSend || canRecord),visualEnabled=!showBusy && !preparing && (canSend || canRecord),
                         canRecord=canRecord,floating=floating,
-                        allowRadio=radioAvailable,radioSelected=sendRadio,
+                        allowRadio=radioAvailable,radioSelected=sendRadio && radioAvailable,
                         focusText={editorFocus.requestFocus(); keyboard?.show()},
                         onModeChanged={ mode ->
                             sendRadio=mode==ComposerMode.RADIO
@@ -353,9 +353,9 @@ import kotlinx.coroutines.flow.first
                     IconButton(onClick=::sendOrOpenMacro,enabled=enabled,modifier=Modifier.size(ComposerActionTargetSize),
                         interactionSource=interaction) {
                         ComposerActionFace(
-                            if(sendRadio) ComposerActionGlyph.RADIO else ComposerActionGlyph.SEND,
-                            pressed,enabled,loading=showBusy,
-                            description=if(sendRadio) "Отправить радиограмму" else stringResource(LocalizedStrings.ui_send)
+                            if(sendRadio && radioAvailable) ComposerActionGlyph.RADIO else ComposerActionGlyph.SEND,
+                            pressed,enabled,loading=showBusy && !preparing,
+                            description=if(sendRadio && radioAvailable) "Отправить радиограмму" else stringResource(LocalizedStrings.ui_send)
                         )
                     }
                 }

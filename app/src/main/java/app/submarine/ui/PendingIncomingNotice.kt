@@ -22,7 +22,6 @@ import androidx.compose.ui.unit.dp
 import app.submarine.R
 import app.submarine.SubmarineApp
 import app.submarine.core.PendingIncoming
-import app.submarine.core.VaultState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -30,7 +29,7 @@ import kotlinx.coroutines.flow.collectLatest
 
 internal const val PENDING_INCOMING_ROW="incoming-placeholder"
 
-@Composable internal fun IncomingAttachmentProgress(active:Boolean,running:Boolean,modifier:Modifier=Modifier,backdrop:ScrolledBackdrop?=null) {
+@Composable internal fun IncomingAttachmentProgress(active:Boolean,running:Boolean,attachment:Boolean,modifier:Modifier=Modifier,backdrop:ScrolledBackdrop?=null) {
     var shownAt by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(active,running) {
         if(!active) shownAt=null
@@ -54,7 +53,7 @@ internal const val PENDING_INCOMING_ROW="incoming-placeholder"
                     horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
                     if(running) CircularProgressIndicator(Modifier.size(14.dp),strokeWidth=2.dp)
                     else Spacer(Modifier.size(14.dp))
-                    Text(stringResource(R.string.receiving_attachment),style=MaterialTheme.typography.bodySmall)
+                    Text(stringResource(if(attachment) R.string.receiving_attachment else R.string.pending_message_loading),style=MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -85,13 +84,13 @@ internal const val PENDING_INCOMING_ROW="incoming-placeholder"
     return items.filter { isPresent(it.id) && it.id !in visibleNow }
 }
 
-internal fun LazyListScope.pendingIncomingRows(rows:List<PendingIncoming>,state:VaultState) {
+internal fun LazyListScope.pendingIncomingRows(rows:List<PendingIncoming>) {
     items(rows,key={it.id},contentType={PENDING_INCOMING_ROW}) { hint ->
-        PendingIncomingBubble(hint,state,Modifier.animateItem())
+        PendingIncomingBubble(hint,Modifier.animateItem())
     }
 }
 
-@Composable internal fun IncomingBubbleHandoff(hint:PendingIncoming?,state:VaultState,content:@Composable ()->Unit) {
+@Composable internal fun IncomingBubbleHandoff(hint:PendingIncoming?,content:@Composable ()->Unit) {
     if(hint==null) {
         content()
         return
@@ -105,15 +104,13 @@ internal fun LazyListScope.pendingIncomingRows(rows:List<PendingIncoming>,state:
                 .using(SizeTransform(clip=true,sizeAnimationSpec={_,_->tween(260)}))
         },contentAlignment=Alignment.TopStart
     ) { received ->
-        if(received) content() else PendingIncomingBubble(hint.copy(failed=false),state)
+        if(received) content() else PendingIncomingBubble(hint.copy(failed=false))
     }
 }
 
-@Composable private fun PendingIncomingBubble(hint:PendingIncoming,state:VaultState,modifier:Modifier=Modifier) {
+@Composable private fun PendingIncomingBubble(hint:PendingIncoming,modifier:Modifier=Modifier) {
     val app=LocalContext.current.applicationContext as? SubmarineApp
     val scope=rememberCoroutineScope()
-    val sender=state.peers.find { it.id==hint.author }?.displayName
-        ?: state.groups.find { it.id==hint.chat }?.memberNames?.get(hint.author)
     val shape=RoundedCornerShape(18.dp)
     Box(modifier.fillMaxWidth().padding(top=8.dp),contentAlignment=Alignment.CenterStart) {
         Surface(Modifier.messageBackdrop(shape),shape=shape,color=messageTint(MaterialTheme.colorScheme.surfaceContainerHigh)) {
@@ -121,9 +118,13 @@ internal fun LazyListScope.pendingIncomingRows(rows:List<PendingIncoming>,state:
                 horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 if(!hint.failed) CircularProgressIndicator(Modifier.size(16.dp),strokeWidth=2.dp)
                 Column {
-                    if(!sender.isNullOrBlank()) Text(sender,style=MaterialTheme.typography.labelLarge)
-                    if(hint.text.isNotBlank()) Text(hint.text,style=MaterialTheme.typography.bodyMedium)
-                    Text(stringResource(if(hint.failed) R.string.pending_message_failed else R.string.pending_message_loading),
+                    Text(stringResource(R.string.incoming_sync_label),style=MaterialTheme.typography.labelSmall,
+                        color=MaterialTheme.colorScheme.primary)
+                    Text(stringResource(when {
+                        hint.failed -> R.string.pending_message_failed
+                        hint.attachment -> R.string.receiving_attachment
+                        else -> R.string.pending_message_loading
+                    }),
                         style=MaterialTheme.typography.bodySmall)
                 }
                 if(hint.failed && app!=null) FilledTonalButton(onClick={

@@ -1094,6 +1094,10 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                     exit=shrinkVertically(tween(210))+fadeOut(tween(160))) {
                     Column(Modifier.fillMaxWidth().padding(top=8.dp)) {
                         val cameras=remember(context) { videoCircleCameras(context) }
+                        Toggle("Запоминать последнюю камеру",state.rememberCircleCamera,enabled=state.videoCircles) {
+                            action { repo.rememberCircleCamera(it) }
+                        }
+                        SettingsHint("Открывать видеокружок с камеры, на которую записали предыдущий.")
                         if(cameras.any { it.stabilization }) {
                             Toggle("Стабилизация видеокружков",state.circleStabilization,enabled=state.videoCircles) {
                                 action { repo.circleStabilization(it) }

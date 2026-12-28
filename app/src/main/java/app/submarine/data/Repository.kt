@@ -87,6 +87,10 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         val app=context.applicationContext as? app.submarine.SubmarineApp ?: return
         if(app.repository===this) app.pendingIncoming.expect(state.value,identity.id,chat,id,peer,true,immediate,text)
     }
+    internal fun expectDiskMessage(peer:String,id:String) {
+        val app=context.applicationContext as? app.submarine.SubmarineApp ?: return
+        if(app.repository===this) app.pendingIncoming.expect(state.value,identity.id,peer,id,peer,false,true,"")
+    }
     internal fun anonymousIncomingAttachment(peer:String,starting:Boolean) {
         val app=context.applicationContext as? app.submarine.SubmarineApp ?: return
         if(app.repository===this) app.pendingIncoming.anonymousTransfer(peer,starting)
@@ -362,6 +366,12 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     suspend fun mergeMinuteMessages(enabled:Boolean)=change { it.copy(mergeMinuteMessages=enabled) }
     suspend fun circleStabilization(enabled:Boolean)=change { it.copy(circleStabilization=enabled) }
     suspend fun circleTelephoto(enabled:Boolean)=change { it.copy(circleTelephoto=enabled) }
+    suspend fun rememberCircleCamera(enabled:Boolean)=change {
+        it.copy(rememberCircleCamera=enabled,lastCircleCamera=if(enabled) it.lastCircleCamera else null)
+    }
+    suspend fun lastCircleCamera(camera:String)=change {
+        if(it.rememberCircleCamera) it.copy(lastCircleCamera=camera) else it
+    }
     suspend fun showTransportNotices(enabled:Boolean)=change { it.copy(showTransportNotices=enabled) }
     suspend fun separateReactions(enabled:Boolean)=change { it.copy(separateReactions=enabled) }
     suspend fun largeReactions(enabled:Boolean)=change { it.copy(largeReactions=enabled) }

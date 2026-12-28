@@ -110,7 +110,22 @@ import java.util.Locale
     val window=rememberHistoryWindow(scrollKey,preparedHistory?.keys?.takeIf { fullTimeline===rawTimeline } ?: remember(fullTimeline) { fullTimeline.map { it.key } })
     val first=window.first.coerceAtMost((fullTimeline.size-1).coerceAtLeast(0))
     val timeline=remember(fullTimeline,first) { fullTimeline.subList(first,fullTimeline.size) }
-    val incomingHints=rememberIncomingHints(chat).filterNot { it.id in hidden }
+    val receivingAttachment by remember(submarineApp,chat) {
+        submarineApp.transport.receivingLargeAttachments.map { chat in it }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(false)
+    val anonymous by submarineApp.pendingIncoming.anonymousTransfers.collectAsStateWithLifecycle()
+    val transferActive=receivingAttachment || chat in anonymous
+    val showTransfer by produceState(false,chat,transferActive) {
+        value=false
+        if(transferActive) {
+            kotlinx.coroutines.delay(700)
+            value=true
+        }
+    }
+    val hints=rememberIncomingHints(chat).filterNot { it.id in hidden }
+    val incomingHints=if(showTransfer && hints.none { it.attachment }) {
+        hints+PendingIncoming(chat,"incoming-transfer:$chat",chat,attachment=true)
+    } else hints
     val initialHints=remember(chat) { incomingHints.filter { it.confirmed || fullTimeline.any { row -> row.messages.any { m -> m.base.id==it.id } } }.map { it.id }.toSet() }
     val waitingRows=if(incomingHints.isEmpty()) emptyList() else {
         val messageIds=preparedHistory?.messageIds ?: remember(fullTimeline) {
@@ -527,7 +542,7 @@ import java.util.Locale
                 val tightBottom=joinBelow && !deliveryState.showEachMessageTime
                 val gap by androidx.compose.animation.core.animateDpAsState(if(index==0 || joinAbove) 0.dp else 12.dp,tween(220),label="Message spacing")
                 val hint=incomingHints.firstOrNull { hint -> hint.id !in initialHints && entry.messages.any { it.base.id==hint.id } }
-                IncomingBubbleHandoff(hint,deliveryState) {
+                IncomingBubbleHandoff(hint) {
                 val reveal=if(hint==null) Modifier.expandNewRow(entry.key,appended) else Modifier
                 Column(Modifier.fillMaxWidth().then(reveal).padding(top=gap)) {
                 if(entry.call != null) CallHistoryBubble(entry.call)
@@ -654,7 +669,7 @@ import java.util.Locale
             }
             }
             }
-            pendingIncomingRows(waitingRows,deliveryState)
+            pendingIncomingRows(waitingRows)
             item(key = "chat-bottom") { Spacer(Modifier.height(13.dp)) }
         }
         }
@@ -718,12 +733,11 @@ import java.util.Locale
                     ConversationTransportNotice(link,deliveryState.diskUrl.isNotEmpty() && peer.diskUrl.isNotEmpty(),
                         hideHistoryBadge,checking=deliveryState.internetMessages && probing)
                 }
-                if(peer!=null) key(chat) {
-                    val receivingAttachment by remember(submarineApp,chat) {
-                        submarineApp.transport.receivingLargeAttachments.map { chat in it }.distinctUntilChanged()
-                    }.collectAsStateWithLifecycle(false)
-                    val anonymous by submarineApp.pendingIncoming.anonymousTransfers.collectAsStateWithLifecycle()
-                    IncomingAttachmentProgress(readingVisible && !hideHistoryBadge,receivingAttachment || chat in anonymous,backdrop=scrolledBackdrop)
+                if(peer!=null && deliveryState.showTransportNotices) key(chat) {
+                    IncomingAttachmentProgress(readingVisible && !hideHistoryBadge,
+                        transferActive || waitingRows.any { !it.failed },
+                        attachment=transferActive || waitingRows.any { it.attachment && !it.failed },
+                        backdrop=scrolledBackdrop)
                 }
                 HistoryScrollDate(list,hidden=autoScrolling || hideHistoryBadge) { timeline.getOrNull(it)?.timestamp }
             }
@@ -787,7 +801,7 @@ import java.util.Locale
             send(radio)
         },repo=repo,replyId=replyTarget?.messageId,showDraftOverlay=false,showReplyOverlay=false,onGif=onGif,discardAttachment=discardAttachment,clearAttachments=clearAttachments,attachmentPickerOpen=attachmentPickerOpen,attachmentInHeader=deliveryState.attachmentShortcut,onRecordingChanged={recordingVoice=it},onVideoRecordingChanged={recordingCircle=it},sendCircle=sendCircle,cancelReply=cancelReply,
             panelOpacity=if(deliveryState.conversationWallpaper.isNotEmpty()) deliveryState.conversationPanelOpacity else 0f,
-            attachmentInside=deliveryState.attachmentInsideComposer,scrolledBackdrop=scrolledBackdrop,navigationInset=navigationInset,conversationWallpaper=deliveryState.conversationWallpaper.isNotEmpty())
+            preparing=preparing,attachmentInside=deliveryState.attachmentInsideComposer,scrolledBackdrop=scrolledBackdrop,navigationInset=navigationInset,conversationWallpaper=deliveryState.conversationWallpaper.isNotEmpty())
     }
 }
 
