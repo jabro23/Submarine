@@ -18,6 +18,10 @@ internal val mediaPreviewWorker=Executors.newSingleThreadExecutor { task ->
 internal val cachedMediaWorker=Dispatchers.IO.limitedParallelism(2)
 
 internal class MediaPreviewWork(initiallyIdle:Boolean=true) {
+    // A recycled row keeps its initial frame until the conversation is reopened.
+    private val historyAspects=mutableMapOf<String,Float>()
+    fun historyAspect(key:String,initial:Float):Float = historyAspects.getOrPut(key) { initial }
+
     private val mutableIdle=MutableStateFlow(initiallyIdle)
     val idle=mutableIdle.asStateFlow()
 

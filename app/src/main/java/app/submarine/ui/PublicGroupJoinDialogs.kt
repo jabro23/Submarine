@@ -196,13 +196,14 @@ private const val GROUP_LINK_NETWORK_HINT="Подача и рассмотрен�
                     if(settings) {
                         InvitationButton(INVITATION_HOSTING_TITLE,Modifier.fillMaxWidth(),enabled=!busy,fitLabel=true) { sharedSettings=true }
                         val connectedAccount=Uri.parse(setupOrigin).host?.takeIf {
-                            pythonAnywherePanel(setupOrigin)!=null && !provisionKeys[setupOrigin].isNullOrBlank() &&
-                                setupOrigin !in signedOutHosting
+                            pythonAnywherePanel(setupOrigin)!=null && setupOrigin !in signedOutHosting &&
+                                (sharedState.invitationHosting?.origin==setupOrigin || !provisionKeys[setupOrigin].isNullOrBlank())
                         }
                         GroupReceiverSetup(group.title,setupMode,{setupMode=it},setupOrigin,{setupOrigin=it;error=null},
                             setupKey,{setupKey=it},busy,connectedAccount=connectedAccount,
                             signOutHosting={
-                                if(sharedState.invitationHosting?.origin==setupOrigin) sharedSettings=true
+                                if(sharedState.invitationHosting?.origin==setupOrigin && sharedState.publicContactOrigin==setupOrigin)
+                                    sharedSettings=true
                                 else run { client.signOutHosting(group.id,setupOrigin) }
                             },
                             showError={error=it},installHosting=::installHosting) {
@@ -701,9 +702,10 @@ private const val GROUP_LINK_NETWORK_HINT="Подача и рассмотрен�
                         checked==false -> "Не удалось связаться с сервером"
                         else -> "Проверяем доступность сервера…"
                     })
-                    if(hosting!=null && hosting.token.isNotBlank() && PythonAnywhereAccount.from(origin)!=null) {
+                    if(hosting!=null && PythonAnywhereAccount.from(origin)!=null) {
                         HostingRenewalControls(repo,hosting,state.publicGroupReceiverRenewalDays[origin],busy,::perform)
-                        if(hosting.renewalIntervalDays!=null && !hosting.webVerified)
+                        if(!hosting.hasApiAccess) SettingsHint("Настройте доступ к API в разделе PythonAnywhere.")
+                        else if(!hosting.canAutoRenew)
                             SettingsHint("Для автопродления войдите в PythonAnywhere.")
                     }
                 }

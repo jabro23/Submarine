@@ -66,25 +66,31 @@ enum MacroError: LocalizedError {
     }
 }
 
-struct ComposerToolButtons: View {
-    static let width: CGFloat = 38
-    static let rowHeight: CGFloat = 44
-    static let stackedHeight: CGFloat = 60
+struct ComposerToolButtons<Attachment: View>: View {
+    static var width: CGFloat { 38 }
+    static var rowHeight: CGFloat { 44 }
+    static var stackedHeight: CGFloat { 60 }
 
     let emoji: Bool
     let macros: Bool
     let tall: Bool
+    let beside: Bool
     let toggleEmoji: () -> Void
     let openMacros: () -> Void
+    @ViewBuilder let attachment: () -> Attachment
 
     var body: some View {
-        let stacked = emoji && macros && tall
+        let count = (emoji ? 1 : 0) + (macros ? 1 : 0) + (beside ? 1 : 0)
+        let stacked = count > 1 && tall
         let layout = stacked ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
         layout {
             if emoji { tool("Эмодзи и GIF", icon: "face.smiling", stacked: stacked, action: toggleEmoji) }
             if macros { tool("Макросы", icon: "curlybraces", stacked: stacked, action: openMacros) }
+            if beside {
+                attachment().frame(width: 42, height: stacked ? 30 : Self.rowHeight)
+            }
         }
-        .padding(.trailing, emoji || macros ? 4 : 0)
+        .padding(.trailing, count > 0 ? 4 : 0)
     }
 
     private func tool(_ title: String, icon: String, stacked: Bool, action: @escaping () -> Void) -> some View {
@@ -99,7 +105,7 @@ struct ComposerToolButtons: View {
 }
 
 struct ComposerInputSize: Equatable {
-    var height = ComposerToolButtons.rowHeight
+    var height = ComposerToolButtons<EmptyView>.rowHeight
     var stacked = false
 }
 
@@ -123,18 +129,19 @@ struct ComposerInputMeasure: View {
 
     var body: some View {
         GeometryReader { bounds in
-            let toolCount = (showEmoji ? 1 : 0) + (showMacros ? 1 : 0)
-            let attachmentWidth: CGFloat = attachmentInside ? 42 : (attachmentBeside ? 46 : 0)
+            let icons = (showEmoji ? 1 : 0) + (showMacros ? 1 : 0)
+            let toolCount = icons + (attachmentBeside ? 1 : 0)
+            let attachmentWidth: CGFloat = attachmentInside || attachmentBeside ? 42 : 0
             let textInsets: CGFloat = attachmentInside ? 12 : 25
             let toolGap: CGFloat = toolCount > 0 ? 4 : 0
             let horizontalWidth = bounds.size.width - textInsets - attachmentWidth
-                - CGFloat(toolCount) * ComposerToolButtons.width - toolGap
+                - CGFloat(icons) * ComposerToolButtons<EmptyView>.width - toolGap
             ZStack {
                 measure("М", width: bounds.size.width, sample: .singleLine)
                 measure(text + "\u{200B}", width: horizontalWidth, sample: .horizontal)
-                if toolCount == 2 {
-                    // Judge wrapping at the original width, even while the tools are stacked.
-                    measure(text + "\u{200B}", width: horizontalWidth + ComposerToolButtons.width, sample: .vertical)
+                if toolCount > 1 {
+                    let reclaimed = CGFloat(toolCount - 1) * ComposerToolButtons<EmptyView>.width
+                    measure(text + "\u{200B}", width: horizontalWidth + reclaimed, sample: .vertical)
                 }
             }
         }
@@ -144,9 +151,10 @@ struct ComposerInputMeasure: View {
         .onPreferenceChange(Heights.self) { heights in
             guard let oneLine = heights[.singleLine], let horizontal = heights[.horizontal] else { return }
             let vertical = heights[.vertical]
-            let stacked = vertical != nil && horizontal > oneLine + 1
+            let count = (showEmoji ? 1 : 0) + (showMacros ? 1 : 0) + (attachmentBeside ? 1 : 0)
+            let stacked = vertical != nil && horizontal > oneLine * CGFloat(count - 1) + 1
             let textHeight = stacked ? vertical ?? horizontal : horizontal
-            let minimum = stacked ? ComposerToolButtons.stackedHeight : ComposerToolButtons.rowHeight
+            let minimum = stacked ? CGFloat(count) * 30 : ComposerToolButtons<EmptyView>.rowHeight
             update(ComposerInputSize(height: max(minimum, ceil(textHeight) + verticalPadding * 2 + 2), stacked: stacked))
         }
     }
@@ -154,7 +162,7 @@ struct ComposerInputMeasure: View {
     private func measure(_ value: String, width: CGFloat, sample: Sample) -> some View {
         Text(value)
             .font(font)
-            .lineLimit(4)
+            .lineLimit(3)
             .frame(width: max(1, width))
             .fixedSize(horizontal: false, vertical: true)
             .overlay {
@@ -167,8 +175,10 @@ struct ComposerInputMeasure: View {
 
 struct ComposerMacroSettings: View {
     @AppStorage("showComposerMacros") private var show = false
-    @AppStorage("weatherMacroEnabled") private var weather = true
-    @AppStorage("trainMacroEnabled") private var trains = true
+    @AppStorage("weatherMacroEnabled") private var weather = false
+    @AppStorage("trainMacroEnabled") private var trains = false
+    @AppStorage("showComposerServiceCommands") private var serviceCommands = false
+    @AppStorage("showRadioMacro") private var radio = false
     @AppStorage("composerMacroDefinitions") private var stored = Data()
     @AppStorage("verifiedTrainMacroKeyDigest") private var verifiedKeyDigest = ""
     @State private var key = ""
@@ -186,9 +196,12 @@ struct ComposerMacroSettings: View {
         OceanSettingsForm {
             Section("Кнопка в переписке") {
                 Toggle("Показывать кнопку макросов рядом с эмодзи", isOn: $show)
+                Toggle("Сервисные команды", isOn: $serviceCommands)
+                Toggle("Радиограмма", isOn: $radio)
                 Toggle("Погода", isOn: $weather)
                 Toggle("Электрички", isOn: $trains)
             }
+            PetSettings()
             Section("Виджеты") {
                 NavigationLink {
                     WeatherMacroView(insert: nil).modifier(SettingsBackButton())
@@ -317,8 +330,11 @@ struct ComposerMacrosPicker: View {
     let account: DiskAccount?
     let insert: (String) -> Void
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("weatherMacroEnabled") private var weather = true
-    @AppStorage("trainMacroEnabled") private var trains = true
+    @AppStorage("weatherMacroEnabled") private var weather = false
+    @AppStorage("trainMacroEnabled") private var trains = false
+    @AppStorage("showComposerServiceCommands") private var serviceCommands = false
+    @AppStorage("showRadioMacro") private var radio = false
+    @AppStorage("composerMode") private var composerMode = ComposerMode.voice.rawValue
     @AppStorage("composerMacroDefinitions") private var stored = Data()
     @State private var issue = ""
     @State private var loading = false
@@ -326,7 +342,14 @@ struct ComposerMacrosPicker: View {
     var body: some View {
         NavigationStack {
             OceanSettingsForm {
-                if weather || trains {
+                PetPicker()
+                if radio {
+                    Button("Радиограмма", systemImage: "antenna.radiowaves.left.and.right") {
+                        composerMode = ComposerMode.radio.rawValue
+                        dismiss()
+                    }
+                }
+                if serviceCommands && (weather || trains) {
                     Section("Сервисы") {
                         if weather {
                             NavigationLink {

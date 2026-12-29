@@ -24,6 +24,15 @@ internal const val PAIRING_CLOCK_MARGIN=5_000L
     val requester:PendingPair?=null,val operator:PendingPair?=null,
     val reviewed:Map<String,Long> = emptyMap(),val waiting:List<PendingPair> = emptyList()
 ) {
+    fun needingReview(reviewIds:Set<String>?, pending:Int):PendingPair? {
+        val submitted=(listOfNotNull(operator)+waiting).filter {
+            it.relayQueued && it.submitted && it.reply.isEmpty() && it.decision.isEmpty()
+        }
+        if(reviewIds!=null) return submitted.firstOrNull { it.nonce in reviewIds }
+        // Older relays report only a count. Never guess which of several contacts needs approval.
+        return if(pending==1) submitted.singleOrNull() else null
+    }
+
     fun enqueue(item:PendingPair):PairRecord {
         if(item.nonce in reviewed || operator?.nonce==item.nonce || waiting.any { it.nonce==item.nonce }) return this
         val former=listOfNotNull(operator?.takeIf { it.peer==item.peer },waiting.firstOrNull { it.peer==item.peer })

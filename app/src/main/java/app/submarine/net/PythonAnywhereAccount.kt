@@ -13,6 +13,8 @@ import java.net.HttpCookie
 import java.net.URLEncoder
 import java.time.LocalDate
 
+internal class PythonAnywhereApiDenied:IllegalStateException("Доступ к API отклонён. Обновите API-токен.")
+
 internal class PythonAnywhereSessionExpired:IllegalStateException("Веб-сессия не подтверждена или форма продления изменилась")
 
 internal data class PythonAnywhereAccount(val name:String,val europe:Boolean) {
@@ -112,6 +114,7 @@ internal data class PythonAnywhereAccount(val name:String,val europe:Boolean) {
             val code=connection.responseCode
             val cookies=connection.headerFields.filterKeys { it.equals("Set-Cookie",true) }.values.flatten()
             if(code in 300..399 && form!=null) return Response("",connection.getHeaderField("Location") ?: error("Нет ответа о продлении"),cookies)
+            if(authorization!=null && (code==401 || code==403)) throw PythonAnywhereApiDenied()
             if(cookie!=null && (code in 300..399 || code==401 || code==403)) throw PythonAnywhereSessionExpired()
             require(code in 200..299) { if(code==429) "PythonAnywhere занят, повторите позже" else "PythonAnywhere: HTTP $code" }
             val body=connection.inputStream.use { input ->

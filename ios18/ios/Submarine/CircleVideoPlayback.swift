@@ -39,9 +39,11 @@ struct CirclePresentation {
     var url: URL { file.url }
     let poster: UIImage?
     let player: AVPlayer
+    let outgoing: Bool
     var closing = false
 
-    init(id: String, file: OpenedAttachment, poster: UIImage?) {
+    init(id: String, file: OpenedAttachment, poster: UIImage?, outgoing: Bool = true) {
+        self.outgoing = outgoing
         self.id = id
         self.file = file
         self.poster = poster
@@ -156,6 +158,10 @@ struct InlineVideoCircle: View {
     var motionPreview = false
     var hidden = false
     var sourceID: String? = nil
+    var outgoing = true
+    var onActions: (() -> Void)? = nil
+    var selecting = false
+    var atVisibleTail = false
     let open: (OpenedAttachment, UIImage?) -> Void
     let load: () async throws -> Data?
 
@@ -167,6 +173,7 @@ struct InlineVideoCircle: View {
     @Environment(\.preparesConversationMedia) private var preparesMedia
     @Environment(\.conversationMediaViewport) private var viewport
     @State private var visible = false
+    @State private var scrollVisible = false
     @AppStorage(MediaPreviewCache.decryptedAttachmentsKey) private var keepDecrypted = false
     @State private var openedFile: OpenedAttachment?
     @State private var opening = false
@@ -184,12 +191,11 @@ struct InlineVideoCircle: View {
 
     var body: some View {
         let url = openedFile?.url
-        let inView = viewport == nil || visible
-        let animate = inView && url != nil && !reduceMotion && motionPreview && !hidden && scenePhase == .active
+        let inView = viewport == nil || visible || scrollVisible || motionPreview || atVisibleTail
+        let shouldPrepare = inView && (preparesMedia || atVisibleTail)
+        let animate = inView && url != nil && !reduceMotion && (motionPreview || atVisibleTail) && !hidden && scenePhase == .active
         let image = lastPreviewFrame ?? poster
-        let thumbnail = Button {
-            opening = true
-        } label: {
+        let thumbnail = Group {
             ZStack {
                 colors.background
                 if let image { Image(uiImage: image).resizable().scaledToFill() }
@@ -224,11 +230,21 @@ struct InlineVideoCircle: View {
                     .allowsHitTesting(false)
                 }
             }
-            .overlay { CirclePorthole(style: PortholeStyle(rawValue: porthole) ?? .thin) }
+            .overlay { CirclePorthole(style: PortholeStyle(rawValue: porthole) ?? .thin, messageTint: outgoing ? colors.outgoing : colors.surface) }
             .contentShape(Circle())
         }
-        .buttonStyle(.plain)
-        .disabled(opening)
+        .gesture(LongPressGesture(minimumDuration: 0.38, maximumDistance: 12)
+            .exclusively(before: TapGesture()).onEnded { result in
+                switch result {
+                case .first: onActions?()
+                case .second:
+                    if selecting { onActions?() }
+                    else if !opening { opening = true }
+                }
+            })
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { if selecting { onActions?() } else { opening = true } }
+        .accessibilityAction(named: Text("Действия с сообщением")) { onActions?() }
         .accessibilityLabel(unavailable ? "Видеокружок недоступен. Повторить загрузку" : "Открыть видеокружок")
         .frame(width: size, height: size)
         thumbnail
@@ -237,20 +253,23 @@ struct InlineVideoCircle: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: hidden)
         .accessibilityHidden(hidden)
         .anchorPreference(key: CirclePreviewBounds.self, value: .bounds) { anchor in
-            guard (inView || hidden), url != nil, let sourceID else { return [:] }
+            guard let sourceID else { return [:] }
             return [sourceID: anchor]
+        }
+        .onScrollVisibilityChange(threshold: 0.35) { shown in
+            scrollVisible = shown
         }
         .onConversationMediaVisibility(0.35) { shown in
             visible = shown
-            if !shown { resetPreview(resume: false) }
+            if !shown && !motionPreview && !scrollVisible && !atVisibleTail { resetPreview(resume: false) }
         }
         .padding(.top, CirclePlaybackBubbles.headroom(for: size))
-        .task(id: "\(preparesMedia && inView):\(keepDecrypted):\(revision)") {
+        .task(id: "\(shouldPrepare):\(keepDecrypted):\(unavailable ? revision : 0)") {
             if let openedFile, openedFile.isTemporary == keepDecrypted {
                 resetPreview()
                 self.openedFile = nil
             }
-            guard preparesMedia, inView, openedFile == nil else { return }
+            guard shouldPrepare, openedFile == nil else { return }
             do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
             await prepare()
         }
@@ -342,6 +361,12 @@ struct InlineVideoCircle: View {
         let cursor = previewCursor
         let start = CirclePreviewPage.startFrame(containing: cursor)
         var page = await CirclePreviewPage.prepare(generator, digest: digest, start: start, total: total)
+        guard !Task.isCancelled else { return }
+        if page == nil {
+            generator.requestedTimeToleranceBefore = .positiveInfinity
+            generator.requestedTimeToleranceAfter = .positiveInfinity
+            page = await CirclePreviewPage.prepare(generator, digest: digest, start: start, total: total)
+        }
         guard let firstFrame = page?.frames.first, !Task.isCancelled else { return }
         if poster == nil { poster = UIImage(cgImage: firstFrame) }
 
@@ -386,7 +411,7 @@ struct InlineVideoCircle: View {
             } else if let next = filling {
                 page = await withTaskCancellationHandler(operation: { await next.value }, onCancel: { next.cancel() })
                 filling = nil
-            } else if loopHistoryMedia && visible && motionPreview && scenePhase == .active {
+            } else if loopHistoryMedia && (motionPreview || atVisibleTail) && scenePhase == .active {
                 page = await CirclePreviewPage.prepare(generator, digest: digest, start: 0, total: total)
             } else {
                 page = nil
@@ -434,8 +459,9 @@ struct ExpandedVideoCircle: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                 CircleVideoPlayback(player: presentation.player, url: presentation.url, poster: presentation.poster,
-                                    startsAutomatically: true, presentationReady: ready)
+                                    startsAutomatically: true, presentationReady: ready, outgoing: presentation.outgoing)
                     .frame(width: side, height: side)
+                    .shadow(color: .black.opacity(0.24), radius: 12, y: 6)
                     .scaleEffect(reduceMotion ? 1 : max(0.01, frame.width / side))
                     .position(x: reduceMotion ? center.midX : frame.midX, y: reduceMotion ? center.midY : frame.midY)
                     .opacity(step == .returned ? 0 : (translucent && ready ? 0.68 : 1))
@@ -447,11 +473,12 @@ struct ExpandedVideoCircle: View {
                             .font(.headline.weight(.semibold))
                             .frame(width: 44, height: 44)
                             .foregroundStyle(colors.foreground)
-                            .oceanGlass(in: Circle(), tint: colors.accent.opacity(0.75), role: .control)
+                            .oceanGlass(in: Circle(), tint: (presentation.outgoing ? colors.outgoing : colors.surface).mix(with: colors.accent, by: 0.3), role: .control)
                             .overlay { Circle().strokeBorder(colors.foreground.opacity(0.28), lineWidth: 1) }
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
+                    .shadow(color: .black.opacity(0.25), radius: 5, y: 3)
                     .accessibilityLabel("Закрыть видеокружок")
                     .position(x: min(viewport.maxX - 24, center.midX + side * 0.44),
                               y: max(viewport.minY + 24, center.midY - side * 0.44))
@@ -530,6 +557,7 @@ struct CircleVideoPlayback: View {
     var poster: UIImage?
     var startsAutomatically = false
     var presentationReady = true
+    var outgoing = true
     @State private var sound = CircleSoundEnvelope.silent
     @State private var playing = false
     @State private var advancing = false
@@ -563,7 +591,7 @@ struct CircleVideoPlayback: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipShape(Circle())
-            .overlay { if thumbnail != nil || showMovie { CirclePorthole(style: style) } }
+            .overlay { if thumbnail != nil || showMovie { CirclePorthole(style: style, messageTint: outgoing ? colors.outgoing : colors.surface) } }
             .overlay {
                 if revealed && presentationReady && !playing && scrub == nil {
                     Image(systemName: "play.fill").font(.title.weight(.semibold))
@@ -648,12 +676,13 @@ struct CircleVideoPlayback: View {
                     .frame(width: radius * 2, height: radius * 2)
                     .position(center)
                 Circle().trim(from: 0, to: fraction)
-                    .stroke(colors.accent, style: StrokeStyle(lineWidth: width, lineCap: .round))
+                    .stroke((outgoing ? colors.outgoing : colors.surface).mix(with: colors.accent, by: 0.4),
+                            style: StrokeStyle(lineWidth: width, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                     .frame(width: radius * 2, height: radius * 2)
                     .position(center)
                 if showsThumb {
-                    Circle().fill(colors.accent.mix(with: .white, by: 0.40))
+                    Circle().fill((outgoing ? colors.outgoing : colors.surface).mix(with: .white, by: 0.4))
                         .overlay { Circle().strokeBorder(.black.opacity(0.6), lineWidth: 1) }
                         .frame(width: 11, height: 11)
                         .position(x: center.x + cos(angle) * radius, y: center.y + sin(angle) * radius)

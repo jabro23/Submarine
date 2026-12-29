@@ -337,6 +337,15 @@ final class SubmarineCalls: NSObject, ObservableObject {
         return abs(Int(dimensions.width) - 1280) + abs(Int(dimensions.height) - 720)
     }
 
+    private var setupStep = "Параметры вызова"
+
+    private func setupFailed(_ error: Error) {
+        let failure = error as NSError
+        let reason = "\(setupStep) · \(failure.domain) (\(failure.code))"
+        NSLog("Submarine call setup: %@", reason)
+        finish(detail: "Не удалось установить вызов. " + reason, notify: true)
+    }
+
     private func prepare(id: String) {
         VoicePlayback.shared.pause()
         negotiation?.cancel()
@@ -345,6 +354,7 @@ final class SubmarineCalls: NSObject, ObservableObject {
             guard !Task.isCancelled, let call, call.id == id, call.phase == .requestingPermission else { return }
             guard allowed else { finish(detail: "Для звонка нужен доступ к микрофону", notify: call.incoming); return }
             do {
+                setupStep = "Настройки VK TURN"
                 var record = try VKTurnRecord.load()
                 let acceptRemote = call.incoming && UserDefaults.standard.bool(forKey: "acceptRemoteVKTurn")
                 let remote = acceptRemote && incomingTurn?.isValid(at: .now) == true ? incomingTurn : nil
@@ -363,7 +373,7 @@ final class SubmarineCalls: NSObject, ObservableObject {
                 try await connectCall(call, turn: turn, shareWith: record.shareWith)
             } catch is CancellationError {} catch {
                 if self.call?.id == id {
-                    finish(detail: "Не удалось установить вызов", notify: true)
+                    setupFailed(error)
                 }
             }
         }
@@ -520,7 +530,7 @@ final class SubmarineCalls: NSObject, ObservableObject {
             do {
                 try await connectCall(call, turn: turn, shareWith: shareWith)
             } catch is CancellationError {} catch {
-                if self.call?.id == call.id { finish(detail: "Не удалось установить вызов", notify: true) }
+                if self.call?.id == call.id { setupFailed(error) }
             }
         }
     }
@@ -536,11 +546,13 @@ final class SubmarineCalls: NSObject, ObservableObject {
     private func connectCall(_ call: Call, turn: CallTurn?, shareWith: Set<String>) async throws {
         try ensureCurrent(call.id)
         shareTurn = !call.incoming && shareWith.contains(call.peer.id) ? turn : nil
+        setupStep = "Аудиосессия"
         try openConnection(call, turn: turn)
         guard let connection else { throw ImportError.invalid }
         if call.incoming {
             guard let incomingOffer else { throw ImportError.invalid }
             update(.connecting, detail: "Устанавливаем соединение")
+            setupStep = "Входящее предложение WebRTC"
             try await setRemote(incomingOffer, offer: true, connection: connection)
             try ensureCurrent(call.id)
             try await announce(offer: false, call: call, connection: connection)
@@ -554,14 +566,21 @@ final class SubmarineCalls: NSObject, ObservableObject {
 
     private func openConnection(_ call: Call, turn: CallTurn?) throws {
         let audioSession = AVAudioSession.sharedInstance()
-        try audioSession.setCategory(.playAndRecord, mode: call.video ? .videoChat : .voiceChat,
-                                     options: [.allowBluetoothHFP])
-        try audioSession.setActive(true)
+        do {
+            try audioSession.setCategory(.playAndRecord, mode: call.video ? .videoChat : .voiceChat,
+                                         options: [.allowBluetoothHFP])
+            try audioSession.setActive(true)
+        } catch {
+            // Some routes reject voice processing or the Bluetooth option.
+            try audioSession.setCategory(.playAndRecord, mode: .default, options: [])
+            try audioSession.setActive(true)
+        }
         audioActive = true
         NotificationCenter.default.addObserver(self, selector: #selector(audioRouteChanged(_:)),
                                                name: AVAudioSession.routeChangeNotification, object: audioSession)
         refreshAudioRoute()
 
+        setupStep = "Создание соединения WebRTC"
         let config = RTCConfiguration()
         config.sdpSemantics = .unifiedPlan
         let stun = RTCIceServer(urlStrings: STUNDiagnostics.shared.ordered(remoteSDP: call.incoming ? incomingOffer : nil))
@@ -626,10 +645,12 @@ final class SubmarineCalls: NSObject, ObservableObject {
 
     private func announce(offer: Bool, call: Call, connection: RTCPeerConnection) async throws {
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
+        setupStep = offer ? "Предложение WebRTC" : "Ответ WebRTC"
         let description: RTCSessionDescription
         if offer { description = try await connection.offer(for: constraints) }
         else { description = try await connection.answer(for: constraints) }
         try ensureCurrent(call.id)
+        setupStep = "Локальные параметры WebRTC"
         try await connection.setLocalDescription(description)
         if connection.iceGatheringState != .complete { try await Task.sleep(for: .milliseconds(1200)) }
         try ensureCurrent(call.id)
@@ -642,6 +663,7 @@ final class SubmarineCalls: NSObject, ObservableObject {
         if offer, call.video, let media = sdp.range(of: "m=") {
             sdp.insert(contentsOf: "a=x-submarine-video-call:1\r\n", at: media.lowerBound)
         }
+        setupStep = "Передача сигнала вызова"
         try await send(.init(callID: call.id, kind: offer ? .offer : .answer, body: sdp,
                              turn: offer ? shareTurn : nil), peer: call.peer)
         try ensureCurrent(call.id)

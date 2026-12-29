@@ -26,6 +26,11 @@ class PythonAnywhereAccountTest {
         assertTrue(value.renewalDue(109,110,now))
         assertFalse(value.copy(lastRenewalAttempt=now-1000).renewalDue(109,110,now))
         assertFalse(value.copy(webVerified=false).renewalDue(109,110,now))
+        assertTrue(value.canAutoRenew)
+        assertFalse(value.copy(token="").canAutoRenew)
+        assertFalse(value.copy(apiRejected=true).canAutoRenew)
+        assertFalse(value.copy(webVerified=false).canAutoRenew)
+        assertFalse(value.copy(webCookie="").canAutoRenew)
     }
 
     @Test fun migratedAccountStaysSignedOutAndSeparateServersRemain() {
@@ -40,6 +45,18 @@ class PythonAnywhereAccountTest {
         assertEquals(other,migrated.publicGroupReceiverOrigins["other"])
         val loggedOut=migrated.copy(invitationHosting=InvitationHosting(),publicContactOrigin=null)
         assertEquals("",loggedOut.migrateInvitationHosting().invitationHosting?.origin)
+    }
+
+    @Test fun savedGroupOnlyHostingRecoversItsAccountAndExpiry() {
+        val origin="https://submarine.eu.pythonanywhere.com"
+        val state=VaultState(invitationHosting=InvitationHosting(),publicGroupReceiverOrigins=mapOf("group" to origin),
+            publicGroupReceiverProvisionKeys=mapOf(origin to "secret"),publicGroupReceiverRenewalDays=mapOf(origin to 21500L))
+        val restored=state.migrateInvitationHosting()
+        assertEquals(origin,restored.invitationHosting?.origin)
+        assertTrue(restored.invitationHosting?.groupsEnabled==true)
+        assertFalse(restored.invitationHosting?.contactsEnabled==true)
+        assertEquals(21500L,restored.publicGroupReceiverRenewalDays[origin])
+        assertEquals("",state.copy(publicGroupHostingSignedOut=setOf(origin)).migrateInvitationHosting().invitationHosting?.origin)
     }
 
     @Test fun iosAndAndroidLoaderLineEndingsAreCompatible() {

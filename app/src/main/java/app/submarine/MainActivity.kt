@@ -101,6 +101,7 @@ import app.submarine.data.Repository
 import app.submarine.net.DirectTransport
 import app.submarine.net.CallPhase
 import app.submarine.net.LinkState
+import app.submarine.net.confirmedDirect
 import app.submarine.net.ServiceAccess
 import app.submarine.ui.*
 import kotlinx.coroutines.*
@@ -465,10 +466,12 @@ class MainActivity : ComponentActivity() {
         }
     }
     fun copy(value: String) { (context.getSystemService(ClipboardManager::class.java)).setPrimaryClip(ClipData.newPlainText("Submarine",value)); action { snack.showSnackbar("Приглашение скопировано") } }
+    var notificationFolderTarget by rememberSaveable { mutableStateOf<String?>(null) }
     val notificationGroup=state.groups.any { it.id==requestedChat && !it.closed }
     val notificationPeer=state.peers.any { it.id==requestedChat }
     LaunchedEffect(requestedChat,ready,notificationGroup,notificationPeer) {
         if(!ready || requestedChat==null || !notificationGroup && !notificationPeer) return@LaunchedEffect
+        notificationFolderTarget=if(notificationGroup) "group-$requestedChat" else requestedChat
         groupPage=requestedChat.takeIf { notificationGroup }
         groupApplications=requestedChat.takeIf { notificationGroup && requestedGroupApplications }
         chat=requestedChat.takeIf { !notificationGroup }
@@ -645,7 +648,8 @@ class MainActivity : ComponentActivity() {
     } else null
     val dancer=activePets.firstOrNull { it.dancer>=0 }
     val dancerScene=remember(dancer,profileId) { if(dancer!=null) DancerScene() else null }
-    CompositionLocalProvider(LocalDancerScene provides dancerScene,LocalPixelPetMacro provides petMacro,
+    val messageZoom=remember(profileId,state.zoomMessageMenu) { if(state.zoomMessageMenu) MessageZoom() else null }
+    CompositionLocalProvider(LocalMessageZoom provides messageZoom,LocalDancerScene provides dancerScene,LocalPixelPetMacro provides petMacro,
         LocalPlayerObstacles provides playerObstacles,LocalAudioMiniPlayerTravel provides audioPlayerTravel,LocalAudioMiniPlayerOverlay provides audioPlayerOverlay,
         LocalNickTints provides state.nickTints,LocalAudioChat provides (groupPage ?: chat),
         LocalActivityTimes provides (if(state.showActivity) activity ?: state.statusActivity else null),
@@ -712,9 +716,11 @@ class MainActivity : ComponentActivity() {
         val splitLayout=wideLandscape && forwarding==null && groupPage!=""
         // An open group and its pets must share a window for the entire entrance and exit.
         val inlineGroup=petKinds.isNotEmpty() && (state.showComposerMacros || activePets.isNotEmpty())
+        val historyUncovered=media==null && !callScreenVisible && messageMenu==null && !attachmentSheet &&
+            editHost==null && attachmentLibrary==null && confirmDelete==null
         val groupPanel:@Composable (String,Boolean,Boolean)->Unit={ groupId,embedded,active ->
             GroupPage(repo,state,groupId.ifEmpty { null },open={media=it},save=::requestSave,forward=::beginForward,
-                preparedPackets=groupPacketHistory,
+                preparedPackets=groupPacketHistory,historyUncovered=historyUncovered,
                 shareLarge=::shareLarge,chooseLarge={ publicChat=it; publicWarning=true },videoOverlay=chatVideo,
                 openDiskSignIn=::openDiskSignIn,sharedWallpaper={chatWallpaper},composer=groupComposers.getOrPut(groupId,::GroupComposeState),
                 openLibraryPhoto=::openLibraryPhoto,libraryViewerOpen=mediaLibraryPhotos.isNotEmpty(),
@@ -740,7 +746,9 @@ class MainActivity : ComponentActivity() {
             activePets else emptySet()
         val petTaps=rememberPixelPetTaps()
         val petTapObserver=if(visiblePets.isNotEmpty()) Modifier.observePixelPetTaps(petTaps) else Modifier
-        Box(Modifier.fillMaxSize().then(petTapObserver).captureScrolledBackdrop(updateBackdrop.takeIf { groupPage==null })) {
+        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().then(if(groupPage==null) Modifier.menuScene() else Modifier)
+            .then(petTapObserver).captureScrolledBackdrop(updateBackdrop.takeIf { groupPage==null })) {
         val setupScreens=remember { setOf("profile","setupOffer","restoredOffer") }
         val setupBackdrop=remember { WallpaperBackdrop() }
         val showEntryWallpaper=wideLandscape || listWallpaperKey.isNotEmpty()
@@ -831,7 +839,15 @@ class MainActivity : ComponentActivity() {
         }
         if(screenId==null) {
             val settingsCover=animateFloatAsState(if(tab=="chats") 0f else 1f,tween(300),label="Settings background")
-            Box(Modifier.matchParentSize().drawBehind { drawRect(colors.background,alpha=settingsCover.value) })
+            if(tab!="chats" || settingsCover.value>0f) {
+                val themeKey="$OCEAN_WALLPAPER/${state.themePalette}"
+                val themeWallpaper=if(listWallpaperKey==themeKey) listWallpaper else
+                    rememberLoadedWallpaper(repo,themeKey,eagerPreview=true)
+                Box(Modifier.matchParentSize().graphicsLayer { alpha=settingsCover.value }) {
+                    SceneWallpaper(themeWallpaper,brightness=.80f,oceanBase=true,blurRadius=0f)
+                    Box(Modifier.matchParentSize().background(colors.background.copy(alpha=.78f)))
+                }
+            }
         }
         val screenInsets=if(screenId!=null) WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
             else ScaffoldDefaults.contentWindowInsets.union(WindowInsets.displayCutout)
@@ -979,7 +995,7 @@ class MainActivity : ComponentActivity() {
                         showContactMarks=contactMarksRequest?.takeIf { isCurrentChat && requestedHistory!=null && it.first==chat }?.second,
                         onContactMarksShown={ contactMarksRequest=null },
                         showAudioPlayer=dialogSettled && isCurrentChat && groupPage==null,
-                        readingVisible=isCurrentChat && groupPage==null && media==null && !callScreenVisible && messageMenu==null && !attachmentSheet && editHost==null && attachmentLibrary==null && confirmDelete==null,
+                        readingVisible=isCurrentChat && groupPage==null && historyUncovered,
                         preparing=preparing && oversized==null,clearAttachments={selectedFiles=emptyList()},discardAttachment={ voice -> selectedFiles=selectedFiles.filterNot { it.id==voice.id } },
                         sendCircle={ file ->
                             if(peer!=null) remindDiskSignIn()
@@ -1014,11 +1030,11 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         },
-                        videoCall={chat?.let {calls.start(it,true)}},call = { chat?.let {calls.start(it)} }, exportHistory = { exportChat = chat; historySaver.launch("Submarine-${java.time.LocalDate.now()}.txt") }, clearHistory = { clearChat = chat }, swipeReply={ composer.startReply(it) }, replySelection = { items.singleOrNull { it.base.id in selectedMessages }?.let { message -> composer.startReply(message); selectedMessages = emptySet() } }, forwardSelection = { items.filter { it.base.id in selectedMessages }.takeIf { it.size in 1..20 && it.none { m->m.deleted } }?.let(::beginForward) }, selected = selectedMessages, toggle = { message -> selectedMessages = if(message.base.id in selectedMessages) selectedMessages - message.base.id else selectedMessages + message.base.id }, clearSelection = { selectedMessages = emptySet() }, deleteSelection = { confirmDelete = items.filter { it.base.id in selectedMessages } }, editSelection = { items.singleOrNull { it.base.id in selectedMessages }?.let { composer.startEdit(it); selectedMessages = emptySet() } }, menu = { if(!it.deleted || state.extraQuickActions) messageMenu = it }, open = { media = it }, save = ::requestSave, info = { if(peer != null) editHost = peer },openGroup=::openGroup,removeContact = { deletingPeer = peer },manualRead = peer != null && !state.sendReadReceipts,reportRead = { action { repo.reportRead(chat); snack.showSnackbar("Подтверждения прочтения добавлены в очередь") } })
+                        videoCall={chat?.let {calls.start(it,true)}},call = { chat?.let {calls.start(it)} }, exportHistory = { exportChat = chat; historySaver.launch("Submarine-${java.time.LocalDate.now()}.txt") }, clearHistory = { clearChat = chat }, swipeReply={ composer.startReply(it) }, replySelection = { items.singleOrNull { it.base.id in selectedMessages }?.let { message -> composer.startReply(message); selectedMessages = emptySet() } }, forwardSelection = { items.filter { it.base.id in selectedMessages }.takeIf { it.size in 1..20 && it.none { m->m.deleted } }?.let(::beginForward) }, selected = selectedMessages, toggle = { message -> selectedMessages = if(message.base.id in selectedMessages) selectedMessages - message.base.id else selectedMessages + message.base.id }, clearSelection = { selectedMessages = emptySet() }, deleteSelection = { confirmDelete = items.filter { it.base.id in selectedMessages } }, editSelection = { items.singleOrNull { it.base.id in selectedMessages }?.let { composer.startEdit(it); selectedMessages = emptySet() } }, menu = { if(!it.deleted || state.extraQuickActions || messageZoom?.focused==it.base.id) messageMenu = it }, open = { media = it }, save = ::requestSave, info = { if(peer != null) editHost = peer },openGroup=::openGroup,removeContact = { deletingPeer = peer },manualRead = peer != null && !state.sendReadReceipts,reportRead = { action { repo.reportRead(chat); snack.showSnackbar("Подтверждения прочтения добавлены в очередь") } })
                     }
                 } else when(destination.first) {
                     "chats" -> {
-                        ChatsScreen(repo,state,links,serviceAccess,networkStatus,onChat = ::chooseRecipient,forwarding = forwarding,forwardingBusy = forwardingBusy,cancelForward = ::cancelForward,add = { folder -> addingToFolder=folder; if(folder==null) addChoice=true else invite=true },openGroup=::openGroup,dive = { dive = true },network = { tab = "network" },listContentBackdrop=listContentBackdrop,contactHistories=contactHistories,navigationInset=padding.calculateBottomPadding(),unreadJump=unreadJump,
+                        ChatsScreen(repo,state,links,serviceAccess,networkStatus,notificationFolderTarget=notificationFolderTarget,consumeFolderTarget={notificationFolderTarget=null},onChat = ::chooseRecipient,forwarding = forwarding,forwardingBusy = forwardingBusy,cancelForward = ::cancelForward,add = { folder -> addingToFolder=folder; if(folder==null) addChoice=true else invite=true },openGroup=::openGroup,dive = { dive = true },network = { tab = "network" },listContentBackdrop=listContentBackdrop,contactHistories=contactHistories,navigationInset=padding.calculateBottomPadding(),unreadJump=unreadJump,
                             openPublicApplications={ id -> openGroup(id); groupApplications=id },
                             openSidebarGroup=groupPage.takeIf { splitLayout && tab=="chats" },
                             audioHeaderActive=tab=="chats" && (splitLayout || (groupPage==null && shownChat==null)),
@@ -1215,7 +1231,7 @@ class MainActivity : ComponentActivity() {
         }
         messageMenu?.let { message ->
             MessageMenuDialog(stringResource(LocalizedStrings.extra_message),if(message.deleted) "Сообщение удалено" else radiogramPreview(message.text).ifBlank { message.base.attachment?.name.orEmpty() },
-                {messageMenu=null},historyBackdrop=menuHistoryBackdrop) {
+                {messageMenu=null},historyBackdrop=menuHistoryBackdrop,focusId=message.base.id) {
                 radiogramText(message.text)?.takeUnless { message.deleted || radioSoundRequired(context) }?.let { text ->
                     QuickCommand("Показать текст без воспроизведения",Icons.Outlined.Visibility) {
                         RadiogramPlayer.reveal(context,radioKey(repo.identity.id,message.base.id,text),text.length)
@@ -1240,7 +1256,7 @@ class MainActivity : ComponentActivity() {
                 if(!message.deleted && message.base.attachment?.canSaveFromQuickMenu()==true)
                     QuickCommand(if(message.base.attachment.isGif && state.saveGifInCache) stringResource(LocalizedStrings.gif_library_save)
                         else if(message.base.attachment.isGif) "Скачать GIF" else "Сохранить",Icons.Outlined.SaveAlt) { messageMenu=null;requestSave(message) }
-                if(state.extraQuickActions) {
+                if(state.extraQuickActions || messageZoom?.focused==message.base.id) {
                     QuickCommand(stringResource(LocalizedStrings.ui_answer_2),Icons.AutoMirrored.Outlined.Reply) { composer.startReply(message); messageMenu = null }
                     QuickCommand(stringResource(LocalizedStrings.ui_select),Icons.Outlined.CheckCircle) { selectedMessages = setOf(message.base.id); messageMenu = null }
                     QuickCommand(stringResource(LocalizedStrings.ui_delete_2),Icons.Outlined.DeleteOutline,danger=true) { confirmDelete = listOf(message); messageMenu = null }
@@ -1327,6 +1343,8 @@ class MainActivity : ComponentActivity() {
                 layout(child.width,child.height) { if(petOpacity>0f) child.placeRelative(0,0) }
             }) { ConversationPets(visiblePets,petTaps) }
         }
+        if(groupPage==null) MessageZoomOverlay()
+        }
         }
     }
 }
@@ -1407,7 +1425,7 @@ private data class DiskSignInSnackbarVisuals(
                 Column(Modifier.fillMaxWidth().padding(14.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
                         Avatar(peer.displayName,photo=peer.avatar,size=62.dp,actor=peer.id,
-                            directLink=link!=null && link.internetDetails?.relayed!=true)
+                            directLink=link.confirmedDirect())
                         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)) {
                             Text(peer.displayName,Modifier.nickShimmer(peer.id,identityBackground),
                                 color=nickColor(peer.id,identityBackground),style=MaterialTheme.typography.headlineSmall)
@@ -1507,6 +1525,7 @@ private data class DiskSignInSnackbarVisuals(
         if(!saved && image != null) Image(image,if(previewEnabled) "Аватар контакта" else null,Modifier.fillMaxSize(),contentScale = androidx.compose.ui.layout.ContentScale.Crop)
         else if(saved) Icon(Icons.Outlined.BookmarkBorder,null,tint = MaterialTheme.colorScheme.primary) else Text(name.take(1).uppercase(),fontSize = 21.sp,color = MaterialTheme.colorScheme.primary)
     }
+        DirectAvatarRing(directLink && !saved)
         val activity=LocalActivityTimes.current
         val hasActivityDot=actor!=null && (activity!=null || directLink || activityTime!=null || callOnline)
         if(hasActivityDot) ActivityDot(activityTime ?: activity?.get(actor) ?: 0L,Modifier.align(Alignment.BottomEnd),animateActivityChanges,directLink,callOnline)
@@ -1555,7 +1574,7 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable private fun ChatsScreen(repo: Repository,state: VaultState,links: Map<String,LinkState>,serviceAccess: ServiceAccess,networkStatus: app.submarine.net.NetworkStatus,onChat: (String)->Unit,forwarding: List<Message>?,forwardingBusy: Boolean,cancelForward: ()->Unit,add: (String?)->Unit,openGroup:(String)->Unit,dive: ()->Unit,network: ()->Unit,listContentBackdrop:ScrolledBackdrop?,contactHistories:androidx.compose.runtime.State<Map<String,ContactHistorySummary>?>,navigationInset:androidx.compose.ui.unit.Dp,unreadJump:UnreadChatJump,
-    openPublicApplications:(String)->Unit,openSidebarGroup:String?,audioHeaderActive:Boolean,onPortholeBounds:(Rect?)->Unit,scrollState:LazyListState?=null) {
+    notificationFolderTarget:String?,consumeFolderTarget:()->Unit,openPublicApplications:(String)->Unit,openSidebarGroup:String?,audioHeaderActive:Boolean,onPortholeBounds:(Rect?)->Unit,scrollState:LazyListState?=null) {
     val orderScope=rememberCoroutineScope()
     var ordering by remember { mutableStateOf(false) }
     var ordered by remember { mutableStateOf(emptyList<String>()) }
@@ -1582,6 +1601,11 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
     var selectedFolder by rememberSaveable { mutableStateOf<String?>(null) }
     var folderEditor by rememberSaveable { mutableStateOf<String?>(null) }
     val showFolders=state.showContactFolders && forwarding==null
+    LaunchedEffect(notificationFolderTarget,showFolders) {
+        val target=notificationFolderTarget ?: return@LaunchedEffect
+        if(showFolders) selectedFolder=state.contactFolders.firstOrNull { target in it.members }?.id
+        consumeFolderTarget()
+    }
     val currentFolder=state.contactFolders.firstOrNull { it.id==selectedFolder }
     val assigned=remember(state.contactFolders) { state.contactFolders.flatMap { it.members }.toSet() }
     val visibleChats=when {
@@ -2028,7 +2052,7 @@ private class UnreadChatDestination(val chat:String,val folder:String?)
                     val last=history?.last
                     val lastCall=lastCalls[peer.id]
             val peerStatus=macroStatusLabel(state.peerMacroStatus(peer,macroClock(state.macroProfiles[peer.id]?.text?.isNotEmpty()==true)))
-            val directLink=links[peer.id]?.let { it.connected && it.internetDetails?.relayed!=true }==true
+            val directLink=links[peer.id].confirmedDirect()
             ChatRow(peer.displayName + remember(peerStatus) { statusEmoji(peerStatus) },if(lastCall != null && lastCall.timestamp > (last?.timelineTime ?: 0)) callDescription(lastCall) else last?.let { if(it.deleted) "Сообщение удалено" else chatPreview(it.text,it.base.attachment,incoming=it.base.origin!=repo.identity.id) } ?: peerStatus.ifBlank { stringResource(LocalizedStrings.chat_list_empty_preview) },false,directLink,unread,peer.avatar,peer.id,
                 opacity=state.chatCardOpacity,eventPreview=(lastCall!=null && lastCall.timestamp>(last?.timelineTime ?: 0)) || last?.text?.let(::groupInvitationPreview)!=null,
                 compact=compactContactRow,redBadge=state.redUnreadBadges,

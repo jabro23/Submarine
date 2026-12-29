@@ -35,9 +35,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -61,8 +64,8 @@ internal fun addedHistoryKeys(before:List<String>,after:List<String>):Set<String
     return after.subList(anchor+1,after.size).filterTo(hashSetOf()) { it !in old }
 }
 
-@Composable internal fun <T> rememberAppendedTail(chat:String,rows:List<T>,key:(T)->String):Pair<Set<String>,Long> {
-    val keys=remember(rows) { rows.map(key) }
+@Composable internal fun <T> rememberAppendedTail(chat:String,rows:List<T>,waiting:List<PendingIncoming>,key:(T)->String):Pair<Set<String>,Long> {
+    val keys=remember(rows,waiting) { rows.map(key)+waiting.map { it.id } }
     val previous=remember(chat) { arrayOf(keys) }
     val batch=remember(chat,keys) {
         val added=if(previous[0].isEmpty()) keys.toSet() else addedHistoryKeys(previous[0],keys)
@@ -79,10 +82,7 @@ internal fun addedHistoryKeys(before:List<String>,after:List<String>):Set<String
     val edgeFade=remember(id) { Animatable(1f) }
     LaunchedEffect(id) {
         launch { reveal.animateTo(1f,tween(220)) }
-        launch {
-            delay(120)
-            edgeFade.animateTo(0f,tween(220,easing=FastOutSlowInEasing))
-        }
+        launch { edgeFade.animateTo(0f,tween(340,easing=FastOutSlowInEasing)) }
     }
     return revealMessageRow(progress={ reveal.value },edgeFade={ edgeFade.value })
 }
@@ -186,31 +186,128 @@ internal fun Modifier.revealMessageRow(progress:()->Float,edgeFade:()->Float):Mo
     }
 }
 
+internal class MessageZoom {
+    val layers=mutableMapOf<String,androidx.compose.ui.graphics.layer.GraphicsLayer>()
+    var focused by mutableStateOf<String?>(null)
+    var dialogProgress by mutableStateOf<State<Float>?>(null)
+    var overlay by mutableStateOf<(@Composable ()->Unit)?>(null)
+}
+
+internal val LocalMessageZoom=staticCompositionLocalOf<MessageZoom?> { null }
+
+@Composable internal fun MessageZoomOverlay() {
+    val overlay=LocalMessageZoom.current?.overlay ?: return
+    Box(Modifier.fillMaxSize().zIndex(30f)) { overlay() }
+}
+
+@Composable internal fun Modifier.menuScene():Modifier {
+    val zoom=LocalMessageZoom.current ?: return this
+    if(android.os.Build.VERSION.SDK_INT<31) return this
+    val progress=zoom.dialogProgress ?: return this
+    val scene=rememberGraphicsLayer()
+    val blurred=rememberGraphicsLayer()
+    return drawWithCache {
+        val scale=.33f
+        val width=(size.width*scale).roundToInt().coerceAtLeast(1)
+        val height=(size.height*scale).roundToInt().coerceAtLeast(1)
+        val radius=20.dp.toPx()*scale
+        blurred.renderEffect=BlurEffect(radius,radius,TileMode.Clamp)
+        var recorded=false
+        onDrawWithContent {
+            val fraction=progress.value.coerceIn(0f,1f)
+            if(!recorded) {
+                // Capture the original display list before scaling it into the blur layer.
+                scene.record { this@onDrawWithContent.drawContent() }
+                blurred.record(this,layoutDirection,IntSize(width,height)) {
+                    withTransform({ scale(scale,scale,Offset.Zero) }) { drawLayer(scene) }
+                }
+                recorded=true
+            }
+            drawLayer(scene)
+            if(fraction>0f) {
+                blurred.alpha=fraction
+                withTransform({ scale(1f/scale,1f/scale,Offset.Zero) }) { drawLayer(blurred) }
+            }
+        }
+    }
+}
+
+@Composable internal fun Modifier.menuCard(id:String):Modifier {
+    val zoom=LocalMessageZoom.current ?: return this
+    val layer=rememberGraphicsLayer()
+    DisposableEffect(zoom,id,layer) {
+        zoom.layers[id]=layer
+        onDispose { zoom.layers.remove(id,layer) }
+    }
+    return drawWithContent {
+        layer.record { this@drawWithContent.drawContent() }
+        drawLayer(layer)
+    }
+}
+
+@Composable private fun FocusedMenuCard(layer:androidx.compose.ui.graphics.layer.GraphicsLayer) {
+    val density=LocalDensity.current
+    val size=layer.size
+    if(size.width<=0 || size.height<=0) return
+    BoxWithConstraints(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
+        val zoomFactor=minOf(1.10f,with(density) { maxWidth.toPx()/size.width },
+            with(density) { maxHeight.toPx()*.35f/size.height })
+        val width=with(density) { (size.width*zoomFactor).toDp() }
+        val height=with(density) { (size.height*zoomFactor).toDp() }
+        Canvas(Modifier.size(width,height)) {
+            val factor=zoomFactor
+            withTransform({ scale(factor,factor,Offset.Zero) }) {
+                drawLayer(layer)
+            }
+        }
+    }
+}
+
 private val LocalMenuAction=staticCompositionLocalOf<((()->Unit)->Unit)?> { null }
 
 @Composable internal fun MessageMenuDialog(title:String,preview:String,close:()->Unit,
-    historyBackdrop:ScrolledBackdrop?,content:@Composable ColumnScope.()->Unit) {
-    MediaDialogWithAction(close,blurBehind=false) { _,dismiss ->
+    historyBackdrop:ScrolledBackdrop?,focusId:String?=null,content:@Composable ColumnScope.()->Unit) {
+    val zoom=LocalMessageZoom.current
+    val focused=focusId!=null && zoom?.focused==focusId
+    val layer=if(focused) zoom?.layers?.get(focusId) else null
+    val progress=remember(focusId) { Animatable(0f) }
+    DisposableEffect(focusId,zoom,focused) {
+        if(focused) zoom?.dialogProgress=progress.asState()
+        onDispose {
+            if(focused && zoom?.focused==focusId) {
+                zoom?.dialogProgress=null
+                zoom?.focused=null
+            }
+        }
+    }
+    CompositionLocalProvider(LocalBlurRadius provides (if(focused) 18f else LocalBlurRadius.current),
+        LocalPopupGlassSource provides (if(focused) PopupGlassSource.SCREEN else LocalPopupGlassSource.current)) {
+    MediaDialogWithAction(close,blurBehind=false,fixedWindowSize=focused,progress=progress,
+        inlineHost=zoom.takeIf { focused }) { _,dismiss ->
+        Column(if(focused) Modifier.widthIn(max=340.dp).windowInsetsPadding(WindowInsets.safeDrawing).padding(10.dp) else Modifier,
+            horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        if(layer!=null) FocusedMenuCard(layer)
         val shape=androidx.compose.foundation.shape.RoundedCornerShape(28.dp)
         val surface=MaterialTheme.colorScheme.surfaceContainer
         val contrast=if(surface.luminance()<.5f) Color.Black else Color.White
         val tint=if(LocalCardBackdrop.current!=null) lerp(surface,contrast,.18f).copy(alpha=.80f) else surface
-        Surface(modifier=Modifier.popupBackdrop(shape,historyBackdrop,minimumBlur=10.dp),
-            shape=shape,color=tint) {
+        Surface(modifier=if(focused) Modifier else Modifier.popupBackdrop(shape,historyBackdrop,minimumBlur=10.dp),
+            shape=shape,color=if(focused) surface.copy(alpha=.96f) else tint) {
             Column(Modifier.widthIn(max=320.dp).verticalScroll(rememberScrollState()).padding(12.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Text(title,Modifier.weight(1f).padding(start=4.dp),style=MaterialTheme.typography.titleMedium)
                     IconButton(onClick={dismiss(null)}) {Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_close),Modifier.size(20.dp))}
                 }
-                if(preview.isNotBlank()) Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
+                if(preview.isNotBlank() && layer==null) Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
                     Spacer(Modifier.size(3.dp,24.dp).background(MaterialTheme.colorScheme.primary,CircleShape))
                     Text(preview,Modifier.padding(start=8.dp),maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 CompositionLocalProvider(LocalMenuAction provides { action -> dismiss(action) }) { content() }
-
             }
         }
+        }
+    }
     }
 }
 
@@ -228,22 +325,37 @@ private val LocalMenuAction=staticCompositionLocalOf<((()->Unit)->Unit)?> { null
 internal val LocalMessageSurface=compositionLocalOf<Color?> { null }
 internal val LocalBubbleTint=compositionLocalOf<Int?> { null }
 
+@Composable internal fun QuotedAuthor(name:String) {
+    val accent=MaterialTheme.colorScheme.primary
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
+        horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+        Text(name,Modifier.weight(1f),style=MaterialTheme.typography.labelMedium,
+            color=accent,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        Canvas(Modifier.size(12.dp)) {
+            val ink=accent.copy(alpha=.78f)
+            val stroke=size.width*.21f
+            for(index in 0..1) {
+                val x=size.width*(.27f+index*.46f)
+                drawLine(ink,Offset(x,size.height*.23f),Offset(x-stroke*.55f,size.height*.59f),
+                    strokeWidth=stroke,cap=StrokeCap.Round)
+            }
+        }
+    }
+}
+
 @Composable private fun messageMetadataColor():Color =
     LocalMessageSurface.current?.let { messageTint(it,alpha=.94f) } ?: MaterialTheme.colorScheme.surfaceContainerHigh
 
 @Composable internal fun MessageReactionLayout(mine:Boolean,reactions:(@Composable ()->Unit)?,
-    bubble:@Composable ((@Composable ()->Unit)?)->Unit) {
-    if(!LocalSeparateReactions.current) {
+    inline:Boolean=false,bubble:@Composable ((@Composable ()->Unit)?)->Unit) {
+    if(inline || !LocalSeparateReactions.current) {
         bubble(reactions)
         return
     }
     Column(horizontalAlignment=if(mine) Alignment.End else Alignment.Start) {
         bubble(null)
         SeparateReactionBlock(reactions) { content ->
-            Surface(Modifier.padding(top=4.dp).widthIn(max=290.dp),shape=CircleShape,
-                color=messageMetadataColor()) {
-                Box(Modifier.padding(horizontal=5.dp,vertical=3.dp)) { content() }
-            }
+            Box(Modifier.padding(top=4.dp).widthIn(max=290.dp)) { content() }
         }
     }
 }
@@ -269,7 +381,7 @@ internal val LocalBubbleTint=compositionLocalOf<Int?> { null }
     }
 }
 
-internal val LocalSeparateReactions=staticCompositionLocalOf { true }
+internal val LocalSeparateReactions=staticCompositionLocalOf { false }
 internal val LocalLargeReactions=staticCompositionLocalOf { false }
 
 @Composable fun ReactionPicker(selected:String?=null,pick:(String)->Unit) {
@@ -289,11 +401,53 @@ internal val LocalLargeReactions=staticCompositionLocalOf { false }
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class,ExperimentalLayoutApi::class)
-@Composable fun ReactionList(actors:Map<String,String>,name:(String)->String,photo:(String)->String={""},visible:Boolean=true,onTap:(String)->Unit) {
-    val labelStyle=MaterialTheme.typography.labelMedium
+@Composable private fun reactionEmojiStyle():androidx.compose.ui.text.TextStyle {
+    val style=MaterialTheme.typography.labelMedium
     val scale=if(LocalLargeReactions.current) 1.5f else 1.25f
-    val emojiStyle=labelStyle.copy(fontSize=labelStyle.fontSize*scale)
+    return style.copy(fontSize=style.fontSize*scale)
+}
+
+@Composable internal fun reactionRowHeight():androidx.compose.ui.unit.Dp {
+    val style=reactionEmojiStyle()
+    val measurer=androidx.compose.ui.text.rememberTextMeasurer()
+    val height=measurer.measure("👍",style=style,maxLines=1).size.height
+    return with(LocalDensity.current) { height.toDp()+6.dp }
+}
+
+@Composable private fun PhotoReactionHeart() {
+    val diameter=if(LocalLargeReactions.current) 23.dp else 19.dp
+    Box(Modifier.size(diameter).semantics { contentDescription="❤️" }.drawWithCache {
+        val heart=android.graphics.Path().apply {
+            moveTo(12f,22f)
+            cubicTo(9f,19f,1f,14f,1f,8f)
+            cubicTo(1f,1f,9f,0f,12f,5f)
+            cubicTo(15f,0f,23f,1f,23f,8f)
+            cubicTo(23f,14f,15f,19f,12f,22f)
+            close()
+            val factor=size.minDimension/24f
+            transform(android.graphics.Matrix().apply { setScale(factor,factor) })
+        }
+        val outline=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style=android.graphics.Paint.Style.STROKE
+            strokeJoin=android.graphics.Paint.Join.ROUND
+            strokeWidth=2.dp.toPx()
+            color=0xcc301521.toInt()
+            setShadowLayer(1.5.dp.toPx(),0f,1.dp.toPx(),0x99000000.toInt())
+        }
+        val paint=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color=0xfff04455.toInt()
+        }
+        onDrawBehind {
+            drawContext.canvas.nativeCanvas.drawPath(heart,outline)
+            drawContext.canvas.nativeCanvas.drawPath(heart,paint)
+        }
+    })
+}
+
+@OptIn(ExperimentalFoundationApi::class,ExperimentalLayoutApi::class)
+@Composable fun ReactionList(actors:Map<String,String>,name:(String)->String,photo:(String)->String={""},visible:Boolean=true,photoOverlay:Boolean=false,onTap:(String)->Unit) {
+    val labelStyle=MaterialTheme.typography.labelMedium
+    val emojiStyle=reactionEmojiStyle()
     var inspect by remember { mutableStateOf<String?>(null) }
     val byEmoji=remember(actors) {
         val grouped=linkedMapOf<String,MutableList<String>>()
@@ -336,12 +490,20 @@ internal val LocalLargeReactions=staticCompositionLocalOf { false }
                 enter=expandHorizontally(tween(190),expandFrom=Alignment.Start)+fadeIn(tween(150)),
                 exit=shrinkHorizontally(tween(190),shrinkTowards=Alignment.Start)+fadeOut(tween(130))) {
                 val base=LocalMessageSurface.current
-                val fill=if(LocalSeparateReactions.current) Color.Transparent else if(base==null) MaterialTheme.colorScheme.surfaceVariant else
-                    messageTint(androidx.compose.ui.graphics.lerp(base,MaterialTheme.colorScheme.onSurface,.09f),alpha=.96f)
+                val surface=base ?: MaterialTheme.colorScheme.surfaceVariant
+                val photoHeart=photoOverlay && emoji=="❤️"
+                val fill=if(photoHeart) Color.Transparent else
+                    androidx.compose.ui.graphics.lerp(surface,MaterialTheme.colorScheme.onSurface,.13f)
+                    .copy(alpha=.96f)
                 Surface(shape=CircleShape,color=fill,modifier=Modifier.animateContentSize(tween(190))) {
-                    Text(if(people.size==1) emoji else "$emoji ${people.size}",
-                        Modifier.combinedClickable(enabled=shown,onClick={onTap(emoji)},onLongClick={inspect=emoji})
-                            .padding(horizontal=5.dp,vertical=1.dp),maxLines=1,style=emojiStyle)
+                    Row(Modifier.combinedClickable(enabled=shown,onClick={onTap(emoji)},onLongClick={inspect=emoji})
+                        .padding(horizontal=if(people.size>1) 6.dp else 7.dp,vertical=3.dp),
+                        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(2.dp)) {
+                        if(photoHeart) PhotoReactionHeart() else Text(emoji,maxLines=1,style=emojiStyle)
+                        if(people.size>1) Text(people.size.toString(),
+                            maxLines=1,style=MaterialTheme.typography.labelSmall.copy(
+                                fontSize=labelStyle.fontSize*.68f,lineHeight=labelStyle.lineHeight*.70f))
+                    }
                 }
             }
         }
@@ -505,6 +667,13 @@ internal fun outgoingTransportMarker(route:MessageRoute?,uploaded:Boolean,direct
     }
 }
 
+internal fun confirmedRunRoutes(
+    latest:List<MessageTransportMarker>,history:()->List<MessageTransportMarker>
+):List<MessageTransportMarker> {
+    if(latest.isEmpty()) return emptyList()
+    return history().distinct()
+}
+
 @Composable internal fun AnimatedTransportMarker(marker:MessageTransportMarker?,reserve:Boolean=false) {
     var last by remember { mutableStateOf(marker) }
     SideEffect { if(marker!=null) last=marker }
@@ -545,24 +714,31 @@ internal fun outgoingTransportMarker(route:MessageRoute?,uploaded:Boolean,direct
     if(floatingMetadata) {
         // Keep the padding inside the animated clip so the focused porthole can grow into it.
         Column(Modifier.animateContentSize(tween(225)).then(modifier).padding(horizontal=4.dp),
-            verticalArrangement=Arrangement.spacedBy(4.dp)) {
-            Column(verticalArrangement=Arrangement.spacedBy(spacing),content=body)
+            verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement=Arrangement.spacedBy(spacing+4.dp),content=body)
             FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp),verticalArrangement=Arrangement.spacedBy(4.dp),
                 modifier=Modifier.align(if(mine) Alignment.End else Alignment.Start)) {
+                if(mine && reactions!=null) reactions()
                 if(edited) CircleMetadata {
                     Icon(Icons.Outlined.Edit,stringResource(LocalizedStrings.ui_edited),Modifier.size(12.dp))
                 }
-                if(showFooterTime && (timestamp!=null || delivery!=null || extended)) CircleMetadata {
-                    AnimatedTransportMarker(footerMarker,reserveTransport)
-                    if(extended) {
-                        DeliveryMark(delivery,mode,showTransport=showTransport)
-                        if(timestamp!=null) Text("·",style=MaterialTheme.typography.labelSmall)
+                if(showFooterTime && (timestamp!=null || delivery!=null || extended)) {
+                    // Reserve the row, keeping the time capsule itself independent of reactions.
+                    Box(Modifier.heightIn(min=reactionRowHeight()),contentAlignment=Alignment.Center) {
+                        CircleMetadata {
+                            if(footerMarker!=null) AnimatedTransportMarker(footerMarker)
+                            if(extended) {
+                                DeliveryMark(delivery,mode,showTransport=showTransport)
+                                if(timestamp!=null) Text("·",style=MaterialTheme.typography.labelSmall)
+                            }
+                            if(timestamp!=null) Text(timestamp,style=MaterialTheme.typography.labelSmall)
+                            if(delivery!=null && mode!="Расширенный") DeliveryMark(delivery,mode,showTransport=showTransport)
+                        }
                     }
-                    if(timestamp!=null) Text(timestamp,style=MaterialTheme.typography.labelSmall)
-                    if(delivery!=null && mode!="Расширенный") DeliveryMark(delivery,mode,showTransport=showTransport)
                 }
+                if(!mine && reactions!=null) reactions()
             }
-            if(reactions!=null) Box(Modifier.padding(top=6.dp,bottom=3.dp)) { reactions() }
+
         }
         return
     }

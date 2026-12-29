@@ -7,25 +7,27 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		F00AFA000000000000000011 /* ProfileArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00AFA000000000000000012 /* ProfileArchive.swift */; };
-		F00AFA000000000000000001 /* AttachmentVault.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00AFA000000000000000002 /* AttachmentVault.swift */; };
 		037D1340437CB8AAEBFA3C28 /* PublicGroupJoin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C34BA78469D2CBE0A5E24C4 /* PublicGroupJoin.swift */; };
+		0447066155423DC3228C15D3 /* ProfileArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9CACD10CF5D18F52EB825E1 /* ProfileArchive.swift */; };
+		05759C522D74B52804E44DA9 /* dance_seated_friends.png in Resources */ = {isa = PBXBuildFile; fileRef = E496F1167DDCAC1FA7608116 /* dance_seated_friends.png */; };
 		05DA0885A9FA756727A95B6C /* PythonAnywhereHosting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 574C7E5EE2A734A3B720F1AC /* PythonAnywhereHosting.swift */; };
 		0792FBC4B819A0B3AB6EA9FC /* ComposerMacros.swift in Sources */ = {isa = PBXBuildFile; fileRef = C177EAF90728F8E835D30559 /* ComposerMacros.swift */; };
 		09ACDC1D94BC7882036C9279 /* MacroWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B36B7436790F0DD930032C3A /* MacroWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		0B3841E4CE743211DB693CD2 /* WireEncoding.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDEAA26EA668E5DD086ABDFC /* WireEncoding.swift */; };
 		0D5FA8A3189F44ABE2C3CB43 /* HolidayDecoration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41F8ECB6594A601BC9D3971D /* HolidayDecoration.swift */; };
 		1EFBEB80209A223B0BA40E84 /* SubmarineXWing.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = AB232D0941CC99D9FA1DA2F2 /* SubmarineXWing.xcframework */; };
-		B9A602774BAE413C9FB3AD10 /* SubmarineYgg.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = B9A602774BAE413C9FB3AD11 /* SubmarineYgg.xcframework */; };
+		1F40A471A88A9C7D9F3427BA /* dance_school.png in Resources */ = {isa = PBXBuildFile; fileRef = 7CDAA48BAB29FEA2D9149C9B /* dance_school.png */; };
 		2054BB390791DEC476B84C1D /* WidgetFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42F43EE6937AE206311547D1 /* WidgetFeed.swift */; };
 		240E861EF7FD77CB9F8FB8ED /* NetworkStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3648838CA47944FC4CA0396B /* NetworkStatus.swift */; };
-		B9A602774BAE413C9FB3AD12 /* YggMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9A602774BAE413C9FB3AD13 /* YggMessages.swift */; };
 		25E9FD48753DA745DBBB4954 /* PortholeScene.swift in Sources */ = {isa = PBXBuildFile; fileRef = C35BE0CBB1CF2A1F90D43A37 /* PortholeScene.swift */; };
 		29466FC13F43C44D3B9F00F6 /* emoji-catalog.json in Resources */ = {isa = PBXBuildFile; fileRef = E5DD4A4BC27F3AF51FD13A76 /* emoji-catalog.json */; };
 		36A19653D2115BCE53AF2B90 /* DiskQuotaSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 444CBA04228C964BBE0ECB81 /* DiskQuotaSettings.swift */; };
 		382F844EBCAB9FEFE19C71DF /* GroupJoinResources in Resources */ = {isa = PBXBuildFile; fileRef = 7AD8E722AFC66863EB63E112 /* GroupJoinResources */; };
 		4324DD69B22963D72FFCA6FD /* GIFLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B547A291235A54D3B246CAC /* GIFLibrary.swift */; };
+		45DD99C9136D7E5F96D7EFDB /* dance_gait_school.png in Resources */ = {isa = PBXBuildFile; fileRef = E73D5C1A6AA0005A4749AE45 /* dance_gait_school.png */; };
+		483521EE27D9FE42F0862558 /* dance_steps_school.png in Resources */ = {isa = PBXBuildFile; fileRef = E2286836A2376CAA595E7354 /* dance_steps_school.png */; };
 		49EFD3B4581C4EA540358CBA /* SubmarineApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80DA234238172130B75371B6 /* SubmarineApp.swift */; };
+		511BB92897AB60781B1DA970 /* dance_gait_friends.png in Resources */ = {isa = PBXBuildFile; fileRef = 670FEEEE43C5748DD20C1BCD /* dance_gait_friends.png */; };
 		55BC729A27CC2CA1943A3D33 /* SubmarineTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67AB7E103BB38C042B26BB50 /* SubmarineTheme.swift */; };
 		58B35EDDE26F0D01427EF77A /* STUNDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3760B694F91E6DC886E5A0E9 /* STUNDiagnostics.swift */; };
 		5DEF412B21168A7D2E95CC5D /* VKTurn.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A5905F48B648C46DD591EA0 /* VKTurn.swift */; };
@@ -34,24 +36,32 @@
 		647216CC22EEEC98658E8A90 /* OceanSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48BA085DF9F36BCBF35C9078 /* OceanSettings.swift */; };
 		672234163447E04C893D4D22 /* EmojiPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80C77A37217C9CF3AF56BA68 /* EmojiPanel.swift */; };
 		6CBB2F96E171E82BE4C112E7 /* CircleVideoPlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 064826558126B021014D750E /* CircleVideoPlayback.swift */; };
+		6E19CA3A7EBC986F94BA7BAE /* YggMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7062ABC9DBB223AD686C817D /* YggMessages.swift */; };
 		74EB9E38E69219CF3130213C /* WidgetFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42F43EE6937AE206311547D1 /* WidgetFeed.swift */; };
 		77DB7C29C5BB54D2E8E065DC /* DeliveryMarks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A79B3BE4E46002500EEBB28 /* DeliveryMarks.swift */; };
 		7A50287C31B9BCF3AD22D614 /* CallConference.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C0A37F24741E2AAAF2EB9C1 /* CallConference.swift */; };
 		809365BC0FD2517B1E63B4FE /* vk-call.js in Resources */ = {isa = PBXBuildFile; fileRef = 200B17D97FD723987D85936C /* vk-call.js */; };
 		83399B6827C656E4379CCB2D /* PushNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04C6957573825E888B3604B7 /* PushNotifications.swift */; };
+		86091CFF2B646E412F4E64CE /* AttachmentVault.swift in Sources */ = {isa = PBXBuildFile; fileRef = 879DD90A3D29D5314A096BAF /* AttachmentVault.swift */; };
 		86F33A2641AC55DB80709BC2 /* ConnectionBezel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CB19DE2FFC02D104D096EDD /* ConnectionBezel.swift */; };
 		87692F8C0936649648D015DB /* PushRelayIOS.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9186DF87D521DBC503FA2FDE /* PushRelayIOS.swift */; };
 		892557A059A6A5D9EE415745 /* DiskAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FA0CBD689037595DC3FC479 /* DiskAPI.swift */; };
 		893C15C359656335B85EC696 /* MacroWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 397B2D5FA71E6516F89274A3 /* MacroWidgets.swift */; };
 		8C6F30673E36505F32BC82A3 /* sonar_waiting.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = 4D4B984A2A35A4DE540BB97B /* sonar_waiting.mp3 */; };
+		8F14BC108486D4644018E4E1 /* dance_seated_school.png in Resources */ = {isa = PBXBuildFile; fileRef = FC27FCA64E63F10C03D48CFA /* dance_seated_school.png */; };
+		8F8A44A9F5A9A2496FA46B9A /* SubmarineYgg.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3EAA1CB600BEB136F93F1736 /* SubmarineYgg.xcframework */; };
 		916CFE68D67D5855F3798D16 /* FirebaseCore in Frameworks */ = {isa = PBXBuildFile; productRef = A6045776A50DD60B597F6D54 /* FirebaseCore */; };
+		A2F74333338E07F8ACD8F5F0 /* ConversationPetState.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5570211FF1CE1CFB7DF7EF8 /* ConversationPetState.swift */; };
 		A3497EA829728DE4137FF4B8 /* GroupViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 266ACEBC74A6A0145B47694E /* GroupViews.swift */; };
 		A45A16C585E0B6BF74B6FFBF /* vk-sign-in.js in Resources */ = {isa = PBXBuildFile; fileRef = 0B8D3A744F93F2F0AF3A2749 /* vk-sign-in.js */; };
 		A4A5F077233B78C315260646 /* ChatStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 246D5164BCD762801F339A71 /* ChatStore.swift */; };
+		A6DD41961A03E326E78795AA /* ConversationPets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 134C781878EDBF8CAA8A8857 /* ConversationPets.swift */; };
+		A8D4C91C1066888EFA8703F5 /* dance_steps_friends.png in Resources */ = {isa = PBXBuildFile; fileRef = 3C90B975E7ABB048284F0D65 /* dance_steps_friends.png */; };
 		ACD33C180A43C1CCE35FEDA3 /* DirectMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37E8FF196C91865E20711E45 /* DirectMessages.swift */; };
 		B0FD9A07D55AAA8692175E59 /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88A916E4579BD980E1FD337A /* ChatView.swift */; };
 		B16CAA9571EC87BB57886F40 /* CloudCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CB2E7FD625F444361C91F12 /* CloudCrypto.swift */; };
 		B519FD0CE66FB5F05107D518 /* Unicode-License.txt in Resources */ = {isa = PBXBuildFile; fileRef = 7B9C4F6C3AB7AC61DDC2912A /* Unicode-License.txt */; };
+		BB7E2DEA33989104D3CEA3E5 /* MusicTempo.swift in Sources */ = {isa = PBXBuildFile; fileRef = D676D72F20A230ADBD806AF3 /* MusicTempo.swift */; };
 		BB8330BA081335C20DDC27E2 /* CirclePorthole.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDF71B3C85F52DF1DFAE8937 /* CirclePorthole.swift */; };
 		BBE5B8F37D9EF99007672DA8 /* FirebaseMessaging in Frameworks */ = {isa = PBXBuildFile; productRef = E637C45A9BE9F40C2CDA12BF /* FirebaseMessaging */; };
 		BECA73075618F69211B7DD66 /* CircleCamera.swift in Sources */ = {isa = PBXBuildFile; fileRef = 486909A2F093A956155727B9 /* CircleCamera.swift */; };
@@ -67,11 +77,14 @@
 		DADA177908334BA5CCE24090 /* CallICEPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9463FB7EAF10D55FCB7ACAA6 /* CallICEPolicy.swift */; };
 		DDADCB0E32192E3BFE67C944 /* CloudSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39E032E970C79C0AB0F37E73 /* CloudSync.swift */; };
 		E2E576B5BB491A7D091F0814 /* vk-promo.js in Resources */ = {isa = PBXBuildFile; fileRef = 392B973245EDC3E53CD22C99 /* vk-promo.js */; };
+		E430EC3B62399DAC4F2768E7 /* dance_friends.png in Resources */ = {isa = PBXBuildFile; fileRef = 8BF59CEB7989081C6535F52E /* dance_friends.png */; };
 		E5188D44C0534B9D6F49609D /* Invitation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6078F378879346411A16C188 /* Invitation.swift */; };
 		E8456E78F6D01147B4269C54 /* FirebaseResources in Resources */ = {isa = PBXBuildFile; fileRef = 523398A50108A3621097F7A4 /* FirebaseResources */; };
 		E88D97CC884E7786EFD03AC7 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = 03439533E2192CAE88F83F23 /* WebRTC */; };
 		EA3235652BE6BF9400C5E54E /* CloudWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1174A2B63BA19E4ADEC3AF97 /* CloudWire.swift */; };
 		EC5A1B14EAF9ACAFEAE6D656 /* CallSonar.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7C051337892A20271C48CC9 /* CallSonar.swift */; };
+		F0C24BDF69546E0EE0F39FC8 /* dance_gestures_school.png in Resources */ = {isa = PBXBuildFile; fileRef = 486501C78DF0EBCF72BB85F8 /* dance_gestures_school.png */; };
+		F5A0F4278B1970040C943D78 /* dance_gestures_friends.png in Resources */ = {isa = PBXBuildFile; fileRef = 8F70FBFE155D3533DB9E5616 /* dance_gestures_friends.png */; };
 		F9997EEDD3DFB8698C808C91 /* ScreenRotation.swift in Sources */ = {isa = PBXBuildFile; fileRef = E020DED2B78CEAF584A013C4 /* ScreenRotation.swift */; };
 /* End PBXBuildFile section */
 
@@ -100,31 +113,32 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		F00AFA000000000000000012 /* ProfileArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileArchive.swift; sourceTree = "<group>"; };
-		F00AFA000000000000000002 /* AttachmentVault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentVault.swift; sourceTree = "<group>"; };
 		04C6957573825E888B3604B7 /* PushNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushNotifications.swift; sourceTree = "<group>"; };
 		064826558126B021014D750E /* CircleVideoPlayback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CircleVideoPlayback.swift; sourceTree = "<group>"; };
 		0B8D3A744F93F2F0AF3A2749 /* vk-sign-in.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "vk-sign-in.js"; sourceTree = "<group>"; };
 		0C7EBD01CCEAD8F09014530E /* ComposerAction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerAction.swift; sourceTree = "<group>"; };
 		1174A2B63BA19E4ADEC3AF97 /* CloudWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudWire.swift; sourceTree = "<group>"; };
+		134C781878EDBF8CAA8A8857 /* ConversationPets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationPets.swift; sourceTree = "<group>"; };
 		1C0A37F24741E2AAAF2EB9C1 /* CallConference.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallConference.swift; sourceTree = "<group>"; };
 		200B17D97FD723987D85936C /* vk-call.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "vk-call.js"; sourceTree = "<group>"; };
 		246D5164BCD762801F339A71 /* ChatStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatStore.swift; sourceTree = "<group>"; };
 		266ACEBC74A6A0145B47694E /* GroupViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupViews.swift; sourceTree = "<group>"; };
 		2FA0CBD689037595DC3FC479 /* DiskAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskAPI.swift; sourceTree = "<group>"; };
 		3648838CA47944FC4CA0396B /* NetworkStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkStatus.swift; sourceTree = "<group>"; };
-		B9A602774BAE413C9FB3AD13 /* YggMessages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YggMessages.swift; sourceTree = "<group>"; };
 		3760B694F91E6DC886E5A0E9 /* STUNDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = STUNDiagnostics.swift; sourceTree = "<group>"; };
 		37E8FF196C91865E20711E45 /* DirectMessages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectMessages.swift; sourceTree = "<group>"; };
 		392B973245EDC3E53CD22C99 /* vk-promo.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "vk-promo.js"; sourceTree = "<group>"; };
 		397B2D5FA71E6516F89274A3 /* MacroWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacroWidgets.swift; sourceTree = "<group>"; };
 		39E032E970C79C0AB0F37E73 /* CloudSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSync.swift; sourceTree = "<group>"; };
 		3B547A291235A54D3B246CAC /* GIFLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GIFLibrary.swift; sourceTree = "<group>"; };
+		3C90B975E7ABB048284F0D65 /* dance_steps_friends.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = dance_steps_friends.png; sourceTree = "<group>"; };
+		3EAA1CB600BEB136F93F1736 /* SubmarineYgg.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = SubmarineYgg.xcframework; path = YggBridge/SubmarineYgg.xcframework; sourceTree = "<group>"; };
 		41F8ECB6594A601BC9D3971D /* HolidayDecoration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HolidayDecoration.swift; sourceTree = "<group>"; };
 		42F43EE6937AE206311547D1 /* WidgetFeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetFeed.swift; sourceTree = "<group>"; };
 		444CBA04228C964BBE0ECB81 /* DiskQuotaSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskQuotaSettings.swift; sourceTree = "<group>"; };
 		44FC5A5A4BC0BDE649ED243A /* RefractionResources */ = {isa = PBXFileReference; lastKnownFileType = folder; name = RefractionResources; path = Submarine/RefractionResources; sourceTree = SOURCE_ROOT; };
 		4568C39812507CB7A74432E8 /* Calls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Calls.swift; sourceTree = "<group>"; };
+		486501C78DF0EBCF72BB85F8 /* dance_gestures_school.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = dance_gestures_school.png; sourceTree = "<group>"; };
 		486909A2F093A956155727B9 /* CircleCamera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CircleCamera.swift; sourceTree = "<group>"; };
 		48BA085DF9F36BCBF35C9078 /* OceanSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OceanSettings.swift; sourceTree = "<group>"; };
 		4CB19DE2FFC02D104D096EDD /* ConnectionBezel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionBezel.swift; sourceTree = "<group>"; };
@@ -135,34 +149,46 @@
 		565EEB5472942A07BCA560DF /* ChatMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatMedia.swift; sourceTree = "<group>"; };
 		574C7E5EE2A734A3B720F1AC /* PythonAnywhereHosting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PythonAnywhereHosting.swift; sourceTree = "<group>"; };
 		6078F378879346411A16C188 /* Invitation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Invitation.swift; sourceTree = "<group>"; };
+		670FEEEE43C5748DD20C1BCD /* dance_gait_friends.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = dance_gait_friends.png; sourceTree = "<group>"; };
 		67AB7E103BB38C042B26BB50 /* SubmarineTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubmarineTheme.swift; sourceTree = "<group>"; };
 		68B3B65DA249DC92764A5A1D /* InvitationQR.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InvitationQR.swift; sourceTree = "<group>"; };
 		6C34BA78469D2CBE0A5E24C4 /* PublicGroupJoin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PublicGroupJoin.swift; sourceTree = "<group>"; };
+		7062ABC9DBB223AD686C817D /* YggMessages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YggMessages.swift; sourceTree = "<group>"; };
 		71BBD616798EF393C1C56C75 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		7A5905F48B648C46DD591EA0 /* VKTurn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VKTurn.swift; sourceTree = "<group>"; };
 		7AD8E722AFC66863EB63E112 /* GroupJoinResources */ = {isa = PBXFileReference; lastKnownFileType = folder; name = GroupJoinResources; path = Submarine/GroupJoinResources; sourceTree = SOURCE_ROOT; };
 		7B9C4F6C3AB7AC61DDC2912A /* Unicode-License.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Unicode-License.txt"; sourceTree = "<group>"; };
+		7CDAA48BAB29FEA2D9149C9B /* dance_school.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = dance_school.png; sourceTree = "<group>"; };
 		80C77A37217C9CF3AF56BA68 /* EmojiPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmojiPanel.swift; sourceTree = "<group>"; };
 		80DA234238172130B75371B6 /* SubmarineApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubmarineApp.swift; sourceTree = "<group>"; };
+		879DD90A3D29D5314A096BAF /* AttachmentVault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentVault.swift; sourceTree = "<group>"; };
 		88A916E4579BD980E1FD337A /* ChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatView.swift; sourceTree = "<group>"; };
+		8BF59CEB7989081C6535F52E /* dance_friends.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = dance_friends.png; sourceTree = "<group>"; };
+		8F70FBFE155D3533DB9E5616 /* dance_gestures_friends.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = dance_gestures_friends.png; sourceTree = "<group>"; };
 		9186DF87D521DBC503FA2FDE /* PushRelayIOS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushRelayIOS.swift; sourceTree = "<group>"; };
 		9328B8BD9D328661A1F0DAC0 /* OceanGlass.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OceanGlass.swift; sourceTree = "<group>"; };
 		9463FB7EAF10D55FCB7ACAA6 /* CallICEPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallICEPolicy.swift; sourceTree = "<group>"; };
 		96634D1A4A333AF47228AF93 /* SecretAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecretAppearance.swift; sourceTree = "<group>"; };
 		9A79B3BE4E46002500EEBB28 /* DeliveryMarks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeliveryMarks.swift; sourceTree = "<group>"; };
 		AB232D0941CC99D9FA1DA2F2 /* SubmarineXWing.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = SubmarineXWing.xcframework; path = XWingBridge/SubmarineXWing.xcframework; sourceTree = "<group>"; };
-		B9A602774BAE413C9FB3AD11 /* SubmarineYgg.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = SubmarineYgg.xcframework; path = YggBridge/SubmarineYgg.xcframework; sourceTree = "<group>"; };
 		B2E0167E63FC1AB68AF6DF9E /* GroupWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupWire.swift; sourceTree = "<group>"; };
 		B36B7436790F0DD930032C3A /* MacroWidgets.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = MacroWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		C177EAF90728F8E835D30559 /* ComposerMacros.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerMacros.swift; sourceTree = "<group>"; };
 		C35BE0CBB1CF2A1F90D43A37 /* PortholeScene.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortholeScene.swift; sourceTree = "<group>"; };
+		C9CACD10CF5D18F52EB825E1 /* ProfileArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileArchive.swift; sourceTree = "<group>"; };
 		CDEAA26EA668E5DD086ABDFC /* WireEncoding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WireEncoding.swift; sourceTree = "<group>"; };
+		D676D72F20A230ADBD806AF3 /* MusicTempo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicTempo.swift; sourceTree = "<group>"; };
 		DDF71B3C85F52DF1DFAE8937 /* CirclePorthole.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CirclePorthole.swift; sourceTree = "<group>"; };
 		E020DED2B78CEAF584A013C4 /* ScreenRotation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenRotation.swift; sourceTree = "<group>"; };
+		E2286836A2376CAA595E7354 /* dance_steps_school.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = dance_steps_school.png; sourceTree = "<group>"; };
 		E2F926B6B87EBE6AA49EC6AB /* Submarine.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Submarine.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		E496F1167DDCAC1FA7608116 /* dance_seated_friends.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = dance_seated_friends.png; sourceTree = "<group>"; };
+		E5570211FF1CE1CFB7DF7EF8 /* ConversationPetState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationPetState.swift; sourceTree = "<group>"; };
 		E5DD4A4BC27F3AF51FD13A76 /* emoji-catalog.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "emoji-catalog.json"; sourceTree = "<group>"; };
+		E73D5C1A6AA0005A4749AE45 /* dance_gait_school.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = dance_gait_school.png; sourceTree = "<group>"; };
 		F7C051337892A20271C48CC9 /* CallSonar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallSonar.swift; sourceTree = "<group>"; };
 		FA68CA41CDA62DDFC0A11163 /* vk-guest.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "vk-guest.js"; sourceTree = "<group>"; };
+		FC27FCA64E63F10C03D48CFA /* dance_seated_school.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = dance_seated_school.png; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -174,7 +200,7 @@
 				916CFE68D67D5855F3798D16 /* FirebaseCore in Frameworks */,
 				BBE5B8F37D9EF99007672DA8 /* FirebaseMessaging in Frameworks */,
 				1EFBEB80209A223B0BA40E84 /* SubmarineXWing.xcframework in Frameworks */,
-				B9A602774BAE413C9FB3AD10 /* SubmarineYgg.xcframework in Frameworks */,
+				8F8A44A9F5A9A2496FA46B9A /* SubmarineYgg.xcframework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -194,14 +220,13 @@
 			isa = PBXGroup;
 			children = (
 				71BBD616798EF393C1C56C75 /* Assets.xcassets */,
+				879DD90A3D29D5314A096BAF /* AttachmentVault.swift */,
 				1C0A37F24741E2AAAF2EB9C1 /* CallConference.swift */,
 				9463FB7EAF10D55FCB7ACAA6 /* CallICEPolicy.swift */,
 				4568C39812507CB7A74432E8 /* Calls.swift */,
 				F7C051337892A20271C48CC9 /* CallSonar.swift */,
 				565EEB5472942A07BCA560DF /* ChatMedia.swift */,
 				246D5164BCD762801F339A71 /* ChatStore.swift */,
-				F00AFA000000000000000002 /* AttachmentVault.swift */,
-				F00AFA000000000000000012 /* ProfileArchive.swift */,
 				88A916E4579BD980E1FD337A /* ChatView.swift */,
 				486909A2F093A956155727B9 /* CircleCamera.swift */,
 				DDF71B3C85F52DF1DFAE8937 /* CirclePorthole.swift */,
@@ -212,6 +237,18 @@
 				0C7EBD01CCEAD8F09014530E /* ComposerAction.swift */,
 				C177EAF90728F8E835D30559 /* ComposerMacros.swift */,
 				4CB19DE2FFC02D104D096EDD /* ConnectionBezel.swift */,
+				134C781878EDBF8CAA8A8857 /* ConversationPets.swift */,
+				E5570211FF1CE1CFB7DF7EF8 /* ConversationPetState.swift */,
+				8BF59CEB7989081C6535F52E /* dance_friends.png */,
+				670FEEEE43C5748DD20C1BCD /* dance_gait_friends.png */,
+				E73D5C1A6AA0005A4749AE45 /* dance_gait_school.png */,
+				8F70FBFE155D3533DB9E5616 /* dance_gestures_friends.png */,
+				486501C78DF0EBCF72BB85F8 /* dance_gestures_school.png */,
+				7CDAA48BAB29FEA2D9149C9B /* dance_school.png */,
+				E496F1167DDCAC1FA7608116 /* dance_seated_friends.png */,
+				FC27FCA64E63F10C03D48CFA /* dance_seated_school.png */,
+				3C90B975E7ABB048284F0D65 /* dance_steps_friends.png */,
+				E2286836A2376CAA595E7354 /* dance_steps_school.png */,
 				9A79B3BE4E46002500EEBB28 /* DeliveryMarks.swift */,
 				37E8FF196C91865E20711E45 /* DirectMessages.swift */,
 				2FA0CBD689037595DC3FC479 /* DiskAPI.swift */,
@@ -223,11 +260,12 @@
 				41F8ECB6594A601BC9D3971D /* HolidayDecoration.swift */,
 				6078F378879346411A16C188 /* Invitation.swift */,
 				68B3B65DA249DC92764A5A1D /* InvitationQR.swift */,
+				D676D72F20A230ADBD806AF3 /* MusicTempo.swift */,
 				3648838CA47944FC4CA0396B /* NetworkStatus.swift */,
-				B9A602774BAE413C9FB3AD13 /* YggMessages.swift */,
 				9328B8BD9D328661A1F0DAC0 /* OceanGlass.swift */,
 				48BA085DF9F36BCBF35C9078 /* OceanSettings.swift */,
 				C35BE0CBB1CF2A1F90D43A37 /* PortholeScene.swift */,
+				C9CACD10CF5D18F52EB825E1 /* ProfileArchive.swift */,
 				6C34BA78469D2CBE0A5E24C4 /* PublicGroupJoin.swift */,
 				4E8EE89E2810DBF00C48D6DF /* PublicGroupViews.swift */,
 				04C6957573825E888B3604B7 /* PushNotifications.swift */,
@@ -240,6 +278,7 @@
 				67AB7E103BB38C042B26BB50 /* SubmarineTheme.swift */,
 				7A5905F48B648C46DD591EA0 /* VKTurn.swift */,
 				CDEAA26EA668E5DD086ABDFC /* WireEncoding.swift */,
+				7062ABC9DBB223AD686C817D /* YggMessages.swift */,
 				4A7163F0A8B1D60A846A84D1 /* CallResources */,
 				35A2F6DB1D804B0ECFD52066 /* EmojiResources */,
 				94B47D31A9AB5142FC9AE7F4 /* VkResources */,
@@ -279,7 +318,7 @@
 			isa = PBXGroup;
 			children = (
 				AB232D0941CC99D9FA1DA2F2 /* SubmarineXWing.xcframework */,
-				B9A602774BAE413C9FB3AD11 /* SubmarineYgg.xcframework */,
+				3EAA1CB600BEB136F93F1736 /* SubmarineYgg.xcframework */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
@@ -396,6 +435,16 @@
 				382F844EBCAB9FEFE19C71DF /* GroupJoinResources in Resources */,
 				C43A7E2E9702DB4E9309BAC9 /* RefractionResources in Resources */,
 				B519FD0CE66FB5F05107D518 /* Unicode-License.txt in Resources */,
+				E430EC3B62399DAC4F2768E7 /* dance_friends.png in Resources */,
+				511BB92897AB60781B1DA970 /* dance_gait_friends.png in Resources */,
+				45DD99C9136D7E5F96D7EFDB /* dance_gait_school.png in Resources */,
+				F5A0F4278B1970040C943D78 /* dance_gestures_friends.png in Resources */,
+				F0C24BDF69546E0EE0F39FC8 /* dance_gestures_school.png in Resources */,
+				1F40A471A88A9C7D9F3427BA /* dance_school.png in Resources */,
+				05759C522D74B52804E44DA9 /* dance_seated_friends.png in Resources */,
+				8F14BC108486D4644018E4E1 /* dance_seated_school.png in Resources */,
+				A8D4C91C1066888EFA8703F5 /* dance_steps_friends.png in Resources */,
+				483521EE27D9FE42F0862558 /* dance_steps_school.png in Resources */,
 				29466FC13F43C44D3B9F00F6 /* emoji-catalog.json in Resources */,
 				8C6F30673E36505F32BC82A3 /* sonar_waiting.mp3 in Resources */,
 				809365BC0FD2517B1E63B4FE /* vk-call.js in Resources */,
@@ -434,14 +483,13 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				86091CFF2B646E412F4E64CE /* AttachmentVault.swift in Sources */,
 				7A50287C31B9BCF3AD22D614 /* CallConference.swift in Sources */,
 				DADA177908334BA5CCE24090 /* CallICEPolicy.swift in Sources */,
 				EC5A1B14EAF9ACAFEAE6D656 /* CallSonar.swift in Sources */,
 				C91F05A584B2E7781CA8E8E9 /* Calls.swift in Sources */,
 				D74CE9EC6AC771E52BDCFB9C /* ChatMedia.swift in Sources */,
 				A4A5F077233B78C315260646 /* ChatStore.swift in Sources */,
-				F00AFA000000000000000001 /* AttachmentVault.swift in Sources */,
-				F00AFA000000000000000011 /* ProfileArchive.swift in Sources */,
 				B0FD9A07D55AAA8692175E59 /* ChatView.swift in Sources */,
 				BECA73075618F69211B7DD66 /* CircleCamera.swift in Sources */,
 				BB8330BA081335C20DDC27E2 /* CirclePorthole.swift in Sources */,
@@ -452,6 +500,8 @@
 				C3F8BA5F6ED4ECEA716D5CB0 /* ComposerAction.swift in Sources */,
 				0792FBC4B819A0B3AB6EA9FC /* ComposerMacros.swift in Sources */,
 				86F33A2641AC55DB80709BC2 /* ConnectionBezel.swift in Sources */,
+				A2F74333338E07F8ACD8F5F0 /* ConversationPetState.swift in Sources */,
+				A6DD41961A03E326E78795AA /* ConversationPets.swift in Sources */,
 				77DB7C29C5BB54D2E8E065DC /* DeliveryMarks.swift in Sources */,
 				ACD33C180A43C1CCE35FEDA3 /* DirectMessages.swift in Sources */,
 				892557A059A6A5D9EE415745 /* DiskAPI.swift in Sources */,
@@ -463,11 +513,12 @@
 				0D5FA8A3189F44ABE2C3CB43 /* HolidayDecoration.swift in Sources */,
 				E5188D44C0534B9D6F49609D /* Invitation.swift in Sources */,
 				C0AF07CA5B65F99B295E9162 /* InvitationQR.swift in Sources */,
+				BB7E2DEA33989104D3CEA3E5 /* MusicTempo.swift in Sources */,
 				240E861EF7FD77CB9F8FB8ED /* NetworkStatus.swift in Sources */,
-				B9A602774BAE413C9FB3AD12 /* YggMessages.swift in Sources */,
 				D426E2F2C29EBED767E68F89 /* OceanGlass.swift in Sources */,
 				647216CC22EEEC98658E8A90 /* OceanSettings.swift in Sources */,
 				25E9FD48753DA745DBBB4954 /* PortholeScene.swift in Sources */,
+				0447066155423DC3228C15D3 /* ProfileArchive.swift in Sources */,
 				037D1340437CB8AAEBFA3C28 /* PublicGroupJoin.swift in Sources */,
 				634E8E2B8B81EE2B77B346B1 /* PublicGroupViews.swift in Sources */,
 				83399B6827C656E4379CCB2D /* PushNotifications.swift in Sources */,
@@ -481,6 +532,7 @@
 				5DEF412B21168A7D2E95CC5D /* VKTurn.swift in Sources */,
 				2054BB390791DEC476B84C1D /* WidgetFeed.swift in Sources */,
 				0B3841E4CE743211DB693CD2 /* WireEncoding.swift in Sources */,
+				6E19CA3A7EBC986F94BA7BAE /* YggMessages.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -566,14 +618,14 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(SUBMARINE_WIDGETS_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = MacroWidgets/Entitlements.plist;
-				CURRENT_PROJECT_VERSION = 172;
+				CURRENT_PROJECT_VERSION = 1588;
 				INFOPLIST_FILE = MacroWidgets/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.3.172;
+				MARKETING_VERSION = 0.3.181;
 				PRODUCT_BUNDLE_IDENTIFIER = app.submarine.ios.widgets;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -587,14 +639,14 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(SUBMARINE_WIDGETS_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = MacroWidgets/Entitlements.plist;
-				CURRENT_PROJECT_VERSION = 172;
+				CURRENT_PROJECT_VERSION = 1588;
 				INFOPLIST_FILE = MacroWidgets/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.3.172;
+				MARKETING_VERSION = 0.3.181;
 				PRODUCT_BUNDLE_IDENTIFIER = app.submarine.ios.widgets;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -609,17 +661,18 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(SUBMARINE_APNS_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "Submarine-APNs-and-Widgets.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 172;
+				CURRENT_PROJECT_VERSION = 1588;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"\"XWingBridge\"",
+					"\"YggBridge\"",
 				);
 				INFOPLIST_FILE = "Submarine-Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.3.172;
+				MARKETING_VERSION = 0.3.181;
 				PRODUCT_BUNDLE_IDENTIFIER = app.submarine.ios;
 				SDKROOT = iphoneos;
 				SUBMARINE_APNS_ENVIRONMENT = production;
@@ -636,11 +689,12 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(SUBMARINE_APNS_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "Submarine-APNs-and-Widgets.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 172;
+				CURRENT_PROJECT_VERSION = 1588;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited) $(SRCROOT)/../kmp-port/shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)",
 					"\"XWingBridge\"",
+					"\"YggBridge\"",
 				);
 				INFOPLIST_FILE = "Submarine-Info.plist";
 				KOTLIN_FRAMEWORK_BUILD_TYPE = Debug;
@@ -648,7 +702,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.3.172;
+				MARKETING_VERSION = 0.3.181;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-framework",
@@ -669,14 +723,14 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(SUBMARINE_WIDGETS_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = MacroWidgets/Entitlements.plist;
-				CURRENT_PROJECT_VERSION = 172;
+				CURRENT_PROJECT_VERSION = 1588;
 				INFOPLIST_FILE = MacroWidgets/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.3.172;
+				MARKETING_VERSION = 0.3.181;
 				PRODUCT_BUNDLE_IDENTIFIER = app.submarine.ios.widgets;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -817,17 +871,18 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(SUBMARINE_APNS_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "Submarine-APNs-and-Widgets.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 172;
+				CURRENT_PROJECT_VERSION = 1588;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"\"XWingBridge\"",
+					"\"YggBridge\"",
 				);
 				INFOPLIST_FILE = "Submarine-Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.3.172;
+				MARKETING_VERSION = 0.3.181;
 				PRODUCT_BUNDLE_IDENTIFIER = app.submarine.ios;
 				SDKROOT = iphoneos;
 				SUBMARINE_APNS_ENVIRONMENT = development;

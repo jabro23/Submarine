@@ -79,6 +79,123 @@ class InvitationHostingUiTest {
         }
     }
 
+    @OptIn(androidx.compose.ui.InternalComposeUiApi::class)
+    @Test fun renewalToggleRequiresApiAndVerifiedWebSession() {
+        val account=app.submarine.core.InvitationHosting("https://submarine.pythonanywhere.com")
+        val settings=androidx.compose.runtime.mutableStateOf(account)
+        val root=java.util.concurrent.CompletableFuture<androidx.compose.ui.node.RootForTest>()
+        fun find(node:androidx.compose.ui.semantics.SemanticsNode):androidx.compose.ui.semantics.SemanticsNode? {
+            if(node.config.contains(androidx.compose.ui.semantics.SemanticsProperties.ToggleableState)) return node
+            return node.children.firstNotNullOfOrNull(::find)
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { screen ->
+            screen.onActivity { activity ->
+                val repo=(activity.application as SubmarineApp).repository
+                activity.setContent { MaterialTheme {
+                    val view=androidx.compose.ui.platform.LocalView.current
+                    androidx.compose.runtime.SideEffect { root.complete(view as androidx.compose.ui.node.RootForTest) }
+                    app.submarine.ui.HostingRenewalControls(repo,settings.value,null,false) { }
+                } }
+            }
+            val compose=root.get(5,java.util.concurrent.TimeUnit.SECONDS)
+            fun checkAccess(value:app.submarine.core.InvitationHosting,expected:Boolean) {
+                screen.onActivity { settings.value=value }
+                repeat(40) {
+                    var enabled=false
+                    screen.onActivity {
+                        val toggle=checkNotNull(find(compose.semanticsOwner.rootSemanticsNode))
+                        enabled=!toggle.config.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled)
+                    }
+                    if(enabled==expected) return
+                    SystemClock.sleep(100)
+                }
+                error("Auto-renewal switch did not reach enabled=$expected")
+            }
+            val api=account.copy(token="a".repeat(40))
+            val verified=api.copy(webVerified=true,webCookie="session")
+            checkAccess(account,false)
+            checkAccess(api,false)
+            checkAccess(verified,true)
+            checkAccess(verified.copy(webVerified=false,webCookie=""),false)
+            checkAccess(verified.copy(apiRejected=true),false)
+        }
+    }
+
+    @Test fun restoredHostingShowsManagementInsteadOfLogin() = kotlinx.coroutines.runBlocking<Unit> {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val root=kotlin.io.path.createTempDirectory(ins.targetContext.cacheDir.toPath(),"hosting-ui").toFile()
+        val context=object:android.content.ContextWrapper(ins.targetContext) { override fun getFilesDir()=root }
+        val origin="https://submarine.eu.pythonanywhere.com"
+        val day=java.time.LocalDate.now().toEpochDay()+14
+        fun contains(node:AccessibilityNodeInfo?,text:String):Boolean {
+            if(node==null) return false
+            if(node.text?.toString()==text) return true
+            return (0 until node.childCount).any { contains(node.getChild(it),text) }
+        }
+        try {
+            val repo=app.submarine.data.Repository(context).also { it.load() }
+            repo.configureSharedInvitationHosting(origin,"p".repeat(40),renewalDay=day)
+            val restored=app.submarine.data.Repository(context).also { it.load() }
+            val client=app.submarine.net.PublicGroupJoinClient(restored,readExpiry={ _,_ -> day })
+            ActivityScenario.launch(MainActivity::class.java).use { screen ->
+                screen.onActivity { activity -> activity.setContent {
+                    MaterialTheme { InvitationHostingDialog(restored,client) {} }
+                } }
+                fun await(text:String) {
+                    repeat(60) {
+                        if(contains(ins.uiAutomation.rootInActiveWindow,text)) return
+                        SystemClock.sleep(100)
+                    }
+                    error("Missing $text")
+                }
+                await("Осталось 14 дн.")
+                await("Продлить сервер")
+                await("Проверить сервер")
+                assertTrue(!contains(ins.uiAutomation.rootInActiveWindow,"API-токен"))
+                assertTrue(!contains(ins.uiAutomation.rootInActiveWindow,"Войти в аккаунт и получить API-токен"))
+                client.connectHostingApi(origin,"a".repeat(40))
+                await("Обновить сервер")
+                await("Войти для автопродления")
+                await("Осталось 14 дн.")
+                assertTrue(!contains(ins.uiAutomation.rootInActiveWindow,"API-токен"))
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun hostingKeepsDeadlineOnTemporaryFailureAndRecoversApiAccess() = kotlinx.coroutines.runBlocking<Unit> {
+        val target=InstrumentationRegistry.getInstrumentation().targetContext
+        val root=kotlin.io.path.createTempDirectory(target.cacheDir.toPath(),"hosting-api").toFile()
+        val context=object:android.content.ContextWrapper(target) { override fun getFilesDir()=root }
+        val origin="https://submarine.pythonanywhere.com"
+        val day=java.time.LocalDate.now().toEpochDay()+14
+        try {
+            val repo=app.submarine.data.Repository(context).also { it.load() }
+            repo.configureSharedInvitationHosting(origin,"p".repeat(40),"a".repeat(40),day)
+            var attempts=0
+            val client=app.submarine.net.PublicGroupJoinClient(repo,readExpiry={ _,_ ->
+                when(++attempts) {
+                    1 -> throw java.net.ConnectException("Offline")
+                    2 -> throw app.submarine.net.PythonAnywhereApiDenied()
+                    else -> day+1
+                }
+            })
+            assertTrue(runCatching { client.refreshHosting(force=true) }.isFailure)
+            assertTrue(repo.state.value.invitationHosting?.hasApiAccess==true)
+            assertTrue(repo.state.value.publicGroupReceiverRenewalDays[origin]==day)
+            assertTrue(runCatching { client.refreshHosting(force=true) }.isFailure)
+            assertTrue(repo.state.value.invitationHosting?.apiRejected==true)
+            assertTrue(repo.state.value.publicGroupReceiverRenewalDays[origin]==day)
+            client.connectHostingApi(origin,"b".repeat(40))
+            client.refreshHosting()
+            assertTrue(attempts==3)
+            assertTrue(repo.state.value.invitationHosting?.hasApiAccess==true)
+            assertTrue(repo.state.value.publicGroupReceiverRenewalDays[origin]==day+1)
+            repo.signOutPublicContactHosting(origin)
+            repo.load()
+            assertTrue(repo.state.value.invitationHosting?.origin.isNullOrBlank())
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun loginTokenAndSharedHostingEntryAreVisible() {
         val ins=InstrumentationRegistry.getInstrumentation()
         fun contains(node:AccessibilityNodeInfo?,label:String):Boolean {

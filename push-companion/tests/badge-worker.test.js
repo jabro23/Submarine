@@ -22,15 +22,29 @@ async function push(data) {let done; handlers.push({data:{json:()=>data},waitUnt
  await push({kind:'badge',event:'old',badge:9,badgeAt:stamp+2}); assert.equal(badges.at(-1),2);
  await push({kind:'badge',event:'e',badge:0,badgeAt:stamp+4}); assert.equal(badges.at(-1),0);
  await push({kind:'test',event:'t',expires:stamp+120000}); assert.equal(badges.at(-1),0);
+ // A worker without Badging API must still persist the count for the installed page.
+ self.navigator = {};
+ await push({kind:'badge',event:'f',badge:4,badgeAt:stamp+5});
+ const restored = [];
+ const page = {navigator:{standalone:true,setAppBadge:async n=>restored.push(n)},window:{caches},
+   document:{visibilityState:'hidden',addEventListener(){},getElementById:()=>({addEventListener(){}})},matchMedia:()=>({matches:true}),
+   location:{search:''},localStorage:{getItem:()=>null},Date,TextDecoder,TextEncoder,URL,URLSearchParams};
+ page.window.addEventListener=()=>{};
+ vm.runInNewContext(fs.readFileSync(root+'app.js','utf8').replace('initialize();',''),page);
+ await vm.runInNewContext("registration={scope:'https://submarine.example/'};restoreBadge()",page);
+ assert.deepEqual(restored,[4]);
  // The launch attempt occurs before service worker readiness, and on reactivation.
  const elements = new Map(), events={}, writes=[];
  const location={search:'',set href(v){writes.push(v)}};
  const document={visibilityState:'visible',getElementById:id=>{if(!elements.has(id))elements.set(id,{href:id==='open'?'submarine://push/open':'',addEventListener(){}});return elements.get(id)},addEventListener:(type,cb)=>events[type]=cb};
  const window={PushManager:function(){},Notification:function(){},addEventListener:(type,cb)=>events[type]=cb};
  const fakeDate={now:()=>stamp};
- vm.runInNewContext(fs.readFileSync(root+'app.js','utf8'),{document,window,location,localStorage:{getItem:()=> '1'}, navigator:{standalone:true,serviceWorker:{register:()=>new Promise(()=>{})}},matchMedia:()=>({matches:true}),Date:fakeDate,TextDecoder,TextEncoder,URLSearchParams});
+ vm.runInNewContext(fs.readFileSync(root+'app.js','utf8'),{document,window,location,localStorage:{getItem:()=> '1',setItem(){}}, navigator:{standalone:true,serviceWorker:{register:()=>new Promise(()=>{})}},matchMedia:()=>({matches:true}),Date:fakeDate,TextDecoder,TextEncoder,URLSearchParams});
  assert.deepEqual(writes,['submarine://push/open']);
- fakeDate.now=()=>stamp+2000; events.visibilitychange(); assert.equal(writes.length,2);
+ fakeDate.now=()=>stamp+2000; events.visibilitychange(); assert.equal(writes.length,1);
+ fakeDate.now=()=>stamp+16000; events.visibilitychange(); assert.equal(writes.length,2);
+ location.search='?call=1'; fakeDate.now=()=>stamp+18000; events.visibilitychange();
+ assert.equal(writes.at(-1),'submarine://push/open?call=1');
  console.log('PWA badge: incoming, deduplication, snapshot, stale update, zero, test; native launch and resume verified.');
 })().catch(error=>{console.error(error);process.exitCode=1});
 

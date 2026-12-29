@@ -50,6 +50,7 @@ internal class PublicGroupJoinNotifications(private val app:SubmarineApp) {
         if(review.isEmpty()) {
             last.remove(tag)
             manager.cancel(tag,4)
+            MessageNotifications.updateBadge(app)
             return
         }
         if(app.profileSession.signedOut.value || !manager.areNotificationsEnabled() ||
@@ -93,6 +94,7 @@ internal class PublicGroupJoinNotifications(private val app:SubmarineApp) {
         val notice=builder.build()
         try {
             manager.notify(tag,4,notice)
+            MessageNotifications.updateBadge(app)
         } catch(_:SecurityException) { /* Notification permission may change during sync. */ }
     }
 }

@@ -154,7 +154,7 @@ private struct ProfileWelcome: View {
             Image(systemName: "person.crop.circle").font(.system(size: 60))
                 .foregroundStyle(OceanColors().accent)
             Text(profileName.isEmpty ? "Профиль Submarine" : profileName).font(.title2.weight(.semibold))
-            Button("Войти в профиль", action: enter).buttonStyle(.borderedProminent)
+            Button("Войти в профиль", action: enter).buttonStyle(OceanProminentActionStyle())
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -596,6 +596,8 @@ struct Home: View {
     @State private var search = ""
     @State private var landscape = false
     @State private var selectedConversation: Conversation?
+    @StateObject private var pets = ConversationPets()
+    @State private var petsHidden = false
     @State private var homeUnread: [String: Int] = [:]
     @State private var visibleChatIDs = Set<String>()
     @State private var homeScrollPosition = ScrollPosition(idType: String.self)
@@ -687,6 +689,14 @@ struct Home: View {
                 if !landscape && selected == nil { selectedConversation = nil }
             }
         }
+        .overlay {
+            ConversationPetLayer(pets: pets, visible: calls.call == nil && !showSettings && !petsHidden && scenePhase == .active)
+        }
+        .coordinateSpace(name: ConversationPets.space)
+        .simultaneousGesture(TapGesture().onEnded { pets.clearDust() }, isEnabled: pets.dust != nil)
+        .onPreferenceChange(PetsHidden.self) { petsHidden = $0 }
+        .onChange(of: cloud.identityID, initial: true) { pets.activate(cloud.identityID) }
+        .onChange(of: selectedConversation?.id) { pets.clearDust() }
         .background {
             ScreenRotationReporter(onTurn: { screenTurn = $0 }, onOrientation: { orientation in
                 withAnimation(reduceMotion || interfaceOrientation == .unknown ? nil : .easeInOut(duration: 0.24)) {
@@ -748,6 +758,7 @@ struct Home: View {
 
     var body: some View {
         presentedScene
+        .environmentObject(pets)
         .sheet(item: $widgetMacro) { MacroWidgetSettingsPage(kind: $0, trainRouteID: widgetTrainRouteID) }
         .onOpenURL { url in
             if url.scheme == "submarine", url.host() == "push" {
@@ -801,6 +812,9 @@ struct Home: View {
         .onChange(of: contacts.map(\.fingerprint)) { refreshHomeUnread() }
         .onChange(of: push.openChat, initial: true) {
             guard let id = push.openChat else { return }
+            selectedFolder = showFolders ? ContactFolder.arranged(folders).first { $0.members.contains(id) }?.persistentModelID : nil
+            search = ""
+            showSearch = false
             if let contact = contacts.first(where: { $0.fingerprint == id }) {
                 showSettings = false
                 select(.contact(contact))
@@ -1024,7 +1038,7 @@ struct Home: View {
         guard let current = try? context.fetch(FetchDescriptor<Contact>()) else { return .failed }
         let focusedPeer = UIApplication.shared.applicationState == .active && !showSettings
             ? selectedConversation?.id : nil
-        await cloud.tick(contacts: current.map(\.invitation), name: profileName,
+        let exchanged = await cloud.tick(contacts: current.map(\.invitation), name: profileName,
                          status: String(decoding: profileStatus.utf16.prefix(80), as: UTF16.self), focusedPeer: focusedPeer) { peer, packet, pulse in
             guard let contact = current.first(where: { $0.fingerprint == peer }) else { return }
             if let nickname = packet.nickname {
@@ -1058,7 +1072,8 @@ struct Home: View {
         } else {
             AttachmentVaultCoordinator.shared.schedule()
         }
-        return cloud.version == version ? .noData : .newData
+        if cloud.version != version { return .newData }
+        return exchanged ? .noData : .failed
     }
 
     private func notify(peer: String, event: ChatEvent) {
@@ -1075,7 +1090,7 @@ struct Home: View {
         if NotificationPrivacy.showsPreviews {
             if ChatEvent.radiogramText(event.text) != nil { body = "Радиограмма" }
             else if !event.text.isEmpty { body = String(event.text.prefix(140)) }
-            else if let file = event.attachment { body = file.displayName }
+            else if let file = event.attachment { body = file.notificationName }
         }
         postNotification(id: event.id, title: contact.displayName, body: body, peer: peer,
                          sound: contact.notificationSoundMuted != true, isMessage: true, includesPreview: body != "Новое сообщение")
@@ -1100,7 +1115,7 @@ struct Home: View {
         if let line = note.line {
             let age = Date().timeIntervalSince1970 - Double(line.time) / 1000
             guard (-15...180).contains(age) else { return }
-            if NotificationPrivacy.showsPreviews, let snippet = line.text.isEmpty ? line.attachment?.displayName : String(line.text.prefix(140)) {
+            if NotificationPrivacy.showsPreviews, let snippet = line.text.isEmpty ? line.attachment?.notificationName : String(line.text.prefix(140)) {
                 body = line.name + " · " + snippet
             } else { body = "Новое сообщение" }
         } else { body = "Приглашение в группу" }
@@ -1251,7 +1266,7 @@ struct Home: View {
             GroupChatView(id: id, showsBack: !landscape, onClose: {
                 selectedConversation = nil
                 compactDetail = nil
-            }, cloud: cloud)
+            }, cloud: cloud, direct: direct)
                 .overlay(alignment: .top) { VPNNotice(network: network, noticeID: "group/" + id).padding(.top, 70).id(id) }
         case .saved:
             ChatView(cloud: cloud, calls: calls, direct: direct, contact: savedContact, showsBack: !landscape,
@@ -1434,9 +1449,10 @@ struct Home: View {
             .background {
                 ZStack {
                     Color.clear.oceanGlass(in: Capsule(), tint: tint)
-                    if unreadCardWater, !editingChatOrder, homeUnread[id, default: 0] > 0 {
+                    if unreadCardWater, !editingChatOrder {
+                        let seed = id.utf8.reduce(0) { ($0 &* 31) &+ Int($1) }
                         UnreadCardWater(motion: unreadMotion, orientation: interfaceOrientation,
-                                        seed: id.hashValue, accent: colors.accent)
+                                        seed: seed, accent: colors.accent, active: homeUnread[id, default: 0] > 0)
                     }
                 }
                 .allowsHitTesting(false)
@@ -2092,7 +2108,10 @@ private struct AddContactSheet: View {
                     }
                 }
                 Section("Контакт или группа по ссылке") {
-                    TextField("Ссылка Submarine", text: $raw)
+                    TextField("Ссылка Submarine", text: $raw, axis: .horizontal)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                     Button("Вставить ссылку", systemImage: "doc.on.clipboard") {
                         let pasteboard = UIPasteboard.general

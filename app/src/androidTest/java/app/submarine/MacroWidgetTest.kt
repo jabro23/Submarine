@@ -104,6 +104,44 @@ class MacroWidgetTest {
         }
     }
 
+    @Test fun weatherBackgroundSurvivesLauncherUpdates() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val context=ins.targetContext
+        ins.runOnMainSync {
+            val sample=MacroWidgetCard("Воронеж",listOf(MacroWidgetRow("0°C","Снег",
+                rightWeather=WidgetWeatherIcon.SNOW)),0,weather=WidgetWeatherIcon.SNOW)
+            fun transfer(options:MacroWidgetOptions):android.widget.RemoteViews {
+                val views=MacroWidgetState.views(context,AppWidgetManager.INVALID_APPWIDGET_ID,
+                    MacroWidgetKind.WEATHER,options,preview=sample)
+                val parcel=android.os.Parcel.obtain()
+                try {
+                    views.writeToParcel(parcel,0)
+                    parcel.setDataPosition(0)
+                    return android.widget.RemoteViews.CREATOR.createFromParcel(parcel)
+                } finally { parcel.recycle() }
+            }
+            fun background(view:View):android.graphics.Bitmap {
+                val image=view.findViewById<ImageView>(R.id.widget_back)
+                assertEquals(View.VISIBLE,image.visibility)
+                return (image.drawable as android.graphics.drawable.BitmapDrawable).bitmap
+            }
+            val parent=FrameLayout(context)
+            val options=MacroWidgetOptions(artwork=WidgetArtwork.WEATHER)
+            val view=transfer(options).apply(context,parent)
+            for(artwork in WidgetArtwork.entries) {
+                val plain=options.copy(artwork=artwork)
+                val expected=background(transfer(plain).apply(context,parent))
+                assertTrue(android.graphics.Color.alpha(expected.getPixel(expected.width/2,expected.height/2))>0)
+                repeat(2) {
+                    transfer(plain.copy(liveWeather=true)).reapply(context,view)
+                    assertTrue("Background changed for $artwork",expected.sameAs(background(view)))
+                }
+                transfer(plain).reapply(context,view)
+                assertTrue(expected.sameAs(background(view)))
+            }
+        }
+    }
+
     @Test fun rendersArtworkAndOptionalWeatherEffectsWithoutChangingOtherWidgetOptions() {
         val ins=InstrumentationRegistry.getInstrumentation()
         val context=ins.targetContext

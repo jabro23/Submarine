@@ -288,7 +288,12 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                 if(video) {
                     check(cameras.isNotEmpty()) { "Камера недоступна" }
                     keyboard?.hide()
-                    controls.value=VideoCircleControls(front=cameras.any { it.front })
+                    val previous=mediaSettings.lastCircleCamera.takeIf { mediaSettings.rememberCircleCamera }
+                    val rear=cameras.firstOrNull { !it.front }
+                    val telephoto=previous=="telephoto" && mediaSettings.circleTelephoto && rear?.teleZoom!=null
+                    controls.value=VideoCircleControls(
+                        front=cameras.any { it.front } && (rear==null || previous !in listOf("rear","telephoto")),
+                        telephoto=telephoto,zoom=if(telephoto) rear?.teleZoom ?: 1f else 1f)
                     val stop=if(holdVideo) released else CompletableDeferred<Boolean>()
                     videoStop=stop
                     val surfaceReady=CompletableDeferred<SurfaceTexture>()
@@ -307,6 +312,15 @@ private enum class RecordGesture { Tap, Switch, Cancel }
                         waitUntilRelease(stop,VIDEO_CIRCLE_SECONDS)
                     }
                     if(saved) {
+                        val recorded=controls.value
+                        if(mediaSettings.rememberCircleCamera) {
+                            val camera=when {
+                                recorded.front -> "front"
+                                recorded.telephoto -> "telephoto"
+                                else -> "rear"
+                            }
+                            repo.lastCircleCamera(camera)
+                        }
                         val confirm=if(holdVideo) true else {
                             val decision=CompletableDeferred<Boolean>()
                             reviewDecision=decision

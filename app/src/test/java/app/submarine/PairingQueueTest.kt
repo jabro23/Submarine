@@ -10,6 +10,16 @@ class PairingQueueTest {
     private fun request(contact:String,nonce:String=contact,expires:Long=300_000) =
         PendingPair("operator",contact,"",nonce=nonce,expires=expires)
 
+    @Test fun onlyConfirmedManualReviewsTriggerNotifications() {
+        val first=request("ios").copy(relayQueued=true,submitted=true)
+        val state=PairRecord(waiting=listOf(first,request("android")))
+        assertNull(state.needingReview(emptySet(),0))
+        assertEquals(first,state.needingReview(setOf("ios"),1))
+        assertNull(state.needingReview(setOf("android"),1))
+        assertNull(state.copy(waiting=listOf(first.copy(reply="approved"))).needingReview(setOf("ios"),1))
+        assertNull(state.copy(waiting=listOf(first,first.copy(nonce="other"))).needingReview(null,1))
+    }
+
     @Test fun newerRequestReplacesAnOlderRequestForTheSameContact() {
         val first=request("a","first",300_000)
         val second=request("a","second",400_000)

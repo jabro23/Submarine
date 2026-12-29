@@ -957,7 +957,7 @@ struct GroupJoinHostingSettings: View {
         run {
             let center = UNUserNotificationCenter.current()
             if await center.notificationSettings().authorizationStatus == .notDetermined {
-                _ = try? await center.requestAuthorization(options: [.alert, .sound])
+                _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
             }
             let renew = pendingManualRenewal
             pendingManualRenewal = false

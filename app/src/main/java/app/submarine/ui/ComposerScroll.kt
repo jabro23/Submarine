@@ -51,23 +51,69 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.offset
+import androidx.compose.ui.unit.constrainHeight
+
+internal class SendViewport {
+    var height by mutableIntStateOf(0)
+        private set
+    var interrupted=false
+        private set
+
+    fun start(list:LazyListState,atTail:Boolean) {
+        interrupted=false
+        height=if(atTail && !list.isScrollInProgress) list.layoutInfo.viewportSize.height else 0
+    }
+
+    fun finish():Boolean {
+        height=0
+        val resume=!interrupted
+        interrupted=false
+        return resume
+    }
+
+    fun interrupt() {
+        if(height>0) interrupted=true
+        height=0
+    }
+}
+
+@Composable internal fun rememberSendViewport(list:LazyListState,busy:Boolean):SendViewport {
+    val hold=remember(list) { SendViewport() }
+    LaunchedEffect(list) {
+        list.interactionSource.interactions.collect { event ->
+            if(event is androidx.compose.foundation.interaction.DragInteraction.Start) hold.interrupt()
+        }
+    }
+    LaunchedEffect(hold.height,busy) {
+        if(hold.height>0 && !busy) {
+            // Allow the history projection to catch up after the repository commit.
+            kotlinx.coroutines.delay(750)
+            hold.finish()
+        }
+    }
+    return hold
+}
 
 /** Apply the viewport delta in the same measure pass as the composer resize. */
-internal fun Modifier.followComposer(list: LazyListState): Modifier = layout { measurable, constraints ->
+internal fun Modifier.followComposer(list: LazyListState,tailIndex:Int=-1,hold:SendViewport?=null): Modifier = layout { measurable, constraints ->
+    val heldHeight=hold?.height ?: 0
+    val height=if(heldHeight>0) minOf(heldHeight,constraints.maxHeight) else constraints.maxHeight
     Snapshot.withoutReadObservation {
         val previous = list.layoutInfo
-        val delta = previous.viewportSize.height - constraints.maxHeight
+        val delta = previous.viewportSize.height - height
         if (delta != 0 && previous.viewportSize.height > 0 && !list.isScrollInProgress) {
             val last = previous.visibleItemsInfo.lastOrNull()
             val visibleEnd = previous.viewportEndOffset - previous.afterContentPadding
             if (last != null && last.index == previous.totalItemsCount - 1 &&
                 last.offset + last.size - visibleEnd <= 72.dp.roundToPx()) {
-                list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset + delta)
+                if(delta>0 || tailIndex<previous.totalItemsCount) {
+                    list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset + delta)
+                }
             }
         }
     }
-    val child = measurable.measure(constraints)
-    layout(child.width, child.height) { child.placeRelative(0, 0) }
+    val child = measurable.measure(constraints.copy(minHeight=minOf(constraints.minHeight,height),maxHeight=height))
+    layout(child.width, constraints.constrainHeight(child.height)) { child.placeRelative(0, 0) }
 }
 
 /** Wait until the committed message and footer belong to the measured list before jumping. */
@@ -81,14 +127,21 @@ internal suspend fun LazyListState.followGrowingTail(index:Int,following:()->Boo
     snapshotFlow {
         layoutInfo.takeIf { following() && !isScrollInProgress && canScrollForward }
     }.collect { layout ->
-        if(layout!=null && following() && !isScrollInProgress && canScrollForward) requestScrollToItem(index)
+        if(layout!=null && following() && !isScrollInProgress && canScrollForward) {
+            val last=layout.visibleItemsInfo.lastOrNull()
+            if(last?.index==index) {
+                val overflow=last.offset+last.size+layout.afterContentPadding-layout.viewportEndOffset
+                if(overflow>0) requestScrollToItem(firstVisibleItemIndex,firstVisibleItemScrollOffset+overflow)
+            } else if(index<layout.totalItemsCount) requestScrollToItem(index)
+        }
     }
 }
 
 private val latestMessagesButtonSize=48.dp
 
-@Composable internal fun historyJumpInset(reactions:Boolean,attachments:Boolean):Dp {
-    val count=(if(reactions) 1 else 0)+(if(attachments) 1 else 0)
+// Reserve space for pending targets even when an overlay or selection blocks interaction.
+@Composable internal fun historyJumpInset(history:Boolean,reactions:Int,attachments:Int):Dp {
+    val count=if(history) (if(reactions>0) 1 else 0)+(if(attachments>0) 1 else 0) else 0
     return animateDpAsState(50.dp*count,tween(220),label="History jump button space").value
 }
 
@@ -116,11 +169,11 @@ private val latestMessagesButtonSize=48.dp
             }
         }
         UnreadReactionsButton(reactionCount,showReactions,reactionsEnabled,Modifier.padding(bottom=reactionInset),jumpToReaction)
-        LatestMessagesButton(showLatest,pending,compact,jump=jumpToLatest)
+        LatestMessagesButton(showLatest,pending,compact,enabled=reactionsEnabled,jump=jumpToLatest)
     }
 }
 
-@Composable internal fun LatestMessagesButton(visible:Boolean,pending:Int,compact:Boolean,modifier:Modifier=Modifier,jump:()->Unit) {
+@Composable internal fun LatestMessagesButton(visible:Boolean,pending:Int,compact:Boolean,modifier:Modifier=Modifier,enabled:Boolean=true,jump:()->Unit) {
     val obstacles=LocalPlayerObstacles.current
     val expanded by androidx.compose.animation.core.animateFloatAsState(
         if(compact || pending==0) 0f else 1f,tween(220),label="Latest messages button width")
@@ -144,7 +197,7 @@ private val latestMessagesButtonSize=48.dp
         DisposableEffect(obstacles) { onDispose { obstacles?.scrollBounds=null } }
         Surface(shape=CircleShape,
             modifier=Modifier.height(latestMessagesButtonSize).width(lerp(latestMessagesButtonSize,regularWidth,expanded)).conversationControlBackdrop()
-                .clickable(role=Role.Button,onClick=jump)
+                .clickable(enabled=enabled,role=Role.Button,onClick=jump)
                 .onGloballyPositioned { obstacles?.scrollBounds=it.boundsInWindow() },
             color=frostedTint(MaterialTheme.colorScheme.floatingSurface),contentColor=MaterialTheme.colorScheme.onSurface) {
             BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {

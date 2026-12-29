@@ -35,5 +35,6 @@ internal object LauncherIcons {
             manager.setComponentEnabledSetting(other,disabled,flags)
         }
         changes.tryEmit(Unit)
+        MessageNotifications.updateBadge(context)
     }
 }

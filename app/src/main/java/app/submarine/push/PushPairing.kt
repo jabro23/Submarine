@@ -49,7 +49,8 @@ internal fun pairingFileKind(name:String):String? = when(name) {
 }
 internal fun pairingMetadataFile(file:String,nonce:String)="${file.removeSuffix(".bin")}-$nonce.meta"
 private const val RECORD="push-pairing-v1"
-private const val REPLY_RETRY_INTERVAL=10*60_000L
+// Keep the reply key valid for the entire automatic registration window.
+private const val REPLY_RETRY_INTERVAL=60*60_000L
 private const val MAX_REQUEST_RENEWALS=2
 
 internal enum class PairingNotice { NONE, EXPIRED, FAILED, DECLINED }
@@ -82,6 +83,8 @@ internal class PushPairing(private val app:SubmarineApp) {
     private var loaded=false
     private var notice=PairingNotice.NONE
     private var relayQueued=0
+    private var reviewIds:Set<String>?=null
+    private var notified:PendingPair?=null
     private var nextQueueCheck=0L
     private var nextReplyProbe=0L
     private val ui=MutableStateFlow(PairingState())
@@ -120,6 +123,9 @@ internal class PushPairing(private val app:SubmarineApp) {
         lock.withLock {
             refresh()
             relayQueued=summary?.optInt("pending") ?: 0
+            reviewIds=summary?.optJSONArray("review")?.let { ids ->
+                (0 until ids.length()).map { ids.getString(it) }.toSet()
+            }
             publish()
         }
         // The signed summary only lists profiles that already exist in the relay.
@@ -202,8 +208,13 @@ internal class PushPairing(private val app:SubmarineApp) {
     }
     private fun publish() {
         val active=record.operator
-        val deciding=active?.takeIf { it.relayQueued && it.reply.isEmpty() && it.decision.isEmpty() }
-        val incoming=deciding ?: record.waiting.firstOrNull { it.decision.isEmpty() }
+        val incoming=if(signedInForQueue()) record.needingReview(reviewIds,relayQueued) else null
+        val deciding=active?.takeIf { it==incoming }
+        if(notified?.nonce!=incoming?.nonce) {
+            notified?.let { app.getSystemService(NotificationManager::class.java).cancel("push-enrollment/${it.peer}",8) }
+            notified=incoming
+            incoming?.let { contact(it.peer)?.let(::notifyEnrollment) }
+        }
         exchangePeers=listOfNotNull(record.requester?.takeIf { it.reply.isEmpty() }?.peer,
             active?.takeIf { it.reply.isNotEmpty() && !it.sent }?.peer).toSet()
         replyPoll=record.requester?.takeIf { it.sent && it.reply.isEmpty() }?.let { PairingReplyPoll(it.peer,it.nonce) }
@@ -212,7 +223,7 @@ internal class PushPairing(private val app:SubmarineApp) {
             !app.profileSession.signedOut.value,
             waiting=record.requester!=null,incomingName=incoming?.let { contact(it.peer)?.displayName }.orEmpty(),
             requestId=incoming?.nonce.orEmpty(),operatorBusy=active!=null && deciding==null,
-            queued=record.waiting.size+if(deciding!=null) 1 else 0,
+            queued=if(incoming!=null) 1 else 0,
             canCancel=record.requester?.reply?.isEmpty()==true,notice=notice,
             relayQueued=if(repo.identity.id==operator && signedInForQueue()) relayQueued else 0)
     }
@@ -312,8 +323,7 @@ internal class PushPairing(private val app:SubmarineApp) {
             val active=record.operator
             if(pending!=null && (!pending.sent || pending.reply.isNotEmpty()) &&
                 pending.attempts>=MAX_PAIRING_ATTEMPTS && now>=pending.nextAttempt) {
-                notice=PairingNotice.FAILED
-                save(record.copy(requester=null))
+                save(record.copy(requester=pending.copy(attempts=0,nextAttempt=now+120_000L)))
             }
             if(pending!=null && pending.sent && pending.reply.isEmpty() && pending.renewals<MAX_REQUEST_RENEWALS &&
                 now-(pending.sentAt.takeIf { it>0 } ?: (pending.expires-PAIRING_TTL))>=REPLY_RETRY_INTERVAL*(pending.renewals+1)) {
@@ -323,12 +333,7 @@ internal class PushPairing(private val app:SubmarineApp) {
                 app.disk.wakePairing()
             }
             if(active!=null && active.attempts>=MAX_PAIRING_ATTEMPTS && now>=active.nextAttempt) {
-                if(active.relayQueued && active.submitted && active.reply.isEmpty()) {
-                    save(record.copy(operator=active.copy(attempts=0,nextAttempt=now+120_000L)))
-                } else {
-                    notice=PairingNotice.FAILED
-                    save(record.copy(operator=null))
-                }
+                save(record.copy(operator=active.copy(attempts=0,nextAttempt=now+120_000L)))
             }
             record.requester?.takeIf { it.reply.isNotEmpty() && it.ready(now) }?.let {
                 return@withLock it.attempted(now).also { work -> save(record.copy(requester=work)) }
@@ -371,6 +376,7 @@ internal class PushPairing(private val app:SubmarineApp) {
                 } else request
                 relay.submitPairing(envelope.toString())
                 updateOperator(work,work.copy(submitted=true).nextStage())
+                nextQueueCheck=0L
             } else if(work.relayQueued && work.decision.isNotEmpty() && !work.decisionSent) {
                 relay.submitPairing(JSONObject().put("intent",work.decision).put("nonce",work.nonce).toString())
                 updateOperator(work,work.copy(decisionSent=true).nextStage())
@@ -470,7 +476,7 @@ internal class PushPairing(private val app:SubmarineApp) {
                         if(next!=record) {
                             save(next)
                             Diagnostics.info { "push pairing request downloaded" }
-                            notifyEnrollment(peer)
+                            nextQueueCheck=0L
                         }
                     }
                 } else if(kind==PAIR_REPLY_FILE && peer.id==operator && contact(peer.id)!=null) {

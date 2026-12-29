@@ -26,6 +26,10 @@ class DiskHttpException(val status: Int,message: String): IllegalStateException(
 internal class IncompleteDiskPacket:IllegalStateException("Диск: пакет ещё загружается")
 internal const val ATTACHMENT_BYTES_SENT=1f
 
+// Disk sorts directories and files separately, with directories first.
+internal fun diskScanFinished(type:String,modified:Long,cutoff:Long) =
+    type=="file" && modified<cutoff
+
 internal fun diskRetryDelayMillis(header: String?, nowMillis: Long): Long {
     val value = header?.trim().orEmpty()
     value.toLongOrNull()?.let { seconds -> return seconds.coerceIn(1, 3600) * 1000 }
@@ -356,14 +360,21 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
         require(validPublicDiskUrl(publicUrl))
         val result = mutableListOf<String>(); var offset = 0
         while(offset < maxEntries) {
-            val response = api("GET","/public/resources",mapOf("public_key" to publicUrl,"path" to path,"limit" to "100","offset" to "$offset","sort" to "-modified"),false)
-            val items = response.getJSONObject("_embedded").getJSONArray("items")
+            // Keep the first incremental poll small. Fetch long directory runs in bulk.
+            val pageSize=minOf(maxEntries-offset,if(offset==0 && cutoff!=null) 100 else 1000)
+            val response = api("GET","/public/resources",mapOf("public_key" to publicUrl,"path" to path,"limit" to pageSize.toString(),"offset" to "$offset","sort" to "-modified",
+                "fields" to "_embedded.items.name,_embedded.items.modified,_embedded.items.type,_embedded.items.size,_embedded.items.md5,_embedded.total"),false)
+            val page=response.getJSONObject("_embedded")
+            val items=page.getJSONArray("items")
             for(i in 0 until items.length()) {
                 val item = items.getJSONObject(i); val name = item.optString("name")
                 val modified=item.optString("modified")
                 if(cutoff!=null) {
                     val time=runCatching { java.time.OffsetDateTime.parse(modified).toInstant().toEpochMilli() }.getOrNull()
-                    if(time!=null && time<cutoff) return result
+                    if(time!=null && time<cutoff) {
+                        if(diskScanFinished(item.optString("type"),time,cutoff)) return result
+                        continue
+                    }
                 }
                 if(prefix!=null && !name.startsWith(prefix)) continue
                 val controlFile=isDiskControlFile(name)
@@ -373,7 +384,10 @@ internal class DiskApi(private val account: YandexAccount) : DiskMailbox {
                     onFile(name,if(checksum.isEmpty()) modified else "$modified/$checksum")
                 }
             }
-            if(items.length() < 100) break
+            if(items.length()==0) break
+            if(page.has("total")) {
+                if(offset+items.length()>=page.optLong("total",Long.MAX_VALUE)) break
+            } else if(items.length()<pageSize) break
             offset += items.length()
         }
         return result

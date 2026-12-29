@@ -12,7 +12,7 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 
 xcrun --sdk macosx swiftc -module-cache-path "$scratch/module-cache" "$@" \
-    "$here"/../Submarine/{WireEncoding,Invitation,CloudCrypto,GroupWire,PublicGroupJoin,CloudWire,DiskAPI,ChatStore,CloudSync,AttachmentVault,ProfileArchive}.swift \
+    "$here"/../Submarine/{WireEncoding,Invitation,CloudCrypto,GroupWire,PublicGroupJoin,CloudWire,DiskAPI,ChatStore,CloudSync,AttachmentVault,ProfileArchive,MusicTempo,ConversationPetState}.swift \
     "$here/ChatRecovery.swift" -o "$scratch/chat-recovery"
 if (( scale )); then
     for count in 10000 100000 200000; do

@@ -36,9 +36,18 @@ internal class UnreadWaterMotion {
     var frame by mutableStateOf(Frame())
         private set
     private var velocity=0f
+    private val recent=ArrayDeque<Frame>()
+
+    fun delayedFrame(delaySeconds:Float):Frame {
+        val current=frame
+        val target=current.time-delaySeconds
+        return recent.lastOrNull { it.time<=target } ?: recent.firstOrNull() ?: current
+    }
 
     fun advance(seconds:Float,target:Float) {
         velocity=(velocity+(target-frame.tilt)*26f*seconds)*exp(-4.4f*seconds)
+        recent.addLast(frame)
+        while(recent.size>12) recent.removeFirst()
         frame=Frame(frame.time+seconds,(frame.tilt+velocity*seconds).coerceIn(-1f,1f),abs(velocity).coerceAtMost(2f))
     }
 }
@@ -90,7 +99,9 @@ internal fun unreadWaterTilt(x:Float,y:Float,rotation:Int):Float {
 private data class WaterBubble(val x:Float,val phase:Float,val radius:Float,val speed:Float)
 
 @Composable internal fun UnreadCardWater(motion:UnreadWaterMotion?,filled:Boolean,seed:Int,accent:Color,modifier:Modifier=Modifier) {
-    val level by animateFloatAsState(if(filled) 1f else 0f,tween(if(filled) 580 else 340),label="Unread water level")
+    val timing=remember(seed) { Random(seed).nextInt(0,181) }
+    val level by animateFloatAsState(if(filled) 1f else 0f,
+        tween(if(filled) 480+timing else 290+timing/2),label="Unread water level")
     if(motion==null) return
     val bubbles=remember(seed) {
         val random=Random(seed)
@@ -111,10 +122,14 @@ private data class WaterBubble(val x:Float,val phase:Float,val radius:Float,val 
         onDrawBehind {
             val amount=level
             if(amount<=0f || size.height<=0f) return@onDrawBehind
-            val frame=motion.frame
-            val base=size.height*(1f-amount*2f/3f)
+            val frame=motion.delayedFrame(timing/1000f)
+            val slope=frame.tilt*.98f
+            // Compensate for water clipped by the upper edge at steep angles.
+            val overflow=(abs(slope)*.5f-1f/3f).coerceAtLeast(0f)
+            val correction=overflow*overflow/abs(slope).coerceAtLeast(.1f)
+            val base=size.height*(1f-amount*(2f/3f+correction))
             val amplitude=size.height*(.032f+.018f*frame.wave)*amount
-            val tilt=frame.tilt*size.height*.62f*amount
+            val tilt=slope*size.height*amount
             fun boundary(x:Float):Float = base+(x-.5f)*tilt+amplitude*(
                 sin(x*2f*PI.toFloat()+frame.time*2.2f+phase)+.42f*sin(x*5f*PI.toFloat()-frame.time*2.9f))
             surface.reset()

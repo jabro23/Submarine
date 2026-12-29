@@ -1,5 +1,5 @@
 'use strict';
-const CACHE = 'submarine-push-v5';
+const CACHE = 'submarine-push-v7';
 const BADGE_CACHE = 'submarine-badge-state-v1';
 let badgeQueue = Promise.resolve();
 const FILES = ['./', 'index.html', 'app.js', 'app.css', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
@@ -32,6 +32,7 @@ async function updateBadge(data) {
   await cache.put(key, new Response(JSON.stringify(state), { headers: { 'Content-Type': 'application/json' } }));
   if (count === 0 && typeof self.navigator?.clearAppBadge === 'function') await self.navigator.clearAppBadge();
   else if (typeof self.navigator?.setAppBadge === 'function') await self.navigator.setAppBadge(count);
+  else throw new Error('Badging API unavailable in service worker');
 }
 self.addEventListener('push', event => {
   let data = {};
@@ -43,14 +44,16 @@ self.addEventListener('push', event => {
   const body = call ? (live ? 'Откройте Submarine, чтобы ответить.' : 'Откройте Submarine, чтобы посмотреть звонок.') :
     data.kind === 'test' ? 'Тестовое уведомление Relay получено.' : summary ?
       (data.badge === 0 ? 'Все события прочитаны.' : 'Счётчик непрочитанных обновлён.') : 'Есть новые события. Откройте Submarine.';
-  badgeQueue = badgeQueue.catch(() => {}).then(() => updateBadge(data));
-  event.waitUntil(Promise.all([
-    badgeQueue.catch(() => {}),
-    self.registration.showNotification(title, {
+  const notice = self.registration.showNotification(title, {
       body, icon: 'icon-192.png', tag: call ? `call-${data.event || Date.now()}` : 'submarine-wake',
       silent: summary, data: { call: live }
-    })
-  ]));
+  });
+  // Apply the count after WebKit has presented the notification.
+  badgeQueue = badgeQueue.catch(() => {}).then(async () => {
+    await notice.catch(() => {});
+    await updateBadge(data);
+  });
+  event.waitUntil(Promise.allSettled([notice, badgeQueue]));
 });
 self.addEventListener('notificationclick', event => {
   const call = event.notification.data?.call === true;

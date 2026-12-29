@@ -118,8 +118,10 @@ class IncomingCalls(private val app: SubmarineApp) {
             .setWhen(call.timestamp).setShowWhen(true)
             .setCategory(NotificationCompat.CATEGORY_MISSED_CALL).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setContentIntent(PendingIntent.getActivity(app,0,open,PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+            .setDeleteIntent(MessageNotifications.dismissal(app,"missed-call/"+call.id))
             .setAutoCancel(true).setOnlyAlertOnce(true).build()
         runCatching { manager.notify("missed-call/"+call.id,2005,notification) }
+        MessageNotifications.updateBadge(app)
     }
 
     fun update(call: CallState?) {

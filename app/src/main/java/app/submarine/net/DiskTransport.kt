@@ -1873,6 +1873,11 @@ class DiskTransport internal constructor(
                 }
                 if(e is IncompleteDiskPacket && incompleteDelay==0L && attempt<=2 && !historyOnly)
                     freshPacketUntil=android.os.SystemClock.elapsedRealtime()+5_000L
+                if(contact && !historyOnly && !onlyCalls && e is IncompleteDiskPacket &&
+                    attempt==1 && name.endsWith(".meta") && !name.startsWith("00000000-") &&
+                    recentDiskPublication(timestamps[name].orEmpty(),recentCutoff)) {
+                    repo.expectDiskMessage(peer.id,name.removeSuffix(".meta"))
+                }
                 val delayMs=if(e is IncompleteDiskPacket && incompleteDelay==0L) recentPacketRetryMs(attempt)
                     else maxOf(1000L shl attempt,incompleteDelay)
                 packetRetryAfter[key]=android.os.SystemClock.elapsedRealtime()+delayMs+Random.nextLong(0L,250L)

@@ -25,8 +25,12 @@ enum PortholeStyle: String, CaseIterable, Identifiable {
 struct CirclePorthole: View {
     private var colors = OceanColors()
     let style: PortholeStyle
+    let messageTint: Color?
 
-    init(style: PortholeStyle) { self.style = style }
+    init(style: PortholeStyle, messageTint: Color? = nil) {
+        self.style = style
+        self.messageTint = messageTint
+    }
 
     var body: some View {
         Canvas { canvas, size in
@@ -71,7 +75,7 @@ struct CirclePorthole: View {
 
     private func tint(_ rgb: UInt32, _ amount: Double) -> Color {
         Color(red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
-            .mix(with: colors.accent, by: amount, in: .device)
+            .mix(with: messageTint ?? colors.accent, by: amount, in: .device)
     }
 }
 

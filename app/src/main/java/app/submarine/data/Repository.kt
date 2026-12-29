@@ -87,6 +87,10 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         val app=context.applicationContext as? app.submarine.SubmarineApp ?: return
         if(app.repository===this) app.pendingIncoming.expect(state.value,identity.id,chat,id,peer,true,immediate,text)
     }
+    internal fun expectDiskMessage(peer:String,id:String) {
+        val app=context.applicationContext as? app.submarine.SubmarineApp ?: return
+        if(app.repository===this) app.pendingIncoming.expect(state.value,identity.id,peer,id,peer,false,true,"")
+    }
     internal fun anonymousIncomingAttachment(peer:String,starting:Boolean) {
         val app=context.applicationContext as? app.submarine.SubmarineApp ?: return
         if(app.repository===this) app.pendingIncoming.anonymousTransfer(peer,starting)
@@ -355,12 +359,19 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     suspend fun showActivity(enabled:Boolean)=change { it.copy(showActivity=enabled) }
     suspend fun bubbleStyle(style:BubbleStyle)=change { it.copy(bubbleStyle=style) }
     suspend fun showEachMessageTime(enabled:Boolean)=change { it.copy(showEachMessageTime=enabled) }
+    suspend fun openKeyboardOnReply(enabled:Boolean)=change { it.copy(openKeyboardOnReply=enabled) }
     suspend fun showMessageActionLabels(enabled:Boolean)=change { it.copy(showMessageActionLabels=enabled) }
     internal suspend fun closeVoicePlayerOnEnd(enabled:Boolean)=change { it.copy(closeVoicePlayerOnEnd=enabled) }
     internal suspend fun closeFloatingVideoOnEnd(enabled:Boolean)=change { it.copy(closeFloatingVideoOnEnd=enabled) }
     suspend fun mergeMinuteMessages(enabled:Boolean)=change { it.copy(mergeMinuteMessages=enabled) }
     suspend fun circleStabilization(enabled:Boolean)=change { it.copy(circleStabilization=enabled) }
     suspend fun circleTelephoto(enabled:Boolean)=change { it.copy(circleTelephoto=enabled) }
+    suspend fun rememberCircleCamera(enabled:Boolean)=change {
+        it.copy(rememberCircleCamera=enabled,lastCircleCamera=if(enabled) it.lastCircleCamera else null)
+    }
+    suspend fun lastCircleCamera(camera:String)=change {
+        if(it.rememberCircleCamera) it.copy(lastCircleCamera=camera) else it
+    }
     suspend fun showTransportNotices(enabled:Boolean)=change { it.copy(showTransportNotices=enabled) }
     suspend fun separateReactions(enabled:Boolean)=change { it.copy(separateReactions=enabled) }
     suspend fun largeReactions(enabled:Boolean)=change { it.copy(largeReactions=enabled) }
@@ -586,18 +597,45 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         state.copy(chatFavorites=if(updated.isEmpty()) state.chatFavorites-chat else state.chatFavorites+(chat to updated))
     }
     suspend fun setPinShortcut(enabled:Boolean)=change { it.copy(pinShortcut=enabled) }
+    suspend fun zoomMessageMenu(enabled:Boolean)=change { it.copy(zoomMessageMenu=enabled) }
     suspend fun setExtraQuickActions(enabled:Boolean)=change { it.copy(extraQuickActions=enabled) }
     suspend fun orderChats(keys:List<String>)=change { s ->
         val visible=s.groups.filterNot { it.closed }.map { "group-"+it.id } + s.peers.map { it.id }
         s.copy(chatOrder=orderedChatKeys(visible,keys))
     }
-    suspend fun react(message:Message,emoji:String)=change { s ->
+    suspend fun react(message:Message,emoji:String)=change { s -> reacted(s,message,emoji) }
+
+    private fun reacted(s:VaultState,message:Message,emoji:String):VaultState {
         require(emoji in reactionChoices)
         val e=message.base
         val previous=s.events.filter { it.kind==Kind.REACTION && it.chatId==e.chatId && it.origin==identity.id && it.targetAuthor==e.origin && it.messageId==e.messageId }.maxByOrNull { it.revision }
         val next=toggleReaction(previous?.reactionSelection(),emoji)
-        append(s,Event(chatId=e.chatId,origin=identity.id,kind=Kind.REACTION,targetAuthor=e.origin,messageId=e.messageId,revision=(previous?.revision?:0)+1,text=next.substringAfterLast(' '),quote=if(' ' in next) next else ""))
+        return append(s,Event(chatId=e.chatId,origin=identity.id,kind=Kind.REACTION,targetAuthor=e.origin,messageId=e.messageId,revision=(previous?.revision?:0)+1,text=next.substringAfterLast(' '),quote=if(' ' in next) next else ""))
     }
+
+    internal fun ownReaction(state:VaultState,message:Message):String? {
+        val e=message.base
+        val group=state.groups.firstOrNull { it.id==e.chatId }
+        if(group!=null) return group.reactions[e.id]?.get(identity.id)
+        return state.events.asSequence().filter { it.kind==Kind.REACTION && it.chatId==e.chatId &&
+            it.origin==identity.id && it.targetAuthor==e.origin && it.messageId==e.messageId }
+            .maxByOrNull { it.revision }?.reactionSelection()
+    }
+
+    suspend fun reactToPhotos(photos:List<Message>,emoji:String)=change { state ->
+        val chat=photos.first().base.chatId
+        val group=state.groups.firstOrNull { it.id==chat }
+        require(photos.all { it.base.chatId==chat && !it.deleted })
+        val targets=photos.distinctBy { it.base.id }
+        val marked=targets.filter { emoji in ownReaction(state,it).reactionSet() }.toSet()
+        val remove=marked.size==targets.size
+        targets.fold(state) { current,photo ->
+            if(!remove && photo in marked) current
+            else if(group!=null) groupActionState(current,chat,"react",emoji,photo.base.id)
+            else reacted(current,photo,emoji)
+        }
+    }
+
     private fun putGroup(s:VaultState,g:SubGroup):VaultState {
         val old=s.groups.firstOrNull { it.id==g.id }
         val clean=if(old?.lines===g.lines) g else {
@@ -1170,7 +1208,12 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         val keys=state.publicGroupReceiverProvisionKeys
         val dates=state.publicGroupReceiverRenewalDays
         val signedOut=state.publicGroupHostingSignedOut
-        state.copy(publicGroupReceiverOrigins=state.publicGroupReceiverOrigins+(id to server),
+        val hosting=state.invitationHosting
+        val connect=hosting?.origin.isNullOrBlank() && !provision.isNullOrBlank() &&
+            app.submarine.net.pythonAnywherePanel(server)!=null
+        state.copy(invitationHosting=if(connect) InvitationHosting(server,groupsEnabled=true,
+            contactsEnabled=state.publicContactOrigin==server) else hosting,
+            publicGroupReceiverOrigins=state.publicGroupReceiverOrigins+(id to server),
             publicGroupReceiverProvisionKeys=if(provision==null) keys else keys+(server to provision),
             publicGroupReceiverRenewalDays=if(renewalDay==null) dates else dates+(server to renewalDay),
             publicGroupHostingSignedOut=if(provision!=null && app.submarine.net.pythonAnywherePanel(server)!=null)
@@ -1178,7 +1221,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     }
 
     internal suspend fun signOutPublicGroupHosting(id:String,origin:String) {
-        if(state.value.invitationHosting?.origin==origin) {
+        if(state.value.invitationHosting?.origin==origin && state.value.publicContactOrigin==origin) {
             signOutPublicContactHosting(origin)
             return
         }
@@ -1187,7 +1230,8 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         val server=groupJoinOrigin(origin)
         require((state.publicGroupReceiverOrigins[id]==server || state.publicContactOrigin==server) &&
             app.submarine.net.pythonAnywherePanel(server)!=null)
-        state.copy(publicGroupHostingSignedOut=state.publicGroupHostingSignedOut+server)
+        state.copy(publicGroupHostingSignedOut=state.publicGroupHostingSignedOut+server,
+            invitationHosting=if(state.invitationHosting?.origin==server) InvitationHosting() else state.invitationHosting)
         }
     }
 
@@ -1238,6 +1282,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         val previous=state.invitationHosting
         val same=previous?.origin==server
         val account=if(same) previous!!.copy(token=token.ifBlank { previous.token },
+            apiRejected=token.isBlank() && previous.apiRejected,
             lastExpiryCheck=if(renewalDay!=null) System.currentTimeMillis() else previous.lastExpiryCheck)
             else InvitationHosting(server,contactsEnabled=true,groupsEnabled=true,token=token,
                 lastExpiryCheck=if(renewalDay!=null) System.currentTimeMillis() else 0)
@@ -1253,11 +1298,20 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         state.copy(invitationHosting=next,publicContactOrigin=origin.takeIf { next.contactsEnabled })
     }
 
-    internal suspend fun updateHostingExpiry(origin:String,day:Long?,checked:Long,renewed:Boolean=false)=change { state ->
-        val account=state.invitationHosting?.takeIf { it.origin==origin && it.token.isNotBlank() } ?: return@change state
+    internal suspend fun updateHostingExpiry(origin:String,token:String,day:Long?,checked:Long,renewed:Boolean=false)=change { state ->
+        val account=state.invitationHosting?.takeIf { it.origin==origin && it.token==token && it.hasApiAccess } ?: return@change state
         state.copy(invitationHosting=account.copy(lastExpiryCheck=checked,
             nextRenewalDay=if(renewed) account.renewalIntervalDays?.let { java.time.LocalDate.now().toEpochDay()+it } else account.nextRenewalDay),
             publicGroupReceiverRenewalDays=if(day==null) state.publicGroupReceiverRenewalDays-origin else state.publicGroupReceiverRenewalDays+(origin to day))
+    }
+
+    internal suspend fun connectHostingApi(origin:String,previousToken:String,token:String,expiry:Long?)=change { state ->
+        val account=state.invitationHosting?.takeIf { it.origin==origin && it.token==previousToken }
+            ?: error("Аккаунт изменился")
+        val now=System.currentTimeMillis()
+        state.copy(invitationHosting=account.copy(token=token,apiRejected=false,lastExpiryCheck=now,lastExpiryAttempt=now),
+            publicGroupReceiverRenewalDays=if(expiry==null) state.publicGroupReceiverRenewalDays-origin
+                else state.publicGroupReceiverRenewalDays+(origin to expiry))
     }
 
     internal suspend fun saveContactHostingRenewal(origin:String,day:Long?)=change { state ->
@@ -1678,26 +1732,28 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         updateSentGroupProposals(revoked,id,target,GroupProposalStatus.REVOKED)
     }
 
-    suspend fun groupAction(id:String,op:String,value:String="",target:String="")=change { s ->
+    suspend fun groupAction(id:String,op:String,value:String="",target:String="")=change { s -> groupActionState(s,id,op,value,target) }
+
+    private fun groupActionState(s:VaultState,id:String,op:String,value:String,target:String):VaultState = run {
         val g=s.groups.first { it.id==id }; check(!g.closed)
-        if(op=="join" && (!g.invited || s.groupJoinRequested(g,identity.id))) return@change s
-        if(op=="join" && g.relayBroker!=null) return@change answerGroupInvitationGrant(s,g,true)
+        if(op=="join" && (!g.invited || s.groupJoinRequested(g,identity.id))) return@run s
+        if(op=="join" && g.relayBroker!=null) return@run answerGroupInvitationGrant(s,g,true)
         if(op=="leave" && identity.id!=g.admin && !s.canNotifyGroupLeave(g,identity.id)) {
             val cancelled=s.events.asSequence().filter { it.kind==Kind.GROUP && it.id in s.outbox }
                 .filter { codec.decodeFromString<GroupWire>(it.text).group==id }.map { it.id }.toSet()
-            return@change putGroup(s.copy(outbox=s.outbox-cancelled),g.copy(closed=true,members=g.members-identity.id))
+            return@run putGroup(s.copy(outbox=s.outbox-cancelled),g.copy(closed=true,members=g.members-identity.id))
         }
         require(op!="editLine" || g.lines.none { it.id==target && it.attachment?.isVideoCircle==true })
         val w=GroupWire(op,id,if(op=="say" || op=="editLine") s.snapshotMessage(value) else value,
             version=if(op=="join") g.invitationVersion else 0,author=target)
-        if(op=="say") return@change enqueueGroupMessage(s,g,w,null)
+        if(op=="say") return@run enqueueGroupMessage(s,g,w,null)
         if(op=="react" && directGroupReady(s,g) && target in g.directLines) {
             require(value in reactionChoices && g.lines.any { it.id==target })
             val selected=toggleReaction(g.reactions[target]?.get(identity.id),value)
             val revision=maxOf(System.currentTimeMillis(),(g.directReactionVersions["$target/${identity.id}"] ?: 0L)+1)
             val packet=GroupWire("meshReaction",g.id,value=selected,members=setOf(requireNotNull(g.deliveryRoster).version.toString()),
                 version=revision,author=target)
-            return@change (g.members-identity.id).fold(applyDirectGroupReaction(s,g,identity.id,packet)) { next,peer ->
+            return@run (g.members-identity.id).fold(applyDirectGroupReaction(s,g,identity.id,packet)) { next,peer ->
                 groupSend(next,peer,packet)
             }
         }
@@ -2071,7 +2127,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                 val oldId=pending?.id ?: it.id
                 val change=g.lineChanges[it.id]
                 val lines=g.lines.filterNot { line -> line.id==oldId } + if(change!=null && change.text==null) emptyList() else
-                    listOf(it.copy(text=change?.text ?: it.text,album=w.albumPart(it.attachment) ?: pending?.album))
+                    listOf(it.copy(time=pending?.time ?: it.time,text=change?.text ?: it.text,album=w.albumPart(it.attachment) ?: pending?.album))
                 putGroup(s,g.copy(pendingLineIds=g.pendingLineIds-oldId,replies=(g.replies-oldId)+(reference?.let { ref -> mapOf(it.id to ref) } ?: emptyMap()),
                     forwardedLines=(g.forwardedLines-oldId)+if(w.author=="forwarded") setOf(it.id) else emptySet(),
                     hiddenLines=if(oldId in g.hiddenLines) g.hiddenLines-oldId+it.id else g.hiddenLines,

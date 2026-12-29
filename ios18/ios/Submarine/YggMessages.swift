@@ -36,7 +36,7 @@ final class YggMessages: ObservableObject {
     private var runningIdentity: String?
     private var retainedMediaCall: String?
     private var focusedPeer: String?
-    private var probing = Set<String>()
+    @Published private(set) var probing = Set<String>()
     private var probeRetry: [String: Date] = [:]
     private var lastQualitySample: [String: TimeInterval] = [:]
     private var probeFailures: [String: Int] = [:]

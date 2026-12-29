@@ -1,3 +1,4 @@
+import AppIntents
 import UniformTypeIdentifiers
 import BackgroundTasks
 import SwiftUI
@@ -112,6 +113,7 @@ final class PushNotifications: ObservableObject {
     private var registrationTimeout: Task<Void, Never>?
     private var wakeTask: Task<UIBackgroundFetchResult, Never>?
     private var refreshingInBackground = false
+    private var scheduleRevision = 0
 
     static var enabled: Bool { UserDefaults.standard.bool(forKey: preference) }
 
@@ -280,6 +282,8 @@ final class PushNotifications: ObservableObject {
     }
 
     func scheduleRefresh(replace: Bool = false) {
+        scheduleRevision &+= 1
+        let revision = scheduleRevision
         let checksDisk = allowsScheduledDiskCheck
         guard checksDisk || MediaPreviewCache.retentionHours > 0 || AttachmentVaultCoordinator.shared.needsMaintenance || hostingMaintenanceNeeded?() == true else {
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshID)
@@ -287,10 +291,12 @@ final class PushNotifications: ObservableObject {
         }
         let deadline = Date().addingTimeInterval(checksDisk ? Double(DiskBackgroundMode.minutes * 60) : 3600)
         if replace { BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshID) }
-        BGTaskScheduler.shared.getPendingTaskRequests { pending in
-            if !pending.contains(where: {
-                $0.identifier == Self.refreshID && ($0.earliestBeginDate ?? .distantPast) <= deadline
-            }) {
+        BGTaskScheduler.shared.getPendingTaskRequests { [weak self] pending in
+            Task { @MainActor in
+                guard self?.scheduleRevision == revision else { return }
+                guard !pending.contains(where: {
+                    $0.identifier == Self.refreshID && ($0.earliestBeginDate ?? .distantPast) <= deadline
+                }) else { return }
                 let request = BGAppRefreshTaskRequest(identifier: Self.refreshID)
                 request.earliestBeginDate = deadline
                 try? BGTaskScheduler.shared.submit(request)
@@ -303,13 +309,16 @@ final class PushNotifications: ObservableObject {
         _ = await synchronize()
     }
 
-    func checkDiskNow() async {
+    @discardableResult
+    func checkDiskNow() async -> Bool {
         guard !checkingDisk, !UserDefaults.standard.bool(forKey: "profileSignedOut"),
-              (try? DiskAccount.load()) != nil else { return }
+              (try? DiskAccount.load()) != nil else { return false }
         checkingDisk = true
         defer { checkingDisk = false }
         let result = await synchronize()
-        if result != .failed { lastDiskCheck = .now }
+        guard refresh != nil, result != .failed else { return false }
+        lastDiskCheck = .now
+        return true
     }
 
     private func synchronize() async -> UIBackgroundFetchResult {
@@ -320,7 +329,7 @@ final class PushNotifications: ObservableObject {
                 if let refresh { return await refresh() }
                 try? await Task.sleep(for: .milliseconds(150))
             }
-            return UIBackgroundFetchResult.noData
+            return UIBackgroundFetchResult.failed
         }
         wakeTask = job
         let result = await job.value
@@ -337,11 +346,11 @@ final class PushNotifications: ObservableObject {
             _ = await cleanup.value
             let checksDisk = allowsScheduledDiskCheck && !Task.isCancelled
             let result: UIBackgroundFetchResult = checksDisk ? await synchronize() : .noData
-            if checksDisk, result != .failed { lastDiskCheck = .now }
+            if checksDisk, !Task.isCancelled, result != .failed { lastDiskCheck = .now }
             if !Task.isCancelled { await AttachmentVaultCoordinator.shared.runInBackground() }
             if !Task.isCancelled { await refreshHosting?() }
             refreshingInBackground = false
-            task.setTaskCompleted(success: result != .failed)
+            task.setTaskCompleted(success: !Task.isCancelled && result != .failed)
         }
         task.expirationHandler = { [weak self] in
             cleanup.cancel()
@@ -369,6 +378,8 @@ struct PushNotificationSettings: View {
     @ObservedObject private var relay = IOSPushRelay.shared
     @State private var importingFirebase = false
     @State private var showPairing = false
+    @State private var showCompanionSetup = false
+    @State private var showAdvancedRelaySettings = false
     @State private var showContactExchange = false
     @State private var showSharedHosting = false
     @State private var ticket = ""
@@ -379,8 +390,24 @@ struct PushNotificationSettings: View {
     @AppStorage("warnActiveVPN") private var warnActiveVPN = true
     @AppStorage("sendTypingStatus") private var sendTypingStatus = true
     @AppStorage("messageNotifications") private var messages = true
+    @AppStorage("showTransportNotices") private var showTransportNotices = false
     @AppStorage(PushNotifications.foregroundMessageBannersKey) private var foregroundBanners = true
     @AppStorage("callNotifications") private var calls = true
+
+    private var needsCompanion: Bool {
+        relay.hasActiveTicket && !relay.webCompanion && !PushNotifications.nativeAPNSEnabled
+    }
+
+    @ViewBuilder private var relaySetupButtons: some View {
+        Button(relay.configured ? "Загрузить настройки Firebase" : "Подключить Firebase", systemImage: "doc.badge.plus") {
+            importingFirebase = true
+        }
+        Button(relay.paired || relay.ticketExpired ? "Заменить билет Relay" : "Ввести билет Relay", systemImage: "link") {
+            ticket = ""
+            showPairing = true
+        }
+        .disabled(!relay.configured || relay.busy)
+    }
 
     var body: some View {
         OceanSettingsForm {
@@ -389,14 +416,17 @@ struct PushNotificationSettings: View {
                     Toggle("Предупреждать об активном VPN", isOn: $warnActiveVPN)
                     Toggle("Отправлять статус набора текста", isOn: $sendTypingStatus)
                     Toggle("Новые сообщения", isOn: $messages)
+                    Toggle("Показывать уведомления о способе доставки", isOn: $showTransportNotices)
                     Toggle("Баннеры сообщений в открытом приложении", isOn: $foregroundBanners)
                         .disabled(!messages)
                     Toggle("Входящие и пропущенные звонки", isOn: $calls)
                 }
                 if push.permission == .denied {
-                    Button("Разрешения iOS") {
+                    Button("Открыть настройки Submarine") {
                         if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
                     }
+                    Text("Настройки → Уведомления → Submarine. Включите «Допуск уведомлений» и «Наклейки» (или «Значки»).")
+                        .font(.footnote).foregroundStyle(.secondary)
                 } else if push.permission == .notDetermined {
                     Button("Разрешить уведомления") { Task { await push.requestPermission() } }
                 } else if compact {
@@ -405,9 +435,16 @@ struct PushNotificationSettings: View {
                 if push.permission == .authorized || push.permission == .provisional {
                     LabeledContent("Значок Submarine", value: push.badgePermission == .enabled ? "Разрешён" : "Отключён")
                     if push.badgePermission != .enabled {
-                        Button("Включить значки в настройках iOS") {
-                            if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
+                        Button("Включить значки Submarine") {
+                            Task {
+                                await push.requestPermission()
+                                guard push.badgePermission != .enabled,
+                                      let url = URL(string: UIApplication.openSettingsURLString) else { return }
+                                openURL(url)
+                            }
                         }
+                        Text("Если откроется общий список, выберите «Уведомления» → «Submarine». Включите «Наклейки» (или «Значки»).")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -442,14 +479,12 @@ struct PushNotificationSettings: View {
                         }
                     }
                 }
-                if !PushNotifications.nativeAPNSEnabled && !relay.webCompanion {
+                if !PushNotifications.nativeAPNSEnabled && !relay.webCompanion && !needsCompanion {
                     Text("Для пушей на основной иконке требуется подпись Apple Developer с Push Notifications. С Personal Team подключите спутник Submarine Push.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                if !compact {
-                    NavigationLink {
-                        WebCompanionSettings().navigationTitle("Submarine Push").modifier(SettingsBackButton())
-                    } label: {
+                if !compact && !needsCompanion {
+                    Button { showCompanionSetup = true } label: {
                         Label("PWA-спутник на рабочем столе", systemImage: "plus.app")
                     }
                 }
@@ -463,15 +498,32 @@ struct PushNotificationSettings: View {
                      : "Сигнал APNs запускает проверку подписанных пакетов. Для удалённой доставки нужен подключённый сервер пушей.")
             }
             Section("Firebase и Relay") {
-                Text(relay.paired && !relay.webCompanion && !PushNotifications.nativeAPNSEnabled ? "Relay подключён. Подключите Submarine Push." : relay.status).foregroundStyle(.secondary)
-                Button(relay.configured ? "Загрузить настройки Firebase" : "Подключить Firebase", systemImage: "doc.badge.plus") {
-                    importingFirebase = true
+                if relay.hasActiveTicket {
+                    Label("Relay подключён", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green).font(.headline)
+                    if needsCompanion {
+                        Text("Чтобы получать пуши, создайте спутник Submarine Push на экране «Домой» и разрешите ему уведомления.")
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button { showCompanionSetup = true } label: {
+                            Label("Создать спутник Submarine Push", systemImage: "plus.app.fill")
+                        }
+                        .buttonStyle(OceanProminentActionStyle())
+                    } else if !remoteWake {
+                        Text("Чтобы получать пуши, включите фоновую доставку.").foregroundStyle(.secondary)
+                    } else if relay.registered {
+                        Label(relay.webCompanion ? "Спутник зарегистрирован в Relay" : "Relay подтвердил токен iOS",
+                              systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    } else {
+                        Text(relay.webCompanion ? relay.webSetupStatus : relay.status).foregroundStyle(.secondary)
+                    }
+                    DisclosureGroup("Расширенные настройки", isExpanded: $showAdvancedRelaySettings) {
+                        relaySetupButtons
+                    }
+                } else {
+                    Text(relay.ticketExpired ? "Срок действия билета Relay истёк. Замените билет." : relay.status)
+                        .foregroundStyle(.secondary)
+                    relaySetupButtons
                 }
-                Button(relay.paired ? "Заменить билет Relay" : "Ввести билет Relay", systemImage: "link") {
-                    ticket = ""
-                    showPairing = true
-                }
-                .disabled(!relay.configured || relay.busy)
                 if !relay.paired, relay.configured {
                     if relay.pairingWaiting {
                         if let enrollment = relay.signedEnrollment {
@@ -498,7 +550,19 @@ struct PushNotificationSettings: View {
                     }
                     if !relay.pairingStatus.isEmpty { Text(relay.pairingStatus).foregroundStyle(.secondary) }
                 }
-                if remoteWake && relay.paired && (relay.webCompanion || PushNotifications.nativeAPNSEnabled) {
+                if relay.webConnected {
+                    Button("Обновить значок спутника", systemImage: "arrow.clockwise") {
+                        relay.resendWebBadge()
+                    }
+                    if relay.badgeSendFailed {
+                        Text("Не удалось отправить счётчик в Relay. Повторите попытку.").foregroundStyle(.red)
+                    } else if let count = relay.sentBadge {
+                        Text("Счётчик отправлен в Relay: \(count)").foregroundStyle(.secondary)
+                    }
+                    Text("В iOS откройте «Настройки» → «Уведомления» → «Submarine Push» и включите «Наклейки» (или «Значки»).")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                if remoteWake && relay.hasActiveTicket && (relay.webCompanion || PushNotifications.nativeAPNSEnabled) {
                     Button("Повторить подключение Firebase и Relay", systemImage: "arrow.clockwise") {
                         push.retryRelayRegistration()
                     }
@@ -508,6 +572,14 @@ struct PushNotificationSettings: View {
             }
             if !compact { DiskBackgroundSettings() }
 
+        }
+        .sheet(isPresented: $showCompanionSetup) {
+            NavigationStack {
+                WebCompanionSettings()
+                    .navigationTitle("Submarine Push")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .modifier(SettingsBackButton(close: { showCompanionSetup = false }))
+            }
         }
         .sheet(isPresented: $showContactExchange) {
             if let cloud { PublicContactManagementView(cloud: cloud) }
@@ -560,8 +632,44 @@ struct PushNotificationSettings: View {
 }
 
 
+struct CheckSubmarineDiskIntent: AppIntent {
+    static let title: LocalizedStringResource = "Проверить Яндекс Диск"
+    static let description = IntentDescription("Проверяет новые сообщения и отправляет очередь Submarine.")
+    static let openAppWhenRun = false
+
+    private struct CheckFailed: LocalizedError {
+        var errorDescription: String? {
+            "Проверка недоступна. Откройте Submarine и проверьте подключение Диска."
+        }
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        let success = await PushNotifications.shared.checkDiskNow()
+        UserDefaults.standard.set(success, forKey: "lastShortcutDiskSuccess")
+        if !success && UserDefaults.standard.bool(forKey: "showShortcutDiskErrors") {
+            throw CheckFailed()
+        }
+        return .result()
+    }
+}
+
+struct SubmarineAppShortcuts: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(intent: CheckSubmarineDiskIntent(),
+                    phrases: ["Проверить сообщения в \(.applicationName)"],
+                    shortTitle: "Проверить Яндекс Диск", systemImageName: "arrow.clockwise")
+    }
+}
+
 struct DiskBackgroundSettings: View {
+    @Environment(\.openURL) private var openURL
+    private func colorsForShortcutStatus(_ success: Bool) -> Color { success ? .secondary : .red }
+    @State private var showShortcutsHelp = false
+    @AppStorage("showShortcutDiskErrors") private var showShortcutDiskErrors = false
+    @AppStorage("lastShortcutDiskSuccess") private var lastShortcutDiskSuccess: Bool?
     @ObservedObject private var push = PushNotifications.shared
+    @State private var diskReady = false
     @AppStorage(DiskBackgroundMode.modeKey) private var mode = DiskBackgroundMode.economical.rawValue
     @AppStorage(DiskBackgroundMode.intervalKey) private var minutes = 15
 
@@ -582,7 +690,25 @@ struct DiskBackgroundSettings: View {
             Button("Проверить Диск сейчас", systemImage: "arrow.clockwise") {
                 Task { await push.checkDiskNow() }
             }
-            .disabled(push.checkingDisk || (try? DiskAccount.load()) == nil)
+            .disabled(push.checkingDisk || !diskReady)
+            DisclosureGroup("Проверка по расписанию через «Команды»", isExpanded: $showShortcutsHelp) {
+                Toggle("Сообщать об ошибках проверки", isOn: $showShortcutDiskErrors)
+                if let lastShortcutDiskSuccess {
+                    Text(lastShortcutDiskSuccess ? "Последний запуск через «Команды» завершён" : "Последняя проверка через «Команды» не выполнена")
+                        .font(.footnote).foregroundStyle(colorsForShortcutStatus(lastShortcutDiskSuccess))
+                }
+                Text("1. Откройте «Команды» → «Автоматизация» → «+» → «Время суток». Выберите время, «Ежедневно» и «Запускать немедленно». Если доступно, выключите уведомление о запуске.")
+                Text("2. Создайте автоматизацию и добавьте действие Submarine → «Проверить Яндекс Диск». Сохраните и проверьте запуск вручную.")
+                Text("3. Для нескольких проверок создайте отдельную автоматизацию на каждое время. iOS может ограничить работу при блокировке или после принудительного закрытия приложения.")
+                Button("Открыть «Команды»", systemImage: "arrow.up.forward.app") {
+                    openURL(URL(string: "shortcuts://")!) { accepted in
+                        if !accepted { openURL(URL(string: "https://apps.apple.com/app/id1462947752")!) }
+                    }
+                }
+                Button("«Команды» в App Store", systemImage: "square.and.arrow.down") {
+                    openURL(URL(string: "https://apps.apple.com/app/id1462947752")!)
+                }
+            }
             if let date = push.lastDiskCheck {
                 LabeledContent("Последняя проверка", value: date.formatted(date: .numeric, time: .shortened))
             }
@@ -593,6 +719,7 @@ struct DiskBackgroundSettings: View {
                  ? "Submarine запрашивает проверку после выбранной паузы. Момент запуска определяет iOS."
                  : "Проверка выполняется при открытии приложения, по кнопке или по входящему пуш-сигналу.")
         }
+        .task { diskReady = (try? DiskAccount.load()) != nil }
         .onChange(of: mode) { push.scheduleRefresh(replace: true) }
         .onChange(of: minutes) { push.scheduleRefresh(replace: true) }
     }
@@ -608,6 +735,7 @@ struct WebCompanionSettings: View {
     @State private var codeExpires: Date?
     @State private var showCode = true
     @State private var showRelay = false
+    @State private var preparing = false
 
     var body: some View {
         OceanSettingsForm {
@@ -626,21 +754,28 @@ struct WebCompanionSettings: View {
                 TextField("HTTPS-адрес спутника", text: $site)
                     .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                 Button {
-                    guard let address = IOSPushRelay.companionSite(site) else { return }
-                    do {
-                        let code = try relay.createCompanionCode(site: address)
-                        companionCode = code
-                        codeExpires = relay.pendingCompanionCode(site: address)?.expires
-                        showCode = true
-                        copyCompanionCode()
-                        error = ""
-                        openURL(address)
-                    } catch {
-                        self.error = "Не удалось подготовить код подключения. Проверьте профиль Submarine."
+                    guard !preparing, let address = IOSPushRelay.companionSite(site) else { return }
+                    preparing = true
+                    error = ""
+                    Task {
+                        defer { preparing = false }
+                        do {
+                            let pending = try await relay.createCompanionCode(site: address)
+                            companionCode = pending.code
+                            codeExpires = pending.expires
+                            showCode = true
+                            copyCompanionCode()
+                            openURL(address)
+                        } catch {
+                            self.error = "Не удалось подготовить код подключения. Проверьте профиль Submarine."
+                        }
                     }
-                } label: { Label("Создать PWA-спутник Submarine Push", systemImage: "plus.app.fill") }
+                } label: {
+                    if preparing { ProgressView("Готовим код подключения…") }
+                    else { Label("Создать PWA-спутник Submarine Push", systemImage: "plus.app.fill") }
+                }
                 .buttonStyle(OceanProminentActionStyle())
-                .disabled(IOSPushRelay.companionSite(site) == nil)
+                .disabled(preparing || IOSPushRelay.companionSite(site) == nil)
                 if IOSPushRelay.companionSite(site) == nil {
                     Text("Вставьте адрес опубликованного сайта Submarine Push. Адрес задаётся один раз.").font(.footnote).foregroundStyle(.secondary)
                 }
@@ -658,10 +793,17 @@ struct WebCompanionSettings: View {
                 if !error.isEmpty { Text(error).foregroundStyle(.red) }
             }
             Section("Сервер уведомлений") {
-                Text(relay.status).foregroundStyle(.secondary)
-                if !relay.paired {
+                if relay.hasActiveTicket {
+                    Label("Relay подключён", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    if !relay.webCompanion {
+                        Text("Для получения пушей завершите установку спутника на экране «Домой».").foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text(relay.ticketExpired ? "Срок действия билета Relay истёк. Замените билет." : relay.status)
+                        .foregroundStyle(.secondary)
                     Button("Подключить Firebase и Relay", systemImage: "link") { showRelay = true }
-                } else if relay.webCompanion {
+                }
+                if relay.hasActiveTicket && relay.webCompanion {
                     Button("Проверить регистрацию спутника", systemImage: "arrow.clockwise") { relay.submitIfReady(force: true) }
                 }
             }

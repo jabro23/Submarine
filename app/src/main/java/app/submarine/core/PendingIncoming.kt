@@ -94,11 +94,11 @@ internal class PendingIncomingMessages(private val scope:CoroutineScope) {
             synchronized(this@PendingIncomingMessages) {
                 pending.value=pending.value.map { if(it.chat==hint.chat && it.id==hint.id && !it.confirmed) it.copy(visible=true) else it }
             }
-            delay(14_300)
+            delay(if(hint.attachment) 14_300 else 89_300)
             synchronized(this@PendingIncomingMessages) {
                 pending.value=pending.value.map { if(it.chat==hint.chat && it.id==hint.id) it.copy(failed=true) else it }
             }
-            delay(105_000)
+            delay(if(hint.attachment) 105_000 else 30_000)
             synchronized(this@PendingIncomingMessages) {
                 pending.value=pending.value.filterNot { it.chat==hint.chat && it.id==hint.id }
                 timers.remove(key)

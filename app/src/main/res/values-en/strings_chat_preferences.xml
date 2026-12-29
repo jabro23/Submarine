@@ -74,6 +74,7 @@
     <string name="group_proposal_revoked">Invitation revoked</string>
     <string name="group_proposal_notification">Suggested inviting %1$s</string>
     <string name="pending_message_loading">Receiving message…</string>
+    <string name="incoming_sync_label">Sync</string>
     <string name="receiving_attachment">Receiving attachment…</string>
     <string name="pending_message_failed">Message still unavailable</string>
     <string name="pending_message_retry">Retry</string>
@@ -148,4 +149,8 @@
     <string name="group_no_admin_relay_router">The router bot does not support disabling admin relay for this profile.</string>
     <string name="group_no_admin_relay_public_file">Public file links are unavailable in this mode. Attach the file as an encrypted attachment.</string>
     <string name="other_conversations_unread">Unread messages in other chats: %1$d</string>
+    <string name="open_keyboard_on_reply">Open keyboard when replying</string>
+    <string name="message_menu">Message menu</string>
+    <string name="message_menu_classic">Classic</string>
+    <string name="message_menu_focus">Zoom and blur</string>
 </resources>

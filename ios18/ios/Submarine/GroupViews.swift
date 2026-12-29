@@ -77,6 +77,7 @@ struct GroupChatView: View {
     let showsBack: Bool
     let onClose: () -> Void
     @ObservedObject var cloud: CloudSession
+    let direct: DirectMessages
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSize
@@ -89,7 +90,9 @@ struct GroupChatView: View {
     @AppStorage("deliveryStyle") private var deliveryStyle = DeliveryStyle.bubbles.rawValue
     @State private var choosingMacros = false
     @State private var composerInput = ComposerInputSize()
+    @State private var inputHeight = ComposerInputSize().height
     @AppStorage("showAttachmentButton") private var showAttachment = true
+    @AppStorage("openKeyboardOnReply") private var openKeyboardOnReply = true
     @AppStorage("attachmentPlacement") private var attachmentPlacement = AttachmentPlacement.insideInput.rawValue
     @AppStorage("previewHeldVoice") private var previewHeldVoice = true
     @AppStorage("previewHeldCircle") private var previewHeldCircle = true
@@ -109,6 +112,7 @@ struct GroupChatView: View {
     @State private var groupAvatarImage: UIImage?
     @State private var groupWallpaperImage: UIImage?
     @State private var messages: [GroupMessage] = []
+    @State private var arrivals = ConversationArrivals()
     @State private var deliveryPackets: [String: [GroupDeliveryPacket]] = [:]
     @ObservedObject private var ygg = YggMessages.shared
     @State private var limit = 50
@@ -116,6 +120,10 @@ struct GroupChatView: View {
     @State private var draft = ""
     @State private var previousDraft: String?
     @AppStorage("showDirectDelivery") private var showDirectDelivery = true
+    @AppStorage("showTransportNotices") private var showTransportNotices = false
+    @AppStorage("bubbleStyle") private var bubbleStyle = "round"
+    @AppStorage("showEachMessageTime") private var showEachTime = true
+    @AppStorage("separateReactions") private var separateReactions = true
     @State private var pendingBookmark: ConversationResume.Bookmark?
     @State private var resumeSavedOnExit = false
     @State private var positionBookmark: ConversationResume.Bookmark?
@@ -148,6 +156,7 @@ struct GroupChatView: View {
     @State private var circleScrollInProgress = false
     @State private var scrollingHistory = false
     @State private var atChatEnd = true
+    @State private var historyFade: CGFloat = 0
     @State private var historyTailVisible = false
     @State private var atExactChatEnd = true
     @State private var followingEnd = true
@@ -167,15 +176,15 @@ struct GroupChatView: View {
     @State private var video: ChatVideo?
     @State private var sharedAttachment: OpenedAttachment?
     @State private var albumPreview: AlbumPreview?
+    @State private var albumReactionIDs: [String] = []
     @State private var reaction: GroupMessage?
+    @State private var messageMenu: GroupMessage?
     @State private var selected = Set<String>()
     @State private var showBatchForward = false
     @State private var showBatchDelete = false
     @State private var glass = ConversationGlass()
     @Environment(\.conversationBottomInset) private var bottomInset
-    @State private var measuredComposerHeight: CGFloat = 62
-    @State private var composerResizeUntil = Date.distantPast
-    @State private var composerHeightMeasured = false
+    @State private var composerAccessoryHeight: CGFloat = 0
     @State private var chatHeaderHeight: CGFloat = 56
 
     private var holiday = HolidayPreferences()
@@ -184,7 +193,8 @@ struct GroupChatView: View {
 
     private let resumeKey: String
 
-    init(id: String, showsBack: Bool, onClose: @escaping () -> Void, cloud: CloudSession) {
+    init(id: String, showsBack: Bool, onClose: @escaping () -> Void, cloud: CloudSession, direct: DirectMessages) {
+        self.direct = direct
         self.id = id
         self.showsBack = showsBack
         self.onClose = onClose
@@ -218,7 +228,8 @@ struct GroupChatView: View {
                     GeometryReader { viewport in
                         history(layout: ConversationHistoryLayout(viewportHeight: viewport.size.height,
                                                                   headerHeight: chatHeaderHeight,
-                                                                  composerHeight: selected.isEmpty ? composerHeight : 0))
+                                                                  composerHeight: selected.isEmpty ? composerHeight : 0,
+                                                                  counterCount: selected.isEmpty ? (unseenOffscreen.isEmpty ? 0 : 1) + (receivedAttachments.isEmpty ? 0 : 1) : 0))
                     }
                 }
             } else {
@@ -231,6 +242,7 @@ struct GroupChatView: View {
                 ConversationJumpButtons(showLatest: showsLatestJump,
                                         unread: unreadOffscreenCount,
                                         reactions: unseenOffscreen.count, jumpToLatest: { jumpToLatest() }, jumpToReaction: revealReaction, attachments: receivedAttachments.count, jumpToAttachment: revealAttachment, jumpToUnread: revealUnread)
+                    .allowsHitTesting(reaction == nil)
                     .padding(.trailing, 14).padding(.bottom, composerHeight + 10)
             }
         }
@@ -246,7 +258,7 @@ struct GroupChatView: View {
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chatHeaderHeight = $0 }
             .oceanNoticeOverlay(gap: transportGap) {
-                if selected.isEmpty && showDiskRoute {
+                if selected.isEmpty && showTransportNotices && showDiskRoute {
                     Label("через Яндекс Диск", systemImage: "externaldrive")
                         .font(colors.font(.caption, weight: .medium))
                         .padding(.horizontal, 12).padding(.vertical, 7)
@@ -277,7 +289,6 @@ struct GroupChatView: View {
                         .transition(reduceMotion ? .opacity : .emojiPanel)
                     }
                     composer
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { updateComposerHeight($0) }
                 }
                 .offset(y: composerDrop)
             }
@@ -318,11 +329,17 @@ struct GroupChatView: View {
                                           bottomInset: selected.isEmpty ? composerHeight : 0))
         .task(id: group.map { !$0.invited && !$0.closed }) {
             guard let group, !group.invited, !group.closed else { return }
-            showDiskRoute = true
+            showDiskRoute = showTransportNotices
             do { try await Task.sleep(for: .seconds(3.2)) } catch { return }
             withAnimation(.easeOut(duration: 0.18)) { showDiskRoute = false }
         }
+        .onChange(of: reply?.id) { _, target in
+            guard target != nil, openKeyboardOnReply else { return }
+            emoji = false
+            composerFocused = true
+        }
         .onChange(of: composerFocused) { if composerFocused { emoji = false } }
+        .preference(key: PetsHidden.self, value: circle != nil || circleHold != nil)
         .onAppear { resumeSavedOnExit = false }
         .onDisappear {
             if !resumeSavedOnExit { persistResume() }
@@ -401,7 +418,7 @@ struct GroupChatView: View {
         }
         .sheet(isPresented: $recordVoice) { VoiceCapture { file = $0 } }
         .sheet(item: $sharedAttachment) { AttachmentShareSheet(file: $0) }
-        .fullScreenCover(item: $albumPreview) { AlbumViewer(album: $0) }
+        .fullScreenCover(item: $albumPreview) { AlbumViewer(album: $0, cloud: cloud) }
         .fullScreenCover(isPresented: $recordCircle) {
             CircleCamera(autoStart: false) { url in
                 recordCircle = false
@@ -459,11 +476,44 @@ struct GroupChatView: View {
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Готово") { showPins = false } } }
             }
         }
-        .sheet(item: $reaction) { message in
+        .sheet(item: $messageMenu) { item in
+            NavigationStack {
+                OceanSettingsForm {
+                    if !item.deleted {
+                    Section("Реакции") {
+                        ScrollView(.horizontal) {
+                            HStack {
+                                ForEach(ChatEvent.reactions, id: \.self) { mark in
+                                    Button {
+                                        action("react", value: mark, author: item.id)
+                                        messageMenu = nil
+                                    } label: { ReactionChoice(emoji: mark) }
+                                        .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                    }
+                    Section { messageActions(item, own: item.line.author == cloud.identityID) }
+                }
+                .navigationTitle("Сообщение")
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Готово") { messageMenu = nil } } }
+            }.presentationDetents([.medium, .large])
+        }
+        .sheet(item: $reaction, onDismiss: { albumReactionIDs = [] }) { message in
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 44))]) {
                     ForEach(ChatEvent.reactions, id: \.self) { emoji in
-                        Button(emoji) { action("react", value: emoji, author: message.id); reaction = nil }
+                        Button {
+                            if albumReactionIDs.isEmpty { action("react", value: emoji, author: message.id) }
+                            else {
+                                perform {
+                                    guard let own = cloud.identityID else { throw ImportError.invalid }
+                                    try cloud.localChange { try $0.reactToGroupAlbum(id, ids: albumReactionIDs, own: own, name: profileName, emoji: emoji) }
+                                }
+                            }
+                            reaction = nil
+                        } label: { ReactionChoice(emoji: emoji) }
                             .font(.title2).frame(width: 44, height: 44)
                     }
                 }.padding(16)
@@ -508,14 +558,29 @@ struct GroupChatView: View {
     }
 
     private var selectionHeader: some View {
-        HStack {
+        HStack(spacing: 6) {
             headerButton("Снять выделение", symbol: "xmark") { selected.removeAll() }
-            Text("Выбрано \(selected.count)").font(colors.font(.headline))
-            Spacer()
-            headerButton("Переслать выбранное", symbol: "arrowshape.turn.up.right") { showBatchForward = true }
-            headerButton("Удалить выбранное", symbol: "trash") { showBatchDelete = true }
+                .oceanGlass(in: Circle(), tint: colors.raised, role: .control)
+            ScrollView(.horizontal) {
+                HStack(spacing: 4) {
+                    Text("Выбрано \(selected.count)").font(colors.font(.headline)).lineLimit(1)
+                    if selected.count == 1, let target = messages.first(where: { selected.contains($0.id) && !$0.deleted }) {
+                        headerButton("Ответить", symbol: "arrowshape.turn.up.left") {
+                            selected.removeAll()
+                            editing = nil
+                            reply = target
+                        }
+                    }
+                    headerButton("Переслать выбранное", symbol: "arrowshape.turn.up.right") { showBatchForward = true }
+                    headerButton("Удалить выбранное", symbol: "trash") { showBatchDelete = true }
+                }
+                .padding(.leading, 10)
+                .oceanGlass(in: Capsule(), tint: colors.raised, role: .control)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: selected.count)
+            }
+            .scrollIndicators(.hidden)
         }
-        .padding(.horizontal, 8).padding(.bottom, 6)
+        .padding(.horizontal, 4).padding(.vertical, 2)
     }
 
     private func toggleSelection(_ id: String) {
@@ -603,6 +668,12 @@ struct GroupChatView: View {
                 Image(uiImage: avatar).resizable().scaledToFill()
             } else { Image(systemName: "person.2.fill").font(.caption).foregroundStyle(colors.accent) }
         }.frame(width: 34, height: 34).background(colors.avatarSurface, in: Circle()).clipShape(Circle())
+            .overlay {
+                let peers = group?.members.subtracting([cloud.identityID ?? ""]) ?? []
+                if !showTransportNotices {
+                    GroupConnectionRing(peers: peers, direct: direct, ygg: ygg)
+                }
+            }
     }
 
     private func groupDecoration(_ eventID: String?, maximumSize: Int) async -> UIImage? {
@@ -638,8 +709,21 @@ struct GroupChatView: View {
             Text(invitationStatus(group))
                 .foregroundStyle(colors.secondary)
             if !group.requested {
-                Button("Вступить") { action("join") }.buttonStyle(.borderedProminent)
-                Button("Отклонить", role: .destructive) { action("declineInvite"); if error.isEmpty { onClose() } }
+                VStack(spacing: 12) {
+                    Button("Вступить") { action("join") }
+                        .buttonStyle(OceanProminentActionStyle())
+                    Button("Отклонить", role: .destructive) {
+                        action("declineInvite")
+                        if error.isEmpty { onClose() }
+                    }
+                    .buttonStyle(.plain)
+                    .font(colors.font(.subheadline, weight: .semibold))
+                    .foregroundStyle(colors.foreground)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(colors.raised, in: RoundedRectangle(cornerRadius: 12))
+                }
+                .frame(maxWidth: 260)
+                .padding(.top, 8)
             } else { ProgressView() }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -650,19 +734,25 @@ struct GroupChatView: View {
 
     private var showsLatestJump: Bool {
         pendingBookmark == nil && (!messages.isEmpty || !contactApplicants.isEmpty)
-            && (historyThrough != .max || (historyCanScroll && !atChatEnd && !historyTailVisible))
+            && (historyThrough != .max || (!followingEnd && historyCanScroll && !atChatEnd && !historyTailVisible))
     }
 
     private var visibleNewestUnread: GroupMessage? {
-        guard scenePhase == .active, historyThrough == .max, pendingBookmark == nil, (atExactChatEnd || historyTailVisible),
+        guard reaction == nil, messageMenu == nil, scenePhase == .active, historyThrough == .max, pendingBookmark == nil,
+              (atExactChatEnd || historyTailVisible), unreadJumpCount > 0,
               !circleScrollInProgress, selected.isEmpty, video == nil, circle == nil,
-              let line = messages.last, unreadTarget?.id == line.id, line.line.author != cloud.identityID else { return nil }
+              let line = messages.last, !checkedIncoming.contains(line.id), !line.deleted, line.line.system != true,
+              line.line.author != cloud.identityID else { return nil }
         return line
     }
 
     private var unreadOffscreenCount: Int {
+        // A pending read receipt must not replace the down arrow with an up arrow during a jump.
+        guard !followingEnd || historyThrough != .max else { return 0 }
         guard let target = unreadTarget, unreadJumpCount > 0 else { return 0 }
-        if visibleNewestUnread?.id == target.id || rowVisibility.containsForReaction(target.id) { return 0 }
+        if unreadJumpCount == 1 && (visibleNewestUnread?.id == target.id || rowVisibility.containsForReaction(target.id)) {
+            return 0
+        }
         return unreadJumpCount
     }
 
@@ -686,14 +776,14 @@ struct GroupChatView: View {
         incomingTransfers.seen(chat: id, id: target.id)
     }
 
-    private func historyRow(_ line: GroupMessage, reactionToken: String?) -> some View {
+    private func historyRow(_ line: GroupMessage, mark: HistorySeries.Mark, reactionToken: String?) -> some View {
         let token = line.line.author == cloud.identityID ? reactionToken : (checkedIncoming.contains(line.id) ? nil : line.id)
-        return message(line)
+        return message(line, mark: mark)
             .historySearchHighlight(revealedSearchHit?.id == line.id, tint: colors.accent)
             .conversationRefraction(enabled: line.line.attachment == nil)
             .id(line.id)
             .chatVisibleRead(token: token,
-                settled: !scrollingHistory && selected.isEmpty && circle == nil && video == nil,
+                settled: reaction == nil && messageMenu == nil && !circleScrollInProgress && selected.isEmpty && circle == nil && video == nil,
                 topInset: chatHeaderHeight, bottomInset: selected.isEmpty ? composerHeight : 0,
                 observe: { showing in
                     rowVisibility.setVisible(showing, id: line.id, hasPendingReaction: reactionToken != nil || !checkedIncoming.contains(line.id))
@@ -719,7 +809,13 @@ struct GroupChatView: View {
     private func openAlbum(_ messages: [GroupMessage], at id: String) {
         let photos = messages.compactMap { item -> AlbumPreviewPhoto? in
             guard !item.deleted, let reference = item.line.attachment, let packet = item.packet else { return nil }
-            return AlbumPreviewPhoto(id: item.id, reference: reference) {
+            return AlbumPreviewPhoto(id: item.id, reference: reference, state: {
+                guard let own = cloud.identityID, let current = try cloud.store?.groupMessage(self.id, item.id) else { return (false, false) }
+                return (current.reactions[own]?.contains("❤️") == true, false)
+            }, heart: {
+                guard let own = cloud.identityID else { throw ImportError.invalid }
+                try cloud.localChange { store in try store.reactToGroupAlbum(self.id, ids: [item.id], own: own, name: profileName, emoji: "❤️") }
+            }, bookmark: nil) {
                 try await cloud.store?.attachmentForPreview(eventID: packet, reference: reference)
             }
         }
@@ -727,13 +823,43 @@ struct GroupChatView: View {
         albumPreview = AlbumPreview(photos: photos, selected: id)
     }
 
+    private func albumMarks(_ marks: [String: Set<String>], ids: [String], tint: Color, separate: Bool, individualPhoto: Bool = false) -> some View {
+        let participants = marks.reduce(into: [String: [String]]()) { result, entry in
+            let actor = entry.key
+            let name = actor == cloud.identityID ? "Вы" : group?.name(actor) ?? String(actor.prefix(8))
+            for mark in entry.value { result[mark, default: []].append(name) }
+        }
+        return HistoryReactions(emoji: marks.values.flatMap { $0 }.sorted(), tint: tint, separate: separate,
+                                individualPhoto: individualPhoto, participants: participants, inAlbumFooter: !individualPhoto) { mark in
+            perform {
+                guard let own = cloud.identityID else { throw ImportError.invalid }
+                try cloud.localChange { store in try store.reactToGroupAlbum(id, ids: ids, own: own, name: profileName, emoji: mark) }
+            }
+        }
+    }
+
     private func albumRow(_ row: AlbumHistoryRow<GroupMessage>, reactionTokens: [String: String]) -> some View {
         let first = row.items[0]
+        let active = row.items.filter { !$0.deleted }
+        let common = AlbumReactions.common(active.map { $0.reactions })
+        let tint = first.line.author == cloud.identityID ? colors.outgoing : colors.surface
         let own = first.line.author == cloud.identityID
         return ConversationPhotoAlbum(id: row.id, items: row.items, outgoing: own,
-                                      date: Date(timeIntervalSince1970: Double(row.items.last!.line.time) / 1000),
-                                      canReply: selected.isEmpty && editing == nil,
-                                      isDeleted: { $0.deleted }, reply: { reply = $0; composerFocused = true }) {
+                                      date: Date(timeIntervalSince1970: Double(first.line.time) / 1000),
+                                      selectReaction: {
+            guard let target = active.first else { return }
+            albumReactionIDs = active.map(\.id)
+            reaction = target
+        }, reactions: {
+            albumMarks(common, ids: active.map(\.id), tint: tint, separate: false)
+        }, footer: {
+            if own {
+                if showDirectDelivery { HistoryRouteMarks(routes: row.items.flatMap { groupDeliveryRoutes($0) }) }
+                DeliveryMark(stage: albumDeliveryStage(row.items.map { groupDeliveryStage($0) }),
+                             style: DeliveryStyle(rawValue: deliveryStyle) ?? .bubbles, showDirect: showDirectDelivery)
+            }
+        }, canReply: selected.isEmpty && editing == nil,
+                                      isDeleted: { $0.deleted }, reply: { reply = $0 }) {
             if !own { Text(first.line.name).font(colors.font(.caption, weight: .semibold)).foregroundStyle(colors.accent) }
             if let quoted = first.reply { Text(quoted.excerpt.isEmpty ? quoted.attachmentName : quoted.excerpt).font(.caption).foregroundStyle(colors.secondary) }
         } tile: { item in
@@ -748,11 +874,19 @@ struct GroupChatView: View {
                         if !selected.isEmpty { toggleSelection(item.id) }
                         else { openAlbum(row.items, at: item.id) }
                     }
-                    if item.id != first.id, !item.line.text.isEmpty { Text(item.line.text).font(.caption) }
-                    let reactions = Set(item.reactions.values.flatMap { $0 })
-                    if !reactions.isEmpty { Text(reactions.sorted().joined(separator: " ")).font(.caption) }
+                    .overlay(alignment: .bottomTrailing) {
+                        let individual = item.reactions.reduce(into: [String: Set<String>]()) { result, entry in
+                            let remaining = Set(entry.value).subtracting(common[entry.key] ?? [])
+                            if !remaining.isEmpty { result[entry.key] = remaining }
+                        }
+                        if !individual.isEmpty {
+                            albumMarks(individual, ids: [item.id], tint: tint, separate: false, individualPhoto: true).padding(5)
+                        }
+                    }
+                    if item.id != first.id && !item.line.text.isEmpty {
+                        Text(item.line.text).font(.caption)
+                    }
                 }
-                if own { groupDeliveryFooter(item) }
             }
             .overlay(alignment: .topTrailing) {
                 if selected.contains(item.id) { Image(systemName: "checkmark.circle.fill").foregroundStyle(colors.accent).padding(4) }
@@ -760,7 +894,7 @@ struct GroupChatView: View {
             .onLongPressGesture { toggleSelection(item.id) }
             .contextMenu { messageActions(item, own: own) }
             .historySearchHighlight(revealedSearchHit?.id == item.id, tint: colors.accent)
-            .chatVisibleRead(token: token, settled: !scrollingHistory && selected.isEmpty && circle == nil && video == nil,
+            .chatVisibleRead(token: token, settled: reaction == nil && messageMenu == nil && !circleScrollInProgress && selected.isEmpty && circle == nil && video == nil,
                 topInset: chatHeaderHeight, bottomInset: composerHeight, observe: { visible in
                     rowVisibility.setVisible(visible, id: item.id, hasPendingReaction: reactionTokens[item.id] != nil || !checkedIncoming.contains(item.id))
                     if visible { incomingTransfers.seen(chat: id, id: item.id) }
@@ -787,26 +921,15 @@ struct GroupChatView: View {
         }
     }
 
-    private func groupDeliveryRoute(_ item: GroupMessage) -> MessageTransportIndicator? {
+    private func groupDeliveryRoutes(_ item: GroupMessage) -> [String] {
         let packets = deliveryPackets[item.id] ?? []
-        var routes = Set(packets.compactMap(\.route))
-        if packets.isEmpty { routes = item.deliveryRoutes ?? [] }
-        if packets.contains(where: { $0.route == nil && ygg.sending.contains($0.id) }) { routes.insert("yggdrasil") }
-        guard routes.count == 1, let route = routes.first else { return nil }
-        switch route {
-        case "yggdrasil": return .yggdrasil
-        case "webrtc": return .direct
-        case "disk": return .disk
-        default: return nil
-        }
+        let routes = packets.compactMap(\.route)
+        return routes.isEmpty ? (item.deliveryRoutes ?? []).sorted() : routes
     }
 
-    private func groupDeliveryFooter(_ item: GroupMessage) -> some View {
+    private func groupDeliveryFooter(_ item: GroupMessage, routes: [String]? = nil) -> some View {
         HStack(spacing: 4) {
-            if showDirectDelivery {
-                Group { if let route = groupDeliveryRoute(item) { route } else { Color.clear } }
-                    .frame(width: 14, height: 14)
-            }
+            if showDirectDelivery, !(routes ?? groupDeliveryRoutes(item)).isEmpty { HistoryRouteMarks(routes: routes ?? groupDeliveryRoutes(item)) }
             DeliveryMark(stage: groupDeliveryStage(item),
                          style: DeliveryStyle(rawValue: deliveryStyle) ?? .bubbles, showDirect: showDirectDelivery)
         }
@@ -815,142 +938,162 @@ struct GroupChatView: View {
 
     private func history(layout: ConversationHistoryLayout) -> some View {
         let reactionTokens = Dictionary(reactionTargets.map { ($0.id, $0.reaction) }, uniquingKeysWith: { first, _ in first })
-        return ScrollView {
-            LazyVStack(spacing: 7) {
-                if hasOlder, let oldest = messages.first {
-                    ConversationOlderPage(version: cloud.version, fetch: {
-                        try cloud.store?.groupMessages(id, limit: 51, before: oldest) ?? []
-                    }, insert: prependOlder, report: { error = $0.localizedDescription })
-                    .id("older/\(oldest.id)")
-                }
-                ForEach(timelineRows) { row in
-                    if row.items.count > 1 {
-                        albumRow(row, reactionTokens: reactionTokens).id(row.id)
-                            .trackHistoryPosition(id: row.id, tracker: rowVisibility)
-                    } else if let line = row.items.first {
-                        historyRow(line, reactionToken: reactionTokens[line.id]).id(row.id)
-                            .trackHistoryPosition(id: row.id, tracker: rowVisibility)
-                    }
-                }
-                if historyThrough == .max {
-                    IncomingAttachmentRows(transfers: incomingAttachments)
-                }
-                if historyThrough == .max, let group {
-                    ForEach(contactApplicants, id: \.self) { member in
-                        GroupContactRequestCard(name: group.name(member)) { approved in
-                            try await cloud.sendGroupContact(group, member: member, profileName: profileName,
-                                                             operation: approved ? "contactAccept" : "contactDecline")
+        let rows = timelineRows
+        let marks = HistorySeries.marks(rows.map { row in
+            let item = row.items[0]
+            return HistorySeries(author: item.deleted || item.line.system == true || row.items.count > 1 ? nil : item.line.author,
+                                 time: item.line.time, forwarded: false, routes: groupDeliveryRoutes(item))
+        }, grouping: bubbleStyle == "grouped", eachTime: showEachTime)
+        let byID = Dictionary(uniqueKeysWithValues: zip(rows.map(\.id), marks))
+        let historyEnd = "group/history/end"
+        return ScrollViewReader { reader in
+            ScrollView {
+                VStack(spacing: 0) {
+                    LazyVStack(spacing: 0) {
+                        if hasOlder, let oldest = messages.first {
+                            ConversationOlderPage(version: cloud.version, fetch: {
+                                try cloud.store?.groupMessages(id, limit: 51, before: oldest) ?? []
+                            }, insert: prependOlder, report: { error = $0.localizedDescription })
+                            .id("older/\(oldest.id)")
                         }
-                        .id("contact-request/\(member)")
-                        .transition(.opacity)
+                        ConversationRows(rows: rows) { row in
+                            if row.items.count > 1 {
+                                albumRow(row, reactionTokens: reactionTokens).id(row.id)
+                                    .messageEntrance(row.items.contains { arrivals.contains($0.id) }, gap: row.id == rows.first?.id && !hasOlder ? 0 : 7)
+                                    .trackHistoryPosition(id: row.id, tracker: rowVisibility)
+                            } else if let line = row.items.first {
+                                historyRow(line, mark: byID[row.id] ?? .init(routes: []), reactionToken: reactionTokens[line.id]).id(row.id)
+                                    .messageEntrance(arrivals.contains(line.id), gap: row.id == rows.first?.id && !hasOlder ? 0 : 7)
+                                    .trackHistoryPosition(id: row.id, tracker: rowVisibility)
+                            }
+                        }
+                        if historyThrough == .max {
+                            IncomingAttachmentRows(transfers: incomingAttachments)
+                                .padding(.top, incomingAttachments.isEmpty || rows.isEmpty ? 0 : 7)
+                        }
+                        if historyThrough == .max, let group {
+                            ForEach(contactApplicants, id: \.self) { member in
+                                GroupContactRequestCard(name: group.name(member)) { approved in
+                                    try await cloud.sendGroupContact(group, member: member, profileName: profileName,
+                                                                     operation: approved ? "contactAccept" : "contactDecline")
+                                }
+                                .padding(.top, 7)
+                                .id("contact-request/\(member)")
+                                .transition(.opacity)
+                            }
+                        }
                     }
+                    .scrollTargetLayout()
+                    .observeConversationHistoryTail { historyTailVisible = $0 }
+                    .padding(.horizontal, 12)
+                    .fitConversationHistory(layout, followingEnd: followingEnd && !scrollingHistory)
+                    .environment(\.preparesConversationMedia, !circleScrollInProgress)
+                    .environment(\.conversationMediaViewport, .init(topInset: chatHeaderHeight, bottomInset: selected.isEmpty ? composerHeight : 0))
+                Color.clear.frame(height: 1)
+                    .accessibilityHidden(true)
+                    .id(historyEnd)
                 }
             }
-            .scrollTargetLayout()
-            .observeConversationHistoryTail { historyTailVisible = $0 }
-            .padding(.horizontal, 12)
-            .fitConversationHistory(layout)
-            .environment(\.preparesConversationMedia, !scrollingHistory)
-            .environment(\.conversationMediaViewport, .init(topInset: chatHeaderHeight, bottomInset: selected.isEmpty ? composerHeight : 0))
-        }
-        .task(id: visibleNewestUnread?.id) {
-            guard let expected = visibleNewestUnread else { return }
-            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
-            guard visibleNewestUnread?.id == expected.id else { return }
-            perform { try cloud.markVisibleGroupHistory(id, messages: [expected.id]); checkedIncoming.insert(expected.id) }
-        }
-        .scrollPosition($groupScroll, anchor: followingEnd ? .bottom : .top)
-        .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, value in rowVisibility.scrollY = value }
-        .onChange(of: incomingTransfers.completed[id]) { _, targets in
-            for target in targets ?? [] where rowVisibility.visible.contains(target.id) {
-                incomingTransfers.seen(chat: id, id: target.id)
+            .task(id: visibleNewestUnread?.id) {
+                guard let expected = visibleNewestUnread else { return }
+                do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+                guard visibleNewestUnread?.id == expected.id else { return }
+                readBatch.add(expected.id, id: expected.id) { ids in
+                    perform { try cloud.markVisibleGroupHistory(id, messages: ids); checkedIncoming.formUnion(ids) }
+                }
             }
-        }
-        .task(id: revealedSearchHit?.id) {
-            guard let hit = revealedSearchHit else { return }
-            await Task.yield()
-            guard !Task.isCancelled else { return }
-            let animation: Animation? = reduceMotion ? nil : .easeInOut(duration: 0.22)
-            withAnimation(animation) { groupScroll.scrollTo(id: timelineID(hit.id), anchor: .center) }
-            do { try await Task.sleep(for: .seconds(2)) } catch { return }
-            withAnimation(animation) { revealedSearchHit = nil }
-        }
-        .scrollBounceBehavior(.basedOnSize, axes: .vertical)
-        .task(id: "\(pendingBookmark?.message ?? ""):\(!messages.isEmpty)") {
-            guard let bookmark = pendingBookmark, !messages.isEmpty else { return }
-            guard let destination = messages.first(where: { $0.id == bookmark.message }) ?? messages.last else { return }
-            let target = timelineID(destination.id)
-            followingEnd = false
-            do { try await Task.sleep(for: .milliseconds(70)) } catch { return }
-            groupScroll.scrollTo(id: target, anchor: .top)
-            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-            if let offset = bookmark.viewportOffset, let frame = rowVisibility.rowFrames[target] {
-                groupScroll.scrollTo(y: max(0, rowVisibility.scrollY + frame.minY - CGFloat(offset)))
+            .scrollPosition($groupScroll, anchor: followingEnd ? .bottom : .top)
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, value in rowVisibility.scrollY = value }
+            .onChange(of: incomingTransfers.completed[id]) { _, targets in
+                for target in targets ?? [] where rowVisibility.visible.contains(target.id) {
+                    incomingTransfers.seen(chat: id, id: target.id)
+                }
+            }
+            .task(id: revealedSearchHit?.id) {
+                guard let hit = revealedSearchHit else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                let animation: Animation? = reduceMotion ? nil : .easeInOut(duration: 0.22)
+                withAnimation(animation) { groupScroll.scrollTo(id: timelineID(hit.id), anchor: .center) }
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                withAnimation(animation) { revealedSearchHit = nil }
+            }
+            .scrollBounceBehavior(.basedOnSize, axes: .vertical)
+            .task(id: "\(pendingBookmark?.message ?? ""):\(!messages.isEmpty)") {
+                guard let bookmark = pendingBookmark, !messages.isEmpty else { return }
+                guard let destination = messages.first(where: { $0.id == bookmark.message }) ?? messages.last else { return }
+                let target = timelineID(destination.id)
+                followingEnd = false
                 do { try await Task.sleep(for: .milliseconds(70)) } catch { return }
-            }
-            positionBookmark = .init(message: destination.id, position: destination.line.time, viewportOffset: bookmark.viewportOffset)
-            pendingBookmark = nil
-        }
-        .task(id: endJump) {
-            guard endJump.generation != 0, pendingBookmark == nil, historyThrough == .max,
-                  !messages.isEmpty || !contactApplicants.isEmpty else { return }
-            let request = endJump
-            await Task.yield()
-            guard !Task.isCancelled, followingEnd, request.interruptsScroll || !circleScrollInProgress else { return }
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) {
-                groupScroll.scrollTo(edge: .bottom)
-            }
-        }
-        .simultaneousGesture(DragGesture(minimumDistance: 12, coordinateSpace: .global)
-            .onChanged { gesture in
-                if abs(gesture.translation.height) > abs(gesture.translation.width) {
-                    let location = gesture.location.y
-                    if circleFocus.map({ abs($0 - location) >= 24 }) ?? true { circleFocus = location }
+                groupScroll.scrollTo(id: target, anchor: .top)
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                if let offset = bookmark.viewportOffset, let frame = rowVisibility.rowFrames[target] {
+                    groupScroll.scrollTo(y: max(0, rowVisibility.scrollY + frame.minY - CGFloat(offset)))
+                    do { try await Task.sleep(for: .milliseconds(70)) } catch { return }
                 }
-            })
-        .onScrollPhaseChange { previousPhase, phase, context in
-            scrollingHistory = phase != .idle
-            circleScrollInProgress = phase == .interacting || phase == .decelerating
-            if phase == .interacting { followingEnd = false }
-            if phase == .idle, pendingBookmark == nil {
-                let atEnd = context.geometry.isAtConversationEnd || historyTailVisible
-                if atEnd {
-                    circleFocus = nil
-                    if historyThrough != .max,
-                       previousPhase == .interacting || previousPhase == .decelerating {
-                        jumpToLatest()
-                        return
-                    }
-                    if historyThrough == .max { followingEnd = true }
-                }
-                captureHistoryPosition()
+                positionBookmark = .init(message: destination.id, position: destination.line.time, viewportOffset: bookmark.viewportOffset)
+                pendingBookmark = nil
             }
-        }
-        .onScrollGeometryChange(for: ConversationEndLayout.self) { geometry in
-            ConversationEndLayout(geometry, nearby: 56)
-        } action: { previous, current in
-            if atChatEnd != current.nearEnd { atChatEnd = current.nearEnd }
-            if atExactChatEnd != current.atEnd { atExactChatEnd = current.atEnd }
-            if historyCanScroll != current.canScroll { historyCanScroll = current.canScroll }
-            // Keep following late media layout changes once the composer finishes resizing.
-            if followingEnd, !scrollingHistory, pendingBookmark == nil, historyThrough == .max,
-               !messages.isEmpty, previous.atEnd, current.endOffset > previous.endOffset + 1,
-               !current.atEnd, Date.now >= composerResizeUntil {
+            .task(id: endJump) {
+                guard endJump.generation != 0, pendingBookmark == nil, historyThrough == .max,
+                      !messages.isEmpty || !contactApplicants.isEmpty else { return }
+                let request = endJump
+                guard await request.needsScroll(atEnd: { atExactChatEnd }) else { return }
+                guard !Task.isCancelled, followingEnd, request.interruptsScroll || !circleScrollInProgress else { return }
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) {
-                    groupScroll.scrollTo(edge: .bottom)
+                    reader.scrollTo(historyEnd, anchor: .bottom)
                 }
             }
-        }
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(.bottom, for: .alignment)
-        .defaultScrollAnchor(followingEnd ? .bottom : nil, for: .sizeChanges)
-        .onChange(of: contactApplicants) { previous, current in
-            if historyThrough == .max, pendingBookmark == nil, followingEnd, !circleScrollInProgress,
-               current.contains(where: { !previous.contains($0) }) {
-                endJump.request()
+            .simultaneousGesture(DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                .onChanged { gesture in
+                    if abs(gesture.translation.height) > abs(gesture.translation.width) {
+                        let location = gesture.location.y
+                        if circleFocus.map({ abs($0 - location) >= 24 }) ?? true { circleFocus = location }
+                    }
+                })
+            .onChange(of: composerInput.height) {
+                guard followingEnd, !circleScrollInProgress, pendingBookmark == nil else { return }
+                if !atExactChatEnd { endJump.request(verifyAfterLayout: true) }
             }
+            .onScrollPhaseChange { previousPhase, phase, context in
+                scrollingHistory = phase != .idle
+                circleScrollInProgress = phase == .interacting || phase == .decelerating
+                if phase == .interacting { followingEnd = false }
+                if phase == .idle, pendingBookmark == nil {
+                    let atEnd = context.geometry.isAtConversationEnd || historyTailVisible
+                    if atEnd {
+                        circleFocus = nil
+                        if historyThrough != .max,
+                           previousPhase == .interacting || previousPhase == .decelerating {
+                            jumpToLatest()
+                            return
+                        }
+                        if historyThrough == .max { followingEnd = true }
+                    }
+                    captureHistoryPosition()
+                }
+            }
+            .onScrollGeometryChange(for: ConversationEndLayout.self) { geometry in
+                ConversationEndLayout(geometry, nearby: 56)
+            } action: { _, current in
+                let fade = followingEnd && (!scrollingHistory || endJump.interruptsScroll) ? 0 : current.fade
+                if historyFade != fade { historyFade = fade }
+                if atChatEnd != current.nearEnd { atChatEnd = current.nearEnd }
+                if atExactChatEnd != current.atEnd { atExactChatEnd = current.atEnd }
+                if historyCanScroll != current.canScroll { historyCanScroll = current.canScroll }
+            }
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(.bottom, for: .alignment)
+            .defaultScrollAnchor(followingEnd ? .bottom : nil, for: .sizeChanges)
+            .onChange(of: contactApplicants) { previous, current in
+                if historyThrough == .max, pendingBookmark == nil, followingEnd, !circleScrollInProgress,
+                   current.contains(where: { !previous.contains($0) }) {
+                    endJump.request()
+                }
+            }
+            .oceanScrollBottomFade(depth: layout.fadeDepth * historyFade)
+            .animation(reduceMotion || scrollingHistory ? nil : .easeOut(duration: 0.34), value: historyFade)
         }
-        .oceanScrollBottomFade(depth: layout.fadeDepth)
     }
 
     private func captureHistoryPosition() {
@@ -977,35 +1120,36 @@ struct GroupChatView: View {
         ConversationHistoryLayout.composerDrop(bottomInset: bottomInset, editing: composerFocused)
     }
 
-    private var composerHeight: CGFloat { max(0, measuredComposerHeight - composerDrop) }
-
-    private func updateComposerHeight(_ height: CGFloat) {
-        guard height > 0 else { return }
-        guard composerHeightMeasured else {
-            composerHeightMeasured = true
-            measuredComposerHeight = height
-            return
-        }
-        guard abs(measuredComposerHeight - height) >= 0.5 else { return }
-        if historyThrough == .max, pendingBookmark == nil, !scrollingHistory, atChatEnd {
-            followingEnd = true
-        }
-        if !reduceMotion { composerResizeUntil = .now.addingTimeInterval(0.25) }
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
-            measuredComposerHeight = height
-        }
+    private var composerHeight: CGFloat {
+        max(0, inputHeight + 18 + composerAccessoryHeight - composerDrop)
     }
 
     private func resizeComposerInput(to next: ComposerInputSize) {
         guard next != composerInput else { return }
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
-            composerInput = next
+        if !circleScrollInProgress && (atChatEnd || historyTailVisible) && pendingBookmark == nil {
+            followingEnd = true
+        }
+        composerInput = next
+    }
+
+    private func animateInputHeight() async {
+        let start = inputHeight
+        let target = composerInput.height
+        guard !reduceMotion, start != target else { inputHeight = target; return }
+        let clock = ContinuousClock()
+        let begin = clock.now
+        while !Task.isCancelled {
+            let elapsed = begin.duration(to: clock.now).components
+            let time = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+            let t = min(1, time / 0.18)
+            inputHeight = start + (target - start) * t * t * (3 - 2 * t)
+            if t >= 1 { return }
+            do { try await Task.sleep(for: .milliseconds(12)) } catch { return }
         }
     }
 
     private func jumpToLatest(sending: Bool = false) {
-        let stayingAtEnd = sending && historyThrough == .max && pendingBookmark == nil
-            && (followingEnd || atChatEnd || historyTailVisible) && !circleScrollInProgress
+        let alreadyAtEnd = sending && historyThrough == .max && (atExactChatEnd || historyTailVisible) && !circleScrollInProgress
         followingEnd = true
         pendingBookmark = nil
         positionBookmark = nil
@@ -1014,9 +1158,9 @@ struct GroupChatView: View {
             if !waitingForLatest { limit = 50 }
         }
         waitingForLatest = false
-        load(keepingPosition: false, animateChanges: !stayingAtEnd)
-        if stayingAtEnd { groupScroll.scrollTo(edge: .bottom) }
-        else { endJump.request(interruptingScroll: true) }
+        revealedSearchHit = nil
+        load(keepingPosition: false, sending: sending)
+        if !alreadyAtEnd { endJump.request(interruptingScroll: true, verifyAfterLayout: sending) }
     }
 
     private func revealSearchSelection() {
@@ -1046,7 +1190,7 @@ struct GroupChatView: View {
         }
     }
 
-    private func message(_ item: GroupMessage) -> some View {
+    private func message(_ item: GroupMessage, mark: HistorySeries.Mark) -> some View {
         let line = item.line
         let own = line.author == cloud.identityID
         return Group {
@@ -1055,47 +1199,88 @@ struct GroupChatView: View {
                     .padding(6).frame(maxWidth: .infinity)
             } else {
                 HStack {
-                    if own { Spacer(minLength: 40) }
                     let bareCircle = !item.deleted && line.attachment?.isVideoCircle == true
+                    if own {
+                        MessageActionSpace(minimumWidth: 40) { activateMessage(item) }
+                    }
+                    let tint = own ? colors.outgoing : colors.surface
+                    let emoji = item.deleted ? [] : item.reactions.values.flatMap { $0 }.sorted()
                     let content = VStack(alignment: .leading, spacing: 5) {
-                        if !own { Text(line.name).font(colors.font(.caption, weight: .semibold)).foregroundStyle(colors.accent) }
+                        if !own && !mark.joined { Text(line.name).font(colors.font(.caption, weight: .semibold)).foregroundStyle(colors.accent) }
                         if item.deleted { Text("Сообщение удалено").italic() }
                         else {
                             if let quoted = item.reply {
                                 let source = messages.first { $0.id == quoted.messageId && $0.line.author == quoted.author }
                                 HStack(spacing: 7) {
                                     if let source, !source.deleted, let packet = source.packet,
-                                       let attachment = source.line.attachment, attachment.mime.hasPrefix("image/") {
-                                        QuoteImagePreview(id: packet, revision: cloud.version) {
+                                       let attachment = source.line.attachment, attachment.isVisualPreview {
+                                        QuoteImagePreview(id: packet, revision: cloud.version, reference: attachment) {
                                             try await cloud.store?.attachmentForPreview(eventID: packet, reference: attachment)
                                         }
                                     }
-                                    Text(source?.deleted == true ? "Сообщение удалено" : (quoted.excerpt.isEmpty ? quoted.attachmentName : quoted.excerpt))
+                                    Text(source?.deleted == true ? "Сообщение удалено" : (source?.line.attachment?.quoteDescription(caption: source?.line.text ?? "") ?? (quoted.excerpt.isEmpty ? quoted.attachmentName : quoted.excerpt)))
                                         .font(colors.font(.caption)).lineLimit(2).foregroundStyle(colors.secondary)
-                                }
+                                    Image(systemName: "quote.closing").font(.caption2).foregroundStyle(colors.accent)
+                                        .frame(maxHeight: .infinity, alignment: .top)
+                                }.fixedSize(horizontal: false, vertical: true)
                             }
                             if let ref = line.attachment, let packet = item.packet { media(ref, packet: packet, id: item.id, outgoing: own) }
-                            if let radio = ChatEvent.radiogramText(line.text) { RadiogramPlayer(text: radio) }
-                            else if !line.text.isEmpty { Text(line.text).font(colors.font(.body)) }
+                            let inline = !bareCircle && !separateReactions && !emoji.isEmpty
+                            if let radio = ChatEvent.radiogramText(line.text) {
+                                RadiogramPlayer(text: radio)
+                                if inline { HistoryReactions(emoji: emoji, tint: tint, separate: false) }
+                            } else if !line.text.isEmpty {
+                                MessageTextWithReactions(text: Text(line.text).font(colors.font(.body)),
+                                                         emoji: inline ? emoji : [], tint: tint)
+                            } else if inline {
+                                HistoryReactions(emoji: emoji, tint: tint, separate: false)
+                            }
                         }
-                        let reactions = Set(item.reactions.values.flatMap { $0 })
-                        if !reactions.isEmpty { Text(reactions.sorted().joined(separator: " ")).font(.caption) }
-                        HStack(spacing: 4) {
+                        if showEachTime || !mark.hasNext || bareCircle {
+                        HStack(spacing: 5) {
+                    if bareCircle && own {
+                        Spacer(minLength: 0)
+                        HistoryReactions(emoji: emoji, tint: tint, separate: false)
+                    }
+                    HStack(spacing: 4) {
                             if item.pinned { Image(systemName: "pin.fill") }
-                            if item.editedRevision > 0, !item.deleted { Text("изменено") }
+                            if item.editedRevision > 0, !item.deleted { Image(systemName: "pencil").accessibilityLabel("Изменено") }
                             Text(Date(timeIntervalSince1970: Double(line.time) / 1000), style: .time)
-                            if own && !item.deleted { groupDeliveryFooter(item) }
+                            if !item.deleted && showDirectDelivery && !mark.routes.isEmpty { HistoryRouteMarks(routes: mark.routes) }
+                            if own && !item.deleted { groupDeliveryFooter(item, routes: []) }
                         }
                         .font(.caption2).foregroundStyle(colors.secondary)
+                        
+                    .padding(.horizontal, bareCircle ? 8 : 0).padding(.vertical, bareCircle ? 3 : 0)
+                    .background(bareCircle ? tint : .clear, in: Capsule())
+                    .fixedSize(horizontal: bareCircle, vertical: false)
+                    .layoutPriority(bareCircle ? 2 : 0)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: mark.routes)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: item.editedRevision)
+                    if bareCircle && !own {
+                        HistoryReactions(emoji: emoji, tint: tint, separate: false)
+                        Spacer(minLength: 0)
                     }
+                }
+                .padding(.top, bareCircle ? 4 : 0)
+                .frame(minWidth: bareCircle ? 176 : nil, maxWidth: bareCircle ? 240 : nil)
+                .contentShape(Rectangle().inset(by: -6))
+                .onTapGesture { activateMessage(item) }
+                        }
+                    }
+                    VStack(alignment: own ? .trailing : .leading, spacing: 0) {
                     Group {
-                        if bareCircle { content }
+                        if bareCircle { content.frame(minWidth: 176, alignment: own ? .trailing : .leading) }
                         else {
                             content
                                 .padding(10)
-                                .oceanGlass(in: RoundedRectangle(cornerRadius: 19),
-                                            tint: own ? colors.outgoing : colors.surface, role: .bubble)
+                                .oceanGlass(in: UnevenRoundedRectangle(topLeadingRadius: mark.joined && !own ? 6 : 19,
+                                    bottomLeadingRadius: mark.hasNext && !own ? 6 : 19, bottomTrailingRadius: mark.hasNext && own ? 6 : 19,
+                                    topTrailingRadius: mark.joined && own ? 6 : 19), tint: tint, role: .bubble)
+                                .modifier(PetRowTracker(id: item.id))
                         }
+                    }
+                    if separateReactions && !bareCircle { HistoryReactions(emoji: emoji, tint: tint, separate: true) }
                     }
                     .overlay(alignment: .topTrailing) {
                         if selected.contains(item.id) {
@@ -1103,13 +1288,14 @@ struct GroupChatView: View {
                                 .padding(4).allowsHitTesting(false)
                         }
                     }
-                    .onTapGesture { if !selected.isEmpty { toggleSelection(item.id) } }
+                    .onTapGesture { if !bareCircle { activateMessage(item) } }
                     .modifier(MessageReplySwipe(outgoing: own, enabled: selected.isEmpty && editing == nil && !item.deleted) {
                         reply = item
-                        composerFocused = true
                     })
-                    .contextMenu { messageActions(item, own: own) }
-                    if !own { Spacer(minLength: 40) }
+                    .contextMenu { if !bareCircle { messageActions(item, own: own) } }
+                    if !own {
+                        MessageActionSpace(minimumWidth: 40) { activateMessage(item) }
+                    }
                 }
             }
         }
@@ -1122,14 +1308,17 @@ struct GroupChatView: View {
 
     private var canPreviewCircles: Bool {
         circle == nil && video == nil && circleHold == nil && !recordCircle && !holdingVoice
-            && selected.isEmpty && !circleVoice.playing
+            && selected.isEmpty && !circleVoice.playing && messageMenu == nil && reaction == nil
     }
 
     @ViewBuilder private func media(_ ref: ChatEvent.AttachmentReference, packet: String, id: String, outgoing: Bool) -> some View {
         if ref.isVideoCircle {
             InlineVideoCircle(reference: ref, size: 176, revision: cloud.version,
                               motionPreview: canPreviewCircles && circlePreviews.active == id,
-                              hidden: circle?.id == id, sourceID: id) { file, poster in
+                              hidden: circle?.id == id, sourceID: id, outgoing: outgoing,
+                              onActions: { if let item = messages.first(where: { $0.id == id }) { activateMessage(item) } },
+                              selecting: !selected.isEmpty,
+                              atVisibleTail: canPreviewCircles && (atChatEnd || historyTailVisible || !historyCanScroll) && !circleScrollInProgress && messages.last?.id == id && circlePreviews.active == nil) { file, poster in
                 openCircle(id: id, file: file, poster: poster)
             } load: { try await cloud.store?.attachmentForPreview(eventID: packet, reference: ref) }
         } else if ref.isGIF {
@@ -1181,7 +1370,7 @@ struct GroupChatView: View {
         video?.player.pause()
         video = nil
         composerFocused = false
-        circle = CirclePresentation(id: id, file: file, poster: poster)
+        circle = CirclePresentation(id: id, file: file, poster: poster, outgoing: messages.first { $0.id == id }.map { $0.line.author == cloud.identityID } ?? true)
     }
 
     private func closeCircle() {
@@ -1192,13 +1381,18 @@ struct GroupChatView: View {
         try await MediaPreviewCache.materializePreview(ref) { try await cloud.store?.attachmentForPreview(eventID: packet, reference: ref) }
     }
 
+    private func activateMessage(_ item: GroupMessage) {
+        if selected.isEmpty { messageMenu = item }
+        else { toggleSelection(item.id) }
+    }
+
     @ViewBuilder private func messageActions(_ item: GroupMessage, own: Bool) -> some View {
         Button(selected.contains(item.id) ? "Снять выделение" : "Выбрать", systemImage: "checkmark.circle") {
             toggleSelection(item.id)
         }
         if !item.deleted {
             Button("Ответить", systemImage: "arrowshape.turn.up.left") { reply = item; editing = nil }
-            Button("Поставить реакцию", systemImage: "face.smiling") { reaction = item }
+            if messageMenu == nil { Button("Поставить реакцию", systemImage: "face.smiling") { reaction = item } }
             Button(item.pinned ? "Открепить" : "Закрепить", systemImage: "pin") {
                 action("pin", value: item.pinned ? "false" : "true", author: item.id)
             }
@@ -1220,76 +1414,89 @@ struct GroupChatView: View {
     }
 
     private var composer: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            if let current = editing ?? reply {
-                HStack {
-                    Text((editing == nil ? "Ответ · " : "Редактирование · ") + current.line.text).lineLimit(1)
-                    Spacer()
-                    composerCancel("Отмена") { editing = nil; reply = nil }
-                }.font(colors.font(.footnote))
-            }
-            if draftFiles.count > 1 {
-                AlbumDraftPreview(files: draftFiles) { draftFiles.remove(at: $0) }
-            } else if let file {
-                HStack(spacing: 5) {
-                    if file.mime == "audio/x-submarine-voice" {
-                        AudioMessagePlayer(id: "draft-" + Invitation.digest(file.bytes), draft: true) { file.bytes }
-                    } else if file.mime == "video/x-submarine-circle" {
-                        let hash = Invitation.digest(file.bytes)
-                        let reference = ChatEvent.AttachmentReference(id: CloudPayload.stableID(hash), name: file.name,
-                                                                        mime: file.mime, size: file.bytes.count, sha256: hash)
-                        let id = "draft-" + hash
-                        InlineVideoCircle(reference: reference, size: 96, hidden: circle?.id == id, sourceID: id) { file, poster in
-                            openCircle(id: id, file: file, poster: poster)
-                        } load: { file.bytes }
-                    } else if file.mime == "image/gif" {
-                        GIFPlayer(bytes: file.bytes, animated: false, cornerRadius: 12).frame(width: 105, height: 73)
-                    } else if file.mime.hasPrefix("image/"), let image = UIImage(data: file.bytes) {
-                        Image(uiImage: image).resizable().scaledToFit().frame(width: 105, height: 73)
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                    } else {
-                        Label(file.name, systemImage: "doc").lineLimit(1)
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 7) {
+                if let current = editing ?? reply {
+                    HStack {
+                        Text((editing == nil ? "Ответ · " : "Редактирование · ") + current.line.text).lineLimit(1)
+                        Spacer()
+                        composerCancel("Отмена") { editing = nil; reply = nil }
+                    }.font(colors.font(.footnote))
+                }
+                if draftFiles.count > 1 {
+                    AlbumDraftPreview(files: draftFiles) { draftFiles.remove(at: $0) }
+                } else if let file {
+                    HStack(spacing: 5) {
+                        if file.mime == "audio/x-submarine-voice" {
+                            AudioMessagePlayer(id: "draft-" + Invitation.digest(file.bytes), draft: true) { file.bytes }
+                        } else if file.mime == "video/x-submarine-circle" {
+                            let hash = Invitation.digest(file.bytes)
+                            let reference = ChatEvent.AttachmentReference(id: CloudPayload.stableID(hash), name: file.name,
+                                                                            mime: file.mime, size: file.bytes.count, sha256: hash)
+                            let id = "draft-" + hash
+                            InlineVideoCircle(reference: reference, size: 96, hidden: circle?.id == id, sourceID: id) { file, poster in
+                                openCircle(id: id, file: file, poster: poster)
+                            } load: { file.bytes }
+                        } else if file.mime == "image/gif" {
+                            GIFPlayer(bytes: file.bytes, animated: false, cornerRadius: 12).frame(width: 105, height: 73)
+                        } else if file.mime.hasPrefix("image/"), let image = UIImage(data: file.bytes) {
+                            Image(uiImage: image).resizable().scaledToFit().frame(width: 105, height: 73)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                        } else {
+                            Label(file.name, systemImage: "doc").lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                        composerCancel("Убрать вложение") { self.file = nil }
+                    }.font(colors.font(.footnote))
+                }
+                if converting { ProgressView("Подготовка видеокружка") }
+                if let started = holdVoice.startedAt {
+                    TimelineView(.periodic(from: started, by: 1)) { context in
+                        let seconds = max(0, 60 - Int(context.date.timeIntervalSince(started)))
+                        Label(String(format: "Запись · %d:%02d", seconds / 60, seconds % 60), systemImage: "mic.fill")
+                            .foregroundStyle(.red).font(.footnote.monospacedDigit())
+                            .accessibilityLabel("Запись голосового сообщения")
                     }
-                    Spacer(minLength: 0)
-                    composerCancel("Убрать вложение") { self.file = nil }
-                }.font(colors.font(.footnote))
-            }
-            if converting { ProgressView("Подготовка видеокружка") }
-            if let started = holdVoice.startedAt {
-                TimelineView(.periodic(from: started, by: 1)) { context in
-                    let seconds = max(0, 60 - Int(context.date.timeIntervalSince(started)))
-                    Label(String(format: "Запись · %d:%02d", seconds / 60, seconds % 60), systemImage: "mic.fill")
-                        .foregroundStyle(.red).font(.footnote.monospacedDigit())
-                        .accessibilityLabel("Запись голосового сообщения")
+                }
+                if showsRadioMode {
+                    Label("Радиограмма", systemImage: "waveform.path")
+                        .font(colors.font(.footnote)).foregroundStyle(colors.accent)
+                        .transition(.opacity.combined(with: .offset(y: 5)))
                 }
             }
-            if showsRadioMode {
-                Label("Радиограмма", systemImage: "waveform.path")
-                    .font(colors.font(.footnote)).foregroundStyle(colors.accent)
-                    .transition(.opacity.combined(with: .offset(y: 5)))
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                let extra = height > 0 ? height + 7 : 0
+                guard abs(composerAccessoryHeight - extra) >= 0.5 else { return }
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { composerAccessoryHeight = extra }
             }
-            HStack(alignment: .center, spacing: 6) {
+            .padding(.bottom, composerAccessoryHeight > 0 ? 7 : 0)
+            HStack(alignment: .bottom, spacing: 6) {
                 HStack(alignment: .bottom, spacing: 0) {
-                    ComposerToolButtons(emoji: showEmoji, macros: showMacros, tall: composerInput.stacked) {
+                    ComposerToolButtons(emoji: showEmoji, macros: showMacros, tall: composerInput.stacked,
+                                        beside: showAttachment && attachmentPlacement == AttachmentPlacement.besideEmoji.rawValue) {
                         composerFocused = false
                         emoji.toggle()
                     } openMacros: {
                         composerFocused = false
                         emoji = false
                         choosingMacros = true
-                    }
-                    if showAttachment && attachmentPlacement == AttachmentPlacement.besideEmoji.rawValue { attachButton.padding(.trailing, 4) }
+                    } attachment: { attachButton }
+                    .frame(height: inputHeight, alignment: .bottom)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: composerInput.stacked)
                     HStack(spacing: 0) {
                         TextField("Сообщение", text: $draft, axis: .vertical)
-                            .font(colors.font(.body)).lineLimit(1...4).focused($composerFocused)
+                            .font(colors.font(.body)).lineLimit(1...3).focused($composerFocused)
                             .padding(.vertical, 8).padding(.leading, 12)
+                            .frame(maxHeight: .infinity, alignment: .top)
                             .padding(.trailing, showAttachment && attachmentPlacement == AttachmentPlacement.insideInput.rawValue ? 0 : 13)
                         if showAttachment && attachmentPlacement == AttachmentPlacement.insideInput.rawValue { attachButton }
                     }
-                    .frame(height: composerInput.height)
-                    .background(colors.composerField, in: RoundedRectangle(cornerRadius: max(22, min(34, composerInput.height / 2)), style: .continuous))
+                    .frame(height: inputHeight)
+                    .task(id: composerInput.height) { await animateInputHeight() }
+                    .clipped()
+                    .background(colors.composerField, in: RoundedRectangle(cornerRadius: min(22, max(15, 22 - (inputHeight - 44) * 0.18)), style: .continuous))
                     .overlay {
-                        RoundedRectangle(cornerRadius: max(22, min(34, composerInput.height / 2)), style: .continuous)
+                        RoundedRectangle(cornerRadius: min(22, max(15, 22 - (inputHeight - 44) * 0.18)), style: .continuous)
                             .strokeBorder(colors.accent.opacity(composerFocused ? 0.60 : 0.30), lineWidth: 1)
                             .allowsHitTesting(false)
                     }
@@ -1332,7 +1539,7 @@ struct GroupChatView: View {
         }
         .padding(7).foregroundStyle(colors.foreground)
         .background { Rectangle().fill(.clear).contentShape(Rectangle()).onTapGesture {} }
-        .oceanGlass(in: RoundedRectangle(cornerRadius: max(28, min(40, composerInput.height / 2 + 7)), style: .continuous), tint: colors.surface, role: .panel)
+        .oceanGlass(in: RoundedRectangle(cornerRadius: min(28, max(20, 28 - (inputHeight - 44) * 0.18)), style: .continuous), tint: colors.surface, role: .panel)
         .padding(.horizontal, 10).padding(.bottom, 4)
 
     }
@@ -1445,7 +1652,10 @@ struct GroupChatView: View {
             reply = nil
             emoji = false
             choosingMacros = false
-            if edit == nil { jumpToLatest(sending: true) }
+            if edit == nil {
+                resizeComposerInput(to: .init())
+                jumpToLatest(sending: true)
+            }
         }
     }
 
@@ -1479,7 +1689,8 @@ struct GroupChatView: View {
         }
     }
 
-    private func load(keepingPosition: Bool = true, animateChanges: Bool = true) {
+    private func load(keepingPosition: Bool = true, sending: Bool = false) {
+        let historyReady = group != nil
         let previous = messages.last
         let followsIncoming = revealedSearchHit == nil && !circleScrollInProgress && (followingEnd || atExactChatEnd)
         perform {
@@ -1510,8 +1721,11 @@ struct GroupChatView: View {
             hasOlder = rows.count > limit
             let loaded = Array(rows.suffix(limit))
             if messages != loaded {
-                let animate = animateChanges && !reduceMotion && !messages.isEmpty && messages.map(\.id) != loaded.map(\.id)
-                withAnimation(animate ? .easeOut(duration: 0.2) : nil) { messages = loaded }
+                if (sending || (keepingPosition && historyReady)), historyThrough == .max,
+                   let latest = loaded.last, previous.map({ (latest.line.time, latest.id) > ($0.line.time, $0.id) }) ?? true {
+                    arrivals.record(loaded.reversed().map(\.id), after: previous?.id)
+                }
+                messages = loaded
             }
             refreshDeliveryPackets()
             if keepingPosition, pendingBookmark == nil, revealedSearchHit == nil, historyThrough == .max,
@@ -1521,7 +1735,7 @@ struct GroupChatView: View {
                 followingEnd = true
                 waitingForLatest = false
                 positionBookmark = nil
-                if previous == nil || !atExactChatEnd { endJump.request() }
+                endJump.request(verifyAfterLayout: previous != nil && atExactChatEnd)
             }
         }
     }
@@ -1815,7 +2029,7 @@ private struct GroupContactRequestCard: View {
             ZStack(alignment: .leading) {
                 HStack(spacing: 10) {
                     Button("Одобрить") { submit(approve: true) }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(OceanProminentActionStyle())
                         .tint(colors.accent)
                     Button("Отклонить", role: .destructive) { submit(approve: false) }
                         .buttonStyle(.bordered)

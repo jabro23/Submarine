@@ -251,15 +251,22 @@ def publish_enrollment_summary(db, remote, signer, now, previous):
                            WHERE key='pairing-operator' AND deadline>? AND token IS NOT NULL""",(now,)).fetchone()
     if not operator:
         return None
-    count=db.execute("SELECT count(*) FROM v2_enrollment WHERE decision='pending' AND expires>?",(now,)).fetchone()[0]
+    pending=db.execute(f"""SELECT q.nonce, ({AUTO_ENROLLMENT_SQL} AND
+        (EXISTS (SELECT 1 FROM v2_enrollment_allow a WHERE a.profile=q.profile) OR
+         EXISTS (SELECT 1 FROM v2_enrolled_profiles h WHERE h.profile=q.profile) OR
+         (SELECT count(*) FROM v2_enrolled_profiles WHERE first_auto_at>?)<8)) AS automatic
+        FROM v2_enrollment q WHERE q.decision='pending' AND q.expires>? ORDER BY q.nonce""",
+        (now-86_400_000,now)).fetchall()
+    review=[row["nonce"] for row in pending if not row["automatic"]]
+    count=len(review)
     device,epoch=operator["device"],operator["epoch"]
     labelled={row[0] for row in db.execute("SELECT profile FROM v2_profile_labels")}
     missing=sorted(known_label_profiles(db)-labelled)[:64]
-    key=(device,epoch,count,tuple(missing))
+    key=(device,epoch,tuple(review),tuple(missing))
     if previous and previous[0]==key and now-previous[1]<60_000:
         return previous
     remote.change("PUT",f"status/{device}/enrollment",signed(signer,
-        {"device":device,"epoch":epoch,"pending":count,"issuedAt":now,"until":now+90_000,
+        {"device":device,"epoch":epoch,"pending":count,"review":review,"issuedAt":now,"until":now+90_000,
          "missingLabels":missing}))
     return key,now
 

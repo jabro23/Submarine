@@ -47,8 +47,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.submarine.ios
         SWIFT_VERSION: "5.0"
-        CURRENT_PROJECT_VERSION: 172
-        MARKETING_VERSION: "0.3.172"
+        CURRENT_PROJECT_VERSION: 1588
+        MARKETING_VERSION: "0.3.181"
         "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": "$(SUBMARINE_APNS_ENTITLEMENTS)"
         "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": "Submarine-APNs-and-Widgets.entitlements"
       configs:
@@ -130,8 +130,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: app.submarine.ios.widgets
         SWIFT_VERSION: "5.0"
         APPLICATION_EXTENSION_API_ONLY: YES
-        CURRENT_PROJECT_VERSION: 172
-        MARKETING_VERSION: "0.3.172"
+        CURRENT_PROJECT_VERSION: 1588
+        MARKETING_VERSION: "0.3.181"
         "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": "MacroWidgets/Entitlements.plist"
         "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": "$(SUBMARINE_WIDGETS_ENTITLEMENTS)"
     info:

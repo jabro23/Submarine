@@ -318,7 +318,14 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
 
     @Published private(set) var webCompanion = false
     @Published private(set) var webSetupStatus = "Спутник не подключён"
-    var webConnected: Bool { webCompanion && registered && PushNotifications.enabled }
+    var hasActiveTicket: Bool {
+        paired && !configurationRestartRequired && (lease?.until ?? 0) > IOSRelayTransport.now
+    }
+    var ticketExpired: Bool {
+        guard let lease, !configurationRestartRequired else { return false }
+        return lease.until <= IOSRelayTransport.now
+    }
+    var webConnected: Bool { hasActiveTicket && webCompanion && registered && PushNotifications.enabled }
     private var webRegistration: WebCompanionRegistration?
     private var webPending: WebCompanionPending?
     private var webPause: Task<Void, Never>?
@@ -336,7 +343,10 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
     @Published private(set) var operatorAvailable = false
     private static let pairingKey = "ios-push-pairing-v1"
     private var standard: IOSStandardPushChannel?
-    private var pendingPair: IOSPairingPending?
+    private var pendingPair: IOSPairingPending? {
+        didSet { enrollment = pendingPair.flatMap(Self.makeEnrollment) }
+    }
+    private var enrollment: String?
     private var pairingNextPoll = Date.distantPast
     private var pairingNextSend = Date.distantPast
     var operatorID: String? { standard?.operatorProfile }
@@ -344,8 +354,14 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
     var canRequestPairing: Bool { configured && standard != nil && !paired && !pairingWaiting && !busy }
 
     var signedEnrollment: String? {
-        guard let pending = pendingPair, pending.request.expires > IOSRelayTransport.now,
+        guard let pending = pendingPair, pending.request.expires > IOSRelayTransport.now else { return nil }
+        return enrollment
+    }
+
+    private static func makeEnrollment(_ pending: IOSPairingPending) -> String? {
+        guard pending.request.expires > IOSRelayTransport.now,
               let signing = try? ProfileKey.load(),
+              Invitation.digest(signing.publicKey.derRepresentation) == pending.request.profile,
               let request = try? JSONSerialization.jsonObject(with: Data(pending.payload.utf8)),
               let envelope = try? JSONSerialization.data(withJSONObject: [
                   "request": request, "spki": signing.publicKey.derRepresentation.base64URL
@@ -377,7 +393,8 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
     private var pendingWakePeers = Set<String>()
     private var wakeDispatch: Task<Void, Never>?
     private var desiredBadge: Int?
-    private var sentBadge: Int?
+    @Published private(set) var sentBadge: Int?
+    @Published private(set) var badgeSendFailed = false
     private var badgeRevision = 0
     private var sentBadgeRevision = -1
     private var registration: Task<Void, Never>?
@@ -475,7 +492,8 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
     }
 
     func updatePairingAvailability(contacts: Set<String>, diskReady: Bool) {
-        operatorAvailable = diskReady && (operatorID.map(contacts.contains) ?? false)
+        let available = diskReady && (operatorID.map(contacts.contains) ?? false)
+        if available != operatorAvailable { operatorAvailable = available }
     }
 
     func requestPairing() {
@@ -627,20 +645,29 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
         return parts.url
     }
 
-    func createCompanionCode(site: URL) throws -> String {
+    func createCompanionCode(site: URL) async throws -> (code: String, expires: Date) {
         guard !UserDefaults.standard.bool(forKey: "profileSignedOut"),
               let safeURL = Self.companionSite(site.absoluteString) else { throw RelayIOSError.identity }
+        let pending = try await Task.detached(priority: .userInitiated) {
+            try Self.prepareCompanion(site: safeURL)
+        }.value
+        try Task.checkCancellation()
+        guard !UserDefaults.standard.bool(forKey: "profileSignedOut") else { throw RelayIOSError.identity }
+        let code = try encodeCompanionCode(pending)
+        try ProfileKey.replace(JSONEncoder().encode(pending), account: Self.webPendingKey)
+        webPending = pending
+        webSetupStatus = "Код готов. Вставьте его в приложение Submarine Push на экране «Домой»."
+        return (code, Date(timeIntervalSince1970: Double(pending.expires) / 1000))
+    }
+
+    private nonisolated static func prepareCompanion(site: URL) throws -> WebCompanionPending {
         let profile = Invitation.digest(try ProfileKey.load().publicKey.derRepresentation)
         let privateKey = P256.Signing.PrivateKey()
         let secret = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
         let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-        let pending = WebCompanionPending(profile: profile, nonce: nonce, secret: secret,
-                                          vapidPrivate: privateKey.rawRepresentation, subject: safeURL.absoluteString,
+        return WebCompanionPending(profile: profile, nonce: nonce, secret: secret,
+                                          vapidPrivate: privateKey.rawRepresentation, subject: site.absoluteString,
                                           expires: IOSRelayTransport.now + 20 * 60_000)
-        try ProfileKey.replace(JSONEncoder().encode(pending), account: Self.webPendingKey)
-        webPending = pending
-        webSetupStatus = "Код готов. Вставьте его в приложение Submarine Push на экране «Домой»."
-        return try encodeCompanionCode(pending)
     }
 
     private func encodeCompanionCode(_ pending: WebCompanionPending) throws -> String {
@@ -843,6 +870,13 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
         dispatchWakeIfNeeded()
     }
 
+    func resendWebBadge() {
+        guard webConnected, let desiredBadge else { return }
+        badgeSendFailed = false
+        sentBadge = nil
+        updateWebBadge(desiredBadge, force: true)
+    }
+
     func flushWebBadge() async {
         guard webCompanion else { return }
         dispatchWakeIfNeeded()
@@ -878,12 +912,17 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
                 submitted = true
                 pendingWakePeers.subtract(targets)
                 if includeBadge {
+                    badgeSendFailed = false
                     sentBadge = badge
                     sentBadgeRevision = revision
                 }
                 // The RTDB wake mailbox also carries outgoing peer signals. Allow the relay to consume this batch.
                 try await Task.sleep(for: .seconds(1))
-            } catch { }
+            } catch {
+                if !Task.isCancelled && webConnected && desiredBadge != nil {
+                    badgeSendFailed = true
+                }
+            }
         }
     }
 
@@ -910,6 +949,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
     func stop() {
         wakeDispatch?.cancel()
         pendingWakePeers.removeAll()
+        badgeSendFailed = false
         sentBadge = nil
         sentBadgeRevision = -1
         let oldRegistration = registration

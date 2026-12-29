@@ -384,7 +384,22 @@ class LiquidGlassTest {
                         }
                     }
                 } }
+                awaitLabel("Пауза")
+                SystemClock.sleep(450)
                 val bounds=android.graphics.Rect().also(awaitLabel("Пауза")::getBoundsInScreen)
+                assertTrue("The expanded player must have a visible viewport: $bounds",bounds.width()>100 && bounds.height()>100)
+                val visibleFrame=(1..15).any {
+                    SystemClock.sleep(100)
+                    val screen=ins.uiAutomation.takeScreenshot()
+                    try {
+                        (-3..3).any { row -> (-3..3).any { column ->
+                            val pixel=screen.getPixel(bounds.centerX()+column*bounds.width()/10,
+                                bounds.centerY()+row*bounds.height()/10)
+                            pixel and 0xffffff != 0
+                        } }
+                    } finally { screen.recycle() }
+                }
+                assertTrue("No visible video frame inside the expanded circle",visibleFrame)
                 val x=bounds.exactCenterX()-bounds.width()*.30f
                 val y=bounds.exactCenterY()+bounds.height()*.30f
                 val cornerX=(bounds.exactCenterX()-bounds.width()*.43f).toInt()

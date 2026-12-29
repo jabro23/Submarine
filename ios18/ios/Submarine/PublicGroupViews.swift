@@ -451,9 +451,11 @@ struct PublicContactManagementView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: {
-                        Text("Закрыть").font(.subheadline.bold()).foregroundStyle(colors.accentForeground)
-                            .padding(.horizontal, 12).padding(.vertical, 9)
-                            .background(colors.accent, in: Capsule())
+                        Image(systemName: "xmark").font(.body.weight(.semibold))
+                            .foregroundStyle(colors.accentForeground)
+                            .frame(width: 36, height: 36)
+                            .background(colors.accent, in: Circle())
+                            .accessibilityLabel("Закрыть")
                     }.buttonStyle(.plain)
                 }
             }
