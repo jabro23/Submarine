@@ -266,7 +266,7 @@ internal fun parseNickTint(data:String?):NickTint? {
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val showComposerServiceCommands:Boolean = false,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
-    val weatherMacroEnabled:Boolean = false,
+    val weatherMacroEnabled:Boolean = true,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val petMacrosEnabled:Boolean = false,
     val enabledPetKinds:Set<PetKind>? = null,
