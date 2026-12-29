@@ -92,6 +92,10 @@ internal fun LazyListScope.pendingIncomingRows(rows:List<PendingIncoming>,append
     }
 }
 
+// A later attachment in the same album must never restart the row transition.
+@Composable internal fun rememberRowHandoff(rowKey:String,firstId:String,hints:List<PendingIncoming>,initial:Set<String>) =
+    remember(rowKey) { hints.firstOrNull { it.id==firstId && it.id !in initial } }
+
 @Composable internal fun IncomingBubbleHandoff(hint:PendingIncoming?,content:@Composable ()->Unit) {
     if(hint==null) {
         content()

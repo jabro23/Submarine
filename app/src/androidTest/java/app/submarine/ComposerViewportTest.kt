@@ -21,6 +21,38 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ComposerViewportTest {
+    @Test fun addingPhotoKeepsExistingAlbumComposed() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val first=app.submarine.core.PendingIncoming("chat","first","peer",attachment=true)
+        val second=first.copy(id="second")
+        val hints=mutableStateOf(listOf(first))
+        val showing=java.util.concurrent.CountDownLatch(1)
+        var starts=0
+        var disposals=0
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                val hint=app.submarine.ui.rememberRowHandoff("album",first.id,hints.value,emptySet())
+                app.submarine.ui.IncomingBubbleHandoff(hint) {
+                    DisposableEffect(Unit) {
+                        starts++
+                        showing.countDown()
+                        onDispose { disposals++ }
+                    }
+                    Text("Фото: ${hints.value.size}")
+                }
+            } }
+            assertTrue(showing.await(5,java.util.concurrent.TimeUnit.SECONDS))
+            for(next in listOf(listOf(first,second),listOf(second),emptyList())) {
+                scenario.onActivity { hints.value=next }
+                ins.waitForIdleSync()
+                scenario.onActivity {
+                    assertEquals(1,starts)
+                    assertEquals(0,disposals)
+                }
+            }
+        }
+    }
+
     @Test fun incomingRowsGrowAndKeepReadingPosition() {
         val ins=InstrumentationRegistry.getInstrumentation()
         val hint=app.submarine.core.PendingIncoming("chat","incoming","peer",attachment=true)

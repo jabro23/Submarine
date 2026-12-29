@@ -543,7 +543,8 @@ import java.util.Locale
                 start=16.dp,end=16.dp,top=16.dp+topOverlap,bottom=16.dp+bottomOverlap+jumpInset)) {
             itemsIndexed(timeline,key = { _,entry -> entry.key },contentType={ _,entry ->
                 when {
-                    incomingHints.any { hint -> entry.messages.any { it.base.id==hint.id } } -> PENDING_INCOMING_ROW
+                    entry.messages.firstOrNull()?.base?.albumId?.isNotEmpty()==true -> "album"
+                    incomingHints.any { it.id==entry.key } -> PENDING_INCOMING_ROW
                     entry.call!=null -> "call"
                     entry.messages.size>1 -> "album"
                     else -> entry.messages.firstOrNull()?.base?.attachment?.mime ?: "text"
@@ -555,7 +556,7 @@ import java.util.Locale
                 val joinBelow=seamAt(index+1)
                 val tightBottom=joinBelow && !deliveryState.showEachMessageTime
                 val gap by androidx.compose.animation.core.animateDpAsState(if(index==0 || joinAbove) 0.dp else 12.dp,tween(220),label="Message spacing")
-                val hint=incomingHints.firstOrNull { hint -> hint.id !in initialHints && entry.messages.any { it.base.id==hint.id } }
+                val hint=rememberRowHandoff(entry.key,entry.key,incomingHints,initialHints)
                 IncomingBubbleHandoff(hint) {
                 val reveal=if(hint==null) Modifier.expandNewRow(entry.key,appended) else Modifier
                 Column(Modifier.fillMaxWidth().then(reveal).padding(top=gap)) {

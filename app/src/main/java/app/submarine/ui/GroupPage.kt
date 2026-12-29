@@ -1055,7 +1055,8 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 state=scroll,overscrollEffect=historyOverscroll,contentPadding=PaddingValues(
                                     start=12.dp,end=12.dp,top=12.dp+historyTopOverlap,bottom=12.dp+bottomOverlap+jumpInset)) { itemsIndexed(timeline,key={_,row -> groupTimelineKey(row)},contentType={ _,row ->
                                     when {
-                                        incomingHints.any { hint -> row.any { it.id==hint.id } } -> PENDING_INCOMING_ROW
+                                        row.first().album!=null -> "album"
+                                        incomingHints.any { it.id==row.first().id } -> PENDING_INCOMING_ROW
                                         row.size>1 -> "album"
                                         row.first().system -> "notice"
                                         else -> row.first().attachment?.mime ?: "text"
@@ -1065,7 +1066,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 val rowKey=groupTimelineKey(row)
                                 val rowVisible by remember(rowIndex,visibleRows) { derivedStateOf(structuralEqualityPolicy()) { rowIndex in visibleRows.value } }
                                 val mine=line.author==repo.identity.id
-                                val hint=incomingHints.firstOrNull { hint -> hint.id !in initialHints && row.any { it.id==hint.id } }
+                                val hint=rememberRowHandoff(rowKey,line.id,incomingHints,initialHints)
                                 IncomingBubbleHandoff(hint) {
                                 val reveal=if(hint==null) Modifier.expandNewRow(rowKey,appended) else Modifier
                                 fun jumpTo(id:String) {
