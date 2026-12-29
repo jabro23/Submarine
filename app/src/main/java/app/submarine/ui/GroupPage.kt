@@ -566,6 +566,9 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                         val first=window.first.coerceAtMost((fullTimeline.size-1).coerceAtLeast(0))
                         val timeline=remember(fullTimeline,first) { fullTimeline.subList(first,fullTimeline.size) }
                         val incomingHints=rememberIncomingHints(group.id).filterNot { it.id in group.hiddenLines }
+                        val initialHints=remember(group.id) {
+                            incomingHints.filter { it.confirmed || it.id in timelineIndexes }.map { it.id }.toSet()
+                        }
                         val waitingRows=remember(incomingHints,timelineIndexes) {
                             incomingHints.filterNot { it.id in timelineIndexes }
                         }
@@ -596,7 +599,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                             },time={ it.time },forwarded={ it.id in group.forwardedLines },groupingWidth={ widths.of(it.text,it.attachment!=null) }) else null
                         }
                         var lastBounds by remember(group.id,group.lines.lastOrNull()?.id) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-                        val appended=rememberAppendedTail(group.id,timeline,::groupTimelineKey)
+                        val appended=rememberAppendedTail(group.id,timeline,waitingRows,::groupTimelineKey)
                         val circleBubbleVisits=remember(group.id) { mutableSetOf<String>() }
                         fun seamAt(index:Int):Boolean=ranges?.get(index)?.let { index>it.rows.first }==true
 
@@ -1062,7 +1065,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 val rowKey=groupTimelineKey(row)
                                 val rowVisible by remember(rowIndex,visibleRows) { derivedStateOf(structuralEqualityPolicy()) { rowIndex in visibleRows.value } }
                                 val mine=line.author==repo.identity.id
-                                val hint=incomingHints.firstOrNull { hint -> row.any { it.id==hint.id } }
+                                val hint=incomingHints.firstOrNull { hint -> hint.id !in initialHints && row.any { it.id==hint.id } }
                                 IncomingBubbleHandoff(hint) {
                                 val reveal=if(hint==null) Modifier.expandNewRow(rowKey,appended) else Modifier
                                 fun jumpTo(id:String) {
@@ -1202,7 +1205,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 }
                             }
                             }
-                            pendingIncomingRows(waitingRows)
+                            pendingIncomingRows(waitingRows,appended)
                             items(applications,key={ "group-request/${it.url}/${it.request}" },contentType={ "group-request" }) { request ->
                                 Row(Modifier.fillMaxWidth().animateItem().padding(top=8.dp),
                                     horizontalArrangement=Arrangement.Center) {

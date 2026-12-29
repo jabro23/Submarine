@@ -64,8 +64,8 @@ internal fun addedHistoryKeys(before:List<String>,after:List<String>):Set<String
     return after.subList(anchor+1,after.size).filterTo(hashSetOf()) { it !in old }
 }
 
-@Composable internal fun <T> rememberAppendedTail(chat:String,rows:List<T>,key:(T)->String):Pair<Set<String>,Long> {
-    val keys=remember(rows) { rows.map(key) }
+@Composable internal fun <T> rememberAppendedTail(chat:String,rows:List<T>,waiting:List<PendingIncoming>,key:(T)->String):Pair<Set<String>,Long> {
+    val keys=remember(rows,waiting) { rows.map(key)+waiting.map { it.id } }
     val previous=remember(chat) { arrayOf(keys) }
     val batch=remember(chat,keys) {
         val added=if(previous[0].isEmpty()) keys.toSet() else addedHistoryKeys(previous[0],keys)

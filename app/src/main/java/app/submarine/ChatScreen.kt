@@ -115,15 +115,30 @@ import java.util.Locale
     }.collectAsStateWithLifecycle(false)
     val anonymous by submarineApp.pendingIncoming.anonymousTransfers.collectAsStateWithLifecycle()
     val transferActive=receivingAttachment || chat in anonymous
-    val showTransfer by produceState(false,chat,transferActive) {
-        value=false
-        if(transferActive) {
-            kotlinx.coroutines.delay(700)
-            value=true
+    val hints=rememberIncomingHints(chat).filterNot { it.id in hidden }
+    val messageIds = preparedHistory?.messageIds ?: remember(messages) { messages.mapTo(hashSetOf()) { it.base.id } }
+    var pendingTransfer by remember(chat) { mutableStateOf<Set<String>?>(null) }
+    val receivedTransfer=remember(pendingTransfer,messages,chat) {
+        pendingTransfer?.let { before ->
+            messages.any { it.base.id !in before && it.base.attachment!=null && it.base.origin==chat }
+        }==true
+    }
+    val resolvedTransfer=receivedTransfer || hints.any { it.attachment && it.id !in messageIds }
+    LaunchedEffect(chat,transferActive) {
+        when {
+            transferActive && pendingTransfer==null -> {
+                val before=messageIds
+                kotlinx.coroutines.delay(700)
+                pendingTransfer=before
+            }
+            !transferActive && pendingTransfer!=null -> {
+                // The transfer may finish before the history snapshot is published.
+                kotlinx.coroutines.delay(1_200)
+                pendingTransfer=null
+            }
         }
     }
-    val hints=rememberIncomingHints(chat).filterNot { it.id in hidden }
-    val incomingHints=if(showTransfer && hints.none { it.attachment }) {
+    val incomingHints=if(pendingTransfer!=null && !resolvedTransfer) {
         hints+PendingIncoming(chat,"incoming-transfer:$chat",chat,attachment=true)
     } else hints
     val initialHints=remember(chat) { incomingHints.filter { it.confirmed || fullTimeline.any { row -> row.messages.any { m -> m.base.id==it.id } } }.map { it.id }.toSet() }
@@ -148,7 +163,7 @@ import java.util.Locale
         }) else null
     }
     var lastBounds by remember(chat,timeline.lastOrNull()?.key) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-    val appended=rememberAppendedTail(chat,timeline) { it.key }
+    val appended=rememberAppendedTail(chat,timeline,waitingRows) { it.key }
     val circleBubbleVisits=remember(chat) { mutableSetOf<String>() }
     fun seamAt(index:Int):Boolean=ranges?.get(index)?.let { index>it.rows.first }==true
                 
@@ -281,7 +296,6 @@ import java.util.Locale
         timeline.lastOrNull()?.key?.takeIf { followingLatest && it in circleIds },recordingCircle,circleScrollSelection)
     var autoScrolling by remember(chat) { mutableStateOf(false) }
     var pendingNew by remember(chat) { mutableStateOf<Set<String>>(emptySet()) }
-    val messageIds = preparedHistory?.messageIds ?: remember(messages) { messages.mapTo(hashSetOf()) { it.base.id } }
     var previousIds by remember(chat) { mutableStateOf<Set<String>>(messageIds) }
     var scrollRequest by remember(chat) { mutableIntStateOf(0) }
     var checkedOpeningUnread by remember(chat) { mutableStateOf(false) }
@@ -669,7 +683,7 @@ import java.util.Locale
             }
             }
             }
-            pendingIncomingRows(waitingRows)
+            pendingIncomingRows(waitingRows,appended)
             item(key = "chat-bottom") { Spacer(Modifier.height(13.dp)) }
         }
         }

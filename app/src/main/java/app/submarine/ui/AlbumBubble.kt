@@ -142,7 +142,7 @@ import androidx.compose.ui.text.style.TextAlign
                 header?.invoke()
                 Text(if(photoAlbum) stringResource(LocalizedStrings.ui_album_1_s_photo, group.size) else stringResource(LocalizedStrings.ui_album_1_s, group.size),
                     style=MaterialTheme.typography.labelMedium)
-                AlbumColumns {
+                AlbumColumns(Modifier.animateContentSize(tween(240),alignment=Alignment.TopStart)) {
                     group.forEach { message -> key(message.base.id) { Column(Modifier.fillMaxWidth().onGloballyPositioned { bounds[message.base.id]=it.boundsInRoot() }.clip(RoundedCornerShape(14.dp)).flashPin(highlight==message.base.id).then(if(message.base.id in selected) Modifier.border(2.dp,MaterialTheme.colorScheme.primary,RoundedCornerShape(14.dp)) else Modifier).combinedClickable(onClick = { if(selected.isNotEmpty()) select(message) else menu(message) },onLongClick = { hold(message) }).menuCard(message.base.id)) {
                         if(message.deleted) Text(stringResource(LocalizedStrings.ui_deleted),style = MaterialTheme.typography.bodySmall)
                         else {
@@ -275,8 +275,8 @@ internal fun albumColumnOffsets(heights:List<Int>,gap:Int):List<Pair<Int,Int>> {
     }
 }
 
-@Composable private fun AlbumColumns(content:@Composable ()->Unit) {
-    androidx.compose.ui.layout.Layout(content=content,modifier=Modifier.fillMaxWidth()) { children,constraints ->
+@Composable private fun AlbumColumns(modifier:Modifier,content:@Composable ()->Unit) {
+    androidx.compose.ui.layout.Layout(content=content,modifier=modifier.fillMaxWidth()) { children,constraints ->
         val gap=8.dp.roundToPx()
         val width=(constraints.maxWidth-gap).coerceAtLeast(0)/2
         val cells=children.map { it.measure(androidx.compose.ui.unit.Constraints.fixedWidth(width)) }

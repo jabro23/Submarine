@@ -127,7 +127,13 @@ internal suspend fun LazyListState.followGrowingTail(index:Int,following:()->Boo
     snapshotFlow {
         layoutInfo.takeIf { following() && !isScrollInProgress && canScrollForward }
     }.collect { layout ->
-        if(layout!=null && following() && !isScrollInProgress && canScrollForward) requestScrollToItem(index)
+        if(layout!=null && following() && !isScrollInProgress && canScrollForward) {
+            val last=layout.visibleItemsInfo.lastOrNull()
+            if(last?.index==index) {
+                val overflow=last.offset+last.size+layout.afterContentPadding-layout.viewportEndOffset
+                if(overflow>0) requestScrollToItem(firstVisibleItemIndex,firstVisibleItemScrollOffset+overflow)
+            } else if(index<layout.totalItemsCount) requestScrollToItem(index)
+        }
     }
 }
 

@@ -84,9 +84,11 @@ internal const val PENDING_INCOMING_ROW="incoming-placeholder"
     return items.filter { isPresent(it.id) && it.id !in visibleNow }
 }
 
-internal fun LazyListScope.pendingIncomingRows(rows:List<PendingIncoming>) {
+internal fun LazyListScope.pendingIncomingRows(rows:List<PendingIncoming>,appended:Pair<Set<String>,Long>,modifier:Modifier=Modifier) {
     items(rows,key={it.id},contentType={PENDING_INCOMING_ROW}) { hint ->
-        PendingIncomingBubble(hint,Modifier.animateItem())
+        Box(modifier.expandNewRow(hint.id,appended)) {
+            PendingIncomingBubble(hint)
+        }
     }
 }
 
@@ -100,8 +102,8 @@ internal fun LazyListScope.pendingIncomingRows(rows:List<PendingIncoming>) {
     val transition=androidx.compose.animation.core.rememberTransition(shown,label="Received message")
     transition.AnimatedContent(
         transitionSpec={
-            (fadeIn(tween(190,delayMillis=35)) togetherWith fadeOut(tween(140)))
-                .using(SizeTransform(clip=true,sizeAnimationSpec={_,_->tween(260)}))
+            (fadeIn(tween(180,delayMillis=65)) togetherWith fadeOut(tween(150)))
+                .using(SizeTransform(clip=true,sizeAnimationSpec={_,_->tween(280)}))
         },contentAlignment=Alignment.TopStart
     ) { received ->
         if(received) content() else PendingIncomingBubble(hint.copy(failed=false))

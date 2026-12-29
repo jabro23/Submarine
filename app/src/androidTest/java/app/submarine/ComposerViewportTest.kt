@@ -6,11 +6,14 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.ui.followComposer
+import app.submarine.ui.followGrowingTail
+import app.submarine.ui.pendingIncomingRows
 import app.submarine.ui.SendViewport
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -18,6 +21,73 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ComposerViewportTest {
+    @Test fun incomingRowsGrowAndKeepReadingPosition() {
+        val ins=InstrumentationRegistry.getInstrumentation()
+        val hint=app.submarine.core.PendingIncoming("chat","incoming","peer",attachment=true)
+        val loading=mutableStateOf(false)
+        val received=mutableStateOf(false)
+        lateinit var list:LazyListState
+        val heights=mutableListOf<Int>()
+        val measured=mutableListOf<Int>()
+        val ready=java.util.concurrent.CountDownLatch(1)
+        val follow=mutableStateOf(true)
+        val scrollUp=mutableStateOf(false)
+        val atHistory=java.util.concurrent.CountDownLatch(1)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                list=rememberLazyListState()
+                val rows=remember { List(80) { "row$it" } }
+                val waiting=if(loading.value && !received.value) listOf(hint) else emptyList()
+                val keys=if(received.value) rows+hint.id else rows
+                val batch=app.submarine.ui.rememberAppendedTail("chat",keys,waiting) { it }
+                LaunchedEffect(scrollUp.value) {
+                    if(scrollUp.value) {
+                        list.scrollToItem(20,12)
+                        atHistory.countDown()
+                    }
+                }
+                LaunchedEffect(keys.size,waiting.size) {
+                    list.followGrowingTail(keys.size+waiting.size) { follow.value }
+                }
+                LazyColumn(Modifier.fillMaxSize(),state=list) {
+                    items(rows,key={it}) { Text(it,Modifier.height(48.dp)) }
+                    if(received.value) item(key=hint.id,contentType=app.submarine.ui.PENDING_INCOMING_ROW) {
+                        app.submarine.ui.IncomingBubbleHandoff(hint) { Spacer(Modifier.height(236.dp)) }
+                    }
+                    pendingIncomingRows(waiting,batch,Modifier.onSizeChanged { measured.add(it.height) })
+                    item { Spacer(Modifier.height(12.dp)) }
+                }
+                LaunchedEffect(list) {
+                    list.scrollToItem(rows.size)
+                    withFrameNanos { }
+                    ready.countDown()
+                    snapshotFlow { list.layoutInfo.visibleItemsInfo.firstOrNull { it.key==hint.id }?.size }
+                        .collect { if(it!=null) heights.add(it) }
+                }
+            } }
+            ins.waitForIdleSync()
+            assertTrue(ready.await(5,java.util.concurrent.TimeUnit.SECONDS))
+            scenario.onActivity { loading.value=true }
+            Thread.sleep(550)
+            ins.waitForIdleSync()
+            val initial=heights.last()
+            assertTrue("Loading row needs intermediate heights: $heights, measured: $measured",heights.distinct().size>2)
+            scenario.onActivity { received.value=true }
+            Thread.sleep(550)
+            ins.waitForIdleSync()
+            assertTrue(heights.last()>initial)
+            assertFalse(list.canScrollForward)
+            assertTrue("No collapse during replacement: $heights",heights.dropWhile { it<initial }.all { it>=initial })
+            scenario.onActivity { follow.value=false; scrollUp.value=true }
+            assertTrue(atHistory.await(5,java.util.concurrent.TimeUnit.SECONDS))
+            scenario.onActivity { received.value=false }
+            Thread.sleep(450)
+            ins.waitForIdleSync()
+            assertEquals(20,list.firstVisibleItemIndex)
+            assertEquals(12,list.firstVisibleItemScrollOffset)
+        }
+    }
+
     @Test fun panelResizeFollowsLastMessageAndKeepsHistoryPosition() {
         val ins=InstrumentationRegistry.getInstrumentation()
         val panel=mutableIntStateOf(0)
