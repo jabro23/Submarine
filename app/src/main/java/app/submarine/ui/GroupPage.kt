@@ -1328,8 +1328,21 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                         } }
                         val chosenId=chosen
                         if(chosenId.isNotEmpty()) MessageMenuDialog(stringResource(LocalizedStrings.extra_action_with_the_message),
-                            group.lines.find {it.id==chosenId}?.text?.let { if(radiogramText(it)!=null) RADIOGRAM_TITLE else it }.orEmpty(),{chosen=""},historyBackdrop=scrolledBackdrop,focusId=chosenId) {
-                            ReactionPicker(group.reactions[chosenId]?.get(repo.identity.id)) { emoji -> toggleReaction(group.id,chosenId,emoji) }
+                            group.lines.find {it.id==chosenId}?.text?.let { if(radiogramText(it)!=null) RADIOGRAM_TITLE else it }.orEmpty(),{chosen=""},historyBackdrop=scrolledBackdrop,focusId=chosenId,
+                            reactions={
+                                ReactionPicker(group.reactions[chosenId]?.get(repo.identity.id)) { emoji -> toggleReaction(group.id,chosenId,emoji) }
+                            },primary={
+                                if(state.extraQuickActions || LocalMessageZoom.current?.focused==chosenId) {
+                                    group.lines.find { it.id==chosenId }?.let { line ->
+                                        val editable=line.author==repo.identity.id && line.attachment?.isVideoCircle!=true
+                                        PrimaryMessageCommands(
+                                            edit=if(editable) ({ chosen=""; composeState.startEdit(line) }) else null,
+                                            reply={ beginReply(line) },
+                                            forward={ chosen=""; forward(listOf(line.asMessage(group))) },
+                                            select={ chosen=""; selected=setOf(line.id) })
+                                    }
+                                }
+                            }) {
                             group.lines.find {it.id==chosen}?.let { line ->
                                 radiogramText(line.text)?.takeUnless { radioSoundRequired(context) }?.let { text ->
                                     QuickCommand("Показать текст без воспроизведения",Icons.Outlined.Visibility) {
@@ -1342,12 +1355,6 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 CopyMessageLinkCommand(line.text) { showNotice -> chosen=""; if(showNotice) feedback("Ссылка скопирована",true) }
                             }
                             if(state.extraQuickActions || LocalMessageZoom.current?.focused==chosenId) group.lines.find {it.id==chosen}?.let { line ->
-                                QuickCommand(stringResource(LocalizedStrings.ui_select),Icons.Outlined.CheckCircle) {chosen=""; selected=setOf(line.id)}
-                                QuickCommand(stringResource(LocalizedStrings.ui_answer_2),Icons.AutoMirrored.Outlined.Reply) { beginReply(line) }
-                                QuickCommand(stringResource(LocalizedStrings.ui_forward),Icons.AutoMirrored.Outlined.Forward) { chosen=""; forward(listOf(line.asMessage(group))) }
-                                if(line.author==repo.identity.id && line.attachment?.isVideoCircle!=true) {
-                                    QuickCommand(stringResource(LocalizedStrings.ui_change),Icons.Outlined.EditNote) { chosen=""; composeState.startEdit(line) }
-                                }
                                 QuickCommand(stringResource(LocalizedStrings.ui_delete_2),Icons.Outlined.DeleteOutline,true) { chosen=""; removingLines=listOf(line) }
                             }
                             group.lines.find {it.id==chosen}?.let { line -> line.attachment?.takeIf { it.canSaveFromQuickMenu() }?.let { file ->

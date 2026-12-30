@@ -20,10 +20,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.focus.focusRequester
+import app.submarine.ui.menuCard
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -75,6 +81,65 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicReference
 
 class ConversationToolsUiTest {
+    @Test fun focusedMenuPrioritizesCommandsAboveKeyboard() {
+        val zoom=app.submarine.ui.MessageZoom()
+        val focus=androidx.compose.ui.focus.FocusRequester()
+        var keyboardTop=0
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                MaterialTheme {
+                    CompositionLocalProvider(app.submarine.ui.LocalMessageZoom provides zoom) {
+                        val density=androidx.compose.ui.platform.LocalDensity.current
+                        val ime=androidx.compose.foundation.layout.WindowInsets.ime
+                        val keyboard=androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+                        Box(Modifier.fillMaxSize()) {
+                            androidx.compose.material3.TextField("",{},Modifier.focusRequester(focus))
+                            Box(Modifier.size(280.dp,120.dp).menuCard("message"))
+                            if(zoom.focused!=null) MessageMenuDialog("Menu","",{},null,"message",
+                                reactions={ app.submarine.ui.ReactionPicker { } },primary={
+                                app.submarine.ui.PrimaryMessageCommands({}, {}, {}, {})
+                            }) {
+                                repeat(8) { Text("Extra action $it",Modifier.height(48.dp)) }
+                            }
+                            app.submarine.ui.MessageZoomOverlay()
+                        }
+                        LaunchedEffect(Unit) {
+                            withFrameNanos { }
+                            focus.requestFocus()
+                            keyboard?.show()
+                            while(true) {
+                                withFrameNanos { }
+                                keyboardTop=activity.window.decorView.height-ime.getBottom(density)
+                            }
+                        }
+                    }
+                }
+            } }
+            val deadline=android.os.SystemClock.uptimeMillis()+4_000
+            while(keyboardTop==0 || keyboardTop>=instrumentation.targetContext.resources.displayMetrics.heightPixels-100) {
+                if(android.os.SystemClock.uptimeMillis()>=deadline) break
+                Thread.sleep(100)
+            }
+            scenario.onActivity {
+                assertTrue(keyboardTop<it.window.decorView.height-100)
+                zoom.focused="message"
+            }
+            val reaction=checkNotNull(await { it.text?.toString()==app.submarine.core.reactionChoices.first() })
+            val reactionBounds=Rect()
+            reaction.getBoundsInScreen(reactionBounds)
+            var bottom=reactionBounds.bottom
+            for(label in listOf("ui_edit","ui_answer_2","ui_forward","ui_select")) {
+                val context=instrumentation.targetContext
+                val text=context.getString(context.resources.getIdentifier(label,"string",context.packageName))
+                val node=checkNotNull(await { it.text?.toString()==text })
+                val bounds=Rect()
+                node.getBoundsInScreen(bounds)
+                assertTrue("$label $bounds keyboard=$keyboardTop",bounds.top>=bottom && bounds.bottom<=keyboardTop)
+                bottom=bounds.bottom
+            }
+        }
+    }
+
     private val instrumentation=InstrumentationRegistry.getInstrumentation()
 
     @Test fun extraGlassCompilesOnTheDevice() {
