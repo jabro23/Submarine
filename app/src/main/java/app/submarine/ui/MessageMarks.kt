@@ -1,5 +1,10 @@
 package app.submarine.ui
 
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+
 import androidx.compose.material.icons.outlined.Language
 
 import androidx.compose.ui.res.stringResource
@@ -473,7 +478,7 @@ internal val LocalLargeReactions=staticCompositionLocalOf { false }
 }
 
 @OptIn(ExperimentalFoundationApi::class,ExperimentalLayoutApi::class)
-@Composable fun ReactionList(actors:Map<String,String>,name:(String)->String,photo:(String)->String={""},visible:Boolean=true,photoOverlay:Boolean=false,onTap:(String)->Unit) {
+@Composable internal fun ReactionList(actors:Map<String,String>,name:(String)->String,photo:(String)->String={""},visible:Boolean=true,photoOverlay:Boolean=false,replyMotion:ReplySwipeMotion?=null,onTap:(String)->Unit) {
     val labelStyle=MaterialTheme.typography.labelMedium
     val emojiStyle=reactionEmojiStyle()
     var inspect by remember { mutableStateOf<String?>(null) }
@@ -486,8 +491,9 @@ internal val LocalLargeReactions=staticCompositionLocalOf { false }
     SideEffect { byEmoji.forEach { (emoji,people) -> retained[emoji]=people } }
     val scroll=rememberScrollState()
     val overflows=scroll.maxValue in 1 until Int.MAX_VALUE
-    LaunchedEffect(visible,overflows) {
-        if(visible && overflows) {
+    var touched by remember(visible) { mutableStateOf(false) }
+    LaunchedEffect(visible,overflows,touched) {
+        if(visible && overflows && !touched) {
             delay(180)
             val start=scroll.value
             scroll.animateScrollTo(scroll.maxValue,tween(320))
@@ -502,6 +508,11 @@ internal val LocalLargeReactions=staticCompositionLocalOf { false }
         val edge=minOf(14.dp.toPx(),size.width/3)
         if(edge>0 && fadeEnd.value>0) drawRect(Brush.horizontalGradient(listOf(Color.Black,Color.Black.copy(alpha=1f-fadeEnd.value)),size.width-edge,size.width),blendMode=BlendMode.DstIn)
         if(edge>0 && fadeStart.value>0) drawRect(Brush.horizontalGradient(listOf(Color.Black.copy(alpha=1f-fadeStart.value),Color.Black),0f,edge),blendMode=BlendMode.DstIn)
+    }.reactionSwipeArea(replyMotion).pointerInput(visible) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
+            touched=true
+        }
     }.horizontalScroll(scroll),horizontalArrangement=Arrangement.spacedBy(2.dp)) {
         for(emoji in retained.keys+byEmoji.keys) key(emoji) {
             val people=byEmoji[emoji] ?: retained[emoji].orEmpty()

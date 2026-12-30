@@ -32,6 +32,24 @@ internal class ReplySwipeMotion(val historyManaged:Boolean=false) {
     var animation:Job?=null
     var viewport:LayoutCoordinates?=null
     val targets=mutableMapOf<Any,ReplySwipeRow>()
+    val reactionStrips=mutableMapOf<Any,LayoutCoordinates>()
+}
+
+private fun LayoutCoordinates.containsPoint(viewport:LayoutCoordinates,point:Offset):Boolean {
+    if(!isAttached) return false
+    val local=localPositionOf(viewport,point)
+    return local.x>=0f && local.y>=0f && local.x<size.width && local.y<size.height
+}
+
+internal fun Modifier.reactionSwipeArea(motion:ReplySwipeMotion?):Modifier {
+    if(motion==null) return this
+    return composed {
+        val key=remember { Any() }
+        DisposableEffect(motion,key) {
+            onDispose { motion.reactionStrips.remove(key) }
+        }
+        Modifier.onGloballyPositioned { motion.reactionStrips[key]=it }
+    }
 }
 
 internal class ReplySwipeRow(
@@ -82,6 +100,9 @@ internal fun Modifier.replySwipeHistory(motion:ReplySwipeMotion):Modifier = comp
     Modifier.onGloballyPositioned { motion.viewport=it }
         .replySwipeGesture(motion,motion) { point ->
             val viewport=motion.viewport?.takeIf { it.isAttached } ?: return@replySwipeGesture null
+            // The history sees Initial before the horizontal scroller. Reserve the entire
+            // gesture at touch-down, including at either end of the reaction strip.
+            if(motion.reactionStrips.values.any { it.containsPoint(viewport,point) }) return@replySwipeGesture null
             motion.targets.entries.firstNotNullOfOrNull { (row,target) ->
                 val coordinates=target.coordinates
                 if(!coordinates.isAttached) return@firstNotNullOfOrNull null
