@@ -982,6 +982,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                             }
                             var recordingCircle by remember(group.id) { mutableStateOf(false) }
                             var expandingRadio by remember(group.id) { mutableStateOf<String?>(null) }
+                            val radioAnchor=remember(group.id) { RadioScrollAnchor() }
                             val replyMotion=remember(group.id) { ReplySwipeMotion(historyManaged=true) }
                             val tailCircle=timeline.lastOrNull()?.let(::groupTimelineKey)?.takeIf { follow && it in circleIds }
                             val circleScrollSelection=remember(scroll) { CircleScrollSelection() }
@@ -1015,6 +1016,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                     if(!sendViewport.finish()) return@LaunchedEffect
                                     pins.close()
                                     expandingRadio=null
+                                    radioAnchor.stop()
                                     val wasFollowing=follow
                                     follow=true
                                     pendingNew=emptySet()
@@ -1047,7 +1049,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 .captureScrolledBackdrop(scrolledBackdrop,header=headerEdge.takeIf { overlap>=52.dp && !deepFloatingHeader }) {
                                     requestNoticeBounds.takeIf { noticeVisible }
                                 }
-                                .trackCircleScrollSelection(circleScrollSelection).revealMeasuredHistory(scroll).followComposer(scroll,tailIndex,sendViewport)
+                                .trackCircleScrollSelection(circleScrollSelection).revealMeasuredHistory(scroll).followComposer(scroll,tailIndex,sendViewport).anchorRadio(scroll,radioAnchor)
                                 .replySwipeHistory(replyMotion)
                                 .scrollDecoration(scroll,true,topFade=historyTopOverlap,
                                     bottomFade=bottomOverlap.takeIf { it>0.dp } ?: 22.dp,
@@ -1080,7 +1082,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                         outgoingTransportMarker(state.messageRoutes[packet],packet in uploads,directlySent=false)
                                     }.distinct()
                                 }
-                                if(row.size>1) {
+                                if(row.size>1 || row.first().photoLayout(group).isNotEmpty()) {
                                     val photoMessages=remember(row,group) { row.map { it.asMessage(group) } }
                                     val measure=Modifier.dancerTarget(rowKey).then(if(rowIndex==timeline.lastIndex) Modifier.onGloballyPositioned { lastBounds=it.boundsInWindow() } else Modifier)
                                         .trackVideoAnchor(row.filter { it.attachment?.let { file -> file.mime.startsWith("video/") && !file.isVideoCircle }==true }
@@ -1181,11 +1183,9 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                                     onFirstPlayback={
                                                         expandingRadio=line.id
                                                         follow=false
-                                                    },onTranscriptGrowth={ growth ->
-                                                        if(expandingRadio==line.id && !autoScrolling && !scroll.isScrollInProgress)
-                                                            scroll.dispatchRawDelta(growth.toFloat())
-                                                    },onTranscriptSettled={
+                                                    },anchor=radioAnchor,onTranscriptSettled={
                                                         if(expandingRadio==line.id) {
+                                                            radioAnchor.stop()
                                                             expandingRadio=null
                                                             if(!scroll.isScrollInProgress && !scroll.canScrollForward) follow=true
                                                         }

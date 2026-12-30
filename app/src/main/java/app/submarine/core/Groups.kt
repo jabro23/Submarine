@@ -71,8 +71,9 @@ internal fun Event.reactionSelection():String = if(quote.isEmpty()) text else qu
 @Serializable data class GroupLine(val id:String,val author:String,val name:String,val text:String,val time:Long,@kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val attachment:Attachment?=null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val system:Boolean=false,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val album:GroupAlbumPart?=null)
-@Serializable data class GroupAlbumPart(val id:String,val position:Int) {
-    internal fun wireToken() = "album:$id:$position"
+@Serializable data class GroupAlbumPart(val id:String,val position:Int,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val layout:String="") {
+    internal fun wireToken() = if(layout.isEmpty()) "album:$id:$position" else "album:$id:$layout:$position"
 }
 @Serializable data class GroupLineChange(val version:Long,val text:String? = null)
 @Serializable enum class GroupProposalStatus {
@@ -113,7 +114,8 @@ val id:String,val admin:String,val title:String,val members:Set<String>,val pend
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val relayAccepted:Boolean=false,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val noAdminRelay:Boolean=false,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val pendingRemovals:Set<String> = emptySet(),
-    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val resolvedContactRequests:Map<String,String> = emptyMap()
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val resolvedContactRequests:Map<String,String> = emptyMap(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val cancelledPhotos:Map<String,Set<Int>> = emptyMap()
 )
 @Serializable data class GroupWire(val op:String,val group:String,val value:String="",val line:GroupLine?=null,val members:Set<String> = emptySet(),val version:Long=0,val author:String="")
 
@@ -147,7 +149,7 @@ internal fun VaultState.coalesceRouteUpdates(self:String):VaultState {
 
 internal fun Event.isGroupWire(op:String):Boolean = kind==Kind.GROUP && text.startsWith("{\"op\":\"$op\"")
 
-private val groupMailboxContentOps=setOf("say","line","react","mark","editLine","removeLine","meshLine","meshReaction","meshRouteAck")
+private val groupMailboxContentOps=setOf("say","line","react","mark","editLine","removeLine","meshLine","meshReaction","meshAlbumCancel","albumCancel","meshRouteAck")
 
 internal fun Event.groupMailboxContentScope():String? =
     if(groupMailboxContentOps.any(::isGroupWire)) runCatching { codec.decodeFromString<GroupWire>(text).group }.getOrNull()
@@ -201,7 +203,7 @@ internal fun VaultState.allowsScopedGroupEvent(self:String,peer:String,event:Eve
     if(event==null || event.kind!=Kind.GROUP) return false
     val wire=runCatching { codec.decodeFromString<GroupWire>(event.text) }.getOrNull() ?: return false
     val group=groups.find { it.id==wire.group } ?: return false
-    if(wire.op in setOf("meshLine","meshReaction")) return group.groupDiskPeer(self,peer)!=null
+    if(wire.op in setOf("meshLine","meshReaction","meshAlbumCancel")) return group.groupDiskPeer(self,peer)!=null
     if((wire.op=="meshMembership" || wire.op=="meshRouteAck") && group.groupDiskPeer(self,peer)!=null) return true
     if(wire.op in groupContactOps && self!=group.admin && peer!=group.admin && wire.author==event.origin &&
         event.origin in setOf(self,peer) && group.groupDiskPeer(self,peer)?.hasGroupDiskKeys()==true) return true
@@ -232,7 +234,10 @@ internal fun GroupWire.albumPart(file:Attachment?):GroupAlbumPart? {
     val token=members.singleOrNull { it.startsWith("album:") } ?: return null
     val id=token.removePrefix("album:").substringBefore(':')
     val position=token.substringAfterLast(':').toIntOrNull() ?: return null
-    return if(validId(id) && position in 0..9) GroupAlbumPart(id,position) else null
+    if(!validId(id) || position !in 0..9) return null
+    val layout=token.substringAfter("album:$id:").substringBeforeLast(':',"")
+    val plan=AlbumPlan.parse(layout)?.takeIf { it.position==position }
+    return GroupAlbumPart(id,position,plan?.encode().orEmpty())
 }
 
 internal fun GroupWire.forTransport():GroupWire {
@@ -280,7 +285,7 @@ internal fun GroupLine.memberEvent(operation:String):GroupLine? {
 internal fun GroupLine.attachmentOwner(group:SubGroup):String =
     if(id in group.pendingLineIds || id in group.directLines) author else group.admin
 
-fun GroupLine.asMessage(group:SubGroup) = Message(Event(id=id,messageId=id,chatId=group.id,origin=attachmentOwner(group),timestamp=time,text=text,attachment=attachment,albumId=album?.id.orEmpty(),forwarded=id in group.forwardedLines),text,group.lineChanges[id]?.text!=null,false,true,false,group.reactions[id].orEmpty())
+fun GroupLine.asMessage(group:SubGroup) = Message(Event(id=id,messageId=id,chatId=group.id,origin=attachmentOwner(group),timestamp=time,text=text,attachment=attachment,albumId=album?.id.orEmpty(),targetAuthor=photoLayout(group),forwarded=id in group.forwardedLines),text,group.lineChanges[id]?.text!=null,false,true,false,group.reactions[id].orEmpty())
 
 internal fun groupLineId(origin:String,eventId:String)=
     java.util.UUID.nameUUIDFromBytes((origin+"/"+eventId).toByteArray(Charsets.UTF_8)).toString()

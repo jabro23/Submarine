@@ -53,6 +53,35 @@ import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.constrainHeight
 
+/** Apply the growing transcript's offset before LazyColumn measures the same frame. */
+internal class RadioScrollAnchor {
+    private var height by mutableStateOf<(() -> Int)?>(null)
+    private var previous=0
+
+    fun start(current:()->Int) {
+        previous=current()
+        height=current
+    }
+
+    fun stop() { height=null }
+
+    fun beforeMeasure(list:LazyListState) {
+        val next=height?.invoke() ?: return
+        val delta=next-previous
+        previous=next
+        if(delta>0) Snapshot.withoutReadObservation {
+            if(!list.isScrollInProgress && list.layoutInfo.totalItemsCount>0)
+                list.requestScrollToItem(list.firstVisibleItemIndex,list.firstVisibleItemScrollOffset+delta)
+        }
+    }
+}
+
+internal fun Modifier.anchorRadio(list:LazyListState,anchor:RadioScrollAnchor):Modifier = layout { measurable,constraints ->
+    anchor.beforeMeasure(list)
+    val child=measurable.measure(constraints)
+    layout(child.width,child.height) { child.placeRelative(0,0) }
+}
+
 internal class SendViewport {
     var height by mutableIntStateOf(0)
         private set

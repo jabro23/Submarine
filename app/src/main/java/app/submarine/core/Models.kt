@@ -397,6 +397,7 @@ internal fun messages(state:VaultState,chatId:String,self:String,events:List<Eve
     val attachments=HashMap<Pair<String,String>,Event>()
     val textChanges=HashSet<Pair<String,String>>()
     val deleted=HashSet<Pair<String,String>>()
+    val cancelled=hashMapOf<Pair<String,String>,MutableSet<Int>>()
     val readIds=HashSet<String>()
     val marks=HashMap<Pair<String,String>,MutableMap<String,Event>>()
     fun newer(event:Event,previous:Event?)=previous==null || event.revision>previous.revision ||
@@ -424,7 +425,12 @@ internal fun messages(state:VaultState,chatId:String,self:String,events:List<Eve
                 val base=baseMessages[event.origin]?.get(event.messageId)
                 if(base!=null && event.text!=base.text) textChanges+=key
             }
-            Kind.DELETE -> deleted.add(event.origin to event.messageId)
+            Kind.DELETE -> {
+                deleted.add(event.origin to event.messageId)
+                AlbumCancellation.parse(event.targetAuthor)?.let {
+                    cancelled.getOrPut(event.origin to it.album) { hashSetOf() }.add(it.position)
+                }
+            }
             Kind.READ -> if(event.origin==chatId && event.targetAuthor==self) readIds.add(event.messageId)
             Kind.REACTION -> {
                 val actors=marks.getOrPut(event.targetAuthor to event.messageId) { HashMap() }
@@ -438,7 +444,14 @@ internal fun messages(state:VaultState,chatId:String,self:String,events:List<Eve
         val key=base.origin to base.messageId
         val edit=edits[key]
         val replacement=attachments[key]?.attachment
-        return Message(if(replacement==null) base else base.copy(attachment=replacement),edit?.text ?: base.text,edit!=null,key in deleted,
+        val removed=cancelled[base.origin to base.albumId]
+        val plan=if(removed!=null) base.photoPlan() else null
+        val projected=when {
+            plan!=null -> base.copy(targetAuthor=plan.without(removed.orEmpty()),attachment=replacement ?: base.attachment)
+            replacement!=null -> base.copy(attachment=replacement)
+            else -> base
+        }
+        return Message(projected,edit?.text ?: base.text,edit!=null,key in deleted,
             base.id in delivered || chatId==self,base.origin==self && base.messageId in readIds,
             marks[key]?.mapValues { it.value.reactionSelection() }?.filterValues { it.isNotEmpty() }.orEmpty(),slot,
             textEdited=key in textChanges,attachmentEdited=replacement!=null && replacement!=base.attachment)

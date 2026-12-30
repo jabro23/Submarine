@@ -113,8 +113,7 @@ import java.util.Locale
     val receivingAttachment by remember(submarineApp,chat) {
         submarineApp.transport.receivingLargeAttachments.map { chat in it }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(false)
-    val anonymous by submarineApp.pendingIncoming.anonymousTransfers.collectAsStateWithLifecycle()
-    val transferActive=receivingAttachment || chat in anonymous
+    val transferActive=receivingAttachment
     val hints=rememberIncomingHints(chat).filterNot { it.id in hidden }
     val messageIds = preparedHistory?.messageIds ?: remember(messages) { messages.mapTo(hashSetOf()) { it.base.id } }
     var pendingTransfer by remember(chat) { mutableStateOf<Set<String>?>(null) }
@@ -291,6 +290,7 @@ import java.util.Locale
     }
     var followingLatest by remember(chat) { mutableStateOf(position.openedAtEnd) }
     var expandingRadio by remember(chat) { mutableStateOf<String?>(null) }
+    val radioAnchor=remember(chat) { RadioScrollAnchor() }
     val circleScrollSelection=remember(list) { CircleScrollSelection() }
     val autoplayCircle=rememberCircleAutoplay(list,circleIds,
         timeline.lastOrNull()?.key?.takeIf { followingLatest && it in circleIds },recordingCircle,circleScrollSelection)
@@ -347,6 +347,7 @@ import java.util.Locale
                 if(!sendViewport.finish()) return@LaunchedEffect
                 pins.close()
                 expandingRadio=null
+                radioAnchor.stop()
                 val wasFollowing=followingLatest
                 followingLatest=true
                 pendingNew=emptySet()
@@ -535,7 +536,7 @@ import java.util.Locale
         CompositionLocalProvider(LocalPauseAttachmentAnimations provides recordingCircle,LocalHistoryMediaWork provides mediaWork,
             LocalCircleScrollSelection provides circleScrollSelection,LocalJoinedMessageBackdrop provides joinedBackdrop) {
          LazyColumn(Modifier.fillMaxSize().underlapScrollPanels(overlap,topOverlap=topOverlap,bottomOverlap=bottomOverlap).placeBackdropOverscroll(historyOverscroll).recordJoinedMessageBackdrop(joinedBackdrop).captureScrolledBackdrop(scrolledBackdrop)
-            .trackCircleScrollSelection(circleScrollSelection).revealMeasuredHistory(list).followComposer(list,tailIndex,sendViewport).replySwipeHistory(replyMotion)
+            .trackCircleScrollSelection(circleScrollSelection).revealMeasuredHistory(list).followComposer(list,tailIndex,sendViewport).anchorRadio(list,radioAnchor).replySwipeHistory(replyMotion)
             .scrollDecoration(list,transparentEdges=deliveryState.conversationWallpaper.isNotEmpty(),
                 topFade=topOverlap,bottomFade=bottomOverlap.takeIf { it>0.dp } ?: 22.dp,
                 topFadePlateau=0f,bottomFadePlateau=if(bottomOverlap>0.dp) 0f else .44f,smoothBottom=true),
@@ -579,7 +580,7 @@ import java.util.Locale
                 }.trackVideoAnchor(group.filter { it.base.attachment?.let { file -> file.mime.startsWith("video/") && !file.isVideoCircle }==true }
                     .map { it.base.id },mine)
                 val record:((Int)->Unit)?=if(run!=null || group.size==1) { width -> measurements.natural[entry.key]=width } else null
-                if(group.size > 1) AlbumBubble(repo,group,rowVisible,menu,open,toggle,save,selected,uploaded,deliveryState.deliveryMode,bubbleShape,measure,runWidth,record,showTimes=!tightBottom,lastTimeOnly=tightTop,highlight=pins.highlight,commonDelivery=if(mine) slowestDelivery(group.asSequence(),repo.identity.id,uploaded,directInTransit,diskInTransit) else null,deliveryFor={ photo -> if(mine) deliveryLabel(photo,repo.identity.id,uploaded,directInTransit,diskInTransit) else null },joinAbove=joinAbove,joinBelow=joinBelow,joinedBubble=joinedBubble,headerEdge=bubbleShadeEdge,sendingFor=::sending,bubbleTint=if(mine) deliveryState.outgoingBubbleTint else deliveryState.incomingBubbleTint,swipeReply=swipeReply.takeIf { selected.isEmpty() && !editing },replyMotion=replyMotion,replyRun=run?.let { timeline[it.first].key },
+                if(group.size > 1 || group.first().base.photoPlan()!=null) AlbumBubble(repo,group,rowVisible,menu,open,toggle,save,selected,uploaded,deliveryState.deliveryMode,bubbleShape,measure,runWidth,record,showTimes=!tightBottom,lastTimeOnly=tightTop,highlight=pins.highlight,commonDelivery=if(mine) slowestDelivery(group.asSequence(),repo.identity.id,uploaded,directInTransit,diskInTransit) else null,deliveryFor={ photo -> if(mine) deliveryLabel(photo,repo.identity.id,uploaded,directInTransit,diskInTransit) else null },joinAbove=joinAbove,joinBelow=joinBelow,joinedBubble=joinedBubble,headerEdge=bubbleShadeEdge,sendingFor=::sending,bubbleTint=if(mine) deliveryState.outgoingBubbleTint else deliveryState.incomingBubbleTint,swipeReply=swipeReply.takeIf { selected.isEmpty() && !editing },replyMotion=replyMotion,replyRun=run?.let { timeline[it.first].key },
                     header={ group.firstNotNullOfOrNull { it.base.replyTo }?.let { reference ->
                         val original=messages.find { it.base.messageId==reference.messageId && it.base.origin==reference.author && it.base.id !in hidden }
                         PersonalQuotedMessage(repo,reference,original,if(reference.author==repo.identity.id) "Вы" else peer?.displayName ?: stringResource(LocalizedStrings.chat_other_person),rowVisible) { revealReply(reference) }
@@ -655,11 +656,9 @@ import java.util.Locale
                                         onFirstPlayback={
                                             expandingRadio=message.base.id
                                             followingLatest=false
-                                        },onTranscriptGrowth={ growth ->
-                                            if(expandingRadio==message.base.id && !autoScrolling && !list.isScrollInProgress)
-                                                list.dispatchRawDelta(growth.toFloat())
-                                        },onTranscriptSettled={
+                                        },anchor=radioAnchor,onTranscriptSettled={
                                             if(expandingRadio==message.base.id) {
+                                                radioAnchor.stop()
                                                 expandingRadio=null
                                                 if(!list.isScrollInProgress && !list.canScrollForward) followingLatest=true
                                             }

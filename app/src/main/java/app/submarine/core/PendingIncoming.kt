@@ -16,8 +16,6 @@ internal class PendingIncomingMessages(private val scope:CoroutineScope) {
     val items=pending.asStateFlow()
     private val finished=MutableStateFlow<List<PendingIncoming>>(emptyList())
     val completedAttachments=finished.asStateFlow()
-    private val anonymous=MutableStateFlow<Map<String,Int>>(emptyMap())
-    val anonymousTransfers=anonymous.asStateFlow()
     private val timers=mutableMapOf<Pair<String,String>,Job>()
 
     @Synchronized fun expect(state:VaultState,self:String,chat:String,id:String,author:String):Boolean =
@@ -43,10 +41,6 @@ internal class PendingIncomingMessages(private val scope:CoroutineScope) {
         return true
     }
 
-    @Synchronized fun anonymousTransfer(chat:String,starting:Boolean) {
-        val count=(anonymous.value[chat] ?: 0)+(if(starting) 1 else -1)
-        anonymous.value=if(count>0) anonymous.value+(chat to count) else anonymous.value-chat
-    }
 
     @Synchronized fun seenAttachments(chat:String,ids:Set<String>) {
         if(ids.isNotEmpty()) finished.value=finished.value.filterNot { it.chat==chat && it.id in ids }
