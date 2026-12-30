@@ -106,7 +106,7 @@ import androidx.compose.ui.text.style.TextAlign
     fun displayName(actor:String)=actorName?.invoke(actor) ?: if(actor==repo.identity.id) "Вы"
         else repo.state.value.peers.find { it.id==actor }?.displayName.orEmpty()
     val albumReactions:@Composable ()->Unit={
-        ReactionList(common,::displayName,visible=visible) { reactAll(it) }
+        ReactionList(common,::displayName,visible=visible,replyMotion=replyMotion) { reactAll(it) }
     }
     val forwarded=group.all { it.base.forwarded && !it.deleted }
     val base=when {
@@ -190,7 +190,7 @@ import androidx.compose.ui.text.style.TextAlign
                                             exit=fadeOut()+androidx.compose.animation.scaleOut(targetScale=.8f)) {
                                             var previous by remember { mutableStateOf(individual) }
                                             SideEffect { if(individual.isNotEmpty()) previous=individual }
-                                            ReactionList(individual.ifEmpty { previous },::displayName,visible=visible,photoOverlay=true) { emoji ->
+                                            ReactionList(individual.ifEmpty { previous },::displayName,visible=visible,photoOverlay=true,replyMotion=replyMotion) { emoji ->
                                                 scope.launch {
                                                     try { repo.reactToPhotos(listOf(message),emoji) }
                                                     catch(e:kotlinx.coroutines.CancellationException) { throw e }

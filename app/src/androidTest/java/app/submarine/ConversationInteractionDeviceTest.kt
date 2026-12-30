@@ -23,12 +23,65 @@ import app.submarine.net.ServiceAccess
 import app.submarine.ui.ImageViewer
 import app.submarine.ui.ReplySwipeMotion
 import app.submarine.ui.replySwipe
+import app.submarine.ui.replySwipeHistory
+import app.submarine.ui.ReactionList
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 class ConversationInteractionDeviceTest {
+    @Test fun reactionStripKeepsSwipesEvenAtItsEdge() {
+        val instrumentation=InstrumentationRegistry.getInstrumentation()
+        val replied=AtomicInteger()
+        val tapped=AtomicInteger()
+        val motion=ReplySwipeMotion(historyManaged=true)
+        val textPoint=AtomicReference<Offset>()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    MaterialTheme {
+                        Box(Modifier.fillMaxSize().replySwipeHistory(motion),contentAlignment=Alignment.Center) {
+                            Column(Modifier.width(64.dp).replySwipe(false,{ replied.incrementAndGet() },motion)) {
+                                Box(Modifier.fillMaxWidth().height(40.dp).onGloballyPositioned {
+                                    textPoint.set(it.localToScreen(Offset(10f,10f)))
+                                }) { androidx.compose.material3.Text("OK") }
+                                ReactionList(mapOf("self" to app.submarine.core.reactionChoices.take(6).joinToString(" ")),
+                                    {it},replyMotion=motion) { tapped.incrementAndGet() }
+                            }
+                        }
+                    }
+                }
+            }
+            Thread.sleep(1300)
+            var start=Offset.Zero
+            var distance=0f
+            scenario.onActivity { activity ->
+                val strip=motion.reactionStrips.values.single()
+                start=strip.localToScreen(Offset(strip.size.width/2f,strip.size.height/2f))
+                distance=activity.resources.displayMetrics.xdpi/25.4f*5f+30f
+            }
+            fun swipe(point:Offset,delta:Float) {
+                val time=SystemClock.uptimeMillis()
+                fun send(action:Int,x:Float) {
+                    val touch=MotionEvent.obtain(time,SystemClock.uptimeMillis(),action,x,point.y,0)
+                    try { instrumentation.sendPointerSync(touch) } finally { touch.recycle() }
+                }
+                send(MotionEvent.ACTION_DOWN,point.x)
+                repeat(6) { send(MotionEvent.ACTION_MOVE,point.x+delta*(it+1)/6f); Thread.sleep(20) }
+                send(MotionEvent.ACTION_UP,point.x+delta)
+                instrumentation.waitForIdleSync()
+            }
+            swipe(start,distance)
+            swipe(start,-distance)
+            swipe(start,distance)
+            assertEquals(0,replied.get())
+            assertEquals(0,tapped.get())
+            swipe(checkNotNull(textPoint.get()),distance)
+            assertEquals(1,replied.get())
+        }
+    }
+
     @Test fun arrivingPhotoKeepsTheCurrentViewerPage() {
         val instrumentation=InstrumentationRegistry.getInstrumentation()
         val pages=mutableStateOf(listOf(1))
