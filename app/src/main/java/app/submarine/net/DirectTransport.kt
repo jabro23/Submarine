@@ -42,7 +42,7 @@ internal fun isLargeDirectAttachmentFrame(bytes:ByteArray,prefixSize:Int,already
     val data=prefix.indexOf(",\"data\":\"")
     if(data<0) return false
     val event=runCatching { codec.decodeFromString<Packet>(prefix.substring(0,data)+"}").event }.getOrNull()
-    return event!=null && event.kind in setOf(Kind.MESSAGE,Kind.EDIT) &&
+    return event!=null && event.albumId.isEmpty() && event.kind in setOf(Kind.MESSAGE,Kind.EDIT) &&
         (event.attachment?.size ?: 0)>=LARGE_INCOMING_ATTACHMENT && !alreadyReceived(event.id)
 }
 internal fun Peer.usesConfiguredTls(ownDiskConfigured:Boolean):Boolean =

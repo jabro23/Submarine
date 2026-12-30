@@ -33,6 +33,9 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import app.submarine.core.Message
+import app.submarine.core.photoPlan
+import app.submarine.core.albumPlan
+import androidx.compose.foundation.background
 import app.submarine.core.slowestDelivery
 import app.submarine.core.isAlbumPhoto
 import app.submarine.data.Repository
@@ -60,7 +63,7 @@ import androidx.compose.ui.text.style.TextAlign
 @OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun AlbumBubble(repo: Repository, group: List<Message>, visible: Boolean, menu: (Message)->Unit, open: (Message)->Unit,select: (Message)->Unit,save: (Message)->Unit,selected: Set<String> = emptySet(),uploaded: Set<String> = emptySet(),mode:String="Галочки",shape:RoundedCornerShape=RoundedCornerShape(18.dp),modifier:Modifier=Modifier,runWidth:Int=0,naturalWidth:((Int)->Unit)?=null,showTimes:Boolean=true,lastTimeOnly:Boolean=false,highlight:String?=null,commonDelivery:String?=null,
     mine:Boolean=group.first().base.origin==repo.identity.id,deliveryFor:((Message)->String?)?=null,
-    actorName:((String)->String)?=null,captionMessageId:String?=group.first().base.id,
+    actorName:((String)->String)?=null,captionMessageId:String?=group.firstOrNull { (it.base.photoPlan()?.position ?: 0)==0 }?.base?.id,
     joinAbove:Boolean=false,joinBelow:Boolean=false,joinedBubble:JoinedBubble?=null,headerEdge:ConversationHeaderEdge?=null,
     sendingFor:((Message)->AttachmentSending?)?=null,bubbleTint:Int=-1,header:(@Composable ()->Unit)?=null,swipeReply:((Message)->Unit)?=null,replyMotion:ReplySwipeMotion?=null,replyRun:Any?=null,transportFor:((Message)->MessageTransportMarker?)?=null,showTransport:Boolean=true,albumRoutes:List<MessageTransportMarker>?=null) {
     val scope=rememberCoroutineScope()
@@ -68,6 +71,7 @@ import androidx.compose.ui.text.style.TextAlign
     val presses=remember { MutableInteractionSource() }
     val caption=group.firstOrNull { it.base.id==captionMessageId && !it.deleted }
     val captionEdited=caption?.textEdited==true
+    val plan=remember(group) { group.albumPlan() }
     val photoAlbum=group.all { it.base.attachment.isAlbumPhoto() }
     val sharedTime=photoAlbum || mode=="Расширенный" || group.first().base.chatId==repo.identity.id
     val albumDelivery=if(!mine) null else commonDelivery ?: slowestDelivery(group.asSequence(),repo.identity.id,uploaded)
@@ -140,9 +144,28 @@ import androidx.compose.ui.text.style.TextAlign
             Column(widthModifier.padding(horizontal=10.dp,vertical=7.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if(forwarded) ForwardedLabel()
                 header?.invoke()
-                Text(if(photoAlbum) stringResource(LocalizedStrings.ui_album_1_s_photo, group.size) else stringResource(LocalizedStrings.ui_album_1_s, group.size),
+                Text(if(photoAlbum) stringResource(LocalizedStrings.ui_album_1_s_photo, plan?.size ?: group.size) else stringResource(LocalizedStrings.ui_album_1_s, group.size),
                     style=MaterialTheme.typography.labelMedium)
-                AlbumColumns(Modifier.animateContentSize(tween(240),alignment=Alignment.TopStart)) {
+                val grid=remember { AlbumPhotoGrid() }
+                val ids=group.map { it.base.id }
+                val ratios=remember(repo,group) {
+                    if(!photoAlbum || group.any { it.deleted || it.edited ||
+                            it.base.id!=captionMessageId && it.text.isNotBlank() || !forwarded && it.base.forwarded }) null
+                    else group.map { message ->
+                        val file=checkNotNull(message.base.attachment)
+                        repo.attachmentCache.peekPreviewDimensions(message.base.origin,file)?.let {
+                            it.width.toFloat()/it.height
+                        } ?: 1f
+                    }
+                }
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val width=constraints.maxWidth
+                val gap=with(LocalDensity.current) { 6.dp.roundToPx() }
+                val slots=remember(ids,ratios,width,gap,plan) {
+                    if(plan!=null) plannedPhotoSlots(plan,group.map { it.base.photoPlan()!!.position },width,gap).takeIf { it.isNotEmpty() }
+                    else ratios?.let { grid.arrange(ids,it,width,gap) }?.takeIf { it.size==ids.size }
+                }
+                AlbumColumns(Modifier.animateContentSize(tween(240),alignment=Alignment.TopStart),slots) {
                     group.forEach { message -> key(message.base.id) { Column(Modifier.fillMaxWidth().onGloballyPositioned { bounds[message.base.id]=it.boundsInRoot() }.clip(RoundedCornerShape(14.dp)).flashPin(highlight==message.base.id).then(if(message.base.id in selected) Modifier.border(2.dp,MaterialTheme.colorScheme.primary,RoundedCornerShape(14.dp)) else Modifier).combinedClickable(onClick = { if(selected.isNotEmpty()) select(message) else menu(message) },onLongClick = { hold(message) }).menuCard(message.base.id)) {
                         if(message.deleted) Text(stringResource(LocalizedStrings.ui_deleted),style = MaterialTheme.typography.bodySmall)
                         else {
@@ -150,7 +173,9 @@ import androidx.compose.ui.text.style.TextAlign
                             message.base.attachment?.let { file ->
                                 Box {
                                     AttachmentWithSending(file,sendingFor?.invoke(message)) {
+                                        val slot=slots?.get(ids.indexOf(message.base.id))
                                         AttachmentPreview(repo,message.base.origin,file,messageId=message.base.id,visible=visible,
+                                            albumAspect=slot?.let { it.width.toFloat()/it.height },
                                             onLongPress={hold(message)},selecting=selected.isNotEmpty(),save={save(message)}) {
                                             if(selected.isNotEmpty()) select(message) else open(message)
                                         }
@@ -197,6 +222,14 @@ import androidx.compose.ui.text.style.TextAlign
                             }
                         }
                     } } }
+                    slots?.drop(group.size)?.forEach { slot ->
+                        Box(Modifier.fillMaxWidth().aspectRatio(slot.width.toFloat()/slot.height)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest),contentAlignment=Alignment.Center) {
+                            CircularProgressIndicator(Modifier.size(14.dp),strokeWidth=2.dp,color=LocalContentColor.current)
+                        }
+                    }
+                }
                 }
                 if(caption!=null && caption.text.isNotBlank()) {
                     EmojiText(caption.text,Modifier.fillMaxWidth().onGloballyPositioned {
@@ -275,8 +308,19 @@ internal fun albumColumnOffsets(heights:List<Int>,gap:Int):List<Pair<Int,Int>> {
     }
 }
 
-@Composable private fun AlbumColumns(modifier:Modifier,content:@Composable ()->Unit) {
+@Composable private fun AlbumColumns(modifier:Modifier,slots:List<PhotoSlot>?,content:@Composable ()->Unit) {
     androidx.compose.ui.layout.Layout(content=content,modifier=modifier.fillMaxWidth()) { children,constraints ->
+        if(slots!=null) {
+            val cells=children.mapIndexed { index,cell ->
+                cell.measure(androidx.compose.ui.unit.Constraints.fixedWidth(slots[index].width))
+            }
+            val height=slots.indices.maxOf { slots[it].y+cells[it].height }
+            return@Layout layout(constraints.maxWidth,height) {
+                cells.forEachIndexed { index,cell ->
+                    cell.placeRelative(slots[index].x,slots[index].y)
+                }
+            }
+        }
         val gap=8.dp.roundToPx()
         val width=(constraints.maxWidth-gap).coerceAtLeast(0)/2
         val cells=children.map { it.measure(androidx.compose.ui.unit.Constraints.fixedWidth(width)) }

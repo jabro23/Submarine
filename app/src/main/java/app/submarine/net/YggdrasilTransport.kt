@@ -847,17 +847,10 @@ internal class YggdrasilTransport(
             require(size in 1..(if(personal) MAX_ENVELOPE else MAX_YGG_PACKET))
             val large=size>MAX_YGG_PACKET
             val transferStarted=SystemClock.elapsedRealtime()
-            // The encrypted size is all the receiver knows until authentication
-            // of the payload. Only substantial direct transfers merit the notice.
-            val substantial=size>=LARGE_INCOMING_ATTACHMENT*4/3
-            var announcing=false
+            // Only the authenticated event identifies an album part.
             var acquired=false
             try {
             if(large && withTimeoutOrNull(30_000L) { receivingAttachment.acquire();acquired=true;true }!=true) return
-            if(substantial) {
-                repo.anonymousIncomingAttachment(identity,true)
-                announcing=true
-            }
             val sealed=ByteArray(size).also { input.readFully(it) }
             val packet=codec.decodeFromString(Packet.serializer(),repo.cloudCrypto.decrypt(peer,sealed).decodeToString())
             if(!enabled() || packet.macros!=null) return
@@ -890,7 +883,7 @@ internal class YggdrasilTransport(
                 if(attachment!=null) {
                     if(!personal || event.kind !in setOf(Kind.MESSAGE,Kind.EDIT) || packet.data==null ||
                         attachment.size !in 1..MAX_ATTACHMENT) return
-                    if(event.kind==Kind.MESSAGE) repo.expectIncomingAttachment(identity,event.id,text=event.text,
+                    if(event.kind==Kind.MESSAGE) repo.expectIncomingAttachment(identity,event.id,text=event.text,album=event.albumId.isNotEmpty(),
                         immediate=SystemClock.elapsedRealtime()-transferStarted>=700)
                 } else if(large || packet.data!=null || !event.canUseInternetMessages() || (!personal && !event.isDirectGroupTraffic())) return
                 repo.receive(peer.id,packet).acknowledgment
@@ -906,7 +899,6 @@ internal class YggdrasilTransport(
                 flush()
             }
             } finally {
-                if(announcing) repo.anonymousIncomingAttachment(identity,false)
                 if(acquired) receivingAttachment.release()
             }
         }

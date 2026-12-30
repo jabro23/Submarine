@@ -44,7 +44,7 @@ internal class TimelinePages private constructor(
         override val size get()=rows.size
         override fun get(index:Int):String {
             val slot=rows[index]
-            return if(slot<0) "call-"+calls[slot.inv()].id else source.bases[slot].id
+            return if(slot<0) "call-"+calls[slot.inv()].id else source.bases[slot].timelineKey()
         }
     }
 
@@ -78,7 +78,7 @@ internal class TimelinePages private constructor(
             }
             // Base events already use timestamp and ID. Merge calls with that same order.
             fun time(i:Int)=if(i<0) calls[i.inv()].timestamp else source.time(i)
-            fun key(i:Int)=if(i<0) "call-"+calls[i.inv()].id else source.bases[i].id
+            fun key(i:Int)=if(i<0) "call-"+calls[i.inv()].id else source.bases[i].timelineKey()
             for(i in calls.indices) rows[count++]=i.inv()
             val order=compareBy<Int> { time(it) }.thenBy { key(it) }
             if(calls.isNotEmpty()) {

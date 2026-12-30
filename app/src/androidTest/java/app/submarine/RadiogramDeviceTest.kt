@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -194,15 +195,16 @@ class RadiogramDeviceTest {
                 window.setContent {
                     MaterialTheme {
                         val history=rememberLazyListState(initialFirstVisibleItemIndex=2)
-                        LazyColumn(Modifier.width(180.dp).height(330.dp),state=history) {
+                        val anchor=remember { RadioScrollAnchor() }
+                        LazyColumn(Modifier.width(180.dp).height(330.dp).anchorRadio(history,anchor),state=history) {
                             item { Spacer(Modifier.height(460.dp)) }
                             item {
                                 RadiogramCard("scroll-test",id,text,preview=options,
                                     modifier=Modifier.width(130.dp).onGloballyPositioned {
                                         bounds.add(it.positionInRoot().y.roundToInt() to it.size.height)
                                     },onFirstPlayback={ started.set(true) },
-                                    onTranscriptGrowth={ if(started.get() && !settled.get()) history.dispatchRawDelta(it.toFloat()) },
-                                    onTranscriptSettled={ if(started.get()) settled.set(true) })
+                                    anchor=anchor,
+                                    onTranscriptSettled={ if(started.get()) { anchor.stop(); settled.set(true) } })
                             }
                             item { Spacer(Modifier.height(8.dp)) }
                         }

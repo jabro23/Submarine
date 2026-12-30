@@ -78,7 +78,7 @@ private val videoPosterWorker=Dispatchers.IO.limitedParallelism(1)
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-@Composable fun AttachmentPreview(repo: Repository, author: String, file: Attachment, visible: Boolean = true, large: Boolean = false, messageId:String?=null, modifier: Modifier = Modifier, onLongPress: (() -> Unit)? = null, selecting: Boolean = false, save: (() -> Unit)? = null, drag: ((Float)->Unit)? = null, swipe: ((Int)->Unit)? = null, circleBubbleVisits:MutableSet<String>?=null, circleAutoplay:Boolean=false,circleScrolling:Boolean=false, open: () -> Unit) {
+@Composable fun AttachmentPreview(repo: Repository, author: String, file: Attachment, visible: Boolean = true, large: Boolean = false, messageId:String?=null, modifier: Modifier = Modifier, onLongPress: (() -> Unit)? = null, selecting: Boolean = false, save: (() -> Unit)? = null, drag: ((Float)->Unit)? = null, swipe: ((Int)->Unit)? = null, circleBubbleVisits:MutableSet<String>?=null, circleAutoplay:Boolean=false,circleScrolling:Boolean=false, albumAspect:Float?=null, open: () -> Unit) {
     if(!large && file.mime.startsWith("audio/")) {
         Column(modifier) {
             AudioAttachment(repo,author,file,prepareWaveform=visible && LocalHistoryMediaReady.current)
@@ -265,6 +265,7 @@ private val videoPosterWorker=Dispatchers.IO.limitedParallelism(1)
         } else null
     }
     val frame=when {
+        albumAspect!=null && isImage && !large -> Modifier.fillMaxWidth().aspectRatio(albumAspect)
         large -> Modifier
         isImage -> {
             val aspect=checkNotNull(fixedHistoryAspect)
@@ -296,7 +297,8 @@ private val videoPosterWorker=Dispatchers.IO.limitedParallelism(1)
                     }
                     Image(image,if(file.isGif) "GIF: нажмите для повторного запуска" else file.name,Modifier.fillMaxSize()
                         .graphicsLayer { alpha=imageAlpha.value }
-                        .combinedClickable(onLongClick=onLongPress,onClick=::tapPreview),contentScale=ContentScale.Fit)
+                        .combinedClickable(onLongClick=onLongPress,onClick=::tapPreview),
+                        contentScale=if(albumAspect!=null) ContentScale.Crop else ContentScale.Fit)
                 } else if(drawable!=null) AndroidView(factory = { context ->
                     if(large) ZoomImageView(context) else ImageView(context)
                 }, onReset = if(large) null else { view ->
@@ -309,7 +311,7 @@ private val videoPosterWorker=Dispatchers.IO.limitedParallelism(1)
                 }, update = { view ->
                     view.contentDescription=if(!large && (file.isGif || animated!=null)) "GIF: нажмите для повторного запуска" else file.name
                     if(view is ZoomImageView) { view.pageSwipe = swipe; view.pageDrag=drag }
-                    else view.scaleType=ImageView.ScaleType.FIT_CENTER
+                    else view.scaleType=if(albumAspect!=null) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
                     if(view.drawable !== drawable) {
                         if(!large && view.drawable==null) view.alpha=0f
                         if(view is ZoomImageView) view.replaceImage(drawable!!) else view.setImageDrawable(drawable)

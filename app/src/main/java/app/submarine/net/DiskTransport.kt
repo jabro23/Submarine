@@ -408,9 +408,10 @@ class DiskTransport internal constructor(
     suspend fun cancelEvent(id:String) = mutex.withLock {
         val event=repo.state.value.events.find { it.id==id } ?: return@withLock
         if(id in directInTransit.value || id in uploaded.value || transferProgress.value[id]==ATTACHMENT_BYTES_SENT) return@withLock
-        attachmentJobs[event.chatId+":"+id]?.cancelAndJoin()
+        attachmentJobs.remove(event.chatId+":"+id)?.cancel()
         if(id !in uploaded.value) repo.cancelOutgoing(id)
         attachmentRetry.remove(id); sendErrors.remove(id)
+        wake.trySend(Unit)
     }
     internal suspend fun cancelGroupAttachment(group:String,line:String) = mutex.withLock {
         val state=repo.state.value
@@ -420,11 +421,10 @@ class DiskTransport internal constructor(
                 transferProgress.value[id]!=ATTACHMENT_BYTES_SENT
         }
         if(!canCancel()) return@withLock
-        val jobs=state.events.filter { it.id in ids }.mapNotNull { attachmentJobs[it.chatId+":"+it.id] }
-        jobs.forEach { it.cancel() }
-        jobs.joinAll()
+        state.events.filter { it.id in ids }.forEach { attachmentJobs.remove(it.chatId+":"+it.id)?.cancel() }
         if(canCancel()) repo.cancelGroupAttachment(group,line,ids.toSet())
         ids.forEach { attachmentRetry.remove(it); sendErrors.remove(it) }
+        wake.trySend(Unit)
     }
     val uploaded = MutableStateFlow<Set<String>>(emptySet())
     val status = MutableStateFlow("Подготовьте Диск для обмена")
@@ -1544,7 +1544,7 @@ class DiskTransport internal constructor(
         if(state.events.any { it.id==event.id && it.origin==peer.id }) return packet
         val group=state.groups.find { it.id==wire.group } ?: error("Состав группы ещё не получен")
         require(!group.closed && !group.invited && peer.id in group.members && repo.identity.id in group.members)
-        repo.expectIncomingAttachment(peer.id,line.id,wire.group,line.text)
+        repo.expectIncomingAttachment(peer.id,line.id,wire.group,line.text,album=wire.albumPart(file)!=null)
         val encrypted=attachmentDownloads.withPermit {
             api.download(peer.diskUrl,"/group-media/${line.id}.bin",maxBytes=file.size+16)
         }
@@ -1803,7 +1803,7 @@ class DiskTransport internal constructor(
                     }
                     val packet=readGroupBlob(peer,rawPacket,payload.groupBlob)
                     packet.event?.takeIf { it.kind==Kind.MESSAGE && it.attachment!=null && !historyOnly }?.let {
-                        repo.expectIncomingAttachment(peer.id,it.id,text=it.text,
+                        repo.expectIncomingAttachment(peer.id,it.id,text=it.text,album=it.albumId.isNotEmpty(),
                             immediate=android.os.SystemClock.elapsedRealtime()-transferStarted>=700)
                     }
                     val tint=if(personal && !profile && packet.event==null && packet.call==null) parseNickTint(packet.data) else null

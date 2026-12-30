@@ -32,7 +32,7 @@ internal fun chatPreview(text:String,file:Attachment?,incoming:Boolean?=null):St
 
 /** Stable message/album keys keep scrolling and selection independent of call entries. */
 data class ChatTimelineEntry(val messages: List<Message> = emptyList(),val call: CallLog? = null) {
-    val key: String get() = call?.let { "call-${it.id}" } ?: messages.first().base.id
+    val key: String get() = call?.let { "call-${it.id}" } ?: messages.first().base.timelineKey()
     val timestamp: Long get() = call?.timestamp ?: messages.first().base.timestamp
     val orderTime: Long get() = call?.timestamp ?: messages.first().timelineTime
 }

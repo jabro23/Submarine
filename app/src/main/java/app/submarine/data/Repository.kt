@@ -83,17 +83,15 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     }
     internal fun unusedAttachmentEligible(file:Attachment,pressure:Boolean)=
         attachmentVault.unusedEligible(file,state.value,pressure)
-    internal fun expectIncomingAttachment(peer:String,id:String,chat:String=peer,text:String="",immediate:Boolean=false) {
+    internal fun expectIncomingAttachment(peer:String,id:String,chat:String=peer,text:String="",immediate:Boolean=false,album:Boolean=false) {
         val app=context.applicationContext as? app.submarine.SubmarineApp ?: return
-        if(app.repository===this) app.pendingIncoming.expect(state.value,identity.id,chat,id,peer,true,immediate,text)
+        if(app.repository!==this) return
+        if(album) app.pendingIncoming.dismiss(chat,id)
+        else app.pendingIncoming.expect(state.value,identity.id,chat,id,peer,true,immediate,text)
     }
     internal fun expectDiskMessage(peer:String,id:String) {
         val app=context.applicationContext as? app.submarine.SubmarineApp ?: return
         if(app.repository===this) app.pendingIncoming.expect(state.value,identity.id,peer,id,peer,false,true,"")
-    }
-    internal fun anonymousIncomingAttachment(peer:String,starting:Boolean) {
-        val app=context.applicationContext as? app.submarine.SubmarineApp ?: return
-        if(app.repository===this) app.pendingIncoming.anonymousTransfer(peer,starting)
     }
     internal fun dismissIncomingAttachment(peer:String,id:String) {
         val app=context.applicationContext as? app.submarine.SubmarineApp ?: return
@@ -1834,6 +1832,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         require(!radiogram || attachments.isEmpty() && resolved.isNotBlank())
         val message=if(radiogram) RADIOGRAM_PREFIX+resolved else resolved
         val outgoing=if(attachments.isEmpty() && !radiogram) listOfNotNull(linkAttachment(message)) else attachments
+        val plans=photoPlans(attachments)
         val album=if(attachments.count { it.isAlbumPhoto() }>1) newId() else null
         val committed=changeShared(shareReceipt) { state ->
         val group=state.groups.first { it.id==id }
@@ -1844,7 +1843,7 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         }
         val parts:List<Attachment?> = outgoing.ifEmpty { listOf(null) }
         parts.foldIndexed(state) { index,current,file ->
-            val membership=if(album!=null && file.isAlbumPhoto()) setOf(GroupAlbumPart(album,index).wireToken()) else emptySet()
+            val membership=if(album!=null && file.isAlbumPhoto()) setOf(GroupAlbumPart(album,index,plans?.get(index).orEmpty()).wireToken()) else emptySet()
             val packet=GroupWire("say",id,if(index==0) message else "",members=membership,author=if(index==0) replyTo.orEmpty() else "")
             enqueueGroupMessage(current,current.groups.first { it.id==id },packet,file)
         }
@@ -1854,6 +1853,14 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     private fun adminAction(s:VaultState,g:SubGroup,actor:String,w:GroupWire,file:Attachment?=null,lineId:String?=null,
         sentAt:Long?=null):VaultState {
         if(g.closed) return s
+        if(w.op=="albumCancel") {
+            val cancellation=AlbumCancellation.parse(w.value) ?: return s
+            if(actor !in g.members || file!=null || w.line!=null) return s
+            val updated=g.cancelPhoto(actor,cancellation)
+            if(updated===g) return s
+            val recipients=(g.members-identity.id-actor).filter { hasGroupLink(s,g,it) }
+            return broadcastGroupEvent(putGroup(s,updated),recipients,w.copy(author=actor))
+        }
         if(w.op=="declineInvite") {
             if(actor !in g.pending || w.version<(g.revokedInvitations[actor] ?: 0L)) return s
             return updateSentGroupProposals(putGroup(s,g.copy(pending=g.pending-actor)),g.id,actor,GroupProposalStatus.DECLINED)
@@ -2026,6 +2033,12 @@ class Repository(private val context: Context, identity: Identity = Identity(),
                 .fold(invited) { acc,event -> receiveGroup(acc,peer,event,historyTime) }
         }
         if(g.closed) return s
+        if(w.op=="meshAlbumCancel") {
+            if(e.attachment!=null || g.invited || identity.id !in g.members || peer !in g.members ||
+                !hasGroupLink(s,g,peer) || w.author!=peer) return s
+            val cancellation=AlbumCancellation.parse(w.value) ?: return s
+            return putGroup(s,g.cancelPhoto(peer,cancellation))
+        }
         if(w.op=="meshRouteAck") {
             if(historyTime!=null || e.attachment!=null || g.invited || identity.id !in g.members || peer !in g.members ||
                 !hasGroupLink(s,g,peer) || w.author !in setOf("","confirmed")) return s
@@ -2118,6 +2131,11 @@ class Repository(private val context: Context, identity: Identity = Identity(),
             "status" -> if(w.version>g.statusVersion && w.value.length<=80) putGroup(s,g.copy(status=w.value,statusVersion=w.version)) else s
             "roster" -> if(w.version<=g.version || !validGroupMembership(g,w)) s else applyGroupMembership(s,g,w)
             "delete" -> putGroup(s,g.copy(closed=true,lines=emptyList(),reactions=emptyMap()))
+            "albumCancel" -> {
+                val cancellation=AlbumCancellation.parse(w.value) ?: return s
+                if(e.attachment!=null || w.author !in g.members) return s
+                putGroup(s,g.cancelPhoto(w.author,cancellation))
+            }
             "editLine","removeLine" -> putGroup(s,changeGroupLine(g,w.author,GroupLineChange(w.version,w.value.takeIf { w.op=="editLine" })))
             "line" -> w.line?.takeIf { validId(it.id) && it.attachment==e.attachment && it.text.length<=3000 && (it.id in g.pendingLineIds || g.lines.none { l->l.id==it.id }) }?.let {
                 val reference=if(validId(w.author) && w.value.isNotEmpty()) runCatching {codec.decodeFromString<ReplyReference>(w.value)}.getOrNull() else null
@@ -2634,14 +2652,24 @@ class Repository(private val context: Context, identity: Identity = Identity(),
         require(message.base.attachment?.isVideoCircle!=true)
         mutate(message,Kind.EDIT,(if(radiogramText(message.text)!=null) RADIOGRAM_PREFIX else "")+state.value.snapshotMessage(radiogramText(text)?.trim() ?: text.trim()),file?.takeIf { it!=message.base.attachment })
     }
+    private fun photoPlans(files:List<Attachment>):List<String>? {
+        if(files.size !in 2..10 || files.any { !it.isAlbumPhoto() }) return null
+        val ratios=files.map { file ->
+            val size=attachmentCache.peekPreviewDimensions(identity.id,file) ?: return null
+            kotlin.math.round(size.width*100.0/size.height).toInt().coerceIn(30,300)
+        }
+        return ratios.indices.map { AlbumPlan(ratios,it).encode() }
+    }
+
     suspend fun sendAlbum(chat: String, text: String, quote: String, attachments: List<Attachment>, replyTo: ReplyReference? = null,shareReceipt:String?=null) = preparingSend {
         require(attachments.size in 1..10)
+        val plans=photoPlans(attachments)
         val album = if(attachments.size > 1) newId() else ""
         val committed=changeShared(shareReceipt) { initial ->
             require(chat == identity.id || initial.peers.any { it.id == chat })
             val timestamp = initial.nextMessageTime(chat)
             attachments.foldIndexed(initial) { index,s,file -> append(s,Event(chatId = chat,origin = identity.id,timestamp = timestamp+index,
-                text = if(index == 0) initial.snapshotMessage(text.trim()) else "",quote = if(index == 0) quote.take(500) else "",attachment = file,albumId = album,replyTo = if(index == 0) replyTo else null)) }
+                text = if(index == 0) initial.snapshotMessage(text.trim()) else "",quote = if(index == 0) quote.take(500) else "",attachment = file,albumId = album,targetAuthor=plans?.get(index).orEmpty(),replyTo = if(index == 0) replyTo else null)) }
         }
         if(committed) attachmentCache.recordGifSend(attachments)
     }
@@ -3085,15 +3113,31 @@ class Repository(private val context: Context, identity: Identity = Identity(),
     suspend fun cancelOutgoing(id:String) = change { s ->
         val event=s.events.find { it.id==id && it.origin==identity.id && it.kind==Kind.MESSAGE && it.id in s.outbox } ?: return@change s
         val ids=s.events.filter { it.origin==identity.id && it.chatId==event.chatId && it.messageId==event.messageId && it.id in s.outbox }.map { it.id }.toSet()
-        s.copy(events=s.events.filterNot { it.id in ids },outbox=s.outbox.filterNot { it in ids })
+        val remaining=s.copy(events=s.events.filterNot { it.id in ids },outbox=s.outbox.filterNot { it in ids })
+        val plan=event.photoPlan() ?: return@change remaining
+        val cancellation=AlbumCancellation(event.albumId,plan.position)
+        append(remaining,Event(chatId=event.chatId,origin=identity.id,messageId=event.messageId,
+            kind=Kind.DELETE,revision=1,targetAuthor=cancellation.encode()))
     }
     internal suspend fun cancelGroupAttachment(groupId:String,lineId:String,ids:Set<String>) = change { state ->
         val group=state.groups.find { it.id==groupId } ?: return@change state
         if(group.lines.none { it.id==lineId && it.author==identity.id && it.attachment!=null } ||
             !state.outbox.containsAll(ids) ||
             groupLinePackets(state.events,groupId,identity.id)[lineId]?.toSet()!=ids) return@change state
-        putGroup(state.copy(events=state.events.filterNot { it.id in ids },outbox=state.outbox.filterNot { it in ids }),
-            group.copy(lines=group.lines.filterNot { it.id==lineId }))
+        val part=group.lines.first { it.id==lineId }.album
+        val updated=group.copy(lines=group.lines.filterNot { it.id==lineId },pendingLineIds=group.pendingLineIds-lineId,
+            directLines=group.directLines-lineId)
+        val remaining=putGroup(state.copy(events=state.events.filterNot { it.id in ids },outbox=state.outbox.filterNot { it in ids }),updated)
+        if(part==null || part.layout.isEmpty()) return@change remaining
+        val cancellation=AlbumCancellation(part.id,part.position)
+        val wire=GroupWire("albumCancel",groupId,cancellation.encode(),author=identity.id)
+        if(group.noAdminRelay) {
+            val targets=(group.members-identity.id).filter { hasGroupLink(state,group,it) }
+            return@change broadcastGroupEvent(putGroup(remaining,updated.cancelPhoto(identity.id,cancellation)),
+                targets,wire.copy(op="meshAlbumCancel"))
+        }
+        if(group.admin==identity.id) adminAction(remaining,updated,identity.id,wire)
+        else groupSend(putGroup(remaining,updated.cancelPhoto(identity.id,cancellation)),group.admin,wire)
     }
     suspend fun forward(message:Message,chat:String)=forward(listOf(message),chat)
     suspend fun forward(selected:List<Message>,chat:String) = attachmentVault.protect {

@@ -17,6 +17,9 @@ class DirectAttachmentNoticeTest {
         val packet = Packet(name = "Contact", status = "", event = event, data = body)
 
         assertTrue(isLarge(packet))
+        val photo=attachment.copy(name="photo.jpg",mime="image/jpeg")
+        assertTrue(isLarge(packet.copy(event=event.copy(attachment=photo))))
+        assertFalse(isLarge(packet.copy(event=event.copy(attachment=photo,albumId="album"))))
         assertFalse(isLarge(packet.copy(event = event.copy(attachment = null))))
         assertFalse(isLarge(packet.copy(event = event.copy(attachment = attachment.copy(size = 1024)))))
         assertFalse(isLarge(packet.copy(data = null)))

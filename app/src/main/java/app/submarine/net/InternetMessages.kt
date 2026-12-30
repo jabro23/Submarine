@@ -43,7 +43,8 @@ private const val ATTACHMENT_STREAM_TIMEOUT=45_000L
         (readiness?.validRemote() ?: signal?.validRemote() ?: false)
 }
 
-@Serializable private data class DirectAttachmentStart(val event:String,val size:Int)
+@Serializable private data class DirectAttachmentStart(val event:String,val size:Int,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val album:Boolean=false)
 @Serializable private data class DirectDiskReceipts(val nonce:String,val events:List<String>)
 
 private class DirectAttachmentStream(val event:String,val bytes:ByteArray,val started:Long) {
@@ -105,7 +106,7 @@ internal fun directProbeDue(last:Long?,now:Long,active:Boolean,focusedRecovery:B
 )
 
 internal fun Event.isDirectGroupTraffic():Boolean = attachment==null &&
-    (isGroupWire("meshLine") || isGroupWire("meshReaction"))
+    (isGroupWire("meshLine") || isGroupWire("meshReaction") || isGroupWire("meshAlbumCancel"))
 
 internal fun Event.canUseInternetMessages():Boolean = attachment==null && !isGroupInvitationNotice() &&
     (kind!=Kind.GROUP || isDirectGroupTraffic())
@@ -856,7 +857,7 @@ internal class InternetMessages(
             sending.value=sending.value+event.id
             try {
                 return withTimeoutOrNull(ATTACHMENT_STREAM_TIMEOUT+35_000L) {
-                    if(!send(InternetFrame(id,attachmentStart=DirectAttachmentStart(event.id,sealed.size)))) return@withTimeoutOrNull false
+                    if(!send(InternetFrame(id,attachmentStart=DirectAttachmentStart(event.id,sealed.size,event.albumId.isNotEmpty())))) return@withTimeoutOrNull false
                     if(withTimeoutOrNull(35_000L) { ready.await() }!=true) return@withTimeoutOrNull false
                     var offset=0
                     while(offset<sealed.size) {
@@ -906,7 +907,7 @@ internal class InternetMessages(
             try {
                 val packet=withContext(Dispatchers.IO) { codec.decodeFromString<Packet>(repo.cloudCrypto.decrypt(recipient,stream.bytes).decodeToString()) }
                 val event=packet.event?.takeIf { it.id==stream.event && it.origin==peer && it.attachment!=null && it.kind in setOf(Kind.MESSAGE,Kind.EDIT) } ?: return
-                if(event.kind==Kind.MESSAGE) repo.expectIncomingAttachment(peer,event.id,text=event.text)
+                if(event.kind==Kind.MESSAGE) repo.expectIncomingAttachment(peer,event.id,text=event.text,album=event.albumId.isNotEmpty())
                 else repo.dismissIncomingAttachment(peer,event.id)
                 if(!live || !enabled(peer) || repo.state.value.peers.none { it.id==peer }) return
                 val ack=repo.receive(peer,packet).acknowledgment
@@ -950,7 +951,7 @@ internal class InternetMessages(
                 frame.attachmentStart?.let { start ->
                     if(personal && !usesRelay && validId(start.event) && start.size in 1..MAX_ENVELOPE &&
                         attachmentStream==null && attachmentReceiveJob==null) {
-                        repo.expectIncomingAttachment(peer,start.event)
+                        repo.expectIncomingAttachment(peer,start.event,album=start.album)
                         val worker=scope.launch(start=CoroutineStart.LAZY) {
                             var acquired=false
                             var streamOwnsPermit=false
