@@ -53,6 +53,10 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
+import androidx.compose.material.icons.automirrored.outlined.Reply
+import androidx.compose.material.icons.automirrored.outlined.Forward
+import androidx.compose.material.icons.outlined.CheckCircle
 import app.submarine.core.*
 
 /** Animate late insertions inside the current window too, but never a history prepend. */
@@ -245,13 +249,13 @@ internal val LocalMessageZoom=staticCompositionLocalOf<MessageZoom?> { null }
     }
 }
 
-@Composable private fun FocusedMenuCard(layer:androidx.compose.ui.graphics.layer.GraphicsLayer) {
+@Composable private fun FocusedMenuCard(layer:androidx.compose.ui.graphics.layer.GraphicsLayer,limit:Dp) {
     val density=LocalDensity.current
     val size=layer.size
     if(size.width<=0 || size.height<=0) return
     BoxWithConstraints(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
         val zoomFactor=minOf(1.10f,with(density) { maxWidth.toPx()/size.width },
-            with(density) { maxHeight.toPx()*.35f/size.height })
+            with(density) { minOf(limit,maxHeight*.35f).toPx()/size.height })
         val width=with(density) { (size.width*zoomFactor).toDp() }
         val height=with(density) { (size.height*zoomFactor).toDp() }
         Canvas(Modifier.size(width,height)) {
@@ -266,7 +270,8 @@ internal val LocalMessageZoom=staticCompositionLocalOf<MessageZoom?> { null }
 private val LocalMenuAction=staticCompositionLocalOf<((()->Unit)->Unit)?> { null }
 
 @Composable internal fun MessageMenuDialog(title:String,preview:String,close:()->Unit,
-    historyBackdrop:ScrolledBackdrop?,focusId:String?=null,content:@Composable ColumnScope.()->Unit) {
+    historyBackdrop:ScrolledBackdrop?,focusId:String?=null,
+    reactions:(@Composable ()->Unit)?=null,primary:@Composable ()->Unit={},content:@Composable ColumnScope.()->Unit) {
     val zoom=LocalMessageZoom.current
     val focused=focusId!=null && zoom?.focused==focusId
     val layer=if(focused) zoom?.layers?.get(focusId) else null
@@ -284,31 +289,54 @@ private val LocalMenuAction=staticCompositionLocalOf<((()->Unit)->Unit)?> { null
         LocalPopupGlassSource provides (if(focused) PopupGlassSource.SCREEN else LocalPopupGlassSource.current)) {
     MediaDialogWithAction(close,blurBehind=false,fixedWindowSize=focused,progress=progress,
         inlineHost=zoom.takeIf { focused }) { _,dismiss ->
-        Column(if(focused) Modifier.widthIn(max=340.dp).windowInsetsPadding(WindowInsets.safeDrawing).padding(10.dp) else Modifier,
+        BoxWithConstraints(if(focused) Modifier.widthIn(max=340.dp).windowInsetsPadding(WindowInsets.safeDrawing).padding(10.dp) else Modifier) {
+        val compact=focused && maxHeight<440.dp
+        val separateReactions=focused && reactions!=null && maxHeight>=160.dp
+        val previewLimit=if(compact) (maxHeight-300.dp).coerceIn(0.dp,100.dp) else maxHeight
+        Column(
             horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        if(layer!=null) FocusedMenuCard(layer)
+        if(separateReactions) {
+            CompositionLocalProvider(LocalMenuAction provides { action -> dismiss(action) }) {
+                Box(Modifier.widthIn(max=320.dp)) { reactions?.invoke() }
+            }
+        }
+        if(layer!=null && previewLimit>=32.dp) FocusedMenuCard(layer,previewLimit)
         val shape=androidx.compose.foundation.shape.RoundedCornerShape(28.dp)
         val surface=MaterialTheme.colorScheme.surfaceContainer
         val contrast=if(surface.luminance()<.5f) Color.Black else Color.White
         val tint=if(LocalCardBackdrop.current!=null) lerp(surface,contrast,.18f).copy(alpha=.80f) else surface
         Surface(modifier=if(focused) Modifier else Modifier.popupBackdrop(shape,historyBackdrop,minimumBlur=10.dp),
             shape=shape,color=if(focused) surface.copy(alpha=.96f) else tint) {
-            Column(Modifier.widthIn(max=320.dp).verticalScroll(rememberScrollState()).padding(12.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+            val scroll=rememberScrollState()
+            Column(Modifier.widthIn(max=320.dp).verticalEdgeFade(scroll).verticalScroll(scroll).padding(12.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                if(!compact) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Text(title,Modifier.weight(1f).padding(start=4.dp),style=MaterialTheme.typography.titleMedium)
                     IconButton(onClick={dismiss(null)}) {Icon(Icons.Outlined.Close,stringResource(LocalizedStrings.ui_close),Modifier.size(20.dp))}
                 }
-                if(preview.isNotBlank() && layer==null) Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
+                if(!compact && preview.isNotBlank() && layer==null) Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
                     Spacer(Modifier.size(3.dp,24.dp).background(MaterialTheme.colorScheme.primary,CircleShape))
                     Text(preview,Modifier.padding(start=8.dp),maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                CompositionLocalProvider(LocalMenuAction provides { action -> dismiss(action) }) { content() }
+                CompositionLocalProvider(LocalMenuAction provides { action -> dismiss(action) }) {
+                    if(!separateReactions) reactions?.invoke()
+                    if(focused) primary()
+                    content()
+                    if(!focused) primary()
+                }
             }
         }
         }
+        }
     }
     }
+}
+
+@Composable internal fun PrimaryMessageCommands(edit:(()->Unit)?,reply:()->Unit,forward:()->Unit,select:()->Unit) {
+    if(edit!=null) QuickCommand(stringResource(LocalizedStrings.ui_edit),Icons.Outlined.Edit,action=edit)
+    QuickCommand(stringResource(LocalizedStrings.ui_answer_2),Icons.AutoMirrored.Outlined.Reply,action=reply)
+    QuickCommand(stringResource(LocalizedStrings.ui_forward),Icons.AutoMirrored.Outlined.Forward,action=forward)
+    QuickCommand(stringResource(LocalizedStrings.ui_select),Icons.Outlined.CheckCircle,action=select)
 }
 
 @Composable internal fun QuickCommand(label:String,icon:androidx.compose.ui.graphics.vector.ImageVector,danger:Boolean=false,action:()->Unit) {

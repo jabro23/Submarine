@@ -1231,14 +1231,25 @@ class MainActivity : ComponentActivity() {
         }
         messageMenu?.let { message ->
             MessageMenuDialog(stringResource(LocalizedStrings.extra_message),if(message.deleted) "Сообщение удалено" else radiogramPreview(message.text).ifBlank { message.base.attachment?.name.orEmpty() },
-                {messageMenu=null},historyBackdrop=menuHistoryBackdrop,focusId=message.base.id) {
+                {messageMenu=null},historyBackdrop=menuHistoryBackdrop,focusId=message.base.id,
+                reactions=if(message.deleted) null else ({
+                    ReactionPicker(message.reactions[repo.identity.id]) { emoji -> action { repo.react(message,emoji) }; messageMenu=null }
+                }),primary={
+                    if(state.extraQuickActions || messageZoom?.focused==message.base.id) {
+                        val editable=message.base.origin==repo.identity.id && !message.deleted && message.base.attachment?.isVideoCircle!=true
+                        PrimaryMessageCommands(
+                            edit=if(editable) ({ composer.startEdit(message); messageMenu=null }) else null,
+                            reply={ composer.startReply(message); messageMenu=null },
+                            forward={ beginForward(listOf(message)); messageMenu=null },
+                            select={ selectedMessages=setOf(message.base.id); messageMenu=null })
+                    }
+                }) {
                 radiogramText(message.text)?.takeUnless { message.deleted || radioSoundRequired(context) }?.let { text ->
                     QuickCommand("Показать текст без воспроизведения",Icons.Outlined.Visibility) {
                         RadiogramPlayer.reveal(context,radioKey(repo.identity.id,message.base.id,text),text.length)
                         messageMenu=null
                     }
                 }
-                if(!message.deleted) ReactionPicker(message.reactions[repo.identity.id]) { emoji -> action { repo.react(message,emoji) }; messageMenu=null }
                 if(!message.deleted) {
                     val chatId=message.base.chatId
                     val active=state.chatPins[chatId]?.get(message.base.id)?.active==true
@@ -1257,14 +1268,7 @@ class MainActivity : ComponentActivity() {
                     QuickCommand(if(message.base.attachment.isGif && state.saveGifInCache) stringResource(LocalizedStrings.gif_library_save)
                         else if(message.base.attachment.isGif) "Скачать GIF" else "Сохранить",Icons.Outlined.SaveAlt) { messageMenu=null;requestSave(message) }
                 if(state.extraQuickActions || messageZoom?.focused==message.base.id) {
-                    QuickCommand(stringResource(LocalizedStrings.ui_answer_2),Icons.AutoMirrored.Outlined.Reply) { composer.startReply(message); messageMenu = null }
-                    QuickCommand(stringResource(LocalizedStrings.ui_select),Icons.Outlined.CheckCircle) { selectedMessages = setOf(message.base.id); messageMenu = null }
                     QuickCommand(stringResource(LocalizedStrings.ui_delete_2),Icons.Outlined.DeleteOutline,danger=true) { confirmDelete = listOf(message); messageMenu = null }
-                    QuickCommand(stringResource(LocalizedStrings.ui_forward),Icons.AutoMirrored.Outlined.Forward) { beginForward(listOf(message)); messageMenu = null }
-                    if(message.base.origin == repo.identity.id && !message.deleted && message.base.attachment?.isVideoCircle!=true) {
-                        QuickCommand(stringResource(LocalizedStrings.ui_edit),Icons.Outlined.Edit) { composer.startEdit(message); messageMenu = null }
-                        
-                    }
                 }
             }
         }
