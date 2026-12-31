@@ -494,7 +494,8 @@ internal val LocalLargeReactions=staticCompositionLocalOf { false }
     var touched by remember(visible) { mutableStateOf(false) }
     LaunchedEffect(visible,overflows,touched) {
         if(visible && overflows && !touched) {
-            delay(180)
+            delay(260)
+            if(!scroll.canScrollForward && !scroll.canScrollBackward) return@LaunchedEffect
             val start=scroll.value
             scroll.animateScrollTo(scroll.maxValue,tween(320))
             delay(230)
@@ -829,14 +830,18 @@ internal fun confirmedRunRoutes(
         val footerWidth=if(stackedEdit) maxOf(editWidth-gap,clock.width) else editWidth+clock.width
         val bodyWidth=maxOf(content.width,footerWidth,(constraints.minWidth-2*padding).coerceAtLeast(0))
         val availableWidth=maxOf(bodyWidth,(runWidth-2*padding).coerceAtMost(inner.maxWidth))
-        val action=if(hasActions) children.last().measure(inner.copy(maxWidth=availableWidth)) else null
-        val inline=action!=null && !stackedEdit && action.width+gap+footerWidth<=availableWidth
+        val actions=children.last().takeIf { hasActions }
+        val canExpand=reactions!=null && !reactionsBelowMedia && !floatingMetadata
+        val desiredActions=if(canExpand) actions!!.maxIntrinsicWidth(inner.maxHeight).coerceIn(0,inner.maxWidth) else 0
         val measuredTextWidth=(padding*2+maxOf(content.width,footerWidth)).coerceIn(constraints.minWidth,constraints.maxWidth)
         val measured=measuredTextWidth
         naturalWidth?.invoke(measured)
-        val targetWidth=maxOf(measured,runWidth.coerceAtMost(constraints.maxWidth))
+        val targetWidth=(maxOf(availableWidth,desiredActions)+padding*2).coerceIn(constraints.minWidth,constraints.maxWidth)
         val width=bubbleWidth.updateTarget(targetWidth,scope,tween(200))
             .coerceIn(constraints.minWidth,constraints.maxWidth)
+        val actionWidth=(width-padding*2).coerceIn(0,inner.maxWidth)
+        val action=actions?.measure(inner.copy(maxWidth=actionWidth))
+        val inline=action!=null && !stackedEdit && action.width+gap+footerWidth<=actionWidth
         val top=content.height+if(showTime) spacing.roundToPx() else 0
         val footerTop=top
         val clockTop=footerTop+if(stackedEdit) edit?.height ?: 0 else 0

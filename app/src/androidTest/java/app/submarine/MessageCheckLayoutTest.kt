@@ -387,11 +387,31 @@ class MessageCheckLayoutTest {
         }
     }
 
-    @Test fun narrowIncomingBubbleKeepsWidthWithReactions() {
+    @Test fun narrowIncomingBubbleExpandsWithReactions() {
         val choices=mutableStateOf("👍")
         var width=0
+        var viewport=0
+        var height=0
+        var overflow=0
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                val view=androidx.compose.ui.platform.LocalView.current
+                androidx.compose.runtime.DisposableEffect(view) {
+                    fun read(node:SemanticsNode) {
+                        val range=node.config.getOrNull(SemanticsProperties.HorizontalScrollAxisRange)
+                        if(range!=null) {
+                            viewport=node.boundsInRoot.width.toInt()
+                            height=node.boundsInRoot.height.toInt()
+                            overflow=range.maxValue().toInt()
+                        } else node.children.forEach(::read)
+                    }
+                    val listener=android.view.ViewTreeObserver.OnPreDrawListener {
+                        read((view as androidx.compose.ui.node.RootForTest).semanticsOwner.rootSemanticsNode)
+                        true
+                    }
+                    view.viewTreeObserver.addOnPreDrawListener(listener)
+                    onDispose { view.viewTreeObserver.removeOnPreDrawListener(listener) }
+                }
                 androidx.compose.foundation.layout.Box(Modifier.widthIn(max=180.dp).onSizeChanged { width=it.width }) {
                     MessageBubbleContent(Modifier,4.dp,"12:34",null,"",mine=false,reactions={
                         app.submarine.ui.ReactionList(mapOf("self" to choices.value),{it}) {}
@@ -400,10 +420,21 @@ class MessageCheckLayoutTest {
             } } }
             Thread.sleep(800)
             val one=scenario.withActivityValue { width }
+            val limit=Math.round(180*InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density)
+            for(count in listOf(1,2,4,6,12,6,4,2,1)) {
+                scenario.onActivity { choices.value=app.submarine.core.reactionChoices.take(count).joinToString(" ") }
+                Thread.sleep(700)
+                scenario.onActivity {
+                    android.util.Log.i("ReactionMeasure","count=$count width=$width viewport=$viewport height=$height overflow=$overflow limit=$limit")
+                    assertTrue(viewport>0 && height>0)
+                    if(width<limit-1) assertEquals(0,overflow)
+                    if(count==12) assertTrue(overflow>0)
+                }
+            }
             scenario.onActivity { choices.value=app.submarine.core.reactionChoices.take(6).joinToString(" ") }
             Thread.sleep(550)
             val several=scenario.withActivityValue { width }
-            assertEquals(one,several)
+            assertTrue("One reaction $one, six $several",several>one)
             scenario.onActivity { choices.value=app.submarine.core.reactionChoices.joinToString(" ") }
             Thread.sleep(550)
             val cap=scenario.withActivityValue { width }

@@ -584,6 +584,9 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             }
             }
         }
+        var radius by remember(state.interfaceBlur) { mutableFloatStateOf(state.interfaceBlur) }
+        var transparency by remember(state.conversationPanelOpacity) { mutableFloatStateOf(1f-state.conversationPanelOpacity) }
+        var opacity by remember(state.chatCardOpacity) { mutableFloatStateOf(state.chatCardOpacity) }
         ExpandableSetting(state.interfaceBlurEnabled,header={
             SettingsHeading(stringResource(LocalizedStrings.ui_interface_blurring))
             Toggle(stringResource(LocalizedStrings.ui_turn_on_the_blur),state.interfaceBlurEnabled) { enabled -> action { repo.interfaceBlurEnabled(enabled) } }
@@ -627,9 +630,9 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                         }
                     }
                 }
+                TransparencyPreview(repo,state,radius,1f-transparency,opacity)
                 AnimatedVisibility(style==GlassStyle.CLASSIC || style==GlassStyle.SOFT) {
                     Column {
-                        var radius by remember(state.interfaceBlur) { mutableFloatStateOf(state.interfaceBlur) }
                         Text(stringResource(LocalizedStrings.ui_strength_of_blur_1_s, radius.toInt()),style=MaterialTheme.typography.labelLarge)
                         Slider(radius,{radius=it},onValueChangeFinished={ action { repo.interfaceBlur(radius) } },
                             valueRange=0f..24f,steps=23)
@@ -638,6 +641,11 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                 Toggle(stringResource(LocalizedStrings.ui_blurring_the_background_of_message_substrates),state.blurMessageBubbles) { enabled -> action { repo.blurMessageBubbles(enabled) } }
             }
         }
+        if(!state.interfaceBlurEnabled) TransparencyPreview(repo,state,radius,1f-transparency,opacity)
+        Text(stringResource(LocalizedStrings.ui_transparency_of_correspondence_panels_1_s, (transparency*100).roundToInt()),style=MaterialTheme.typography.titleSmall)
+        Slider(transparency,{transparency=it},onValueChangeFinished={ action { repo.conversationPanelOpacity(1f-transparency) } })
+        Text(stringResource(LocalizedStrings.ui_opacity_1_s, ((1f-opacity)*100).roundToInt()))
+        Slider(value=1f-opacity,onValueChange={opacity=1f-it},onValueChangeFinished={action { repo.chatCardOpacity(opacity) }},valueRange=0f..0.8f)
         Column {
         AnimatedVisibility(state.videoCircles,enter=expandVertically(tween(225))+fadeIn(tween(180)),
             exit=shrinkVertically(tween(210))+fadeOut(tween(160))) {
@@ -700,9 +708,6 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
             action { repo.unreadCardWater(enabled) }
         }
         Toggle(stringResource(LocalizedStrings.red_unread_badges),state.redUnreadBadges) { enabled -> action { repo.redUnreadBadges(enabled) } }
-        var opacity by remember(state.chatCardOpacity) { mutableFloatStateOf(state.chatCardOpacity) }
-        Text(stringResource(LocalizedStrings.ui_opacity_1_s, ((1f-opacity)*100).roundToInt()))
-        Slider(value=1f-opacity,onValueChange={opacity=1f-it},onValueChangeFinished={action { repo.chatCardOpacity(opacity) }},valueRange=0f..0.8f)
         Column {
             Toggle(stringResource(LocalizedStrings.ui_submarine_porthole),state.contactSubmarineRim) { enabled ->
                 action { repo.contactSubmarineRim(enabled) }
@@ -887,16 +892,6 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                     remember { mutableStateOf<Float?>(null) }) {
                     action { repo.wallpaperBrightness("group",it) }
                 }
-            }
-        }
-        Surface(shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.surfaceContainer) {
-            Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                val opacity=state.conversationPanelOpacity
-                var transparency by remember(opacity) { mutableFloatStateOf(1f-opacity) }
-                Text(stringResource(LocalizedStrings.ui_transparency_of_correspondence_panels_1_s, (transparency*100).roundToInt()),style=MaterialTheme.typography.titleSmall)
-                Text(stringResource(LocalizedStrings.ui_status_bar_hat_input_field_and_navigation),
-                    style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                Slider(transparency,{transparency=it},onValueChangeFinished={ action { repo.conversationPanelOpacity(1f-transparency) } })
             }
         }
         Surface(shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.surfaceContainer) {
