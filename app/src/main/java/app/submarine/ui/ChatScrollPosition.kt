@@ -118,6 +118,7 @@ internal suspend fun LazyListState.animateNearbyHistoryJump(index:Int) {
 }
 
 @Composable internal fun Modifier.revealMeasuredHistory(list:LazyListState):Modifier {
+    val media=LocalHistoryMediaWork.current
     val alpha=remember(list) { Animatable(0f) }
     LaunchedEffect(list) {
         snapshotFlow { list.layoutInfo.visibleItemsInfo.isNotEmpty() }.first { it }
@@ -125,7 +126,7 @@ internal suspend fun LazyListState.animateNearbyHistoryJump(index:Int) {
         // Wait for two matching layouts, with a bound for animated or continuously updated rows.
         var previous=list.layoutInfo
         var stableFrames=0
-        withTimeoutOrNull(160) {
+        withTimeoutOrNull(380) {
             while(stableFrames<2 && !list.isScrollInProgress) {
                 withFrameNanos { }
                 val current=list.layoutInfo
@@ -137,10 +138,11 @@ internal suspend fun LazyListState.animateNearbyHistoryJump(index:Int) {
                         val after=current.visibleItemsInfo[i]
                         before.key==after.key && before.offset==after.offset && before.size==after.size
                     }
-                stableFrames=if(unchanged) stableFrames+1 else 0
+                stableFrames=if(unchanged && media?.pendingVideoSizes?.isNotEmpty()!=true) stableFrames+1 else 0
                 previous=current
             }
         }
+        media?.opening=false
         alpha.animateTo(1f,tween(100))
     }
     return graphicsLayer { this.alpha=alpha.value }

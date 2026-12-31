@@ -254,6 +254,7 @@ private val videoToolBackground=Color(0xFF19282D)
     }
     DisposableEffect(player,lifecycle) {
         player.setOnPreparedListener {
+            if(it.videoWidth>0 && it.videoHeight>0) aspect=it.videoWidth.toFloat()/it.videoHeight
             ready=true
             duration=it.duration.coerceAtLeast(0)
             if(activeNow && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
@@ -351,13 +352,7 @@ private val videoToolBackground=Color(0xFF19282D)
             controls=false
         }
     }
-    val miniReveal=remember { Animatable(.86f) }
-    LaunchedEffect(circle,closingPlayer) {
-        if(!circle) {
-            miniReveal.animateTo(if(closingPlayer) .86f else 1f,tween(220))
-            if(closingPlayer) requestClose()
-        }
-    }
+    val miniReveal=remember(message.base.id) { Animatable(.58f) }
     fun resize() { mini=!mini; controls=true }
     val obstacles=LocalPlayerObstacles.current
     DisposableEffect(obstacles) { obstacles?.videoOpen=true; onDispose { obstacles?.videoOpen=false } }
@@ -378,6 +373,13 @@ private val videoToolBackground=Color(0xFF19282D)
     val onLeft=!(source?.mine ?: ((groupAuthor ?: message.base.origin)==repo.identity.id))
     val attached=source?.bounds?.takeIf { sourceVisible && it.width>0f && it.height>0f &&
         obstacles?.viewport?.overlaps(it)!=false }
+    val measured=overlayBottom>0f && overlayRight>overlayLeft && (ready || failed)
+    LaunchedEffect(circle,closingPlayer,measured) {
+        if(!circle && (measured || closingPlayer)) {
+            miniReveal.animateTo(if(closingPlayer) .58f else 1f,tween(220))
+            if(closingPlayer) requestClose()
+        }
+    }
     val playerVisible by remember(miniReveal) { derivedStateOf { miniReveal.value>=.98f } }
     val covering=mini && !closingPlayer && attached!=null && playerVisible
     DisposableEffect(obstacles,message.base.id,covering) {
@@ -397,13 +399,13 @@ private val videoToolBackground=Color(0xFF19282D)
     val zoomWidthLimit=minOf(widthLimit,availableHeight*aspect)
     val targetWidth=minOf(baseWidth*zoom,zoomWidthLimit)
     val targetHeight=targetWidth/aspect
-    val compactWidth by animateDpAsState(targetWidth,tween(120),label="video width")
+    val compactWidth by key(measured) { animateDpAsState(targetWidth,tween(120),label="video width") }
     val targetSide=with(density) {
         val padding=if(onLeft) attached?.let { it.left-overlayLeft } else attached?.let { overlayRight-it.right }
         val room=((overlayRight-overlayLeft).toDp()-targetWidth-8.dp).coerceAtLeast(8.dp)
         (padding?.toDp() ?: 8.dp).coerceIn(8.dp,room)
     }
-    val compactSide by animateDpAsState(targetSide,tween(220),label="video horizontal position")
+    val compactSide by key(measured) { animateDpAsState(targetSide,tween(220),label="video horizontal position") }
     val compactHeight=compactWidth/aspect
     val targetBottom=with(density) {
         val gap=8.dp.toPx()
@@ -421,13 +423,27 @@ private val videoToolBackground=Color(0xFF19282D)
         }
         (overlayBottom-chosenBottom).toDp()
     }
-    val animatedBottom by animateDpAsState(targetBottom,tween(220),label="videoPosition")
+    val animatedBottom by key(measured) { animateDpAsState(targetBottom,tween(220),label="videoPosition") }
     val compactBottom=animatedBottom
     val opacity by animateFloatAsState(if((mini || circle) && !sourceVisible) .48f else 1f,tween(260),label="videoOpacity")
     val body:@Composable (() -> Unit,() -> Unit)->Unit = { resizePlayer,closePlayer ->
         BoxWithConstraints((if(mini) Modifier.absolutePadding(left=if(onLeft) compactSide else 0.dp,
             right=if(onLeft) 0.dp else compactSide,bottom=compactBottom).width(compactWidth).height(compactHeight) else Modifier.fillMaxSize())
-            .graphicsLayer { if(mini) { scaleX=miniReveal.value; scaleY=miniReveal.value; alpha=((miniReveal.value-.86f)/.14f).coerceIn(0f,1f) } }
+            .graphicsLayer {
+                if(mini) {
+                    val progress=((miniReveal.value-.58f)/.42f).coerceIn(0f,1f)
+                    scaleX=miniReveal.value
+                    scaleY=miniReveal.value
+                    alpha=if(measured) (progress*3f).coerceAtMost(1f) else 0f
+                    if(attached!=null) {
+                        val centerX=if(onLeft) overlayLeft+compactSide.toPx()+size.width/2f
+                            else overlayRight-compactSide.toPx()-size.width/2f
+                        val centerY=overlayBottom-compactBottom.toPx()-size.height/2f
+                        translationX=(attached.center.x-centerX)*(1f-progress)
+                        translationY=(attached.center.y-centerY)*(1f-progress)
+                    }
+                }
+            }
             .then(if(mini) Modifier.shadow(8.dp,RoundedCornerShape(18.dp)).border(1.dp,MaterialTheme.colorScheme.primary.copy(alpha=.42f*opacity),RoundedCornerShape(18.dp)) else Modifier)
             .clip(RoundedCornerShape(if(mini) 18.dp else 0.dp))
             .pointerInput(mini,message.base.id,baseWidth,zoomWidthLimit) {

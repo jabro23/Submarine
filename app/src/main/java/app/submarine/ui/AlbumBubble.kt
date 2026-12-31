@@ -174,7 +174,7 @@ import androidx.compose.ui.text.style.TextAlign
                                 Box {
                                     AttachmentWithSending(file,sendingFor?.invoke(message)) {
                                         val slot=slots?.get(ids.indexOf(message.base.id))
-                                        AttachmentPreview(repo,message.base.origin,file,messageId=message.base.id,visible=visible,
+                                        AttachmentPreview(repo,message.base.origin,file,videoMine=mine,messageId=message.base.id,visible=visible,
                                             albumAspect=slot?.let { it.width.toFloat()/it.height },
                                             onLongPress={hold(message)},selecting=selected.isNotEmpty(),save={save(message)}) {
                                             if(selected.isNotEmpty()) select(message) else open(message)

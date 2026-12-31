@@ -368,6 +368,7 @@
     <string name="ui_only_the_cards_have_a_background">"Фон есть только у карточек."</string>
     <string name="ui_only_the_submarine_sharing_folder_the_encrypted">"Будет удалена только папка обмена Submarine: зашифрованные сообщения и вложения в ней. Личные файлы и локальная история на телефоне останутся. Не полученные собеседником данные могут быть потеряны, старые приглашения перестанут работать."</string>
     <string name="ui_opacity_1_s">"Прозрачность · %1$s%%"</string>
+    <string name="contact_card_transparency">"Прозрачность карточек списка чатов · %1$s%%"</string>
     <string name="ui_open">"Открыть"</string>
     <string name="ui_open_a_team">"Открыть группу"</string>
     <string name="ui_open_file">"Открыть файл"</string>

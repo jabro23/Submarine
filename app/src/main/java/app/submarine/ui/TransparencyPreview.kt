@@ -18,7 +18,7 @@ import androidx.compose.ui.unit.dp
 import app.submarine.core.*
 import app.submarine.data.Repository
 
-@Composable internal fun TransparencyPreview(repo:Repository,state:VaultState,radius:Float,panel:Float,card:Float) {
+@Composable internal fun TransparencyPreview(repo:Repository,state:VaultState,radius:Float,panel:Float) {
     val key=state.conversationWallpaper
     val wallpaper=rememberLoadedWallpaper(repo,key)
     val backdrop=remember { WallpaperBackdrop() }
@@ -38,13 +38,13 @@ import app.submarine.data.Repository
                     val opacity=if(key.isEmpty()) 1f else panel
                     Row(Modifier.fillMaxWidth().floatingConversationPanel(shape,null,opacity).padding(7.dp),
                         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
-                        PreviewIcon(Icons.AutoMirrored.Filled.ArrowBack,card)
+                        PreviewIcon(Icons.AutoMirrored.Filled.ArrowBack)
                         Box(Modifier.size(28.dp).background(colors.primary,CircleShape),contentAlignment=Alignment.Center) {
                             Text("М",color=colors.onPrimary,style=MaterialTheme.typography.labelMedium)
                         }
                         Text("Маша",Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
-                        PreviewIcon(Icons.Filled.Call,card)
-                        PreviewIcon(Icons.Filled.Videocam,card)
+                        PreviewIcon(Icons.Filled.Call)
+                        PreviewIcon(Icons.Filled.Videocam)
                     }
                     for(mine in listOf(false,true)) {
                         val base=if(mine) colors.secondaryContainer else colors.surfaceContainer
@@ -57,10 +57,10 @@ import app.submarine.data.Repository
                     }
                     Row(Modifier.fillMaxWidth().floatingConversationPanel(shape,null,opacity).padding(7.dp),
                         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        PreviewIcon(Icons.Filled.EmojiEmotions,card)
+                        PreviewIcon(Icons.Filled.EmojiEmotions)
                         Text("Сообщение",Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,
                             style=MaterialTheme.typography.bodyMedium)
-                        PreviewIcon(Icons.Filled.AttachFile,card)
+                        PreviewIcon(Icons.Filled.AttachFile)
                     }
                 }
             }
@@ -68,9 +68,8 @@ import app.submarine.data.Repository
     }
 }
 
-@Composable private fun PreviewIcon(icon:ImageVector,opacity:Float) {
-    Box(Modifier.size(29.dp).cardBackdrop(CircleShape).background(
-        paletteGlassColor(MaterialTheme.colorScheme.surfaceContainer).copy(alpha=opacity),CircleShape),
+@Composable private fun PreviewIcon(icon:ImageVector) {
+    Box(Modifier.size(29.dp),
         contentAlignment=Alignment.Center) {
         Icon(icon,null,Modifier.size(18.dp))
     }

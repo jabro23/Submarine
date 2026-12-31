@@ -78,7 +78,7 @@ private val videoPosterWorker=Dispatchers.IO.limitedParallelism(1)
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-@Composable fun AttachmentPreview(repo: Repository, author: String, file: Attachment, visible: Boolean = true, large: Boolean = false, messageId:String?=null, modifier: Modifier = Modifier, onLongPress: (() -> Unit)? = null, selecting: Boolean = false, save: (() -> Unit)? = null, drag: ((Float)->Unit)? = null, swipe: ((Int)->Unit)? = null, circleBubbleVisits:MutableSet<String>?=null, circleAutoplay:Boolean=false,circleScrolling:Boolean=false, albumAspect:Float?=null, open: () -> Unit) {
+@Composable fun AttachmentPreview(repo: Repository, author: String, file: Attachment, visible: Boolean = true, large: Boolean = false, messageId:String?=null, modifier: Modifier = Modifier, onLongPress: (() -> Unit)? = null, selecting: Boolean = false, save: (() -> Unit)? = null, drag: ((Float)->Unit)? = null, swipe: ((Int)->Unit)? = null, circleBubbleVisits:MutableSet<String>?=null, circleAutoplay:Boolean=false,circleScrolling:Boolean=false, albumAspect:Float?=null,videoMine:Boolean=author==repo.identity.id, open: () -> Unit) {
     if(!large && file.mime.startsWith("audio/")) {
         Column(modifier) {
             AudioAttachment(repo,author,file,prepareWaveform=visible && LocalHistoryMediaReady.current)
@@ -118,16 +118,24 @@ private val videoPosterWorker=Dispatchers.IO.limitedParallelism(1)
                 }
             }
         }
-        // The placeholder is temporary. Do not retain it after decoding the first frame.
-        val targetAspect=remember(repo,author,file.id,file.sha256,poster) {
+        val ratio=remember(repo,author,file.id,file.sha256,poster) {
             val dimensions=repo.attachmentCache.peekPreviewDimensions(author,file)
-            val ratio=dimensions?.let { it.width.toFloat()/it.height } ?: poster?.let { it.width.toFloat()/it.height }
-            (ratio ?: 16f/9).coerceIn(.4f,2.4f)
+            dimensions?.let { it.width.toFloat()/it.height } ?: poster?.let { it.width.toFloat()/it.height }
         }
-        val aspect by androidx.compose.animation.core.animateFloatAsState(
-            targetAspect,tween(240),label="Video preview aspect"
-        )
-        Box(modifier.widthIn(max=minOf(248.dp,340.dp*aspect)).fillMaxWidth().aspectRatio(aspect).clip(RoundedCornerShape(16.dp))
+        val waiting=visible && ratio==null && work?.opening==true
+        if(waiting && work!=null) {
+            DisposableEffect(work,file.id) {
+                val token=Any()
+                work.pendingVideoSizes[token]=Unit
+                onDispose { work.pendingVideoSizes.remove(token) }
+            }
+        }
+        val initial=(ratio ?: 16f/9).coerceIn(.4f,2.4f)
+        // Prefetch may compose the row before the list reports it as visible.
+        val aspect=if(ratio==null && (!visible || work?.opening==true)) initial
+            else work?.historyAspect("video:$posterKey",initial) ?: initial
+        Box(modifier.trackVideoAnchor(listOfNotNull(messageId),videoMine)
+            .widthIn(max=minOf(248.dp,340.dp*aspect)).fillMaxWidth().aspectRatio(aspect).clip(RoundedCornerShape(16.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .combinedClickable(onClick=open,onLongClick=onLongPress),contentAlignment=Alignment.Center) {
             androidx.compose.animation.AnimatedVisibility(poster!=null,modifier=Modifier.matchParentSize(),enter=fadeIn()) {

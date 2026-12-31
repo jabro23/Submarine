@@ -630,7 +630,7 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                         }
                     }
                 }
-                TransparencyPreview(repo,state,radius,1f-transparency,opacity)
+                TransparencyPreview(repo,state,radius,1f-transparency)
                 AnimatedVisibility(style==GlassStyle.CLASSIC || style==GlassStyle.SOFT) {
                     Column {
                         Text(stringResource(LocalizedStrings.ui_strength_of_blur_1_s, radius.toInt()),style=MaterialTheme.typography.labelLarge)
@@ -641,11 +641,9 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
                 Toggle(stringResource(LocalizedStrings.ui_blurring_the_background_of_message_substrates),state.blurMessageBubbles) { enabled -> action { repo.blurMessageBubbles(enabled) } }
             }
         }
-        if(!state.interfaceBlurEnabled) TransparencyPreview(repo,state,radius,1f-transparency,opacity)
+        if(!state.interfaceBlurEnabled) TransparencyPreview(repo,state,radius,1f-transparency)
         Text(stringResource(LocalizedStrings.ui_transparency_of_correspondence_panels_1_s, (transparency*100).roundToInt()),style=MaterialTheme.typography.titleSmall)
         Slider(transparency,{transparency=it},onValueChangeFinished={ action { repo.conversationPanelOpacity(1f-transparency) } })
-        Text(stringResource(LocalizedStrings.ui_opacity_1_s, ((1f-opacity)*100).roundToInt()))
-        Slider(value=1f-opacity,onValueChange={opacity=1f-it},onValueChangeFinished={action { repo.chatCardOpacity(opacity) }},valueRange=0f..0.8f)
         Column {
         AnimatedVisibility(state.videoCircles,enter=expandVertically(tween(225))+fadeIn(tween(180)),
             exit=shrinkVertically(tween(210))+fadeOut(tween(160))) {
@@ -704,6 +702,8 @@ internal fun settingsHintColor(scheme:ColorScheme)=lerp(scheme.onSurfaceVariant,
         Toggle(stringResource(LocalizedStrings.contact_row_background),state.showContactRowBackground) { enabled ->
             action { repo.showContactRowBackground(enabled) }
         }
+        Text(stringResource(LocalizedStrings.contact_card_transparency,((1f-opacity)*100).roundToInt()))
+        Slider(value=1f-opacity,onValueChange={opacity=1f-it},onValueChangeFinished={action { repo.chatCardOpacity(opacity) }},valueRange=0f..0.8f)
         Toggle(stringResource(LocalizedStrings.unread_card_water),state.unreadCardWater,enabled=state.showContactRowBackground) { enabled ->
             action { repo.unreadCardWater(enabled) }
         }

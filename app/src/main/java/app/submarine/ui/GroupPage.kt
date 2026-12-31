@@ -1085,8 +1085,6 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 if(row.size>1 || row.first().photoLayout(group).isNotEmpty()) {
                                     val photoMessages=remember(row,group) { row.map { it.asMessage(group) } }
                                     val measure=Modifier.dancerTarget(rowKey).then(if(rowIndex==timeline.lastIndex) Modifier.onGloballyPositioned { lastBounds=it.boundsInWindow() } else Modifier)
-                                        .trackVideoAnchor(row.filter { it.attachment?.let { file -> file.mime.startsWith("video/") && !file.isVideoCircle }==true }
-                                            .map { it.id },mine)
                                     val reply=row.firstNotNullOfOrNull { group.replies[it.id] }
                                     Box(reveal.padding(top=if(rowIndex==0) 0.dp else 6.dp)) {
                                         AlbumBubble(repo,photoMessages,rowVisible,
@@ -1125,11 +1123,9 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                 fun neighbourWidth(i:Int)=group.lines.getOrNull(i)?.takeIf { it.author==line.author && (it.id in group.forwardedLines)==(line.id in group.forwardedLines) }?.let { displayedWidths[it.id] }
                                 val shape=messageBubbleShape(state.bubbleStyle,mine,displayedWidths[line.id],
                                     neighbourWidth(index-1),neighbourWidth(index+1),joinAbove=joinAbove,joinBelow=joinBelow)
-                                val measure=Modifier.dancerTarget(rowKey).then(if(rowIndex==timeline.lastIndex && (SharedAudio.fileId!=null || LocalPlayerObstacles.current?.videoOpen==true)) Modifier.onGloballyPositioned { lastBounds=it.boundsInWindow() } else Modifier).onSizeChanged {
+                                val measure=Modifier.dancerTarget(rowKey).then(if(rowIndex==timeline.lastIndex) Modifier.onGloballyPositioned { lastBounds=it.boundsInWindow() } else Modifier).onSizeChanged {
                                     measurements.displayed[line.id]=it.width
-                                }.trackVideoAnchor(listOfNotNull(line.id.takeIf {
-                                    line.attachment?.let { file -> file.mime.startsWith("video/") && !file.isVideoCircle }==true
-                                }),mine)
+                                }
                                 val zoom=LocalMessageZoom.current
                                 val hold:()->Unit={
                                     if(zoom!=null && selected.isEmpty()) { zoom.focused=line.id; chosen=line.id }
@@ -1175,7 +1171,7 @@ private enum class GroupSection { Chat, Info, Members, Appearance }
                                             attachmentMessage?.takeUnless {it.base.attachment?.mime==app.submarine.net.LINK_PREVIEW_MIME}?.let { message ->
                                                 val file=checkNotNull(message.base.attachment)
                                                 AttachmentWithSending(file,sending(line.id)) {
-                                                    AttachmentPreview(repo,origin,file,messageId=line.id,visible=rowVisible,onLongPress=hold,save={ save(message) },circleBubbleVisits=circleBubbleVisits,circleAutoplay=autoplayCircle==line.id) { open(message) }
+                                                    AttachmentPreview(repo,origin,file,videoMine=mine,messageId=line.id,visible=rowVisible,onLongPress=hold,save={ save(message) },circleBubbleVisits=circleBubbleVisits,circleAutoplay=autoplayCircle==line.id) { open(message) }
                                                 }
                                             }
                                             if(line.text.isNotEmpty()) {
