@@ -31,7 +31,7 @@ class TransparencyPreviewTest {
                             size=it.size
                             top=it.positionOnScreen().y.toInt()
                         }) {
-                            TransparencyPreview(repo,VaultState(interfaceBlurEnabled=true),blur.floatValue,opacity.floatValue,.7f)
+                            TransparencyPreview(repo,VaultState(interfaceBlurEnabled=true),blur.floatValue,opacity.floatValue)
                         }
                     }
                 }

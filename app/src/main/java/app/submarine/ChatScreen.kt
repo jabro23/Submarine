@@ -574,11 +574,10 @@ import java.util.Locale
                 val bubbleShape=messageBubbleShape(deliveryState.bubbleStyle,mine,displayedWidths[entry.key],
                     neighbourWidth(index-1),neighbourWidth(index+1),
                     outgoingCallBelow=timeline.getOrNull(index+1)?.call?.incoming==false,joinAbove=joinAbove,joinBelow=joinBelow)
-                val measure=Modifier.dancerTarget(entry.key).then(if(index==timeline.lastIndex && (SharedAudio.fileId!=null || LocalPlayerObstacles.current?.videoOpen==true)) Modifier.onGloballyPositioned { lastBounds=it.boundsInWindow() } else Modifier).onSizeChanged {
+                val measure=Modifier.dancerTarget(entry.key).then(if(index==timeline.lastIndex) Modifier.onGloballyPositioned { lastBounds=it.boundsInWindow() } else Modifier).onSizeChanged {
                     measurements.displayed[entry.key]=it.width
                     if(run==null && group.size>1) measurements.natural[entry.key]=it.width
-                }.trackVideoAnchor(group.filter { it.base.attachment?.let { file -> file.mime.startsWith("video/") && !file.isVideoCircle }==true }
-                    .map { it.base.id },mine)
+                }
                 val record:((Int)->Unit)?=if(run!=null || group.size==1) { width -> measurements.natural[entry.key]=width } else null
                 if(group.size > 1 || group.first().base.photoPlan()!=null) AlbumBubble(repo,group,rowVisible,menu,open,toggle,save,selected,uploaded,deliveryState.deliveryMode,bubbleShape,measure,runWidth,record,showTimes=!tightBottom,lastTimeOnly=tightTop,highlight=pins.highlight,commonDelivery=if(mine) slowestDelivery(group.asSequence(),repo.identity.id,uploaded,directInTransit,diskInTransit) else null,deliveryFor={ photo -> if(mine) deliveryLabel(photo,repo.identity.id,uploaded,directInTransit,diskInTransit) else null },joinAbove=joinAbove,joinBelow=joinBelow,joinedBubble=joinedBubble,headerEdge=bubbleShadeEdge,sendingFor=::sending,bubbleTint=if(mine) deliveryState.outgoingBubbleTint else deliveryState.incomingBubbleTint,swipeReply=swipeReply.takeIf { selected.isEmpty() && !editing },replyMotion=replyMotion,replyRun=run?.let { timeline[it.first].key },
                     header={ group.firstNotNullOfOrNull { it.base.replyTo }?.let { reference ->
@@ -642,7 +641,7 @@ import java.util.Locale
                                 } else if(message.base.quote.isNotEmpty()) Surface(color = MaterialTheme.colorScheme.surfaceVariant,shape = RoundedCornerShape(14.dp)) { Text(message.base.quote,Modifier.padding(10.dp),maxLines = 3,overflow = TextOverflow.Ellipsis,style = MaterialTheme.typography.bodySmall) }
                                 message.base.attachment?.takeUnless { it.mime==app.submarine.net.LINK_PREVIEW_MIME }?.let { file ->
                                     AttachmentWithSending(file,sending(message)) {
-                                        AttachmentPreview(repo,message.base.origin,file,messageId=message.base.id,visible = rowVisible,onLongPress = hold,selecting = selected.isNotEmpty(),save = { save(message) },circleBubbleVisits=circleBubbleVisits,circleAutoplay=autoplayCircle==entry.key) { if(selected.isNotEmpty()) toggle(message) else open(message) }
+                                        AttachmentPreview(repo,message.base.origin,file,videoMine=mine,messageId=message.base.id,visible = rowVisible,onLongPress = hold,selecting = selected.isNotEmpty(),save = { save(message) },circleBubbleVisits=circleBubbleVisits,circleAutoplay=autoplayCircle==entry.key) { if(selected.isNotEmpty()) toggle(message) else open(message) }
                                     }
                                 }
                                 val invitePreview=groupInvitationPreview(message.text)

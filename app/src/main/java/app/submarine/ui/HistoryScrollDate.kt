@@ -47,7 +47,13 @@ internal fun scrollDateLabel(day: LocalDate, today: LocalDate, locale: Locale): 
         }
     }
     AnimatedVisibility(visible,modifier,enter=fadeIn(tween(190)),exit=fadeOut(tween(210))) {
-        Surface(modifier=Modifier.cardBackdrop(24.dp),shape=RoundedCornerShape(24.dp),color=frostedTint(MaterialTheme.colorScheme.floatingSurface),
+        val obstacles=LocalPlayerObstacles.current
+        val dateLayer=rememberScrolledBackdrop(obstacles!=null && LocalBlurRadius.current>0f)
+        DisposableEffect(obstacles,dateLayer) {
+            obstacles?.historyDate=dateLayer
+            onDispose { if(obstacles?.historyDate===dateLayer) obstacles?.historyDate=null }
+        }
+        Surface(modifier=Modifier.captureScrolledBackdrop(dateLayer).cardBackdrop(24.dp),shape=RoundedCornerShape(24.dp),color=frostedTint(MaterialTheme.colorScheme.floatingSurface),
             contentColor=MaterialTheme.colorScheme.onSurface,shadowElevation=4.dp) {
             AnimatedContent(date,contentAlignment=Alignment.Center,transitionSpec={
                 (fadeIn(tween(175)) togetherWith fadeOut(tween(135))).using(SizeTransform { _,_->tween(180) })

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -108,6 +109,7 @@ internal val LocalAudioMiniPlayerOverlay=compositionLocalOf<AudioMiniPlayerOverl
 }
 
 internal class PlayerObstacles {
+    var historyDate by mutableStateOf<ScrolledBackdrop?>(null)
     var edit by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
     var draft by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
     var reply by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
@@ -212,7 +214,7 @@ internal data class VideoMessageAnchor(val bounds:androidx.compose.ui.geometry.R
             // already available when the window closes, even before Compose changes ownership.
             alpha=if(positioned && anchor.isSpecified) 1f else 0f
         }.then(if(onPositioned==null) Modifier else Modifier.onGloballyPositioned(onPositioned))) {
-            Surface(modifier=Modifier.cardBackdrop(24.dp),shape=CircleShape,color=tint.copy(alpha=tintAlpha),contentColor=MaterialTheme.colorScheme.onSurface,shadowElevation=6.dp) { Box {
+            Surface(modifier=Modifier.cardBackdrop(RoundedCornerShape(24.dp),overlay=LocalPlayerObstacles.current?.historyDate),shape=CircleShape,color=tint.copy(alpha=tintAlpha),contentColor=MaterialTheme.colorScheme.onSurface,shadowElevation=6.dp) { Box {
                 val fill = MaterialTheme.colorScheme.primary.copy(alpha = .24f)
                 androidx.compose.foundation.Canvas(Modifier.matchParentSize()) {
                     val duration = SharedAudio.duration

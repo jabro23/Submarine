@@ -1,6 +1,8 @@
 package app.submarine.data
 
 import android.os.Process
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,6 +20,8 @@ internal val mediaPreviewWorker=Executors.newSingleThreadExecutor { task ->
 internal val cachedMediaWorker=Dispatchers.IO.limitedParallelism(2)
 
 internal class MediaPreviewWork(initiallyIdle:Boolean=true) {
+    val pendingVideoSizes=androidx.compose.runtime.mutableStateMapOf<Any,Unit>()
+    var opening by androidx.compose.runtime.mutableStateOf(true)
     // A recycled row keeps its initial frame until the conversation is reopened.
     private val historyAspects=mutableMapOf<String,Float>()
     fun historyAspect(key:String,initial:Float):Float = historyAspects.getOrPut(key) { initial }

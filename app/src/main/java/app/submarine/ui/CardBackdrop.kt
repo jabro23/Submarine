@@ -227,8 +227,8 @@ internal fun messageBubbleColor(base:Color,rgb:Int):Color {
     cardBackdrop(RoundedCornerShape(corners))
 
 @Composable internal fun Modifier.cardBackdrop(shape:Shape,scroll:ScrolledBackdrop?=LocalScrolledBackdrop.current,
-    minimumBlur:Dp=0.dp,showShine:Boolean=true,panelTint:Color=Color.Transparent):Modifier {
-    return cardBackdrop(shape,null,showShine,scroll=scroll,minimumBlur=minimumBlur,panelTint=panelTint)
+    minimumBlur:Dp=0.dp,showShine:Boolean=true,panelTint:Color=Color.Transparent,overlay:ScrolledBackdrop?=null):Modifier {
+    return cardBackdrop(shape,null,showShine,scroll=scroll,minimumBlur=minimumBlur,panelTint=panelTint,overlay=overlay)
 }
 
 @Composable internal fun Modifier.draftChipBackdrop(shape:Shape,backdrop:ScrolledBackdrop?=LocalScrolledBackdrop.current):Modifier =
@@ -309,9 +309,9 @@ internal enum class GlassPanelEdge { TOP, BOTTOM }
 @Composable private fun Modifier.cardBackdrop(shape:Shape,edge:GlassPanelEdge?,showShine:Boolean,
     joinAbove:Boolean=false,joinBelow:Boolean=false,scroll:ScrolledBackdrop?=LocalScrolledBackdrop.current,
     minimumBlur:Dp=0.dp,roundUnevenCorners:Boolean=false,joined:JoinedMessageGlass?=null,joinedRow:String?=null,
-    panelTint:Color=Color.Transparent):Modifier {
+    panelTint:Color=Color.Transparent,overlay:ScrolledBackdrop?=null):Modifier {
     val backdrop=LocalCardBackdrop.current
-    if(backdrop==null && scroll==null) return if(panelTint.alpha>0f) background(panelTint,shape) else this
+    if(backdrop==null && scroll==null && overlay==null) return if(panelTint.alpha>0f) background(panelTint,shape) else this
     val style=LocalGlassStyle.current
     val radius=LocalBlurRadius.current
     val volumeHighlight=showShine && glassReflections()
@@ -375,7 +375,8 @@ internal enum class GlassPanelEdge { TOP, BOTTOM }
             val layers=backdrop?.layers.orEmpty()
             val hasWallpaper=wallpaperOrigin.isSpecified && layers.isNotEmpty()
             val scrollOrigin=scroll?.origin ?: Offset.Unspecified
-            val canDraw=(sharedShift!=null || (hasWallpaper || scrollOrigin.isSpecified) && panelOrigin.isSpecified) &&
+            val overlayOrigin=overlay?.origin ?: Offset.Unspecified
+            val canDraw=(sharedShift!=null || (hasWallpaper || scrollOrigin.isSpecified || overlayOrigin.isSpecified) && panelOrigin.isSpecified) &&
                 size.width>0f && size.height>0f
             if(canDraw) {
                 val dim=backdrop?.dim?.invoke() ?: Color.Transparent
@@ -383,6 +384,9 @@ internal enum class GlassPanelEdge { TOP, BOTTOM }
                     if(hasWallpaper) drawWallpaperSample(layers,wallpaperOrigin-panelOrigin+Offset(pad,pad),dim)
                     if(scroll!=null && scrollOrigin.isSpecified) {
                         translate(scrollOrigin.x-panelOrigin.x+pad,scrollOrigin.y-panelOrigin.y+pad) { drawLayer(scroll.layer) }
+                    }
+                    if(overlay!=null && overlayOrigin.isSpecified) {
+                        translate(overlayOrigin.x-panelOrigin.x+pad,overlayOrigin.y-panelOrigin.y+pad) { drawLayer(overlay.layer) }
                     }
                 }
                 if(joined!=null && sharedShift!=null) {

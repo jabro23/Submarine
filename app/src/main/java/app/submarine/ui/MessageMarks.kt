@@ -488,6 +488,7 @@ internal val LocalLargeReactions=staticCompositionLocalOf { false }
         grouped
     }
     val retained=remember { mutableStateMapOf<String,List<String>>() }
+    val openingHistory=LocalHistoryMediaWork.current?.opening==true
     SideEffect { byEmoji.forEach { (emoji,people) -> retained[emoji]=people } }
     val scroll=rememberScrollState()
     val overflows=scroll.maxValue in 1 until Int.MAX_VALUE
@@ -518,7 +519,7 @@ internal val LocalLargeReactions=staticCompositionLocalOf { false }
         for(emoji in retained.keys+byEmoji.keys) key(emoji) {
             val people=byEmoji[emoji] ?: retained[emoji].orEmpty()
             val shown=emoji in byEmoji
-            val visibility=remember { MutableTransitionState(false) }
+            val visibility=remember { MutableTransitionState(shown && openingHistory) }
             visibility.targetState=shown
             LaunchedEffect(shown) {
                 if(!shown) {
