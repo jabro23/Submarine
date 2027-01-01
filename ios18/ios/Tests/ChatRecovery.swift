@@ -765,6 +765,36 @@ struct ChatRecovery {
         precondition(afterRemoval == 0)
         print("PASS: an older unread message remains reachable; visible read clears the badge; reordered deletion does not resurrect unread state.")
 
+        do {
+            let offline = try store("offline-read")
+            let first = ChatEvent(peer: bob.id, own: alice.id, text: "Первое")
+            let second = ChatEvent(peer: bob.id, own: alice.id, text: "Второе")
+            for event in [first, second] {
+                try offline.importPacket(.init(packet: .init(name: "Алиса", event: event)),
+                                         peer: alice.id, own: bob.id, marker: nil)
+            }
+            let visible = try offline.page(peer: alice.id).filter { $0.id == first.id }
+            let marked = try offline.markVisibleHistory(visible, peer: alice.id, own: bob.id, report: true)
+            precondition(marked)
+            let reopened = try store("offline-read")
+            let queued = try reopened.outbox(peer: alice.id, now: .now)
+            precondition(queued.count == 1 && queued[0].messageID == first.messageId)
+            let resend = ChatEvent(peer: bob.id, own: alice.id, text: first.text,
+                                   messageId: first.messageId, kind: "MESSAGE", revision: 0)
+            var notifications = 0
+            for event in [first, resend] {
+                try reopened.importPacket(.init(packet: .init(name: "Алиса", event: event)),
+                                          peer: alice.id, own: bob.id, marker: event.id) { _ in notifications += 1 }
+            }
+            let targets = try reopened.unreadTargets(peer: alice.id)
+            precondition(notifications == 0 && targets.map(\.id) == [second.id])
+            let remaining = try reopened.page(peer: alice.id).filter { $0.id == second.id }
+            let localOnly = try reopened.markVisibleHistory(remaining, peer: alice.id, own: nil, report: true)
+            let final = try store("offline-read").unread(peer: alice.id)
+            precondition(localOnly && final == 0)
+            print("PASS: local reads survive restart and replay before a read receipt is delivered.")
+        }
+
         let delayed = ChatEvent(peer: bob.id, own: alice.id, text: "Объект появится позже")
         let delayedPath = account("alice").path + "/" + CloudPayload.mailbox(sender: alice.id, recipient: bob.id)
             + "/" + delayed.id + ".bin"

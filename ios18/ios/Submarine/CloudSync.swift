@@ -867,22 +867,21 @@ final class CloudSession: ObservableObject {
     }
 
     func markRead(_ line: ChatLine) throws {
-        guard let crypto, let store, !line.read, !line.outgoing else { return }
-        try store.markRead(line, own: crypto.id, report: UserDefaults.standard.object(forKey: "sendReadReceipts") as? Bool ?? true)
-        version += 1
+        guard !line.read, !line.outgoing else { return }
+        try markVisibleHistory([line], peer: line.event.origin)
     }
 
     func markVisibleHistory(_ lines: [ChatLine], peer: String) throws {
-        guard let crypto, let store else { return }
+        guard let store else { throw ImportError.invalid }
         let report = UserDefaults.standard.object(forKey: "sendReadReceipts") as? Bool ?? true
-        if try store.markVisibleHistory(lines, peer: peer, own: crypto.id, report: report) { version += 1 }
+        if try store.markVisibleHistory(lines, peer: peer, own: crypto?.id, report: report) { version += 1 }
         #if os(iOS)
         PushNotifications.clearReadMessages(lines.filter { !$0.outgoing }.map(\.id))
         #endif
     }
 
     func markVisibleGroupHistory(_ group: String, messages: [String]) throws {
-        guard let store else { return }
+        guard let store else { throw ImportError.invalid }
         if try store.seeGroupMessages(group, messages: messages) { version += 1 }
         #if os(iOS)
         PushNotifications.clearReadMessages(messages)

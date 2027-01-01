@@ -739,27 +739,17 @@ struct GroupChatView: View {
             && (historyThrough != .max || (!followingEnd && historyCanScroll && !atChatEnd && !historyTailVisible))
     }
 
-    private var visibleNewestUnread: GroupMessage? {
-        guard reaction == nil, messageMenu == nil, scenePhase == .active, historyThrough == .max, pendingBookmark == nil,
-              (atExactChatEnd || historyTailVisible), !unreadTargets.isEmpty,
-              !circleScrollInProgress, selected.isEmpty, video == nil, circle == nil,
-              let line = messages.last, !checkedIncoming.contains(line.id), !line.deleted, line.line.system != true,
-              line.line.author != cloud.identityID else { return nil }
-        return line
-    }
-
     private var offscreenUnread: [ChatJumpTarget] {
         guard !scrollingHistory, pendingBookmark == nil else { return [] }
-        return unreadTargets.filter { !rowVisibility.containsForReaction($0.id) && $0.id != visibleNewestUnread?.id }
+        return unreadTargets.filter { !rowVisibility.containsForReaction($0.id) }
     }
 
     private var unreadOffscreenCount: Int { offscreenUnread.count }
 
     private var unreadBelow: Bool {
         guard let target = offscreenUnread.first else { return false }
-        return target.position > (messages.last?.line.time ?? 0)
-            || (showsLatestJump && !atChatEnd && !rowVisibility.visible.contains(target.id)
-                && target.position > (messages.first { rowVisibility.visible.contains($0.id) }?.line.time ?? Int64.max))
+        let firstVisible = messages.first { rowVisibility.visible.contains($0.id) }
+        return target.position > (firstVisible?.line.time ?? messages.last?.line.time ?? 0)
     }
 
     private var unseenOffscreen: [ChatJumpTarget] { reactionTargets.filter { !rowVisibility.containsForReaction($0.id) } }
@@ -789,7 +779,7 @@ struct GroupChatView: View {
             .conversationRefraction(enabled: line.line.attachment == nil)
             .id(line.id)
             .chatVisibleRead(token: token,
-                settled: reaction == nil && messageMenu == nil && !circleScrollInProgress && selected.isEmpty && circle == nil && video == nil,
+                settled: reaction == nil && messageMenu == nil && !scrollingHistory && selected.isEmpty && circle == nil && video == nil,
                 topInset: chatHeaderHeight, bottomInset: selected.isEmpty ? composerHeight : 0,
                 observe: { showing in
                     rowVisibility.setVisible(showing, id: line.id, hasPendingReaction: reactionToken != nil || !checkedIncoming.contains(line.id))
@@ -897,7 +887,7 @@ struct GroupChatView: View {
             .onLongPressGesture { toggleSelection(item.id) }
             .contextMenu { messageActions(item, own: own) }
             .historySearchHighlight(revealedSearchHit?.id == item.id, tint: colors.accent)
-            .chatVisibleRead(token: token, settled: reaction == nil && messageMenu == nil && !circleScrollInProgress && selected.isEmpty && circle == nil && video == nil,
+            .chatVisibleRead(token: token, settled: reaction == nil && messageMenu == nil && !scrollingHistory && selected.isEmpty && circle == nil && video == nil,
                 topInset: chatHeaderHeight, bottomInset: composerHeight, observe: { visible in
                     rowVisibility.setVisible(visible, id: item.id, hasPendingReaction: reactionTokens[item.id] != nil || !checkedIncoming.contains(item.id))
                     if visible { incomingTransfers.seen(chat: id, id: item.id) }
@@ -991,13 +981,6 @@ struct GroupChatView: View {
                 Color.clear.frame(height: 1)
                     .accessibilityHidden(true)
                     .id(historyEnd)
-                }
-            }
-            .task(id: visibleNewestUnread?.id) {
-                guard let expected = visibleNewestUnread else { return }
-                guard !Task.isCancelled, visibleNewestUnread?.id == expected.id else { return }
-                readBatch.add(expected.id, id: expected.id) { ids in
-                    markVisible(ids)
                 }
             }
             .scrollPosition($groupScroll, anchor: followingEnd ? .bottom : .top)
@@ -1720,6 +1703,7 @@ struct GroupChatView: View {
                 rows = try cloud.store?.groupMessages(id, limit: limit + 1, through: historyThrough) ?? []
             }
             unreadTargets = try cloud.store?.groupUnreadTargets(id) ?? []
+            checkedIncoming.subtract(unreadTargets.map(\.id))
             let pending = try cloud.store?.groupUnseenReactionTargets(id) ?? []
             if reactionTargets != pending { reactionTargets = pending }
             if group != updated { group = updated }

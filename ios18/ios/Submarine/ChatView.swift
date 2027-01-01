@@ -715,25 +715,17 @@ struct ChatView: View {
             && (historyBefore != .max || (!followingEnd && historyCanScroll && !atChatEnd && !historyTailVisible))
     }
 
-    private var visibleNewestUnread: ChatLine? {
-        guard reacting == nil, messageMenu == nil, !saved, scenePhase == .active, historyBefore == .max, pendingBookmark == nil,
-              (atExactChatEnd || historyTailVisible), !circleScrollInProgress, selectedMessages.isEmpty, video == nil, expandedCircle == nil,
-              let line = lines.first, !line.outgoing, !line.read, !line.deleted else { return nil }
-        return line
-    }
-
     private var offscreenUnread: [ChatJumpTarget] {
         guard !scrollingHistory, pendingBookmark == nil else { return [] }
-        return unreadTargets.filter { !rowVisibility.containsForReaction($0.id) && $0.id != visibleNewestUnread?.id }
+        return unreadTargets.filter { !rowVisibility.containsForReaction($0.id) }
     }
 
     private var unreadOffscreenCount: Int { offscreenUnread.count }
 
     private var unreadBelow: Bool {
         guard let target = offscreenUnread.first else { return false }
-        return target.position > (lines.first?.ordinal ?? 0)
-            || (showsLatestJump && !atChatEnd && !rowVisibility.visible.contains(target.id)
-                && target.position > (lines.last { rowVisibility.visible.contains($0.id) }?.ordinal ?? Int64.max))
+        let firstVisible = lines.last { rowVisibility.visible.contains($0.id) }
+        return target.position > (firstVisible?.ordinal ?? lines.first?.ordinal ?? 0)
     }
 
     private var unseenOffscreen: [ChatJumpTarget] { reactionTargets.filter { !rowVisibility.containsForReaction($0.id) } }
@@ -975,11 +967,6 @@ struct ChatView: View {
                         .accessibilityHidden(true)
                         .id(historyEnd)
                 }
-            }
-            .task(id: visibleNewestUnread?.id) {
-                guard let expected = visibleNewestUnread else { return }
-                guard !Task.isCancelled, visibleNewestUnread?.id == expected.id else { return }
-                readVisible(expected)
             }
             .scrollPosition($historyPosition, anchor: followingEnd ? .bottom : .top)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, value in rowVisibility.scrollY = value }

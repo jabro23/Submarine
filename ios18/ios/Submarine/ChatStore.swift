@@ -935,7 +935,7 @@ final class ChatStore {
         }
     }
 
-    func markVisibleHistory(_ lines: [ChatLine], peer: String, own: String, report: Bool) throws -> Bool {
+    func markVisibleHistory(_ lines: [ChatLine], peer: String, own: String?, report: Bool) throws -> Bool {
         let reactions = lines.filter(\.outgoing).map(\.event.messageId)
         let reactionQuery = FetchDescriptor<ChatRecord>(predicate: #Predicate {
             $0.peer == peer && $0.unseenReaction == true && reactions.contains($0.messageID)
@@ -950,9 +950,10 @@ final class ChatStore {
             return (row, line.event.callHistory == nil)
         }
         guard !unread.isEmpty || !unseen.isEmpty else { return false }
+        // Persist local visibility and enqueue optional receipts without waiting for any transport.
         try transaction {
             for (row, shouldReport) in unread {
-                if report, shouldReport {
+                if report, shouldReport, let own {
                     let event = ChatEvent(peer: peer, own: own, text: "", reading: row.messageID)
                     try insert(event, peer: peer, outgoing: true)
                 }
@@ -1075,9 +1076,11 @@ final class ChatStore {
                     if event.kind == "MESSAGE" {
                         let deleted = try changes(peer: peer, messageIDs: [event.messageId])
                             .contains { $0.kind == "DELETE" && $0.origin == peer }
-                        if deleted { inserted.read = true }
+                        let alreadyRead = try messages(peer: peer, messageID: event.messageId, outgoing: false)
+                            .contains { $0.visible && $0.read && $0.eventID != event.id }
+                        if deleted || alreadyRead { inserted.read = true }
                         else { newMessages.append(event) }
-                        if !deleted, event.attachment != nil {
+                        if !deleted, !alreadyRead, event.attachment != nil {
                             attachments.append((peer, .init(id: event.id, position: inserted.ordinal, reaction: event.id)))
                         }
                     }

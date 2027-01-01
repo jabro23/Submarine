@@ -749,9 +749,9 @@ final class ConversationReadBatch<Message> {
     func add(_ message: Message, id: String, commit: @escaping ([Message]) -> Void) {
         pending[id] = message
         guard scheduled == nil else { return }
-        scheduled = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(45)) } catch { return }
-            guard let self else { return }
+        // Keep the batch alive if the conversation closes before this turn finishes.
+        scheduled = Task { @MainActor in
+            await Task.yield()
             let messages = Array(pending.values)
             pending.removeAll(keepingCapacity: true)
             scheduled = nil
