@@ -1,0 +1,34 @@
+name: iOS 18
+on:
+  push:
+    paths:
+      - ios18/**
+      - .github/workflows/ios.yml
+  pull_request:
+    paths:
+      - ios18/**
+      - .github/workflows/ios.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ios18/ios
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build simulator app
+        run: |
+          set -o pipefail
+          xcodebuild -project Submarine.xcodeproj -scheme Submarine \
+            -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/derived" CODE_SIGNING_ALLOWED=NO \
+            ONLY_ACTIVE_ARCH=YES build | tee "$RUNNER_TEMP/build.log" | grep -E 'error:|BUILD (FAILED|SUCCEEDED)'
+      - name: Chat recovery checks
+        run: bash Tests/run-recovery.sh
