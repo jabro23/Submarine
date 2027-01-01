@@ -308,8 +308,8 @@ struct ChatView: View {
     @State private var atExactChatEnd = true
     @State private var followingEnd = true
     @State private var historyCanScroll = false
-    @State private var unreadJumpCount = 0
-    @State private var unreadTarget: ChatJumpTarget?
+    @State private var unreadTargets: [ChatJumpTarget] = []
+    private var unreadTarget: ChatJumpTarget? { unreadTargets.first }
     @State private var reactionTargets: [ChatJumpTarget] = []
     @State private var rowVisibility = ConversationRowVisibility()
     @ObservedObject private var incomingTransfers = IncomingAttachmentTransfers.shared
@@ -722,14 +722,18 @@ struct ChatView: View {
         return line
     }
 
-    private var unreadOffscreenCount: Int {
-        // A pending read receipt must not replace the down arrow with an up arrow during a jump.
-        guard !followingEnd || historyBefore != .max else { return 0 }
-        guard let target = unreadTarget, unreadJumpCount > 0 else { return 0 }
-        if unreadJumpCount == 1 && (visibleNewestUnread?.id == target.id || rowVisibility.containsForReaction(target.id)) {
-            return 0
-        }
-        return unreadJumpCount
+    private var offscreenUnread: [ChatJumpTarget] {
+        guard !scrollingHistory, pendingBookmark == nil else { return [] }
+        return unreadTargets.filter { !rowVisibility.containsForReaction($0.id) && $0.id != visibleNewestUnread?.id }
+    }
+
+    private var unreadOffscreenCount: Int { offscreenUnread.count }
+
+    private var unreadBelow: Bool {
+        guard let target = offscreenUnread.first else { return false }
+        return target.position > (lines.first?.ordinal ?? 0)
+            || (showsLatestJump && !atChatEnd && !rowVisibility.visible.contains(target.id)
+                && target.position > (lines.last { rowVisibility.visible.contains($0.id) }?.ordinal ?? Int64.max))
     }
 
     private var unseenOffscreen: [ChatJumpTarget] { reactionTargets.filter { !rowVisibility.containsForReaction($0.id) } }
@@ -743,7 +747,7 @@ struct ChatView: View {
     }
 
     private func revealUnread() {
-        guard let target = try? cloud.store?.nextUnread(peer: contact.fingerprint) else { return }
+        guard let target = offscreenUnread.first ?? unreadTarget else { return }
         selectedSearchHit = .init(id: target.id, position: target.position, timestamp: target.position, text: "")
         revealSearchSelection()
     }
@@ -785,7 +789,11 @@ struct ChatView: View {
     private func readVisible(_ line: ChatLine) {
         guard !line.deleted else { return }
         readBatch.add(line, id: line.id) { lines in
-            perform { try cloud.markVisibleHistory(lines, peer: contact.fingerprint) }
+            perform {
+                try cloud.markVisibleHistory(lines, peer: contact.fingerprint)
+                let ids = Set(lines.map(\.id))
+                unreadTargets.removeAll { ids.contains($0.id) }
+            }
         }
     }
 
@@ -956,10 +964,6 @@ struct ChatView: View {
                                     .trackHistoryPosition(id: row.id, tracker: rowVisibility)
                             }
                         }
-                        if historyBefore == .max {
-                            IncomingAttachmentRows(transfers: incomingAttachments)
-                                .padding(.top, incomingAttachments.isEmpty || rows.isEmpty ? 0 : 7)
-                        }
                     }
                     .scrollTargetLayout()
                     .observeConversationHistoryTail { historyTailVisible = $0 }
@@ -974,8 +978,7 @@ struct ChatView: View {
             }
             .task(id: visibleNewestUnread?.id) {
                 guard let expected = visibleNewestUnread else { return }
-                do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
-                guard visibleNewestUnread?.id == expected.id else { return }
+                guard !Task.isCancelled, visibleNewestUnread?.id == expected.id else { return }
                 readVisible(expected)
             }
             .scrollPosition($historyPosition, anchor: followingEnd ? .bottom : .top)
@@ -1124,7 +1127,7 @@ struct ChatView: View {
             }
             .overlay(alignment: .bottomTrailing) {
                 if selectedMessages.isEmpty {
-                    ConversationJumpButtons(showLatest: showsLatestJump,
+                    ConversationJumpButtons(showLatest: showsLatestJump, unreadBelow: unreadBelow,
                                             unread: saved ? 0 : unreadOffscreenCount,
                                             reactions: saved ? 0 : unseenOffscreen.count, jumpToLatest: {
                         restoreLatestPage()
@@ -1167,7 +1170,9 @@ struct ChatView: View {
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chatHeaderHeight = $0 }
                 .oceanNoticeOverlay(gap: transportGap) {
-                    if showTransportNotices, let notice = diskIssueNotice ?? (transportNotice ? transportLabel : nil) {
+                    if !incomingAttachments.isEmpty {
+                        IncomingAttachmentRows(transfers: incomingAttachments)
+                    } else if showTransportNotices, let notice = diskIssueNotice ?? (transportNotice ? transportLabel : nil) {
                         HStack(spacing: 7) {
                             if diskIssueNotice != nil {
                                 Image(systemName: "exclamationmark.circle").foregroundStyle(.orange).accessibilityHidden(true)
@@ -2413,8 +2418,7 @@ struct ChatView: View {
                 waitingForLatest = true
                 newest = try store.page(peer: contact.fingerprint, before: historyBefore, count: pageLimit + 1)
             }
-            unreadJumpCount = saved ? 0 : try store.unread(peer: contact.fingerprint)
-            unreadTarget = saved ? nil : try store.nextUnread(peer: contact.fingerprint)
+            unreadTargets = saved ? [] : try store.unreadTargets(peer: contact.fingerprint)
             let pending = saved ? [] : try store.unseenReactionTargets(peer: contact.fingerprint)
             if reactionTargets != pending { reactionTargets = pending }
             hasOlder = newest.count > pageLimit

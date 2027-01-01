@@ -504,12 +504,12 @@ final class YggMessages: ObservableObject {
     }
 
     private func receive(request: UInt64, peerID: String, envelope: Data) async {
+        let token = "ygg/\(request)"
+        defer { IncomingAttachmentTransfers.shared.end(chat: peerID, token: token) }
         guard Self.enabled, let peer = contacts[peerID], let crypto, let store else { return }
         let generation = self.generation
-        let token = "ygg/\(request)"
         let possibleAttachment = envelope.count > 65_536 && groupScopes[peerID] == nil
         if possibleAttachment { IncomingAttachmentTransfers.shared.begin(chat: peerID, token: token) }
-        defer { if possibleAttachment { IncomingAttachmentTransfers.shared.end(chat: peerID, token: token) } }
         do {
             let packet = try await Task.detached(priority: .utility) {
                 let bytes = try crypto.open(envelope, from: peer)

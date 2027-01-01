@@ -730,6 +730,10 @@ struct ChatRecovery {
         try reopenedHistory.markRead(callRows[0], own: bob.id)
         let historyOutbox = try reopenedHistory.outbox(peer: alice.id, now: clock)
         precondition(historyOutbox.isEmpty)
+        let failed = CallHistoryEntry(incoming: true, video: false, connectedSeconds: nil, outcome: "Не удалось подключиться")
+        try reopenedHistory.recordCall(failed, id: ChatEvent.identifier(), peer: alice.id, own: bob.id, at: clock)
+        let afterAnswer = try reopenedHistory.unread(peer: alice.id)
+        precondition(afterAnswer == 0)
 
         let badgeStore = try store("unread-badge")
         let olderUnread = ChatEvent(peer: bob.id, own: alice.id, text: "Старое непрочитанное", date: Date.now.addingTimeInterval(-60))
@@ -739,6 +743,8 @@ struct ChatRecovery {
                                         peer: alice.id, own: bob.id, marker: event.id)
         }
         let newestLine = try badgeStore.page(peer: alice.id).first { $0.id == newestRead.id }!
+        let initialTargets = try badgeStore.unreadTargets(peer: alice.id)
+        precondition(initialTargets.map(\.id) == [olderUnread.id, newestRead.id])
         try badgeStore.markRead(newestLine, own: bob.id, report: false)
         let unreadTarget = try badgeStore.nextUnread(peer: alice.id)
         precondition(unreadTarget?.id == olderUnread.id)
@@ -748,6 +754,8 @@ struct ChatRecovery {
         let readOld = try badgeStore.markVisibleHistory([oldLine], peer: alice.id, own: bob.id, report: false)
         let cleared = try badgeStore.unread(peer: alice.id)
         precondition(readOld && cleared == 0)
+        let remainingTargets = try badgeStore.unreadTargets(peer: alice.id)
+        precondition(remainingTargets.isEmpty)
         let removedMessage = ChatEvent(peer: bob.id, own: alice.id, text: "Удалено до доставки")
         let removeControl = ChatEvent(peer: bob.id, own: alice.id, text: "", messageId: removedMessage.messageId,
                                       kind: "DELETE", revision: 1)

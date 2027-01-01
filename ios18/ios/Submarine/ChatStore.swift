@@ -438,10 +438,14 @@ final class ChatStore {
         try unreadRecords(peer: peer).count
     }
 
-    func nextUnread(peer: String) throws -> ChatJumpTarget? {
-        try unreadRecords(peer: peer).first.map {
+    func unreadTargets(peer: String) throws -> [ChatJumpTarget] {
+        try unreadRecords(peer: peer).map {
             .init(id: $0.eventID, position: $0.ordinal, reaction: "")
         }
+    }
+
+    func nextUnread(peer: String) throws -> ChatJumpTarget? {
+        try unreadTargets(peer: peer).first
     }
 
     func unseenReactionTargets(peer: String) throws -> [ChatJumpTarget] {
@@ -1380,7 +1384,9 @@ final class ChatStore {
         }
         let row = ChatRecord(event: event, peer: peer, ordinal: ordinal, outgoing: outgoing, encrypted: encrypted)
         if peer == Self.savedPeer { row.pending = false }
-        if let call = event.callHistory { row.read = !call.incoming || call.connectedSeconds != nil }
+        if let call = event.callHistory {
+            row.read = !call.incoming || call.connectedSeconds != nil || call.outcome != "Пропущенный звонок"
+        }
         if direct { row.directRoute = true; row.deliveryRoute = route }
         if event.kind == "GROUP" {
             let wire = try GroupWire.parse(event.text)
@@ -1664,14 +1670,18 @@ extension ChatStore {
         }))
     }
 
-    func nextGroupUnread(_ id: String) throws -> ChatJumpTarget? {
-        var query = FetchDescriptor<LocalGroupMessageRecord>(predicate: #Predicate {
+    func groupUnreadTargets(_ id: String) throws -> [ChatJumpTarget] {
+        let query = FetchDescriptor<LocalGroupMessageRecord>(predicate: #Predicate {
             $0.groupID == id && $0.unread == true
         }, sortBy: [SortDescriptor(\.time), SortDescriptor(\.storageID)])
-        query.fetchLimit = 1
-        guard let record = try context.fetch(query).first else { return nil }
-        let row = try decodeGroupMessage(record)
-        return .init(id: row.id, position: row.line.time, reaction: "")
+        return try context.fetch(query).map { record in
+            let row = try decodeGroupMessage(record)
+            return .init(id: row.id, position: row.line.time, reaction: "")
+        }
+    }
+
+    func nextGroupUnread(_ id: String) throws -> ChatJumpTarget? {
+        try groupUnreadTargets(id).first
     }
 
     func groupUnseenReactionTargets(_ id: String) throws -> [ChatJumpTarget] {

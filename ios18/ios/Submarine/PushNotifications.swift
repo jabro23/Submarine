@@ -359,6 +359,13 @@ final class PushNotifications: ObservableObject {
         }
     }
 
+    static func clearReadMessages(_ identifiers: [String]) {
+        guard !identifiers.isEmpty else { return }
+        let center = UNUserNotificationCenter.current()
+        center.removeDeliveredNotifications(withIdentifiers: identifiers)
+        center.removePendingNotificationRequests(withIdentifiers: identifiers)
+    }
+
     nonisolated static func chat(from info: [AnyHashable: Any]) -> String? {
         guard let id = info["submarine_chat"] as? String,
               ChatEvent.validID(id) || GroupWire.validMember(id) else { return nil }
@@ -520,11 +527,15 @@ struct PushNotificationSettings: View {
                         relaySetupButtons
                     }
                 } else {
-                    Text(relay.ticketExpired ? "Срок действия билета Relay истёк. Замените билет." : relay.status)
+                    Text(relay.ticketExpired && !relay.pairingWaiting ? "Срок действия билета Relay истёк. Запросите новый билет у оператора." : relay.status)
                         .foregroundStyle(.secondary)
                     relaySetupButtons
                 }
-                if !relay.paired, relay.configured {
+                if !relay.hasActiveTicket, relay.configured, !relay.hasStandardChannel {
+                    Text("В этой сборке нет подходящих настроек оператора Relay для выбранного проекта Firebase. Введите билет оператора вручную.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                if !relay.hasActiveTicket, relay.configured, relay.hasStandardChannel {
                     if relay.pairingWaiting {
                         if let enrollment = relay.signedEnrollment {
                             ShareLink(item: enrollment) {
@@ -534,7 +545,9 @@ struct PushNotificationSettings: View {
                                 guard let response = UIPasteboard.general.string else { return }
                                 Task { await relay.acceptStandaloneEnrollment(response) }
                             }.disabled(relay.busy)
-                            Text("Передайте заявку оператору Relay. После подтверждения скопируйте подписанный ответ и вставьте его сюда.")
+                            Text(relay.operatorAvailable
+                                 ? "Заявка отправляется через Яндекс Диск. Дождитесь ответа оператора или передайте заявку вручную."
+                                 : "Передайте заявку оператору Relay. После подтверждения скопируйте подписанный ответ и вставьте его сюда.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                         Button("Отменить заявку", role: .destructive) { relay.cancelPairing() }
@@ -544,7 +557,7 @@ struct PushNotificationSettings: View {
                             relay.requestPairing()
                         }.disabled(!relay.canRequestPairing)
                         if !relay.operatorAvailable {
-                            Text("Можно создать подписанную заявку и передать её оператору напрямую, без добавления в контакты.")
+                            Text("Для автоматической передачи подключите Яндекс Диск и проверьте, что в контактах есть оператор этого канала. Заявку можно передать вручную.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
@@ -799,7 +812,7 @@ struct WebCompanionSettings: View {
                         Text("Для получения пушей завершите установку спутника на экране «Домой».").foregroundStyle(.secondary)
                     }
                 } else {
-                    Text(relay.ticketExpired ? "Срок действия билета Relay истёк. Замените билет." : relay.status)
+                    Text(relay.ticketExpired && !relay.pairingWaiting ? "Срок действия билета Relay истёк. Запросите новый билет у оператора." : relay.status)
                         .foregroundStyle(.secondary)
                     Button("Подключить Firebase и Relay", systemImage: "link") { showRelay = true }
                 }

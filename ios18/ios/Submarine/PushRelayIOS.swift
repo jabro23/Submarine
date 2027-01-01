@@ -4,12 +4,13 @@ import FirebaseMessaging
 import Foundation
 
 private enum RelayIOSError: LocalizedError {
-    case configuration, ticket, identity, network, confirmation
+    case configuration, ticket, expired, identity, network, confirmation
 
     var errorDescription: String? {
         switch self {
         case .configuration: "Нужен GoogleService-Info.plist для этой сборки iOS."
         case .ticket: "Билет Relay недействителен, просрочен или выпущен для другого проекта Firebase."
+        case .expired: "Срок действия билета Relay истёк. Запросите новый билет у оператора."
         case .identity: "Билет Relay привязан к другому профилю или устройству."
         case .network: "Firebase или Relay не ответил на запрос."
         case .confirmation: "Relay не подтвердил регистрацию. Проверьте поддержку iOS на сервере."
@@ -351,7 +352,8 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
     private var pairingNextSend = Date.distantPast
     var operatorID: String? { standard?.operatorProfile }
     var pairingNonce: String? { pendingPair?.request.nonce }
-    var canRequestPairing: Bool { configured && standard != nil && !paired && !pairingWaiting && !busy }
+    var hasStandardChannel: Bool { standard != nil }
+    var canRequestPairing: Bool { configured && hasStandardChannel && !hasActiveTicket && !pairingWaiting && !busy }
 
     var signedEnrollment: String? {
         guard let pending = pendingPair, pending.request.expires > IOSRelayTransport.now else { return nil }
@@ -420,11 +422,6 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
         if let stored, let options = try? RelayFirebase(stored) {
             try? activate(options)
         }
-        let standardURL = Bundle.main.url(forResource: "standard-push-channel", withExtension: "json", subdirectory: "FirebaseResources")
-        if let standardURL, let data = try? Data(contentsOf: standardURL),
-           let config = try? JSONDecoder().decode(IOSStandardPushChannel.self, from: data),
-           RelayFirebase.matches(config.operatorProfile, "[a-f0-9]{64}"), let firebase,
-           (try? config.relay.validate(firebase)) != nil { standard = config }
         if let data = try? ProfileKey.read(Self.pairingKey), let pending = try? JSONDecoder().decode(IOSPairingPending.self, from: data),
            pending.request.expires > IOSRelayTransport.now,
            pending.request.relay == standard?.relay.relayId,
@@ -484,6 +481,14 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
             FirebaseApp.configure(options: options)
         }
         firebase = settings
+        standard = nil
+        if let url = Bundle.main.url(forResource: "standard-push-channel", withExtension: "json", subdirectory: "FirebaseResources"),
+           let data = try? Data(contentsOf: url),
+           let config = try? JSONDecoder().decode(IOSStandardPushChannel.self, from: data),
+           RelayFirebase.matches(config.operatorProfile, "[a-f0-9]{64}"),
+           (try? config.relay.validate(settings)) != nil {
+            standard = config
+        }
         configured = true
         status = "Firebase настроен. Подключите Relay."
         let messaging = Messaging.messaging()
@@ -491,12 +496,34 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
         messaging.delegate = self
     }
 
+    private func expireTicketIfNeeded() {
+        guard paired, ticketExpired else { return }
+        registration?.cancel()
+        registered = false
+        paired = false
+        auth = nil
+        nextRefresh = .distantPast
+        status = RelayIOSError.expired.localizedDescription
+    }
+
     func updatePairingAvailability(contacts: Set<String>, diskReady: Bool) {
+        expireTicketIfNeeded()
         let available = diskReady && (operatorID.map(contacts.contains) ?? false)
         if available != operatorAvailable { operatorAvailable = available }
+        guard available, PushNotifications.enabled, canRequestPairing, ticketExpired,
+              let lease, lease.descriptor == standard?.relay,
+              let profile = try? ProfileKey.load(),
+              Invitation.digest(profile.publicKey.derRepresentation) == lease.profile else { return }
+        // Request a new signed ticket once per expired lease. A refusal or cancellation stays final.
+        let key = "relayRenewalRequestedUntil"
+        let until = String(lease.until)
+        guard UserDefaults.standard.string(forKey: key) != until else { return }
+        UserDefaults.standard.set(until, forKey: key)
+        requestPairing()
     }
 
     func requestPairing() {
+        expireTicketIfNeeded()
         guard canRequestPairing else { return }
         do { try createPairingRequest(renewals: 0) }
         catch { pairingStatus = error.localizedDescription }
@@ -787,6 +814,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
     }
 
     func submitIfReady(force: Bool = false) {
+        expireTicketIfNeeded()
         dispatchWakeIfNeeded()
         guard !configurationRestartRequired, PushNotifications.enabled, !UserDefaults.standard.bool(forKey: "profileSignedOut"),
               paired, let target = registrationTarget, registration == nil, webPause == nil,
@@ -929,7 +957,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
     func wake(_ peer: String, forCall: Bool = false) {
         let kind = forCall ? "call" : "wake"
         let route = kind + "/" + peer
-        guard registered, PushNotifications.enabled, let record = lease, peer != record.profile,
+        guard hasActiveTicket, registered, PushNotifications.enabled, let record = lease, peer != record.profile,
               RelayFirebase.matches(peer, "[a-f0-9]{64}"), (nextWake[route] ?? .distantPast) <= .now
         else { return }
         nextWake[route] = .now.addingTimeInterval(12)
@@ -939,7 +967,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
             return
         }
         Task {
-            guard registered, lease?.device == record.device,
+            guard hasActiveTicket, registered, lease?.device == record.device,
                   let token = try? await authorization(record), let key = try? ProfileKey.load() else { return }
             _ = try? await IOSRelayTransport.submit(record, token: token, kind: kind, operation: kind,
                                                     payload: ["profile": record.profile, "targets": [peer]], signing: key)
@@ -989,6 +1017,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
     }
 
     private func authorization(_ record: IOSRelayLease) async throws -> String {
+        guard record.until > IOSRelayTransport.now else { throw RelayIOSError.expired }
         if let auth, nextRefresh > .now { return auth }
         guard let firebase else { throw RelayIOSError.configuration }
         let result = try await IOSRelayTransport.refresh(record, firebase: firebase)

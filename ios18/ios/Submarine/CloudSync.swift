@@ -19,7 +19,7 @@ protocol DirectMessageTransport: AnyObject {
     func canTransferAttachments(peer: String) -> Bool
     func attachmentState(eventID: String, peer: String) -> DirectAttachmentState
     func sendDiskReceipts(peer: String, ids: [String]) async -> Bool
-    func sendCallOffer(_ signal: CallSignal, to peer: Invitation) async -> Bool
+    func sendCallSignal(_ signal: CallSignal, to peer: Invitation) async -> Bool
 }
 
 extension DirectMessageTransport {
@@ -30,14 +30,13 @@ extension DirectMessageTransport {
         canTransferAttachments(peer: peer) ? .ready : .unavailable
     }
     func sendDiskReceipts(peer: String, ids: [String]) async -> Bool { false }
-    func sendCallOffer(_ signal: CallSignal, to peer: Invitation) async -> Bool { false }
+    func sendCallSignal(_ signal: CallSignal, to peer: Invitation) async -> Bool { false }
 }
 
 struct PendingIncomingAttachment: Identifiable, Equatable {
     let id: String
     var caption: String
     var progress: Double?
-    var awaitingRetry = false
 }
 
 @MainActor
@@ -53,12 +52,12 @@ final class IncomingAttachmentTransfers: ObservableObject {
         var items = pending[chat] ?? []
         if let index = items.firstIndex(where: { $0.id == token }) {
             if !caption.isEmpty { items[index].caption = caption }
-            items[index].awaitingRetry = false
             items[index].progress = nil
         } else {
             items.append(.init(id: token, caption: caption, progress: nil))
         }
         pending[chat] = items
+        scheduleExpiry(chat: chat, token: token)
     }
 
     func progress(chat: String, token: String, fraction: Double) {
@@ -66,13 +65,10 @@ final class IncomingAttachmentTransfers: ObservableObject {
               fraction - (items[index].progress ?? 0) >= 0.05 else { return }
         items[index].progress = fraction
         pending[chat] = items
+        scheduleExpiry(chat: chat, token: token)
     }
 
-    func retry(chat: String, token: String) {
-        guard var items = pending[chat], let index = items.firstIndex(where: { $0.id == token }) else { return }
-        items[index].awaitingRetry = true
-        items[index].progress = nil
-        pending[chat] = items
+    private func scheduleExpiry(chat: String, token: String) {
         let key = chat + "/" + token
         expiry.removeValue(forKey: key)?.cancel()
         expiry[key] = Task { [weak self] in
@@ -488,8 +484,8 @@ final class CloudSync {
                 if personalNotice { transfers.end(chat: peer.id, token: item.name) }
                 if let groupNotice { transfers.end(chat: groupNotice.chat, token: groupNotice.event) }
             } catch {
-                if personalNotice { transfers.retry(chat: peer.id, token: item.name) }
-                if let groupNotice { transfers.retry(chat: groupNotice.chat, token: groupNotice.event) }
+                if personalNotice { transfers.end(chat: peer.id, token: item.name) }
+                if let groupNotice { transfers.end(chat: groupNotice.chat, token: groupNotice.event) }
                 if error is CancellationError { throw CancellationError() }
                 if let diskError = error as? DiskError, [429, 401, 403].contains(diskError.status) { throw diskError }
                 let incomplete = (error as? SmallPacketIssue) == .incomplete || (error as? DiskError)?.status == 404
@@ -650,7 +646,9 @@ final class CloudSession: ObservableObject {
         let name = rawName.isEmpty ? "Submarine" : String(decoding: rawName.utf16.prefix(32), as: UTF16.self)
         let status = UserDefaults.standard.string(forKey: "profileStatus") ?? ""
         guard signal.isValid(at: .now) else { throw ImportError.invalid }
-        if signal.kind == .offer, !peer.isPostQuantum, await direct?.sendCallOffer(signal, to: peer) == true { return }
+        // Older clients acknowledge only offers. Unacknowledged signals keep their ID on fallback.
+        if !peer.isPostQuantum, await direct?.sendCallSignal(signal, to: peer) == true { return }
+        try Task.checkCancellation()
         let publishedStatus = String(decoding: status.utf16.prefix(80), as: UTF16.self)
         #if os(iOS)
         // A slow overlay exchange must not stall normal Disk signaling. Both routes use the same signal ID.
@@ -878,10 +876,17 @@ final class CloudSession: ObservableObject {
         guard let crypto, let store else { return }
         let report = UserDefaults.standard.object(forKey: "sendReadReceipts") as? Bool ?? true
         if try store.markVisibleHistory(lines, peer: peer, own: crypto.id, report: report) { version += 1 }
+        #if os(iOS)
+        PushNotifications.clearReadMessages(lines.filter { !$0.outgoing }.map(\.id))
+        #endif
     }
 
     func markVisibleGroupHistory(_ group: String, messages: [String]) throws {
-        if try store?.seeGroupMessages(group, messages: messages) == true { version += 1 }
+        guard let store else { return }
+        if try store.seeGroupMessages(group, messages: messages) { version += 1 }
+        #if os(iOS)
+        PushNotifications.clearReadMessages(messages)
+        #endif
     }
 
     var nextFreshRetry: Date? { sync?.nextFreshRetry }

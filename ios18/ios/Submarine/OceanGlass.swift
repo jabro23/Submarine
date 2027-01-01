@@ -522,7 +522,7 @@ struct IncomingAttachmentCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !transfer.caption.isEmpty {
-                Text(transfer.caption).font(colors.font(.body))
+                Text(transfer.caption).font(colors.font(.body)).lineLimit(1)
             }
             HStack(spacing: 10) {
                 if let progress = transfer.progress {
@@ -533,9 +533,7 @@ struct IncomingAttachmentCard: View {
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Ожидаем вложение").font(colors.font(.subheadline, weight: .semibold))
-                    if transfer.awaitingRetry {
-                        Text("Повторяем попытку").font(colors.font(.caption)).foregroundStyle(colors.secondary)
-                    } else if let progress = transfer.progress {
+                    if let progress = transfer.progress {
                         Text("\(Int(progress * 100)) %").font(colors.font(.caption)).foregroundStyle(colors.secondary)
                     }
                 }
@@ -555,8 +553,12 @@ struct IncomingAttachmentRows: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            ForEach(transfers) { transfer in
+            if let transfer = transfers.first {
                 IncomingAttachmentCard(transfer: transfer)
+                    .frame(maxWidth: 280)
+                if transfers.count > 1 {
+                    Text("Ещё вложений: \(transfers.count - 1)").font(.caption)
+                }
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: transfers.map(\.id))
@@ -565,6 +567,7 @@ struct IncomingAttachmentRows: View {
 
 struct ConversationJumpButtons: View {
     let showLatest: Bool
+    let unreadBelow: Bool
     let unread: Int
     let reactions: Int
     let jumpToLatest: () -> Void
@@ -587,8 +590,8 @@ struct ConversationJumpButtons: View {
                     .transition(appearance)
             }
             if unread > 0, let jumpToUnread {
-                FloatingCountButton(title: "К непрочитанным сообщениям", icon: showLatest ? "arrow.down" : "arrow.up",
-                                    count: unread, emphasized: true, action: showLatest ? jumpToLatest : jumpToUnread)
+                FloatingCountButton(title: "К непрочитанным сообщениям", icon: unreadBelow ? "arrow.down" : "arrow.up",
+                                    count: unread, emphasized: true, action: jumpToUnread)
                     .transition(appearance)
             } else if showLatest {
                 FloatingCountButton(title: "К последним сообщениям",
@@ -766,9 +769,8 @@ private struct ChatVisibleRead: ViewModifier {
     let mark: () -> Void
     @Environment(\.scenePhase) private var phase
     @State private var geometryVisible = false
-    @State private var scrollVisible = false
 
-    private var visible: Bool { geometryVisible || scrollVisible }
+    private var visible: Bool { geometryVisible }
 
     func body(content: Content) -> some View {
         content
@@ -779,17 +781,14 @@ private struct ChatVisibleRead: ViewModifier {
                 let viewport = ConversationMediaViewport(topInset: topInset, bottomInset: bottomInset)
                 return viewport.contains(row, in: scrollBounds, threshold: 0.35)
             } action: { geometryVisible = $0 }
-            .onScrollVisibilityChange(threshold: 0.65) { scrollVisible = $0 }
             .onChange(of: visible, initial: true) { _, shown in observe(shown) }
             .onDisappear {
                 geometryVisible = false
-                scrollVisible = false
                 observe(false)
             }
             .task(id: visible && settled && phase == .active ? token : nil) {
                 guard visible, settled, phase == .active, token != nil else { return }
-                do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
-                guard visible, settled, phase == .active else { return }
+                guard !Task.isCancelled else { return }
                 mark()
             }
     }

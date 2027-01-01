@@ -354,17 +354,24 @@ final class SubmarineCalls: NSObject, ObservableObject {
             guard !Task.isCancelled, let call, call.id == id, call.phase == .requestingPermission else { return }
             guard allowed else { finish(detail: "Для звонка нужен доступ к микрофону", notify: call.incoming); return }
             do {
-                setupStep = "Настройки VK TURN"
                 var record = try VKTurnRecord.load()
                 let acceptRemote = call.incoming && UserDefaults.standard.bool(forKey: "acceptRemoteVKTurn")
                 let remote = acceptRemote && incomingTurn?.isValid(at: .now) == true ? incomingTurn : nil
+                guard record.enabled, !record.request.isEmpty || record.configuration?.isValid(at: .now) == true else {
+                    try await connectCall(call, turn: remote, shareWith: [])
+                    return
+                }
+                setupStep = "Настройки VK TURN"
                 let turn: CallTurn?
                 do {
                     turn = try await record.refresh(force: false) ?? remote
                 } catch {
                     try ensureCurrent(id)
                     guard let remote else {
-                        guard record.enabled else { throw error }
+                        if call.incoming {
+                            try await connectCall(call, turn: nil, shareWith: [])
+                            return
+                        }
                         beginVKSetup(record)
                         return
                     }
@@ -664,8 +671,9 @@ final class SubmarineCalls: NSObject, ObservableObject {
             sdp.insert(contentsOf: "a=x-submarine-video-call:1\r\n", at: media.lowerBound)
         }
         setupStep = "Передача сигнала вызова"
+        let shared = offer && shareTurn?.isValid(at: .now) == true ? shareTurn : nil
         try await send(.init(callID: call.id, kind: offer ? .offer : .answer, body: sdp,
-                             turn: offer ? shareTurn : nil), peer: call.peer)
+                             turn: shared), peer: call.peer)
         try ensureCurrent(call.id)
         localAnnounced = true
         prepareYggRelay()

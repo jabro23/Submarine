@@ -161,8 +161,8 @@ struct GroupChatView: View {
     @State private var atExactChatEnd = true
     @State private var followingEnd = true
     @State private var historyCanScroll = false
-    @State private var unreadJumpCount = 0
-    @State private var unreadTarget: ChatJumpTarget?
+    @State private var unreadTargets: [ChatJumpTarget] = []
+    private var unreadTarget: ChatJumpTarget? { unreadTargets.first }
     @State private var reactionTargets: [ChatJumpTarget] = []
     @State private var rowVisibility = ConversationRowVisibility()
     @ObservedObject private var incomingTransfers = IncomingAttachmentTransfers.shared
@@ -239,7 +239,7 @@ struct GroupChatView: View {
         .oceanScrollTopShade(depth: max(72, chatHeaderHeight + 14), extendsToScreenTop: true)
         .overlay(alignment: .bottomTrailing) {
             if selected.isEmpty {
-                ConversationJumpButtons(showLatest: showsLatestJump,
+                ConversationJumpButtons(showLatest: showsLatestJump, unreadBelow: unreadBelow,
                                         unread: unreadOffscreenCount,
                                         reactions: unseenOffscreen.count, jumpToLatest: { jumpToLatest() }, jumpToReaction: revealReaction, attachments: receivedAttachments.count, jumpToAttachment: revealAttachment, jumpToUnread: revealUnread)
                     .allowsHitTesting(reaction == nil)
@@ -258,7 +258,9 @@ struct GroupChatView: View {
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chatHeaderHeight = $0 }
             .oceanNoticeOverlay(gap: transportGap) {
-                if selected.isEmpty && showTransportNotices && showDiskRoute {
+                if !incomingAttachments.isEmpty {
+                    IncomingAttachmentRows(transfers: incomingAttachments)
+                } else if selected.isEmpty && showTransportNotices && showDiskRoute {
                     Label("через Яндекс Диск", systemImage: "externaldrive")
                         .font(colors.font(.caption, weight: .medium))
                         .padding(.horizontal, 12).padding(.vertical, 7)
@@ -739,21 +741,25 @@ struct GroupChatView: View {
 
     private var visibleNewestUnread: GroupMessage? {
         guard reaction == nil, messageMenu == nil, scenePhase == .active, historyThrough == .max, pendingBookmark == nil,
-              (atExactChatEnd || historyTailVisible), unreadJumpCount > 0,
+              (atExactChatEnd || historyTailVisible), !unreadTargets.isEmpty,
               !circleScrollInProgress, selected.isEmpty, video == nil, circle == nil,
               let line = messages.last, !checkedIncoming.contains(line.id), !line.deleted, line.line.system != true,
               line.line.author != cloud.identityID else { return nil }
         return line
     }
 
-    private var unreadOffscreenCount: Int {
-        // A pending read receipt must not replace the down arrow with an up arrow during a jump.
-        guard !followingEnd || historyThrough != .max else { return 0 }
-        guard let target = unreadTarget, unreadJumpCount > 0 else { return 0 }
-        if unreadJumpCount == 1 && (visibleNewestUnread?.id == target.id || rowVisibility.containsForReaction(target.id)) {
-            return 0
-        }
-        return unreadJumpCount
+    private var offscreenUnread: [ChatJumpTarget] {
+        guard !scrollingHistory, pendingBookmark == nil else { return [] }
+        return unreadTargets.filter { !rowVisibility.containsForReaction($0.id) && $0.id != visibleNewestUnread?.id }
+    }
+
+    private var unreadOffscreenCount: Int { offscreenUnread.count }
+
+    private var unreadBelow: Bool {
+        guard let target = offscreenUnread.first else { return false }
+        return target.position > (messages.last?.line.time ?? 0)
+            || (showsLatestJump && !atChatEnd && !rowVisibility.visible.contains(target.id)
+                && target.position > (messages.first { rowVisibility.visible.contains($0.id) }?.line.time ?? Int64.max))
     }
 
     private var unseenOffscreen: [ChatJumpTarget] { reactionTargets.filter { !rowVisibility.containsForReaction($0.id) } }
@@ -764,7 +770,7 @@ struct GroupChatView: View {
     }
 
     private func revealUnread() {
-        guard let target = try? cloud.store?.nextGroupUnread(id) else { return }
+        guard let target = offscreenUnread.first ?? unreadTarget else { return }
         selectedSearchHit = .init(id: target.id, position: target.position, timestamp: target.position, text: "")
         revealSearchSelection()
     }
@@ -790,10 +796,7 @@ struct GroupChatView: View {
                     if showing { incomingTransfers.seen(chat: id, id: line.id) }
                 }, mark: {
                     readBatch.add(line.id, id: line.id) { ids in
-                        perform {
-                            try cloud.markVisibleGroupHistory(id, messages: ids)
-                            checkedIncoming.formUnion(ids)
-                        }
+                        markVisible(ids)
                     }
                 })
     }
@@ -900,7 +903,7 @@ struct GroupChatView: View {
                     if visible { incomingTransfers.seen(chat: id, id: item.id) }
                 }, mark: {
                     readBatch.add(item.id, id: item.id) { ids in
-                        perform { try cloud.markVisibleGroupHistory(id, messages: ids); checkedIncoming.formUnion(ids) }
+                        markVisible(ids)
                     }
                 })
         } caption: {
@@ -967,10 +970,6 @@ struct GroupChatView: View {
                                     .trackHistoryPosition(id: row.id, tracker: rowVisibility)
                             }
                         }
-                        if historyThrough == .max {
-                            IncomingAttachmentRows(transfers: incomingAttachments)
-                                .padding(.top, incomingAttachments.isEmpty || rows.isEmpty ? 0 : 7)
-                        }
                         if historyThrough == .max, let group {
                             ForEach(contactApplicants, id: \.self) { member in
                                 GroupContactRequestCard(name: group.name(member)) { approved in
@@ -996,10 +995,9 @@ struct GroupChatView: View {
             }
             .task(id: visibleNewestUnread?.id) {
                 guard let expected = visibleNewestUnread else { return }
-                do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
-                guard visibleNewestUnread?.id == expected.id else { return }
+                guard !Task.isCancelled, visibleNewestUnread?.id == expected.id else { return }
                 readBatch.add(expected.id, id: expected.id) { ids in
-                    perform { try cloud.markVisibleGroupHistory(id, messages: ids); checkedIncoming.formUnion(ids) }
+                    markVisible(ids)
                 }
             }
             .scrollPosition($groupScroll, anchor: followingEnd ? .bottom : .top)
@@ -1675,6 +1673,14 @@ struct GroupChatView: View {
         do { try work() } catch { self.error = error.localizedDescription }
     }
 
+    private func markVisible(_ ids: [String]) {
+        perform {
+            try cloud.markVisibleGroupHistory(id, messages: ids)
+            checkedIncoming.formUnion(ids)
+            unreadTargets.removeAll { ids.contains($0.id) }
+        }
+    }
+
     private func prependOlder(_ older: [GroupMessage]) {
         hasOlder = older.count > 50
         messages.insert(contentsOf: older.suffix(50), at: 0)
@@ -1713,8 +1719,7 @@ struct GroupChatView: View {
                 waitingForLatest = true
                 rows = try cloud.store?.groupMessages(id, limit: limit + 1, through: historyThrough) ?? []
             }
-            unreadJumpCount = try cloud.store?.groupUnread(id) ?? 0
-            unreadTarget = try cloud.store?.nextGroupUnread(id)
+            unreadTargets = try cloud.store?.groupUnreadTargets(id) ?? []
             let pending = try cloud.store?.groupUnseenReactionTargets(id) ?? []
             if reactionTargets != pending { reactionTargets = pending }
             if group != updated { group = updated }

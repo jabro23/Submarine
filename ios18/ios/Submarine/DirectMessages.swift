@@ -185,10 +185,10 @@ final class DirectMessages: ObservableObject, DirectMessageTransport {
         return sessions.values.contains(where: { $0.attachmentSending != nil }) ? .busy : .ready
     }
 
-    func sendCallOffer(_ signal: CallSignal, to peer: Invitation) async -> Bool {
+    func sendCallSignal(_ signal: CallSignal, to peer: Invitation) async -> Bool {
         guard enabled, readiness == true, let session = sessions[peer.id], session.isOpen,
-              signal.kind == .offer, signal.isValid(at: .now) else { return false }
-        return await session.sendCallOffer(signal)
+              signal.isValid(at: .now) else { return false }
+        return await session.sendCallSignal(signal)
     }
 
     func sendDiskReceipts(peer: String, ids: [String]) async -> Bool {
@@ -366,10 +366,10 @@ final class DirectMessages: ObservableObject, DirectMessageTransport {
             guard let self, let session, self.sessions[peer.id] === session else { return }
             session.acceptFocus(frame)
             if let typing = frame.typing { self.typingUntil[peer.id] = typing ? .now.addingTimeInterval(6) : nil }
-            if let call = frame.call, call.kind == .offer, call.isValid(at: .now), self.onCall(peer, call) {
+            if let call = frame.call, call.isValid(at: .now), self.onCall(peer, call) {
                 _ = session.send(.init(session: session.id, callReceipt: call.id))
             }
-            if let receipt = frame.callReceipt, receipt == session.pendingCallOffer { session.callOfferConfirmed = true }
+            if let receipt = frame.callReceipt { session.pendingCallSignals.remove(receipt) }
             if frame.attachmentCapability == true { session.remoteAttachments = true }
             if let start = frame.attachmentStart, !self.sessions.values.contains(where: { $0.receivingAttachment }) {
                 session.startReceiving(start)
@@ -479,8 +479,7 @@ private final class DirectSession: NSObject {
     var attachmentReady = false
     var attachmentDelivered = false
     var pendingDiskReceipt: String?
-    var pendingCallOffer: String?
-    var callOfferConfirmed = false
+    var pendingCallSignals = Set<String>()
     var diskReceiptConfirmed = false
     private var incoming: (start: AttachmentStart, data: Data, expires: Date)?
     private var receivingDecode = false
@@ -586,7 +585,7 @@ private final class DirectSession: NSObject {
     }
 
     func keepAlive() {
-        if let incoming, incoming.expires <= .now { self.incoming = nil }
+        _ = receivingAttachment
         let interval: TimeInterval = localOpen || remoteOpen ? 10 : 45
         if isOpen, Date.now.timeIntervalSince(keepAliveAt) >= interval || announcedPolicy != .local { announceFocus() }
     }
@@ -634,15 +633,15 @@ private final class DirectSession: NSObject {
         return false
     }
 
-    func sendCallOffer(_ signal: CallSignal) async -> Bool {
-        guard isOpen, pendingCallOffer == nil else { return false }
-        pendingCallOffer = signal.id
-        callOfferConfirmed = false
-        defer { pendingCallOffer = nil }
+    func sendCallSignal(_ signal: CallSignal) async -> Bool {
+        guard isOpen, pendingCallSignals.insert(signal.id).inserted else { return false }
+        defer { pendingCallSignals.remove(signal.id) }
         guard send(.init(session: id, call: signal)) else { return false }
         let deadline = Date.now.addingTimeInterval(1.5)
-        while !Task.isCancelled, isOpen, !callOfferConfirmed, Date.now < deadline { try? await Task.sleep(for: .milliseconds(25)) }
-        return callOfferConfirmed
+        while !Task.isCancelled, isOpen, pendingCallSignals.contains(signal.id), Date.now < deadline {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        return !pendingCallSignals.contains(signal.id)
     }
 
     func sendDiskReceipts(_ ids: [String]) async -> Bool {
