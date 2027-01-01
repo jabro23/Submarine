@@ -4,6 +4,8 @@
 <dict>
 	<key>SubmarinePushCompanionURL</key>
 	<string>https://submarine-a3129.web.app/</string>
+	<key>SubmarineFirebaseBundleID</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>AppearanceUnlockSHA256</key>
 	<string>78ae647dc5544d227130a0682a51e30bc7777fbb6d8a8f17007463a3ecd1d524</string>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>

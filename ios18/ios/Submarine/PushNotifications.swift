@@ -406,8 +406,19 @@ struct PushNotificationSettings: View {
     }
 
     @ViewBuilder private var relaySetupButtons: some View {
-        Button(relay.configured ? "Загрузить настройки Firebase" : "Подключить Firebase", systemImage: "doc.badge.plus") {
-            importingFirebase = true
+        if !relay.configured && !relay.configurationRestartRequired {
+            Button("Подключить встроенный Firebase", systemImage: "link") {
+                do {
+                    try relay.activateBundledFirebase()
+                    issue = ""
+                    if remoteWake { push.startRegistration() }
+                } catch { issue = error.localizedDescription }
+            }
+        }
+        if !relay.hasStandardChannel {
+            Button("Импортировать другой Firebase из файла", systemImage: "doc.badge.plus") {
+                importingFirebase = true
+            }
         }
         Button(relay.paired || relay.ticketExpired ? "Заменить билет Relay" : "Ввести билет Relay", systemImage: "link") {
             ticket = ""
@@ -477,18 +488,24 @@ struct PushNotificationSettings: View {
                                 Label("Relay подтвердил Web Push", systemImage: "checkmark.circle.fill")
                                     .foregroundStyle(.green)
                             } else if relay.webCompanion {
-                                Text(relay.hasActiveTicket ? relay.webSetupStatus : "Для регистрации спутника подключите Relay ниже.")
+                                Text(relay.hasActiveTicket ? relay.webSetupStatus : relay.pairingWaiting ? relay.pairingStatus : "Для регистрации спутника запросите билет Relay.")
                                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             } else {
                                 Text(push.registration).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             }
                         }
                     }
-                    if remoteWake {
+                    if remoteWake && relay.webCompanion && !relay.hasActiveTicket && relay.hasStandardChannel {
+                        if !relay.pairingWaiting {
+                            Button("Запросить подключение Relay", systemImage: "person.badge.plus") {
+                                relay.requestPairing()
+                            }.disabled(!relay.canRequestPairing)
+                        }
+                    } else if remoteWake && (!relay.webCompanion || relay.hasActiveTicket) {
                         Button(relay.webCompanion ? "Повторить регистрацию Web Push" : "Повторить регистрацию в APNs", systemImage: "arrow.clockwise") {
                             push.startRegistration()
                         }
-                        .disabled(push.registrationInProgress || (relay.webCompanion && relay.hasActiveTicket))
+                        .disabled(push.registrationInProgress || relay.webConnected)
                         if push.registrationInProgress {
                             Button("Отменить ожидание", role: .cancel) { push.cancelRegistrationWait() }
                         }
@@ -513,6 +530,9 @@ struct PushNotificationSettings: View {
                      : "Сигнал APNs запускает проверку подписанных пакетов. Для удалённой доставки нужен подключённый сервер пушей.")
             }
             Section("Firebase и Relay") {
+                if relay.configured {
+                    Label("Firebase настроен", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                }
                 if relay.hasActiveTicket {
                     Label(relay.registrationConfirmed ? "Relay подключён" : "Билет Relay получен",
                           systemImage: relay.registrationConfirmed ? "checkmark.circle.fill" : "ticket")
@@ -561,14 +581,14 @@ struct PushNotificationSettings: View {
                         }
                         Button("Отменить заявку", role: .destructive) { relay.cancelPairing() }
                             .disabled(relay.busy)
-                    } else {
+                    } else if !remoteWake || !relay.webCompanion {
                         Button("Запросить подключение Relay", systemImage: "person.badge.plus") {
                             relay.requestPairing()
                         }.disabled(!relay.canRequestPairing)
-                        if !relay.operatorAvailable {
-                            Text("Для автоматической передачи подключите Яндекс Диск и проверьте, что в контактах есть оператор этого канала. Заявку можно передать вручную.")
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
+                    }
+                    if !relay.operatorAvailable && !relay.pairingWaiting {
+                        Text("Для автоматической передачи подключите Яндекс Диск и проверьте, что в контактах есть оператор этого канала. Заявку можно передать вручную.")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                     if !relay.pairingStatus.isEmpty { Text(relay.pairingStatus).foregroundStyle(.secondary) }
                 }

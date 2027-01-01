@@ -25,7 +25,7 @@ private struct RelayFirebase: Codable, Equatable {
     let key: String
     let bundle: String
 
-    init(_ data: Data) throws {
+    init(_ data: Data, expectedBundle: String? = Bundle.main.bundleIdentifier) throws {
         guard data.count <= 64 * 1024,
               let values = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               let project = values["PROJECT_ID"] as? String, Self.matches(project, "[a-z0-9-]{4,80}"),
@@ -33,7 +33,7 @@ private struct RelayFirebase: Codable, Equatable {
               let sender = values["GCM_SENDER_ID"] as? String, Self.matches(sender, "[0-9]{5,24}"),
               app.hasPrefix("1:" + sender + ":ios:"),
               let key = values["API_KEY"] as? String, Self.matches(key, "[a-zA-Z0-9_-]{20,128}"),
-              let bundle = values["BUNDLE_ID"] as? String, bundle == Bundle.main.bundleIdentifier
+              let bundle = values["BUNDLE_ID"] as? String, bundle == expectedBundle
         else { throw RelayIOSError.configuration }
         self.project = project
         self.app = app
@@ -415,13 +415,14 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
         if let data = try? ProfileKey.read(Self.webPendingKey),
            let pending = try? JSONDecoder().decode(WebCompanionPending.self, from: data),
            pending.expires > IOSRelayTransport.now { webPending = pending }
-        let bundledURL = Bundle.main.url(forResource: "GoogleService-Info", withExtension: "plist",
-                                         subdirectory: "FirebaseResources")
-            ?? Bundle.main.url(forResource: "GoogleService-Info", withExtension: "plist")
-        let bundled = bundledURL.flatMap { try? Data(contentsOf: $0) }
-        let stored = (try? ProfileKey.read(Self.configKey)) ?? bundled
-        if let stored, let options = try? RelayFirebase(stored) {
-            try? activate(options)
+        do {
+            if let stored = try? ProfileKey.read(Self.configKey), let options = try? RelayFirebase(stored) {
+                try activate(options)
+            } else {
+                try activateBundledFirebase()
+            }
+        } catch {
+            status = "Не удалось подключить встроенный Firebase. " + error.localizedDescription
         }
         if let data = try? ProfileKey.read(Self.pairingKey), let pending = try? JSONDecoder().decode(IOSPairingPending.self, from: data),
            pending.request.expires > IOSRelayTransport.now,
@@ -440,6 +441,18 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
                 try? savePairing(nil)
             }
         }
+    }
+
+    // SideStore can rewrite CFBundleIdentifier. The original build identifier is
+    // used only for the client configuration shipped inside this signed bundle.
+    func activateBundledFirebase() throws {
+        let url = Bundle.main.url(forResource: "GoogleService-Info", withExtension: "plist",
+                                  subdirectory: "FirebaseResources")
+            ?? Bundle.main.url(forResource: "GoogleService-Info", withExtension: "plist")
+        guard let url else { throw RelayIOSError.configuration }
+        let original = Bundle.main.object(forInfoDictionaryKey: "SubmarineFirebaseBundleID") as? String
+        let options = try RelayFirebase(Data(contentsOf: url), expectedBundle: original ?? Bundle.main.bundleIdentifier)
+        try activate(options)
     }
 
     func importConfiguration(_ data: Data) throws {
@@ -836,6 +849,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
                 if !force, registered, record.registrationDigest == digest,
                    record.until - IOSRelayTransport.now > 6 * 24 * 60 * 60 * 1000 { return }
                 status = target.platform == "web" ? "Регистрируем Submarine Push в Relay" : "Передаём идентификатор Firebase в Relay"
+                if target.platform == "web" { webSetupStatus = status }
                 let token = try await authorization(record)
                 try Task.checkCancellation()
                 guard PushNotifications.enabled, lease?.device == record.device, lease?.epoch == record.epoch,
