@@ -31,6 +31,18 @@ jobs:
         run: xcrun swiftc -frontend -parse Submarine/*.swift
       - name: Chat recovery checks
         run: bash Tests/run-recovery.sh
+      - name: Install Firebase client configuration
+        if: github.event_name != 'pull_request'
+        env:
+          IOS_FIREBASE_PLIST: ${{ secrets.IOS_FIREBASE_PLIST }}
+        run: |
+          set -eu
+          test -n "$IOS_FIREBASE_PLIST"
+          file=Submarine/FirebaseResources/GoogleService-Info.plist
+          printf '%s\n' "$IOS_FIREBASE_PLIST" > "$file"
+          plutil -lint "$file"
+          test "$(plutil -extract BUNDLE_ID raw "$file")" = app.submarine.ios
+          test "$(plutil -extract PROJECT_ID raw "$file")" = "$(plutil -extract relay.authProjectId raw Submarine/FirebaseResources/standard-push-channel.json)"
       - name: Build unsigned iPhone app
         run: |
           set -o pipefail
@@ -51,6 +63,10 @@ jobs:
           test -f Payload/Submarine.app/Submarine
           ditto -c -k --keepParent Payload Submarine.ipa
           unzip -tq Submarine.ipa
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            unzip -p Submarine.ipa Payload/Submarine.app/FirebaseResources/GoogleService-Info.plist > packaged.plist
+            cmp packaged.plist "$GITHUB_WORKSPACE/ios18/ios/Submarine/FirebaseResources/GoogleService-Info.plist"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: Submarine-iOS-${{ github.sha }}

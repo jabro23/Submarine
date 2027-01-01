@@ -404,7 +404,11 @@ struct QuickSetupView: View {
                 if relay.webCompanion || PushNotifications.nativeAPNSEnabled {
                     Text(push.registration).foregroundStyle(.secondary)
                 }
-                Text(relay.hasActiveTicket && !relay.webCompanion && !PushNotifications.nativeAPNSEnabled ? "Relay подключён. Подключите Submarine Push." : relay.status).foregroundStyle(.secondary)
+                if relay.registrationConfirmed {
+                    Label("Relay подключён", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                } else {
+                    Text(relay.hasActiveTicket && !relay.webCompanion && !PushNotifications.nativeAPNSEnabled ? "Билет Relay получен. Подключите Submarine Push." : relay.status).foregroundStyle(.secondary)
+                }
             }
             DiskBackgroundSettings()
             Section("3. Соединение и первое приглашение") {

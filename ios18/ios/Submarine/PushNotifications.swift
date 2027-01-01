@@ -473,14 +473,22 @@ struct PushNotificationSettings: View {
                         Text("Регистрация").font(.subheadline.weight(.semibold))
                         HStack(alignment: .top, spacing: 8) {
                             if push.registrationInProgress { ProgressView().controlSize(.small) }
-                            Text(push.registration).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            if relay.webConnected {
+                                Label("Relay подтвердил Web Push", systemImage: "checkmark.circle.fill")
+                                    .foregroundStyle(.green)
+                            } else if relay.webCompanion {
+                                Text(relay.hasActiveTicket ? relay.webSetupStatus : "Для регистрации спутника подключите Relay ниже.")
+                                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            } else {
+                                Text(push.registration).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                     }
                     if remoteWake {
                         Button(relay.webCompanion ? "Повторить регистрацию Web Push" : "Повторить регистрацию в APNs", systemImage: "arrow.clockwise") {
                             push.startRegistration()
                         }
-                        .disabled(push.registrationInProgress)
+                        .disabled(push.registrationInProgress || (relay.webCompanion && relay.hasActiveTicket))
                         if push.registrationInProgress {
                             Button("Отменить ожидание", role: .cancel) { push.cancelRegistrationWait() }
                         }
@@ -506,8 +514,9 @@ struct PushNotificationSettings: View {
             }
             Section("Firebase и Relay") {
                 if relay.hasActiveTicket {
-                    Label("Relay подключён", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green).font(.headline)
+                    Label(relay.registrationConfirmed ? "Relay подключён" : "Билет Relay получен",
+                          systemImage: relay.registrationConfirmed ? "checkmark.circle.fill" : "ticket")
+                        .foregroundStyle(relay.registrationConfirmed ? Color.green : Color.secondary).font(.headline)
                     if needsCompanion {
                         Text("Чтобы получать пуши, создайте спутник Submarine Push на экране «Домой» и разрешите ему уведомления.")
                             .fixedSize(horizontal: false, vertical: true)
@@ -517,9 +526,9 @@ struct PushNotificationSettings: View {
                         .buttonStyle(OceanProminentActionStyle())
                     } else if !remoteWake {
                         Text("Чтобы получать пуши, включите фоновую доставку.").foregroundStyle(.secondary)
-                    } else if relay.registered {
-                        Label(relay.webCompanion ? "Спутник зарегистрирован в Relay" : "Relay подтвердил токен iOS",
-                              systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    } else if relay.registrationConfirmed {
+                        Text(relay.webCompanion ? "Спутник зарегистрирован в Relay" : "Relay подтвердил токен iOS")
+                            .foregroundStyle(.secondary)
                     } else {
                         Text(relay.webCompanion ? relay.webSetupStatus : relay.status).foregroundStyle(.secondary)
                     }
@@ -579,7 +588,7 @@ struct PushNotificationSettings: View {
                     Button("Повторить подключение Firebase и Relay", systemImage: "arrow.clockwise") {
                         push.retryRelayRegistration()
                     }
-                    .disabled(relay.busy)
+                    .disabled(relay.busy || relay.registrationConfirmed)
                 }
                 if !issue.isEmpty { Text(issue).foregroundStyle(.secondary) }
             }
@@ -807,7 +816,9 @@ struct WebCompanionSettings: View {
             }
             Section("Сервер уведомлений") {
                 if relay.hasActiveTicket {
-                    Label("Relay подключён", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    Label(relay.registrationConfirmed ? "Relay подключён" : "Билет Relay получен",
+                          systemImage: relay.registrationConfirmed ? "checkmark.circle.fill" : "ticket")
+                        .foregroundStyle(relay.registrationConfirmed ? Color.green : Color.secondary)
                     if !relay.webCompanion {
                         Text("Для получения пушей завершите установку спутника на экране «Домой».").foregroundStyle(.secondary)
                     }
@@ -818,6 +829,7 @@ struct WebCompanionSettings: View {
                 }
                 if relay.hasActiveTicket && relay.webCompanion {
                     Button("Проверить регистрацию спутника", systemImage: "arrow.clockwise") { relay.submitIfReady(force: true) }
+                        .disabled(relay.webConnected)
                 }
             }
         }

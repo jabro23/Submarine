@@ -326,7 +326,8 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
         guard let lease, !configurationRestartRequired else { return false }
         return lease.until <= IOSRelayTransport.now
     }
-    var webConnected: Bool { hasActiveTicket && webCompanion && registered && PushNotifications.enabled }
+    var registrationConfirmed: Bool { hasActiveTicket && registered && PushNotifications.enabled }
+    var webConnected: Bool { webCompanion && registrationConfirmed }
     private var webRegistration: WebCompanionRegistration?
     private var webPending: WebCompanionPending?
     private var webPause: Task<Void, Never>?
