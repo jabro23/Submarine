@@ -31,10 +31,24 @@ jobs:
         run: xcrun swiftc -frontend -parse Submarine/*.swift
       - name: Chat recovery checks
         run: bash Tests/run-recovery.sh
-      - name: Build simulator app
+      - name: Build unsigned iPhone app
         run: |
           set -o pipefail
           xcodebuild -project Submarine.xcodeproj -scheme Submarine \
-            -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            -configuration Release -destination 'generic/platform=iOS' \
             -derivedDataPath "$RUNNER_TEMP/derived" CODE_SIGNING_ALLOWED=NO \
-            ONLY_ACTIVE_ARCH=YES build | tee "$RUNNER_TEMP/build.log" | grep -E 'error:|BUILD (FAILED|SUCCEEDED)'
+            build | tee "$RUNNER_TEMP/build.log" | grep -E 'error:|BUILD (FAILED|SUCCEEDED)'
+      - name: Package for SideStore
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir Payload
+          ditto derived/Build/Products/Release-iphoneos/Submarine.app Payload/Submarine.app
+          test -f Payload/Submarine.app/Submarine
+          ditto -c -k --keepParent Payload Submarine.ipa
+          unzip -tq Submarine.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Submarine-iOS-${{ github.sha }}
+          path: ${{ runner.temp }}/Submarine.ipa
+          if-no-files-found: error
+          compression-level: 0
