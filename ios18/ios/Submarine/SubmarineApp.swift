@@ -669,7 +669,7 @@ struct Home: View {
         }
     }
 
-    private var presentedScene: some View {
+    private var responsiveScene: some View {
         GeometryReader { geometry in
             let sideBySide = geometry.size.width > geometry.size.height && geometry.size.width >= 540
             Group {
@@ -689,6 +689,10 @@ struct Home: View {
                 if !landscape && selected == nil { selectedConversation = nil }
             }
         }
+    }
+
+    private var sceneWithPets: some View {
+        responsiveScene
         .overlay {
             ConversationPetLayer(pets: pets, visible: calls.call == nil && !showSettings && !petsHidden && scenePhase == .active)
         }
@@ -697,6 +701,10 @@ struct Home: View {
         .onPreferenceChange(PetsHidden.self) { petsHidden = $0 }
         .onChange(of: cloud.identityID, initial: true) { pets.activate(cloud.identityID) }
         .onChange(of: selectedConversation?.id) { pets.clearDust() }
+    }
+
+    private var sceneWithRotation: some View {
+        sceneWithPets
         .background {
             ScreenRotationReporter(onTurn: { screenTurn = $0 }, onOrientation: { orientation in
                 withAnimation(reduceMotion || interfaceOrientation == .unknown ? nil : .easeInOut(duration: 0.24)) {
@@ -713,6 +721,10 @@ struct Home: View {
                 self.selectedFolder = nil
             }
         }
+    }
+
+    private var sceneWithCalls: some View {
+        sceneWithRotation
         .overlay(alignment: .top) { incomingBanner }
         .animation(.easeInOut(duration: 0.24), value: floatingIncoming?.id)
         .onChange(of: calls.call?.phase) {
@@ -727,6 +739,10 @@ struct Home: View {
             SubmarineCallScreen(calls: calls)
                 .overlay(alignment: .top) { VPNNotice(network: network, calling: true, noticeID: "call/" + (calls.call?.id ?? "")).padding(.top, 56) }
         }
+    }
+
+    private var presentedScene: some View {
+        sceneWithCalls
         .sheet(item: $listSheet, onDismiss: importSubmitted) { sheet in
             listSheetContent(sheet)
         }

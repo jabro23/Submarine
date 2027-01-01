@@ -437,7 +437,7 @@ struct ChatView: View {
         mediaPresentation(messagePresentation(conversationContent.conversationGlass(glass)))
     }
 
-    private var conversationContent: some View {
+    private var conversationLayout: some View {
         Group {
             if saved || peer?.isCloud == true {
                 conversation(peer)
@@ -448,6 +448,10 @@ struct ChatView: View {
                     .background(OceanBackground())
             }
         }
+    }
+
+    private var conversationPlayback: some View {
+        conversationLayout
         .overlayPreferenceValue(ChatVideoBounds.self) { sources in
             if let video {
                 GeometryReader { geometry in
@@ -460,6 +464,10 @@ struct ChatView: View {
                 }
             }
         }
+    }
+
+    private var conversationNotices: some View {
+        conversationPlayback
         .toolbar(.hidden, for: .navigationBar)
         .onChange(of: cloud.version) { reload() }
         .task(id: transportLabel) {
@@ -476,6 +484,10 @@ struct ChatView: View {
             do { try await Task.sleep(for: .seconds(4)) } catch { return }
             withAnimation(.easeOut(duration: 0.18)) { diskIssueNotice = nil }
         }
+    }
+
+    private var conversationEvents: some View {
+        conversationNotices
         .onChange(of: reply?.id) { _, target in
             guard target != nil, openKeyboardOnReply else { return }
             emojiPicker = false
@@ -487,6 +499,10 @@ struct ChatView: View {
         .onChange(of: showsConversationPlayer) { if !showsConversationPlayer { floatingPlayerCorner = nil } }
         .onChange(of: voicePlayback.playing) { if voicePlayback.playing { closeCircle() } }
         .onChange(of: recordingCircle) { if recordingCircle { closeCircle() } }
+    }
+
+    private var conversationContent: some View {
+        conversationEvents
         .task(id: contact.fingerprint) {
             reload()
             if pendingBookmark == nil {
