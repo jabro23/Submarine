@@ -30,7 +30,14 @@ jobs:
       - name: Check Swift syntax
         run: xcrun swiftc -frontend -parse Submarine/*.swift
       - name: Chat recovery checks
-        run: bash Tests/run-recovery.sh
+        run: |
+          set -o pipefail
+          bash Tests/run-recovery.sh 2>&1 | tee "$RUNNER_TEMP/recovery.log" || {
+            grep -E 'error:|Precondition failed|Fatal error|Assertion failed' "$RUNNER_TEMP/recovery.log" | head -10 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          }
       - name: Install Firebase client configuration
         if: github.event_name != 'pull_request'
         env:

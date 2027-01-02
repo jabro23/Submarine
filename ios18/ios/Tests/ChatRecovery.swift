@@ -382,8 +382,10 @@ struct ChatRecovery {
             let sync = CloudSync(mailbox: disk, store: recipient, crypto: bob, account: account("bob"), now: { now })
             let root = account("alice").path + "/" + CloudPayload.mailbox(sender: alice.id, recipient: bob.id)
             try await disk.ensure(root)
-            let text = (0..<400).map { _ in UUID().uuidString }.joined()
-            let messages = (0..<4).map { _ in ChatEvent(peer: bob.id, own: alice.id, text: text) }
+            let messages = (0..<4).map { _ in
+                let text = (0..<400).map { _ in UUID().uuidString }.joined()
+                return ChatEvent(peer: bob.id, own: alice.id, text: text)
+            }
             let batch = CloudPayload(packets: messages.map { CloudPacket(name: "Alice", event: $0) })
             let envelope = try alice.seal(batch.encoded(), to: bobInvite)
             precondition(envelope.count > 16_384)
