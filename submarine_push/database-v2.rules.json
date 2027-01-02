@@ -5,6 +5,16 @@
     "spr_v2": {
       "$relay": {
         "info": { ".read": "auth != null && auth.token.firebase.sign_in_provider == 'custom' && auth.token.spr_relay == $relay && auth.token.spr_epoch != null && root.child('spr_v2').child($relay).child('access').child(auth.uid).child('epoch').val() == auth.token.spr_epoch && root.child('spr_v2').child($relay).child('access').child(auth.uid).child('until').val() > now" },
+        "direct": {
+          "$nonce": {
+            "request": {
+              ".write": "auth == null && $relay.matches(/^[a-f0-9]{32}$/) && $nonce.matches(/^[a-f0-9]{32}$/) && root.child('spr_v2').child($relay).child('directEnabled').val() == true && (!data.exists() || data.val() == newData.val()) && !root.child('spr_v2').child($relay).child('direct').child($nonce).child('reply').exists() && newData.isString() && newData.val().length <= 4096"
+            },
+            "reply": {
+              ".read": "$nonce.matches(/^[a-f0-9]{32}$/) && (!data.exists() || data.child('until').val() > now)"
+            }
+          }
+        },
         "pairingBox": {
           "$device": {
             "request": {

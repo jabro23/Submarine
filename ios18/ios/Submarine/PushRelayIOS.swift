@@ -12,7 +12,7 @@ private enum RelayIOSError: LocalizedError {
         switch self {
         case .configuration: "Нужен GoogleService-Info.plist для этой сборки iOS."
         case .ticket: "Билет Relay недействителен, просрочен или выпущен для другого проекта Firebase."
-        case .expired: "Срок действия билета Relay истёк. Запросите новый билет у оператора."
+        case .expired: "Срок действия билета Relay истёк. Запросите подключение заново."
         case .identity: "Билет Relay привязан к другому профилю или устройству."
         case .network: "Firebase или Relay не ответил на запрос."
         case .timeout: "Истекло время ожидания ответа Firebase. Проверьте сеть."
@@ -75,7 +75,7 @@ private struct IOSRelayDescriptor: Codable, Equatable {
 }
 
 private struct IOSStandardPushChannel: Decodable {
-    let operatorProfile: String
+    let operatorProfile: String?
     let relay: IOSRelayDescriptor
 }
 
@@ -99,6 +99,7 @@ private struct IOSPairingPending: Codable {
     let replySecret: Data
     var sentAt: Date?
     var renewals: Int
+    var direct: Bool? = nil
 }
 
 private struct IOSRelayTicket: Decodable {
@@ -150,6 +151,22 @@ private enum IOSRelayTransport {
     }()
 
     static var now: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+
+    static func directEnrollment(_ descriptor: IOSRelayDescriptor, nonce: String,
+                                 envelope: String?) async throws -> String? {
+        let path = descriptor.databaseUrl + "/spr_v2/" + descriptor.relayId + "/direct/" + nonce
+        if let envelope {
+            guard envelope.utf8.count <= 4096 else { throw RelayIOSError.configuration }
+            _ = try await request(path + "/request.json", parameters: ["print": "silent"],
+                                  method: "PUT", body: JSONEncoder().encode(envelope))
+            return nil
+        }
+        let reply = try await request(path + "/reply.json", parameters: [:])
+        guard !reply.isEmpty else { return nil }
+        guard reply["nonce"] as? String == nonce, let until = reply["until"] as? Int64,
+              until > now, let answer = reply["data"] as? String else { throw RelayIOSError.confirmation }
+        return answer
+    }
 
     static func exchange(_ ticket: IOSRelayTicket, firebase: RelayFirebase) async throws -> (token: String, refresh: String) {
         let values = try await request("https://identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken",
@@ -263,7 +280,9 @@ private enum IOSRelayTransport {
             guard let status = (response as? HTTPURLResponse)?.statusCode else { throw RelayIOSError.network }
             guard (200...299).contains(status) else {
                 let stage: String
-                if url.path.hasSuffix("/register.json") && (status == 401 || status == 403) {
+                if url.path.contains("/direct/") {
+                    stage = "Проверьте поддержку прямого подключения на Relay и правила Firebase."
+                } else if url.path.hasSuffix("/register.json") && (status == 401 || status == 403) {
                     stage = "Проверьте доступ к очереди регистрации. Предыдущая заявка может ещё ожидать обработки."
                 } else if url.path.contains("/queue/") {
                     stage = "Не удалось передать запрос в очередь Relay."
@@ -384,13 +403,15 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
         didSet { enrollment = pendingPair.flatMap(Self.makeEnrollment) }
     }
     private var enrollment: String?
+    private var directTask: Task<Void, Never>?
     private var pairingNextPoll = Date.distantPast
     private var pairingNextSend = Date.distantPast
     var operatorID: String? { standard?.operatorProfile }
-    var pairingNonce: String? { pendingPair?.request.nonce }
+    var pairingNonce: String? { pendingPair?.direct == true ? nil : pendingPair?.request.nonce }
     var onPairingRequest: (() -> Void)?
     var hasStandardChannel: Bool { standard != nil }
-    var canRequestPairing: Bool { configured && hasStandardChannel && !hasActiveTicket && !pairingWaiting && !busy }
+    var directPairing: Bool { pendingPair?.direct == true }
+    var canRequestPairing: Bool { !recoveringRegistration && configured && hasStandardChannel && !hasActiveTicket && !pairingWaiting && !busy }
 
     var signedEnrollment: String? {
         guard let pending = pendingPair, pending.request.expires > IOSRelayTransport.now else { return nil }
@@ -409,7 +430,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
     }
 
     func acceptStandaloneEnrollment(_ response: String) async {
-        guard let operatorID, signedEnrollment != nil else {
+        guard signedEnrollment != nil else {
             pairingStatus = "Нет действующей заявки. Сначала запросите подключение Relay."
             return
         }
@@ -417,10 +438,10 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
         var signedResponse = response
         if let wrapper = try? JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any],
            let nonce = wrapper["nonce"] as? String, let data = wrapper["data"] as? String {
-            guard nonce == pairingNonce else { pairingStatus = "Ответ относится к другой заявке"; return }
+            guard nonce == pendingPair?.request.nonce else { pairingStatus = "Ответ относится к другой заявке"; return }
             signedResponse = data
         }
-        await acceptPairingReply(signedResponse, from: operatorID, allowUnsignedDecline: false)
+        await acceptSignedPairingReply(signedResponse, allowUnsignedDecline: false)
     }
     var grants: () -> [String] = { [] }
 
@@ -472,7 +493,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
            let profile = try? ProfileKey.load(), Invitation.digest(profile.publicKey.derRepresentation) == pending.request.profile {
             pendingPair = pending
             pairingWaiting = true
-            pairingStatus = "Ожидаем разрешение оператора"
+            pairingStatus = pending.direct == true ? "Ожидаем ответ Relay" : "Ожидаем разрешение оператора"
         }
         if let saved = try? ProfileKey.read(Self.leaseKey), let record = try? JSONDecoder().decode(IOSRelayLease.self, from: saved),
            let firebase, (try? record.descriptor.validate(firebase)) != nil {
@@ -544,7 +565,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
         if let url = Bundle.main.url(forResource: "standard-push-channel", withExtension: "json", subdirectory: "FirebaseResources"),
            let data = try? Data(contentsOf: url),
            let config = try? JSONDecoder().decode(IOSStandardPushChannel.self, from: data),
-           RelayFirebase.matches(config.operatorProfile, "[a-f0-9]{64}"),
+           config.operatorProfile.map({ RelayFirebase.matches($0, "[a-f0-9]{64}") }) ?? true,
            (try? config.relay.validate(settings)) != nil {
             standard = config
         }
@@ -590,7 +611,11 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
         expireTicketIfNeeded()
         let available = diskReady && (operatorID.map(contacts.contains) ?? false)
         if available != operatorAvailable { operatorAvailable = available }
-        guard !recoveringRegistration, available, PushNotifications.enabled, canRequestPairing, ticketExpired,
+        renewExpiredTicketIfNeeded()
+    }
+
+    func renewExpiredTicketIfNeeded() {
+        guard !recoveringRegistration, PushNotifications.enabled, canRequestPairing, ticketExpired,
               let lease, lease.descriptor == standard?.relay,
               let profile = try? ProfileKey.load(),
               Invitation.digest(profile.publicKey.derRepresentation) == lease.profile else { return }
@@ -607,7 +632,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
         guard canRequestPairing else { return }
         do {
             try createPairingRequest(renewals: 0)
-            onPairingRequest?()
+            resumeDirectPairing()
         }
         catch { pairingStatus = error.localizedDescription }
     }
@@ -620,18 +645,61 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
         let request = IOSPairingRequest(expires: IOSRelayTransport.now + 7 * 24 * 60 * 60 * 1000, nonce: nonce,
             profile: Invitation.digest(signing.publicKey.derRepresentation), relay: standard.relay.relayId,
             replyKey: replyKey.publicKey.rawRepresentation.base64URL)
-        guard request.profile != standard.operatorProfile else { throw RelayIOSError.identity }
         let signature = try signing.signature(for: request.context("submarine-push/pair/request/v1")).derRepresentation.base64URL
         var fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any] ?? [:]
         fields["signature"] = signature
         let payload = String(decoding: try JSONSerialization.data(withJSONObject: fields), as: UTF8.self)
-        try savePairing(.init(request: request, payload: payload, replySecret: replyKey.rawRepresentation, renewals: renewals))
+        try savePairing(.init(request: request, payload: payload, replySecret: replyKey.rawRepresentation, renewals: renewals, direct: true))
         pairingStatus = "Заявка подготовлена к отправке"
         pairingNextPoll = .distantPast
         pairingNextSend = .distantPast
     }
 
+    func resumeDirectPairing() {
+        if pendingPair?.direct == true, signedEnrollment == nil {
+            try? savePairing(nil)
+            pairingStatus = "Срок заявки истёк. Запросите подключение заново."
+            return
+        }
+        guard !recoveringRegistration, !hasActiveTicket, !busy, directTask == nil, let standard,
+              let pending = pendingPair, pending.direct == true, let envelope = signedEnrollment,
+              !UserDefaults.standard.bool(forKey: "profileSignedOut") else { return }
+        let nonce = pending.request.nonce
+        directTask = Task {
+            defer { directTask = nil }
+            do {
+                for delay in [0, 2, 4, 6, 8, 10, 15, 20, 30, 45, 60] {
+                    if delay > 0 { try await Task.sleep(for: .seconds(delay)) }
+                    try Task.checkCancellation()
+                    guard pendingPair?.request.nonce == nonce, !hasActiveTicket else { return }
+                    if let response = try await IOSRelayTransport.directEnrollment(standard.relay, nonce: nonce, envelope: nil) {
+                        try Task.checkCancellation()
+                        pairingStatus = "Ответ Relay не прошёл проверку."
+                        await acceptSignedPairingReply(response, allowUnsignedDecline: false)
+                        return
+                    }
+                    // A previous response may have expired while the app was closed.
+                    let sentAt = pendingPair?.sentAt
+                    if sentAt == nil || sentAt.map({ Date.now.timeIntervalSince($0) >= 3600 }) == true {
+                        pairingStatus = "Отправляем заявку напрямую в Relay…"
+                        _ = try await IOSRelayTransport.directEnrollment(standard.relay, nonce: nonce, envelope: envelope)
+                        try Task.checkCancellation()
+                        guard var saved = pendingPair, saved.request.nonce == nonce else { return }
+                        saved.sentAt = .now
+                        try savePairing(saved)
+                    }
+                    pairingStatus = "Заявка отправлена. Ожидаем ответ Relay."
+                }
+                pairingStatus = "Relay пока не ответил. Повторите проверку этой заявки."
+            } catch {
+                guard !Task.isCancelled, pendingPair?.request.nonce == nonce else { return }
+                pairingStatus = error.localizedDescription
+            }
+        }
+    }
+
     func cancelPairing() {
+        directTask?.cancel()
         guard !busy else { return }
         do { try savePairing(nil); pairingStatus = "Заявка отменена" }
         catch { pairingStatus = error.localizedDescription }
@@ -645,7 +713,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
     }
 
     func pairingOutbound(peer: String) -> (nonce: String, data: String)? {
-        guard peer == operatorID, operatorAvailable, !paired, !busy, Date.now >= pairingNextSend,
+        guard pendingPair?.direct != true, peer == operatorID, operatorAvailable, !paired, !busy, Date.now >= pairingNextSend,
               let pending = pendingPair else { return nil }
         if pending.request.expires <= IOSRelayTransport.now {
             try? savePairing(nil)
@@ -669,14 +737,19 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
     }
 
     func shouldPollPairing(peer: String) -> Bool {
-        guard peer == operatorID, let pending = pendingPair, pending.sentAt != nil,
+        guard pendingPair?.direct != true, peer == operatorID, let pending = pendingPair, pending.sentAt != nil,
               pending.request.expires > IOSRelayTransport.now, !busy, Date.now >= pairingNextPoll else { return false }
         pairingNextPoll = .now.addingTimeInterval(10)
         return true
     }
 
     func acceptPairingReply(_ value: String, from peer: String, allowUnsignedDecline: Bool = true) async {
-        guard peer == operatorID, let pending = pendingPair, let standard, let firebase,
+        guard peer == operatorID, pendingPair?.direct != true else { return }
+        await acceptSignedPairingReply(value, allowUnsignedDecline: allowUnsignedDecline)
+    }
+
+    private func acceptSignedPairingReply(_ value: String, allowUnsignedDecline: Bool) async {
+        guard let pending = pendingPair, let standard, let firebase,
               !busy, !paired, pending.request.expires > IOSRelayTransport.now,
               value.utf8.count <= 8192, let map = try? JSONSerialization.jsonObject(with: Data(value.utf8)) as? [String: Any] else { return }
         do {
@@ -693,7 +766,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
                   response["request"] as? String == pending.request.nonce else { return }
             if let error = response["error"] as? String, !error.isEmpty {
                 try savePairing(nil)
-                pairingStatus = error == "declined" ? "Оператор отклонил заявку" : "Relay отклонил заявку"
+                pairingStatus = error == "declined" && pending.direct != true ? "Оператор отклонил заявку" : "Relay отклонил заявку"
                 return
             }
             guard let encoded = response["box"] as? String, let box = Data(base64URL: encoded), box.base64URL == encoded,
@@ -714,7 +787,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
             guard await pair(ticketText) else { pairingStatus = status; return }
             if pendingPair?.request.nonce == pending.request.nonce {
                 try savePairing(nil)
-                pairingStatus = "Оператор разрешил подключение"
+                pairingStatus = "Relay разрешил подключение"
             }
         } catch { pairingStatus = error.localizedDescription }
     }
@@ -1182,6 +1255,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
     }
 
     func stop() {
+        directTask?.cancel()
         wakeDispatch?.cancel()
         pendingWakePeers.removeAll()
         badgeSendFailed = false

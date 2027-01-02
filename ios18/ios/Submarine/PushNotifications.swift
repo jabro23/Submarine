@@ -189,7 +189,14 @@ final class PushNotifications: ObservableObject {
     func startRegistration(force: Bool = false) {
         guard !UserDefaults.standard.bool(forKey: "profileSignedOut"),
               !IOSPushRelay.shared.configurationRestartRequired else { return }
-        if IOSPushRelay.shared.webCompanion {
+        let relay = IOSPushRelay.shared
+        relay.renewExpiredTicketIfNeeded()
+        if relay.pairingWaiting { relay.resumeDirectPairing() }
+        else if relay.canRequestPairing && !relay.ticketExpired && relay.pairingStatus.isEmpty &&
+                (relay.webCompanion || Self.nativeAPNSEnabled) {
+            relay.requestPairing()
+        }
+        if relay.webCompanion {
             registrationTimeout?.cancel()
             registrationInProgress = false
             deviceToken = nil
@@ -580,7 +587,7 @@ struct PushNotificationSettings: View {
                         relaySetupButtons
                     }
                 } else {
-                    Text(relay.ticketExpired && !relay.pairingWaiting ? "Срок действия билета Relay истёк. Запросите новый билет у оператора." : relay.status)
+                    Text(relay.ticketExpired && !relay.pairingWaiting ? "Срок действия билета Relay истёк. Запросите подключение заново." : relay.status)
                         .foregroundStyle(.secondary)
                     relaySetupButtons
                 }
@@ -598,7 +605,13 @@ struct PushNotificationSettings: View {
                                 guard let response = UIPasteboard.general.string else { return }
                                 Task { await relay.acceptStandaloneEnrollment(response) }
                             }.disabled(relay.busy)
-                            Text(relay.operatorAvailable
+                            if relay.directPairing {
+                                Button("Проверить ответ Relay", systemImage: "arrow.clockwise") {
+                                    relay.resumeDirectPairing()
+                                }
+                            }
+                            Text(relay.directPairing ? "Заявка передаётся напрямую через Firebase. Можно также передать её вручную."
+                                 : relay.operatorAvailable
                                  ? "Заявка отправляется через Яндекс Диск. Дождитесь ответа оператора или передайте заявку вручную."
                                  : "Передайте заявку оператору Relay. После подтверждения скопируйте подписанный ответ и вставьте его сюда.")
                                 .font(.footnote).foregroundStyle(.secondary)
@@ -610,8 +623,8 @@ struct PushNotificationSettings: View {
                             relay.requestPairing()
                         }.disabled(!relay.canRequestPairing)
                     }
-                    if !relay.operatorAvailable && !relay.pairingWaiting {
-                        Text("Для автоматической передачи подключите Яндекс Диск и проверьте, что в контактах есть оператор этого канала. Заявку можно передать вручную.")
+                    if !relay.pairingWaiting {
+                        Text("Relay получит заявку напрямую через Firebase. Для этого достаточно подключения к интернету.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     if !relay.pairingStatus.isEmpty { Text(relay.pairingStatus).foregroundStyle(.secondary) }
@@ -823,6 +836,7 @@ struct WebCompanionSettings: View {
                     Task {
                         defer { preparing = false }
                         do {
+                            if relay.canRequestPairing { relay.requestPairing() }
                             let pending = try await relay.createCompanionCode(site: address)
                             companionCode = pending.code
                             codeExpires = pending.expires
@@ -864,7 +878,7 @@ struct WebCompanionSettings: View {
                         Text("Для получения пушей завершите установку спутника на экране «Домой».").foregroundStyle(.secondary)
                     }
                 } else {
-                    Text(relay.ticketExpired && !relay.pairingWaiting ? "Срок действия билета Relay истёк. Запросите новый билет у оператора." : relay.status)
+                    Text(relay.ticketExpired && !relay.pairingWaiting ? "Срок действия билета Relay истёк. Запросите подключение заново." : relay.status)
                         .foregroundStyle(.secondary)
                     Button("Подключить Firebase и Relay", systemImage: "link") { showRelay = true }
                 }

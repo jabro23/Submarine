@@ -1,4 +1,4 @@
-"""Offline prototype for operator-approved Push Relay enrollment over a private mailbox."""
+"""Signed Push Relay enrollment through direct and operator mailboxes."""
 
 import hashlib
 import json
@@ -193,7 +193,7 @@ def prepare_enrollment(config, db, remote, account, info, signer, now):
 
 def publish_enrollment(db, remote, signer, item, now):
     prepared=json.loads(item["result"])
-    deadline=min(item["expires"],now+PAIRING_TICKET)
+    deadline = item["expires"] if item["origin"] == "direct" else min(item["expires"], now + PAIRING_TICKET)
     if "device" in prepared:
         device=prepared["device"]
         lease=db.execute("SELECT epoch,deadline FROM v2_devices WHERE device=?",(device,)).fetchone()
@@ -269,6 +269,53 @@ def publish_enrollment_summary(db, remote, signer, now, previous):
         {"device":device,"epoch":epoch,"pending":count,"review":review,"issuedAt":now,"until":now+90_000,
          "missingLabels":missing}))
     return key,now
+
+
+def serve_direct(config, db, remote, signer, now):
+    """Process signed enrollment envelopes without an operator device."""
+    if not getattr(remote, "direct_enabled", False):
+        remote.change("PUT", "directEnabled", True)
+        remote.direct_enabled = True
+    # Rotate through bounded pages so outstanding requests cannot hide newer ones.
+    cursor = getattr(remote, "direct_cursor", None)
+    params = {"orderBy": '"$key"', "limitToFirst": 32}
+    if cursor:
+        params["startAt"] = json.dumps(cursor)
+    response, _, _ = remote.request("GET", "direct", params=params, timeout=(4, 4))
+    with response:
+        if response.status_code != 200:
+            raise RemoteError("direct enrollment read")
+        slots = response.json() or {}
+    if not isinstance(slots, dict):
+        raise RemoteError("direct enrollment format")
+    remote.direct_cursor = max(slots) if len(slots) == 32 else None
+    for nonce, slot in slots.items():
+        if not hex_id(nonce, 32) or not isinstance(slot, dict):
+            continue
+        path = f"direct/{nonce}"
+        if "reply" in slot:
+            reply = slot["reply"]
+            if not isinstance(reply, dict) or type(reply.get("until")) is not int or reply["until"] <= now:
+                remote.change("PUT", path, None)
+            continue
+        try:
+            envelope = json.loads(slot["request"])
+            request = envelope["request"]
+            if request["nonce"] != nonce:
+                raise ValueError("direct enrollment nonce")
+            if db.execute("SELECT 1 FROM v2_enrollment_withdrawn WHERE profile=?", (request["profile"],)).fetchone():
+                raise ValueError("direct enrollment withdrawn")
+            enqueue_request(config, db, envelope, "direct", now)
+            item = db.execute("SELECT * FROM v2_enrollment WHERE nonce=? AND origin='direct'", (nonce,)).fetchone()
+            if not item or item["result"] is None:
+                continue
+            # Serialize access publication with a concurrent administrator revocation.
+            with transaction(db):
+                reply = publish_enrollment(db, remote, signer, item, now)
+        except (ValueError, KeyError, TypeError, InvalidSignature, UnicodeError):
+            reply = {"nonce": nonce, "until": now + PAIRING_TICKET,
+                     "data": json_bytes(signed(signer, {"request": nonce, "error": "not-approved"})).decode()}
+        remote.change("PUT", path, {"reply": reply})
 
 
 def serve_operator(config, db, remote, account, info, signer, now):

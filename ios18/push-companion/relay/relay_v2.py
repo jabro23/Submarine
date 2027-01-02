@@ -85,7 +85,7 @@ AUTO_ENROLLMENT_SQL = """
     AND ((SELECT value FROM v2_meta WHERE key='enrollment-mode') IN ('automatic','first-time')
          AND EXISTS (SELECT 1 FROM v2_enrollment_allow a WHERE a.profile=q.profile)
       OR (SELECT value FROM v2_meta WHERE key='enrollment-mode')='first-time'
-         AND (q.origin='local-admin' OR q.origin=(SELECT value FROM v2_meta WHERE key='pairing-operator')))
+         AND (q.origin IN ('local-admin','direct') OR q.origin=(SELECT value FROM v2_meta WHERE key='pairing-operator')))
 """
 
 
@@ -541,19 +541,21 @@ def run(config, db, remote, fcm, enc, signer, info, account):
                 failures+=1
 
     def pair():
-        from pairing_lab import prepare_enrollment, publish_enrollment_summary, serve_operator
+        from pairing_lab import prepare_enrollment, publish_enrollment_summary, serve_operator, serve_direct
         pairing=Realtime(config,remote.oauth)
         summary=None
         with closing(connect(config.state_db)) as pairing_db, closing(pairing.client):
             while not stop.is_set():
                 delay=15
                 try:
-                    prepared=prepare_enrollment(config,pairing_db,pairing,account,info,signer,millis())
+                    now=millis()
+                    serve_direct(config,pairing_db,pairing,signer,now)
+                    prepared=prepare_enrollment(config,pairing_db,pairing,account,info,signer,now)
                     if serve_operator(config,pairing_db,pairing,account,info,signer,millis()):
                         summary=publish_enrollment_summary(pairing_db,pairing,signer,millis(),summary)
                     else:
                         summary=None
-                        delay=5 if prepared else 30
+                        delay=5 if prepared else 10
                 except REMOTE_FAILURE + (sqlite3.Error,):
                     delay=30
                 stop.wait(delay)
@@ -786,7 +788,7 @@ def admin_profile(db, remote, profile, blocked):
         db.execute("DELETE FROM v2_slots WHERE device IN "
                    "(SELECT device FROM v2_devices WHERE profile=?)", (profile,))
     if ids:
-        remote.change("PATCH","",{f"access/{device}":None for device in ids})
+        remote.change("PATCH","",{f"{path}/{device}":None for device in ids for path in ("access","status")})
 
 
 def admin_revoke_device(db, remote, device):
@@ -799,7 +801,7 @@ def admin_revoke_device(db, remote, device):
         db.execute("DELETE FROM v2_push WHERE device=?",(device,))
         db.execute("DELETE FROM v2_slots WHERE device=?",(device,))
         db.execute("DELETE FROM v2_device_statistics WHERE device=?",(device,))
-    remote.change("PUT",f"access/{device}",None)
+    remote.change("PATCH","",{f"access/{device}":None,f"status/{device}":None})
 
 
 def main():

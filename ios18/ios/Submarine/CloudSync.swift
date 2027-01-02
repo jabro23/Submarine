@@ -1128,7 +1128,7 @@ final class CloudSession: ObservableObject {
         @MainActor func exchange(_ peer: Invitation, scope: Set<String>?) async {
             guard !Task.isCancelled, self.sync === sync else { return }
             #if os(iOS)
-            if scope == nil, peer.id == IOSPushRelay.shared.operatorID, IOSPushRelay.shared.pairingWaiting {
+            if scope == nil, peer.id == IOSPushRelay.shared.operatorID, IOSPushRelay.shared.pairingNonce != nil {
                 await sync.exchangePushPairing(peer: peer, name: name, relay: IOSPushRelay.shared)
             }
             #endif
@@ -1163,7 +1163,7 @@ final class CloudSession: ObservableObject {
         let preferred = peers.first { $0.0.id == focusedPeer }
         var pending = (try? store?.pendingPeers()) ?? []
         #if os(iOS)
-        if IOSPushRelay.shared.pairingWaiting, let operatorID = IOSPushRelay.shared.operatorID {
+        if IOSPushRelay.shared.pairingNonce != nil, let operatorID = IOSPushRelay.shared.operatorID {
             pending.insert(operatorID)
         }
         #endif

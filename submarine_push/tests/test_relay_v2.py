@@ -285,7 +285,7 @@ class RelayV2Tests(unittest.TestCase):
         self.register(second)
         remote=Mock()
         admin_profile(self.db,remote,profile.uid,True)
-        remote.change.assert_called_once_with("PATCH","",{f"access/{first.device}":None,f"access/{second.device}":None})
+        remote.change.assert_called_once_with("PATCH","",{f"access/{first.device}":None,f"access/{second.device}":None,f"status/{first.device}":None,f"status/{second.device}":None})
         self.assertTrue(all(entry["status"]=="expired" for entry in admin_devices(self.db,self.now)))
         approval=(profile.uid,secrets.token_hex(16),self.now+30_000)
         account=Mock()
@@ -692,6 +692,54 @@ class RelayV2Tests(unittest.TestCase):
         self.assertEqual(remote.change.call_count,1)
         self.assertEqual(remote.change.call_args.args[0],"PATCH")
 
+    def test_direct_enrollment_without_operator_and_revocation(self):
+        from pairing_lab import serve_direct
+        from relay_v2 import admin_revoke_device, admin_profile
+        self.db.execute("INSERT INTO v2_meta VALUES ('enrollment-mode','first-time')")
+        remote = MagicMock()
+        remote.direct_enabled = False
+        remote.direct_cursor = None
+        response = remote.request.return_value = (MagicMock(), None, None)
+        response[0].status_code = 200
+        account = Mock(email="fixture@example.invalid")
+        account.jwt.return_value = "fixture-custom-token"
+        signer = ed25519.Ed25519PrivateKey.generate()
+        profile = self.profile()
+        def submit(now):
+            reply = x25519.X25519PrivateKey.generate()
+            req = make_request(self.relay, profile.spki, lambda data: profile.key.sign(data, ec.ECDSA(hashes.SHA256())), reply, now)
+            response[0].json.return_value = {
+                req["nonce"]: {"request": json.dumps({"request": req, "spki": b64(profile.spki)})}}
+            serve_direct(self.config, self.db, remote, signer, now)
+            return req, reply
+        req, reply = submit(self.now)
+        original = response[0].json.return_value
+        forged = json.loads(original[req["nonce"]]["request"])
+        forged["request"]["nonce"] = "f"*32
+        response[0].json.return_value = {"f"*32: {"request": json.dumps(forged)}}
+        serve_direct(self.config, self.db, remote, signer, self.now)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM v2_enrollment").fetchone()[0], 1)
+        response[0].json.return_value = original
+        self.assertTrue(prepare_enrollment(self.config,self.db,remote,account,{},signer,self.now))
+        serve_direct(self.config, self.db, remote, signer, self.now)
+        result = remote.change.call_args.args[2]["reply"]
+        self.assertEqual(result["nonce"], req["nonce"])
+        self.assertGreater(result["until"], self.now + 5*60_000)
+        self.assertNotIn("fixture-custom-token", result["data"])
+        ticket = open_response({}, signer.public_key(), req, reply, json.loads(result["data"]), self.now)
+        self.assertEqual(ticket["customToken"], "fixture-custom-token")
+        device = SimpleNamespace(device=ticket["device"],epoch=ticket["epoch"],profile=profile)
+        self.register(device)
+        admin_revoke_device(self.db, remote, device.device)
+        self.assertFalse(self.db.execute("SELECT deadline FROM v2_devices").fetchone()[0])
+        submit(self.now+1000)
+        self.assertIn("reply", remote.change.call_args.args[2])
+        self.assertFalse(prepare_enrollment(self.config,self.db,remote,account,{},signer,self.now+1000))
+        admin_profile(self.db, remote, profile.uid, True)
+        submit(self.now+2000)
+        self.assertFalse(prepare_enrollment(self.config,self.db,remote,account,{},signer,self.now+2000))
+        account.jwt.assert_called_once()
+
     def test_permanent_registration_and_migration(self):
         from relay_v2 import PERMANENT, migrate_registrations, accepts
         sender = self.profile()
@@ -767,6 +815,19 @@ class RelayV2RulesTests(unittest.TestCase):
         self.assertIn(db("DELETE",path,token=token()),(401,403))
         self.assertEqual(db("PUT",path,{"handledAt":now},"owner"),200)
         self.assertIn(db("PUT",path,request,token()),(401,403))
+        direct=f"{root}/direct/{'d'*32}"
+        self.assertIn(db("PUT",f"{direct}/request","signed"),(401,403))
+        self.assertEqual(db("PUT",f"{root}/directEnabled",True,"owner"),200)
+        self.assertIn(db("PUT",f"{direct}/request","x"*4097),(401,403))
+        self.assertEqual(db("PUT",f"{direct}/request","signed"),200)
+        self.assertEqual(db("PUT",f"{direct}/request","signed"),200)
+        self.assertIn(db("GET",f"{direct}/request"),(401,403))
+        self.assertIn(db("GET",f"{root}/direct"),(401,403))
+        self.assertIn(db("PUT",f"{direct}/request","replace"),(401,403))
+        self.assertIn(db("PUT",f"{direct}/reply",{"data":"forged"}),(401,403))
+        self.assertEqual(db("PUT",direct,{"reply":{"until":now+30000,"data":"sealed"}},"owner"),200)
+        self.assertEqual(db("GET",f"{direct}/reply"),200)
+        self.assertIn(db("PUT",f"{direct}/request","replace"),(401,403))
         pairing=f"{root}/pairingBox/{device}"
         approval={"data":"opaque test approval"}
         self.assertIn(db("PUT",f"{pairing}/request",approval,token()),(401,403))
