@@ -1,0 +1,129 @@
+name: Submarine test prerelease
+on:
+  push:
+    tags: ['v0.3.215-test.1']
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build native libraries
+        run: |
+          set -eu
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          tools="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
+          for entry in arm64-v8a:aarch64-linux-android armeabi-v7a:armv7-linux-androideabi x86_64:x86_64-linux-android x86:i686-linux-android; do
+            abi=${entry%:*}
+            target=${entry#*:}
+            prefix=${target/armv7-/armv7a-}
+            var=${target//-/_}
+            export "CARGO_TARGET_${var^^}_LINKER=$tools/${prefix}29-clang"
+            export "CC_$var=$tools/${prefix}29-clang" "AR_$var=$tools/llvm-ar"
+            rustup target add "$target"
+            cargo build --locked --release --manifest-path native/yggdrasil/Cargo.toml --target "$target"
+            install -D "native/yggdrasil/target/$target/release/libsubmarine_ygg.so" "app/build/generated/yggdrasil/jniLibs/$abi/libsubmarine_ygg.so"
+          done
+      - name: Build and verify test-signed APK
+        env:
+          FIREBASE_CONFIG: ${{ secrets.ANDROID_FIREBASE_JSON }}
+        run: |
+          set -eu
+          test -n "$FIREBASE_CONFIG"
+          mkdir -p .firebase
+          printf '%s' "$FIREBASE_CONFIG" > .firebase/google-services.json
+          jq -e '.project_info.project_id == "submarine-a3129" and any(.client[]; .client_info.android_client_info.package_name == "app.submarine")' .firebase/google-services.json
+          export SUBMARINE_RELEASE_KEYSTORE="$RUNNER_TEMP/test.jks" SUBMARINE_RELEASE_KEY_ALIAS=submarine-test
+          export SUBMARINE_RELEASE_STORE_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$SUBMARINE_RELEASE_STORE_PASSWORD"
+          export SUBMARINE_RELEASE_KEY_PASSWORD="$SUBMARINE_RELEASE_STORE_PASSWORD"
+          keytool -genkeypair -keystore "$SUBMARINE_RELEASE_KEYSTORE" -alias submarine-test -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=Submarine Test" -storepass:env SUBMARINE_RELEASE_STORE_PASSWORD -keypass:env SUBMARINE_RELEASE_KEY_PASSWORD
+          bash gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease
+          mkdir dist
+          apk=dist/Submarine-0.3.215-test.apk
+          cp app/build/outputs/apk/release/app-release.apk "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk"
+          unzip -tq "$apk"
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            unzip -p "$apk" "lib/$abi/libsubmarine_ygg.so" > /dev/null
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-test
+          path: dist/*.apk
+          if-no-files-found: error
+  ios:
+    runs-on: macos-15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the tested iOS sources
+        run: git diff --exit-code e6273f6f4fa9ce8d297079ee6bde0777355149b9c851cb0463bfc7a2713cff14 HEAD -- ios18/ios
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 53285276820
+          name: Submarine-iOS-e6273f6f4fa9ce8d297079ee6bde0777355149b9c851cb0463bfc7a2713cff14
+      - name: Sign the tested IPA for SideStore
+        run: |
+          set -eu
+          unzip -q Submarine.ipa
+          app=Payload/Submarine.app
+          test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = 1594
+          test -s "$app/FirebaseResources/GoogleService-Info.plist"
+          find "$app" -depth \( -name '*.framework' -o -name '*.dylib' -o -name '*.appex' \) -exec codesign --force --sign - --timestamp=none {} \;
+          codesign --force --sign - --timestamp=none "$app"
+          codesign --verify --deep --strict "$app"
+          ditto -c -k --keepParent Payload Submarine-iOS-1594-test.ipa
+          unzip -tq Submarine-iOS-1594-test.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-test
+          path: Submarine-iOS-1594-test.ipa
+          if-no-files-found: error
+  publish:
+    needs: [ios, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Package OpenWrt Relay
+        run: |
+          set -eu
+          python -m pip install -r submarine_push/requirements.txt
+          cd submarine_push
+          python -B -m unittest discover -s tests -p test_relay_v2.py
+          tar -czf ../dist/Submarine-Relay-OpenWrt.tar.gz relay_v2.py web_push.py relay_transport.py relay_protocol.py relay_state.py push_relay.py pairing_lab.py relay-admin-ssh.py diagnose-v2.py database-v2.rules.json config.example.json init.d/submarine_push-v2 install-v2.sh OPENWRT-V2.md requirements.txt
+          tar -tzf ../dist/Submarine-Relay-OpenWrt.tar.gz
+      - name: Publish one prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          cd dist
+          sha256sum *.ipa *.apk *.tar.gz > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" *.ipa *.apk *.tar.gz SHA256SUMS.txt --verify-tag --prerelease --latest=false --title "Submarine 0.3.215 · тестовая сборка" --notes-file ../.github/test-prerelease.md
+          gh release view "$GITHUB_REF_NAME" --json isPrerelease,assets --jq '.isPrerelease and (.assets | length == 4)' | grep -Fx true
