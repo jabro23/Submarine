@@ -2,6 +2,7 @@ import SwiftUI
 
 struct DiskQuotaSettings: View {
     @ObservedObject var cloud: CloudSession
+    @ObservedObject private var packetCleanup: DiskPacketCleanup
     let authorizeQuota: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("autoCleanDeliveredDiskCopies") private var autoClean = false
@@ -17,6 +18,7 @@ struct DiskQuotaSettings: View {
 
     init(cloud: CloudSession, authorizeQuota: @escaping () -> Void) {
         self.cloud = cloud
+        self.packetCleanup = cloud.packetCleanup
         self.authorizeQuota = authorizeQuota
     }
 
@@ -43,11 +45,27 @@ struct DiskQuotaSettings: View {
             if !folderIssue.isEmpty { Text(folderIssue).font(.footnote).foregroundStyle(.secondary) }
             Button("Обновить сведения", systemImage: "arrow.clockwise") { Task { await refresh() } }
                 .disabled(checking || cleaning)
+            Text("Проверяем исходящие пакеты сообщений старше 48 часов. Неполные пакеты и пакеты с ошибкой контрольной суммы сразу перемещаются в корзину Диска. Очередь и вложения пропускаются.")
+                .font(.footnote).foregroundStyle(.secondary)
+            Button("Найти и удалить повреждённые пакеты", systemImage: "trash", role: .destructive) {
+                cloud.startPacketCleanup()
+            }
+            .disabled(packetCleanup.running || cleaning || !cloud.diskSignedIn)
+            if packetCleanup.running { ProgressView("Проверяем пакеты") }
+            if let result = packetCleanup.result {
+                LabeledContent("Проверено пакетов", value: String(result.checked))
+                LabeledContent("Перемещено в корзину", value: String(result.moved))
+                if let interruption = result.interruption {
+                    Text(interruption).font(.footnote).foregroundStyle(.secondary)
+                } else if !packetCleanup.running {
+                    Text("Проверка завершена.").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
         }
         Section {
             Toggle("Освобождать место при заполнении Диска", isOn: $autoClean)
             Button("Удалить старые копии вложений", role: .destructive) { confirm = true }
-                .disabled(checking || cleaning)
+                .disabled(checking || cleaning || packetCleanup.running)
             if cleaning { ProgressView("Проверяем доставленные вложения") }
             if !cleanupMessage.isEmpty { Text(cleanupMessage).font(.footnote) }
         } header: {

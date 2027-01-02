@@ -375,6 +375,7 @@ struct ChatRecovery {
 
         let aliceInvite = try invitation("alice", alice, bob.id)
         let bobInvite = try invitation("bob", bob, alice.id)
+        try await checkPacketCleanup(store: store("packet-cleanup"), own: alice.id, peer: bobInvite)
         do {
             let disk = TestMailbox()
             let recipient = try store("incoming-notices")

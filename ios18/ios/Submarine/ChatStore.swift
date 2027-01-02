@@ -1331,6 +1331,47 @@ final class ChatStore {
         try saveGroupMessage(message, in: wire.group)
     }
 
+    // An opaque .meta directory alone cannot distinguish a message from an attachment
+    // or a service packet. Resolve it against this profile's outgoing history.
+    func packetCleanupPeers(own: String) throws -> Set<String> {
+        var invitations = try context.fetch(FetchDescriptor<Contact>()).map(\.invitation)
+        invitations += try scopedGroupCredentials().values.map(\.raw)
+        return Set(invitations.compactMap { raw in
+            guard let invite = try? Invitation.parse(raw, own: own), invite.isCloud else { return nil }
+            return invite.id
+        })
+    }
+
+    func packetCleanupIDs(peer: String, candidates: Set<String>) throws -> [String: String] {
+        var ids = [String: String]()
+        for id in candidates {
+            if let row = try record(id), row.peer == peer, row.outgoing { ids[id] = id }
+        }
+        // A retry has a deterministic disk name distinct from the original event.
+        let query = FetchDescriptor<ChatRecord>(predicate: #Predicate {
+            $0.peer == peer && $0.outgoing && $0.attempt > 0
+        })
+        for row in try context.fetch(query) {
+            for attempt in 1...row.attempt {
+                let id = CloudPayload.stableID("retry:\(row.eventID):\(attempt)")
+                if candidates.contains(id) { ids[id] = row.eventID }
+            }
+        }
+        return ids
+    }
+
+    func canCleanPacket(eventID: String, peer: String, own: String) throws -> Bool {
+        guard let row = try record(eventID), row.peer == peer, row.outgoing, !row.pending,
+              row.encryptedAttachment == nil, row.archivedAttachmentHash == nil else { return false }
+        let event = try decode(row)
+        guard event.id == eventID, event.origin == own, event.chatId == peer,
+              event.callHistory == nil, event.attachment == nil else { return false }
+        if event.kind == "GROUP" {
+            return event.meshWire?.op == "meshLine" && event.meshWire?.line?.attachment == nil
+        }
+        return ["MESSAGE", "EDIT", "DELETE", "REACTION"].contains(event.kind)
+    }
+
     func pendingOutgoing(_ eventID: String, peer: String) throws -> Bool {
         guard let row = try record(eventID) else { return false }
         return row.peer == peer && row.outgoing && row.pending && !row.delivered

@@ -132,13 +132,19 @@ actor DiskAPI: CloudMailbox, AttachmentArchiveStorage {
         var used_space: Int64? = nil
         var size: Int? = nil
         var sha256: String? = nil
+        var modified: String? = nil
+        var revision: Int64? = nil
+        var status: String? = nil
+        var httpStatus: Int? = nil
 
         struct Embedded: Decodable {
             let items: [Item]
             let total: Int?
+            let offset: Int?
+            let limit: Int?
         }
 
-        struct Item: Decodable {
+        struct Item: Decodable, Equatable {
             let name: String
             let type: String?
             let size: Int?
@@ -253,9 +259,13 @@ actor DiskAPI: CloudMailbox, AttachmentArchiveStorage {
 
     static let pageSize = 100
     private let token: String
+    private let transport: (@Sendable (URLRequest) async throws -> (Data, HTTPURLResponse))?
     private var retryAfter = Date.distantPast
 
-    init(token: String) { self.token = token }
+    init(token: String, transport: (@Sendable (URLRequest) async throws -> (Data, HTTPURLResponse))? = nil) {
+        self.token = token
+        self.transport = transport
+    }
 
     func space() async throws -> DiskSpace {
         let response = try await request("GET", "", ["fields": "total_space,used_space"])
@@ -303,6 +313,148 @@ actor DiskAPI: CloudMailbox, AttachmentArchiveStorage {
             }
         }
         return DiskFolderSize(bytes: measured, partial: partial)
+    }
+
+    private struct DirectorySnapshot: Equatable {
+        let modified: String?
+        let revision: Int64?
+        var items: [String: Resource.Item] = [:]
+    }
+
+    private func ownDirectory(_ path: String) async throws -> DirectorySnapshot {
+        var snapshot: DirectorySnapshot?
+        var expectedTotal: Int?
+        var offset = 0
+        repeat {
+            let result = try await request("GET", "/resources", [
+                "path": path, "limit": String(Self.pageSize), "offset": String(offset), "sort": "name",
+                "fields": "type,modified,revision,_embedded.total,_embedded.offset,_embedded.limit,_embedded.items.name,_embedded.items.type,_embedded.items.modified,_embedded.items.revision"
+            ])
+            guard result.httpStatus == 200, result.type == "dir", let page = result._embedded,
+                  let total = page.total, total >= offset, expectedTotal == nil || expectedTotal == total,
+                  page.offset == offset, let limit = page.limit, (1...Self.pageSize).contains(limit),
+                  page.items.count == min(limit, total - offset) else { throw ImportError.invalid }
+            if snapshot == nil {
+                snapshot = DirectorySnapshot(modified: result.modified, revision: result.revision)
+                expectedTotal = total
+            }
+            guard var directory = snapshot, directory.modified == result.modified,
+                  directory.revision == result.revision else { throw ImportError.invalid }
+            for item in page.items {
+                guard !item.name.isEmpty, item.name != ".", item.name != "..",
+                      !item.name.contains("/"), !item.name.contains("\\"),
+                      item.type == "file" || item.type == "dir",
+                      directory.items.updateValue(item, forKey: item.name) == nil else { throw ImportError.invalid }
+            }
+            snapshot = directory
+            offset += page.items.count
+            if offset == total { return directory }
+        } while true
+    }
+
+    private static func oldEnough(_ modified: String?, before cutoff: Date) -> Bool {
+        guard let modified else { return false }
+        let parser = ISO8601DateFormatter()
+        if let date = parser.date(from: modified) { return date <= cutoff }
+        parser.formatOptions.insert(.withFractionalSeconds)
+        return parser.date(from: modified).map { $0 <= cutoff } ?? false
+    }
+
+    private static func damagedPacket(_ directory: DirectorySnapshot, before cutoff: Date) -> Bool {
+        guard oldEnough(directory.modified, before: cutoff), !directory.items.isEmpty else { return false }
+        var parts = Set<String>()
+        var legacy = Set<String>()
+        for item in directory.items.values {
+            guard item.type == "dir", oldEnough(item.modified, before: cutoff) else { return false }
+            let name = item.name
+            if name.range(of: #"^done_([1-9]|[1-9][0-9]|100)_[a-f0-9]{64}$"#, options: .regularExpression) != nil {
+                continue
+            }
+            guard name.range(of: #"^(g[a-f0-9]{12}_)?p[0-9]{3}_[A-Za-z0-9_-]{1,220}$"#,
+                             options: .regularExpression) != nil else { return false }
+            let key = String(name.prefix(name.hasPrefix("g") ? 18 : 4))
+            guard parts.insert(key).inserted else { return false }
+            if name.hasPrefix("p") { legacy.insert(name) }
+        }
+        let names = Set(directory.items.keys)
+        guard completeSmallPacket(names) == nil else { return false }
+        // A newer generation can shadow a complete legacy packet with the same marker.
+        if !legacy.isEmpty {
+            legacy.formUnion(names.filter { $0.hasPrefix("done_") })
+            guard completeSmallPacket(legacy) == nil else { return false }
+        }
+        switch smallPacketIssue(names) {
+        case .incomplete, .damaged: return true
+        }
+    }
+
+    func cleanDamagedPackets(account: DiskAccount, own: String, store: ChatStore,
+                             current: @MainActor () -> Bool, busy: @MainActor (String) -> Bool,
+                             progress: @MainActor (Bool) -> Void) async throws {
+        guard Self.validAppPath(account.path), account.token == token else { throw ImportError.invalid }
+        let cutoff = Date().addingTimeInterval(-48 * 3600)
+        let peers = try await store.packetCleanupPeers(own: own)
+        for peer in peers.sorted() {
+            guard await current() else { throw CancellationError() }
+            let mailbox = CloudPayload.mailbox(sender: own, recipient: peer)
+            guard mailbox.range(of: #"^c-[a-f0-9]{32}$"#, options: .regularExpression) != nil else {
+                throw ImportError.invalid
+            }
+            let root = account.path + "/" + mailbox
+            let folders: DirectorySnapshot
+            do { folders = try await ownDirectory(root) }
+            catch let error as DiskError where error.status == 404 { continue }
+            let candidates = Set(folders.items.values.compactMap { item -> String? in
+                guard item.type == "dir", item.name.hasSuffix(".meta"), !item.name.hasPrefix("00000000-"),
+                      Self.oldEnough(item.modified, before: cutoff) else { return nil }
+                let id = String(item.name.dropLast(5))
+                return ChatEvent.validID(id) ? id : nil
+            })
+            guard !candidates.isEmpty else { continue }
+            let ids = try await store.packetCleanupIDs(peer: peer, candidates: candidates)
+            for id in ids.keys.sorted() {
+                try Task.checkCancellation()
+                guard let event = ids[id], await current() else { throw CancellationError() }
+                guard try await store.canCleanPacket(eventID: event, peer: peer, own: own),
+                      !(await busy(event)) else { continue }
+                let path = root + "/" + id + ".meta"
+                let first: DirectorySnapshot
+                do { first = try await ownDirectory(path) }
+                catch let error as DiskError where error.status == 404 { continue }
+                guard let folder = folders.items[id + ".meta"], folder.modified == first.modified,
+                      folder.revision == first.revision else { continue }
+                await progress(false)
+                guard Self.damagedPacket(first, before: cutoff) else { continue }
+                let second: DirectorySnapshot
+                do { second = try await ownDirectory(path) }
+                catch let error as DiskError where error.status == 404 { continue }
+                guard first == second, Self.damagedPacket(second, before: cutoff),
+                      try await store.packetCleanupPeers(own: own).contains(peer),
+                      try await store.canCleanPacket(eventID: event, peer: peer, own: own),
+                      !(await busy(event)) else { continue }
+                guard await current() else { throw CancellationError() }
+                try await movePacketToTrash(path)
+                await progress(true)
+            }
+        }
+    }
+
+    private func movePacketToTrash(_ path: String) async throws {
+        let response = try await request("DELETE", "/resources", ["path": path, "permanently": "false"])
+        if response.httpStatus == 204 { return }
+        guard response.httpStatus == 202, let href = response.href,
+              let url = URLComponents(string: href), url.scheme == "https", url.host == "cloud-api.yandex.net",
+              url.port == nil, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+              url.path.range(of: #"^/v1/disk/operations/[a-zA-Z0-9_-]+$"#, options: .regularExpression) != nil
+        else { throw ImportError.invalid }
+        for _ in 0..<30 {
+            try await Task.sleep(for: .seconds(1))
+            let operation = try await request("GET", String(url.path.dropFirst("/v1/disk".count)), [:])
+            guard operation.httpStatus == 200 else { throw ImportError.invalid }
+            if operation.status == "success" { return }
+            guard operation.status == "in-progress" else { throw ImportError.invalid }
+        }
+        throw URLError(.timedOut)
     }
 
     func removeDeliveredCopy(account: DiskAccount, mailbox: String, packetID: String) async throws -> Bool {
@@ -572,6 +724,7 @@ actor DiskAPI: CloudMailbox, AttachmentArchiveStorage {
 
     private func request(_ method: String, _ endpoint: String, _ query: [String: String],
                          authorized: Bool = true, allowConflict: Bool = false) async throws -> Resource {
+        try Task.checkCancellation()
         guard Date() >= retryAfter else { throw DiskError(status: 429) }
         var url = URLComponents()
         url.scheme = "https"
@@ -590,8 +743,10 @@ actor DiskAPI: CloudMailbox, AttachmentArchiveStorage {
             return Resource(href: nil, public_url: nil, type: nil, _embedded: nil)
         }
         try check(response)
-        return body.isEmpty ? Resource(href: nil, public_url: nil, type: nil, _embedded: nil)
+        var resource = body.isEmpty ? Resource(href: nil, public_url: nil, type: nil, _embedded: nil)
             : try JSONDecoder().decode(Resource.self, from: body)
+        resource.httpStatus = response.statusCode
+        return resource
     }
 
     func macroFile(_ name: String) async throws -> Data {
@@ -638,6 +793,7 @@ actor DiskAPI: CloudMailbox, AttachmentArchiveStorage {
     }
 
     private func receive(_ request: URLRequest, limit: Int) async throws -> (Data, HTTPURLResponse) {
+        if let transport { return try await transport(request) }
         let (bytes, response) = try await Self.session.bytes(for: request)
         guard let response = response as? HTTPURLResponse else { throw ImportError.invalid }
         guard (200...299).contains(response.statusCode) else { return (Data(), response) }

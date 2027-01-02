@@ -874,7 +874,10 @@ struct OceanProfile: View {
             Text("На новом iPhone при первом запуске выберите «Импортировать профиль» и укажите сохранённый файл. На этом устройстве уже есть профиль и переписка.")
         }
         .confirmationDialog("Выйти из профиля?", isPresented: $confirmSignOut, titleVisibility: .visible) {
-            Button("Выйти из профиля", role: .destructive) { profileSignedOut = true }
+            Button("Выйти из профиля", role: .destructive) {
+                cloud.packetCleanup.cancel()
+                profileSignedOut = true
+            }
             Button("Отмена", role: .cancel) {}
         } message: {
             Text("Обмен приостановится до следующего входа. Профиль и переписка сохранятся на устройстве.")

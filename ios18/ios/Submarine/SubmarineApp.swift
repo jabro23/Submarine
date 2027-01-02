@@ -802,6 +802,7 @@ struct Home: View {
         }
         .onDisappear {
             if UserDefaults.standard.bool(forKey: "profileSignedOut") {
+                cloud.packetCleanup.cancel()
                 network.stop()
                 finishingExchange?.cancel()
                 activeExchange?.cancel()

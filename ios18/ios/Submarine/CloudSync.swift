@@ -155,6 +155,11 @@ final class CloudSync {
     }
 
     private var uploads: [String: Task<Void, Error>] = [:]
+    private var activePackets: [String: Int] = [:]
+
+    func isUploadingPacket(_ id: String) -> Bool {
+        activePackets[id] != nil || uploads[id] != nil
+    }
 
     func cancelTransfer(_ id: String) {
         uploads.removeValue(forKey: id)?.cancel()
@@ -651,6 +656,13 @@ final class CloudSync {
     }
 
     private func upload(_ payload: CloudPayload, to peer: Invitation, path: String) async throws {
+        let id = payload.packet?.event?.id
+        if let id { activePackets[id, default: 0] += 1 }
+        defer {
+            if let id, let count = activePackets[id] {
+                activePackets[id] = count == 1 ? nil : count - 1
+            }
+        }
         let bytes = try crypto.seal(payload.encoded(), to: peer)
         do { try await mailbox.upload(path: path, bytes: bytes) }
         catch let error as DiskError where error.status == 404 {
@@ -661,14 +673,62 @@ final class CloudSync {
 }
 
 @MainActor
+final class DiskPacketCleanup: ObservableObject {
+    struct Result {
+        var checked = 0
+        var moved = 0
+        var interruption: String?
+    }
+
+    @Published private(set) var result: Result?
+    @Published private(set) var running = false
+    private var task: Task<Void, Never>?
+
+    func start(account: DiskAccount, own: String, store: ChatStore, api: DiskAPI,
+               current: @escaping @MainActor () -> Bool, busy: @escaping @MainActor (String) -> Bool) {
+        guard task == nil, current() else { return }
+        result = Result()
+        running = true
+        task = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.task = nil
+                self.running = false
+            }
+            do {
+                try await api.cleanDamagedPackets(account: account, own: own, store: store,
+                                                  current: current, busy: busy) { moved in
+                    if moved { self.result?.moved += 1 }
+                    else { self.result?.checked += 1 }
+                }
+                guard current(), !Task.isCancelled else { throw CancellationError() }
+            } catch {
+                if Task.isCancelled || error is CancellationError {
+                    self.result?.interruption = "Проверка прервана."
+                } else {
+                    self.result?.interruption = "Проверка прервана. " + error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func cancel() { task?.cancel() }
+}
+
+@MainActor
 final class CloudSession: ObservableObject {
-    @Published private(set) var account: DiskAccount?
+    let packetCleanup = DiskPacketCleanup()
+    @Published private(set) var account: DiskAccount? {
+        didSet { if account != oldValue { packetCleanup.cancel() } }
+    }
     @Published private(set) var version = 0
     @Published private(set) var diskSending = Set<String>()
     @Published private(set) var lastIssue = ""
     @Published private(set) var peerIssues: [String: String] = [:]
     @Published private(set) var settingsVersion = 0
-    @Published private(set) var diskNeedsSignIn = false
+    @Published private(set) var diskNeedsSignIn = false {
+        didSet { if diskNeedsSignIn { packetCleanup.cancel() } }
+    }
     @Published private(set) var groupJoinReviewCounts: [String: Int] = [:]
     @Published private(set) var contactInvitations = PublicContactInvitations()
     @Published private(set) var contactInvitationIssue = ""
@@ -829,6 +889,7 @@ final class CloudSession: ObservableObject {
 
     func signOutOfDisk() throws {
         guard let account else { return }
+        packetCleanup.cancel()
         try account.signOut()
         sync = nil
         direct?.stop()
@@ -1122,6 +1183,20 @@ final class CloudSession: ObservableObject {
             try store.markDiskCopyPruned(row)
         }
         return removed
+    }
+
+    func startPacketCleanup() {
+        guard diskSignedIn, let account, let own = identityID, let store else { return }
+        packetCleanup.start(account: account, own: own, store: store, api: DiskAPI(token: account.token),
+                            current: { [weak self] in
+            guard let self else { return false }
+            return self.diskSignedIn && self.account == account && self.identityID == own && self.store === store
+                && !UserDefaults.standard.bool(forKey: "profileSignedOut")
+        }, busy: { [weak self] id in
+            guard let self else { return true }
+            return self.diskSending.contains(id) || self.sync?.isUploadingPacket(id) == true
+                || DirectRouteArbiter.shared.active(id)
+        })
     }
 
     private func rebuildSync() {
