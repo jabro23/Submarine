@@ -501,7 +501,7 @@ struct PushNotificationSettings: View {
                             .onChange(of: webBadgeNotifications) { _, enabled in
                                 if enabled { relay.resendWebBadge() }
                             }
-                        Text("При выключенной настройке значок спутника может сохранять старое число после чтения. Значок самого Submarine обновляется отдельно.")
+                        Text("При переходе через ярлык спутника его значок очищается. Если открыть Submarine напрямую, счётчик спутника обновится только при включённых уведомлениях о счётчике.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     VStack(alignment: .leading, spacing: 5) {
@@ -616,21 +616,13 @@ struct PushNotificationSettings: View {
                     }
                     if !relay.pairingStatus.isEmpty { Text(relay.pairingStatus).foregroundStyle(.secondary) }
                 }
-                if relay.webConnected {
-                    Button("Обновить значок спутника", systemImage: "arrow.clockwise") {
-                        relay.resendWebBadge()
-                    }
-                    .disabled(!remoteWake || relay.manualBadgeRefresh)
-                    if !webBadgeNotifications {
-                        Text("Ручное обновление отправит одно уведомление с текущим счётчиком, в том числе нулевым.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
+                if relay.webConnected && webBadgeNotifications {
                     if relay.badgeSendFailed {
-                        Text("Не удалось отправить счётчик в Relay. Повторите попытку.").foregroundStyle(.red)
+                        Text("Не удалось отправить счётчик в Relay.").foregroundStyle(.red)
                     } else if let count = relay.sentBadge {
                         Text("Счётчик отправлен в Relay: \(count)").foregroundStyle(.secondary)
                     }
-                    Text("В iOS откройте «Настройки» → «Уведомления» → «Submarine Push» и включите «Наклейки» (или «Значки»).")
+                    Text("В настройках уведомлений iOS выберите ярлык спутника и включите «Наклейки» (или «Значки»).")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 if remoteWake && relay.hasActiveTicket && (relay.webCompanion || PushNotifications.nativeAPNSEnabled) {
