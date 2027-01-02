@@ -81,6 +81,8 @@ func checkPacketCleanup(store: ChatStore, own: String, peer: Invitation) async t
     let disk = CleanupDisk(root: root)
     let api = DiskAPI(token: account.token) { request in try await disk.request(request) }
     try store.saveVerifiedContact(peer, own: own)
+    let peers = try store.packetCleanupPeers(own: own)
+    precondition(peers == [peer.id])
     let session = CloudSession()
     let cleanup = session.packetCleanup
     var profile = own
@@ -113,6 +115,7 @@ func checkPacketCleanup(store: ChatStore, own: String, peer: Invitation) async t
     start()
     try await wait()
     precondition(cleanup.result?.checked == 0 && cleanup.result?.moved == 0 && cleanup.result?.interruption == nil)
+    precondition(disk.reads[root] == 1)
 
     let bytes = Data("complete packet".utf8)
     let digest = Invitation.digest(bytes)
@@ -141,7 +144,7 @@ func checkPacketCleanup(store: ChatStore, own: String, peer: Invitation) async t
         .init(name: ChatEvent.identifier() + ".meta"), .init(name: ChatEvent.identifier() + ".bin", type: "file")
     ])
     let history = try store.page(peer: peer.id)
-    let rootReads = disk.reads[root]!
+    let rootReads = disk.reads[root, default: 0]
     var screen: DiskPacketCleanup? = session.packetCleanup
     disk.beforeRead = { path in
         if path == root {

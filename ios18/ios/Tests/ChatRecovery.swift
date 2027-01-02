@@ -375,7 +375,6 @@ struct ChatRecovery {
 
         let aliceInvite = try invitation("alice", alice, bob.id)
         let bobInvite = try invitation("bob", bob, alice.id)
-        try await checkPacketCleanup(store: store("packet-cleanup"), own: alice.id, peer: bobInvite)
         do {
             let disk = TestMailbox()
             let recipient = try store("incoming-notices")
@@ -1006,6 +1005,7 @@ struct ChatRecovery {
         func groupStore(_ name: String) throws -> ChatStore {
             try ChatStore(context: groupContext(name), key: storageKey)
         }
+        try await checkPacketCleanup(store: groupStore("packet-cleanup"), own: alice.id, peer: bobInvite)
         do {
             let client = PublicGroupJoinClient()
             let draft = try client.draftContact(origin: "https://submarine.example", admin: aliceInvite, duration: .week, crypto: alice)
