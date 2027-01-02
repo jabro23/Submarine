@@ -1531,7 +1531,7 @@ struct ChatRecovery {
             }
         }
         let lastPage = Array(receivedAlbum.dropLast())
-        let rowID = lastPage[0].id
+        let rowID = lastPage[0].albumKey ?? lastPage[0].id
         for _ in 0..<100 {
             precondition(marks("disk")[rowID]?.routes == ["disk"])
         }

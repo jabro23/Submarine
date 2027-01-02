@@ -1,5 +1,5 @@
 'use strict';
-const CACHE = 'submarine-push-v3';
+const CACHE = 'submarine-push-v16';
 const BADGE_CACHE = 'submarine-badge-state-v1';
 let badgeQueue = Promise.resolve();
 const FILES = ['./', 'index.html', 'app.js', 'app.css', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
@@ -10,13 +10,20 @@ self.addEventListener('fetch', event => {
   event.respondWith(fetch(event.request).catch(async () => (await caches.match(event.request, { ignoreSearch: true })) || (event.request.mode === 'navigate' ? await caches.match('./') : Response.error())));
 });
 async function updateBadge(data) {
-  if (!['wake', 'call', 'badge'].includes(data.kind) || typeof data.event !== 'string') return;
+  if (!['wake', 'call', 'badge', 'opened'].includes(data.kind) ||
+      (data.kind !== 'opened' && typeof data.event !== 'string')) return;
   const limit = count => Math.max(0, Math.min(9999, count));
   const cache = await caches.open(BADGE_CACHE);
   const key = new URL('__badge', self.registration.scope).href;
   const stored = await cache.match(key);
   const state = stored ? await stored.json() : { count: 0, snapshotAt: 0, pending: [] };
-  if (data.kind === 'badge') {
+  if (data.kind === 'opened') {
+    // Drop only the events displayed before the handoff. A newer snapshot wins.
+    if (!Number.isSafeInteger(data.at) || data.at < state.snapshotAt || data.at > Date.now()) return;
+    state.count = 0;
+    state.snapshotAt = data.at;
+    state.pending = state.pending.filter(item => item.at > data.at);
+  } else if (data.kind === 'badge') {
     if (!Number.isInteger(data.badge) || data.badge < 0 || data.badge > 9999 || !Number.isFinite(data.badgeAt)) return;
     if (data.badgeAt < state.snapshotAt) return;
     state.count = data.badge;
@@ -32,7 +39,13 @@ async function updateBadge(data) {
   await cache.put(key, new Response(JSON.stringify(state), { headers: { 'Content-Type': 'application/json' } }));
   if (count === 0 && typeof self.navigator?.clearAppBadge === 'function') await self.navigator.clearAppBadge();
   else if (typeof self.navigator?.setAppBadge === 'function') await self.navigator.setAppBadge(count);
+  else throw new Error('Badging API unavailable in service worker');
 }
+self.addEventListener('message', event => {
+  if (event.data?.kind !== 'opened' || !event.source?.url?.startsWith(self.registration.scope)) return;
+  badgeQueue = badgeQueue.catch(() => {}).then(() => updateBadge(event.data));
+  event.waitUntil(badgeQueue);
+});
 self.addEventListener('push', event => {
   let data = {};
   try { data = event.data?.json() || {}; } catch (_) {}
@@ -43,14 +56,16 @@ self.addEventListener('push', event => {
   const body = call ? (live ? 'Откройте Submarine, чтобы ответить.' : 'Откройте Submarine, чтобы посмотреть звонок.') :
     data.kind === 'test' ? 'Тестовое уведомление Relay получено.' : summary ?
       (data.badge === 0 ? 'Все события прочитаны.' : 'Счётчик непрочитанных обновлён.') : 'Есть новые события. Откройте Submarine.';
-  badgeQueue = badgeQueue.catch(() => {}).then(() => updateBadge(data));
-  event.waitUntil(Promise.all([
-    badgeQueue.catch(() => {}),
-    self.registration.showNotification(title, {
+  const notice = self.registration.showNotification(title, {
       body, icon: 'icon-192.png', tag: call ? `call-${data.event || Date.now()}` : 'submarine-wake',
       silent: summary, data: { call: live }
-    })
-  ]));
+  });
+  // Apply the count after WebKit has presented the notification.
+  badgeQueue = badgeQueue.catch(() => {}).then(async () => {
+    await notice.catch(() => {});
+    await updateBadge(data);
+  });
+  event.waitUntil(Promise.allSettled([notice, badgeQueue]));
 });
 self.addEventListener('notificationclick', event => {
   const call = event.notification.data?.call === true;
