@@ -37,7 +37,7 @@
     <string name="pending">Ожидает регистрации</string>
     <string name="device_inactive">Неактивно</string>
     <string name="valid_until">Действует до %1$s</string>
-    <string name="lease_renews">Телефон продлевает регистрацию автоматически, когда Relay доступен.</string>
+    <string name="lease_renews">Регистрация бессрочная</string>
     <string name="accepted_counts">Принято FCM</string>
     <string name="accepted_wake_count">Пробуждения %1$d</string>
     <string name="accepted_call_count">Звонки %1$d</string>

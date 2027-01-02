@@ -692,6 +692,23 @@ class RelayV2Tests(unittest.TestCase):
         self.assertEqual(remote.change.call_count,1)
         self.assertEqual(remote.change.call_args.args[0],"PATCH")
 
+    def test_permanent_registration_and_migration(self):
+        from relay_v2 import PERMANENT, migrate_registrations, accepts
+        sender = self.profile()
+        device = self.ticket(self.profile())
+        self.register(device, sender)
+        row = self.db.execute("SELECT * FROM v2_devices").fetchone()
+        self.assertEqual(row["deadline"], PERMANENT)
+        self.assertTrue(accepts(row, sender.uid, "wake", self.now + 2*365*86400_000))
+        remote = Mock()
+        self.db.execute("UPDATE v2_devices SET deadline=?", (self.now + 1000,))
+        migrate_registrations(self.db, remote, ed25519.Ed25519PrivateKey.generate(), self.relay, self.now)
+        self.assertEqual(self.db.execute("SELECT deadline FROM v2_devices").fetchone()[0], PERMANENT)
+        self.assertEqual(remote.change.call_count, 1)
+        self.db.execute("UPDATE v2_devices SET deadline=0,token=NULL")
+        migrate_registrations(self.db, remote, ed25519.Ed25519PrivateKey.generate(), self.relay, self.now)
+        self.assertEqual(remote.change.call_count, 1)
+
     def test_saturated_mailbox_stays_occupied_until_the_next_utc_day(self):
         account=self.ticket(self.profile())
         self.register(account)

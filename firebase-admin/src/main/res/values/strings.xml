@@ -37,7 +37,7 @@
     <string name="pending">Pending registration</string>
     <string name="device_inactive">Inactive</string>
     <string name="valid_until">Valid until %1$s</string>
-    <string name="lease_renews">The phone renews registration automatically when it can reach the Relay.</string>
+    <string name="lease_renews">Registration does not expire</string>
     <string name="accepted_counts">FCM accepted</string>
     <string name="accepted_wake_count">Wake-ups %1$d</string>
     <string name="accepted_call_count">Calls %1$d</string>

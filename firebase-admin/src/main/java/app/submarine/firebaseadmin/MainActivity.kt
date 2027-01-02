@@ -512,7 +512,8 @@ class MainActivity:ComponentActivity() {
                                                 device.id.take(12).takeIf { details.title.isNotBlank() })
                                             if(metadata.isNotEmpty()) Text(metadata.joinToString(" · "),color=palette.onSurfaceVariant,
                                                 style=MaterialTheme.typography.bodySmall)
-                                            if(device.until>0) Text(stringResource(R.string.valid_until,
+                                            if(device.until==253402300799000L) Text(stringResource(R.string.lease_renews))
+                                            else if(device.until>0) Text(stringResource(R.string.valid_until,
                                                 DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(Date(device.until))),
                                                 style=MaterialTheme.typography.bodySmall,color=palette.onSurfaceVariant)
                                             Text(stringResource(R.string.accepted_counts),style=MaterialTheme.typography.labelMedium,
@@ -535,8 +536,6 @@ class MainActivity:ComponentActivity() {
                                                 enter=expandVertically(tween(220),expandFrom=Alignment.Top)+fadeIn(tween(170)),
                                                 exit=shrinkVertically(tween(220),shrinkTowards=Alignment.Top)+fadeOut(tween(145))) {
                                                 Column(Modifier.fillMaxWidth().padding(top=3.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                                                    if(device.status=="registered") Text(stringResource(R.string.lease_renews),
-                                                        style=MaterialTheme.typography.bodySmall,color=palette.onSurfaceVariant)
                                                     FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp,Alignment.CenterHorizontally)) {
                                                         if(status.requestDeviceInfo && device.status=="registered" && device.platform=="android") {
                                                             AdminButton(stringResource(R.string.device_info_request),{sendDeviceRequest(device,true)},enabled=!busy)

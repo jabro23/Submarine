@@ -32,7 +32,9 @@ from relay_transport import Database, OAuth, Messaging, DB_SCOPES, FCM_SCOPES, b
 MAX_DEVICES = 64
 MAX_GRANTS = 100
 MAX_BOX = 20_000
-LEASE = 7 * 86400_000
+# Wire sentinel for an indefinite registration. Older clients and RTDB rules
+# require a positive millisecond timestamp within the JSON safe integer range.
+PERMANENT = 253402300799000
 TICKET = 50 * 60_000
 PAIRING_TICKET = 5 * 60_000
 PAIRING_REQUEST_TTL = 7 * 24 * 60 * 60_000
@@ -279,7 +281,7 @@ def ingest_slot(db, relay, enc, device, kind, slot, now=None):
             return
         if kind == "register":
             op = value["op"]
-            result, deadline = "registered", now + LEASE
+            result, deadline = "registered", PERMANENT
             if op == "revoke":
                 result, deadline = "revoked", now
                 db.execute("UPDATE v2_devices SET token=NULL,allow='{}',deadline=? WHERE device=?", (deadline, device))
@@ -492,7 +494,25 @@ def flush_slot(db, remote, signer, now):
                (now+int(backoff(slot["attempts"],base=2,ceiling=300)*1000),*key))
 
 
+def migrate_registrations(db, remote, signer, relay, now):
+    # Only migrate live, confirmed subscriptions. Never revive revoked devices.
+    rows = db.execute("""SELECT device, epoch, profile FROM v2_devices
+        WHERE deadline>? AND deadline<>? AND token IS NOT NULL
+        AND profile IS NOT NULL AND spki IS NOT NULL""", (now, PERMANENT)).fetchall()
+    for row in rows:
+        device = row["device"]
+        receipt = signed(signer, {"relayId": relay, "device": device, "profile": row["profile"],
+            "request": "migration", "result": "registered", "issuedAt": now,
+            "until": PERMANENT, "deviceStatistics": True})
+        remote.change("PATCH", "", {
+            f"access/{device}": {"epoch": row["epoch"], "until": PERMANENT},
+            f"status/{device}": receipt,
+        })
+        db.execute("UPDATE v2_devices SET deadline=? WHERE device=?", (PERMANENT, device))
+
+
 def run(config, db, remote, fcm, enc, signer, info, account):
+    migrate_registrations(db, remote, signer, config.relay_id, millis())
     stop = threading.Event()
     inbox = queue.Queue(maxsize=MAX_DEVICES*len(TTL))
 

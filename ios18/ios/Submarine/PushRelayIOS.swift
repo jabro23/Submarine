@@ -132,6 +132,7 @@ private struct IOSRelayLease: Codable {
 }
 
 private enum IOSRelayTransport {
+    static let permanent: Int64 = 253402300799000
     private final class NoRedirect: NSObject, URLSessionTaskDelegate {
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
@@ -219,9 +220,9 @@ private enum IOSRelayTransport {
         if let requestID, status["request"] as? String != requestID { return nil }
         if requestID == nil {
             // A cold launch can reuse the saved subscription only after checking its signed receipt.
-            guard status["result"] as? String == "registered", status["until"] as? Int64 == lease.until,
-                  lease.until > now else { return nil }
-            return lease.until
+            guard status["result"] as? String == "registered", let until = status["until"] as? Int64,
+                  until > now, until == lease.until || until == permanent else { return nil }
+            return until
         }
         guard status["result"] as? String == (probe ? "probe" : "registered"),
               let date = status["until"] as? Int64, date > now else { throw RelayIOSError.confirmation }
@@ -431,6 +432,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
     private var nextRefresh = Date.distantPast
     private var nextRegistrationAttempt = Date.distantPast
     private var registrationFailures = 0
+    private var recoveringRegistration = false
     private var nextWake: [String: Date] = [:]
     private var receivedSignals: [String: Int64] = [:]
     private var pendingWakePeers = Set<String>()
@@ -476,6 +478,9 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
            let firebase, (try? record.descriptor.validate(firebase)) != nil {
             lease = record
             paired = record.until > IOSRelayTransport.now
+            if !paired, record.registrationDigest != nil, webRegistration?.profile == record.profile {
+                recoverMigratedRegistration(record)
+            }
             if paired {
                 status = "Relay подключён. Ожидается регистрация Firebase."
                 try? savePairing(nil)
@@ -550,6 +555,27 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
         messaging.delegate = self
     }
 
+    private func recoverMigratedRegistration(_ record: IOSRelayLease) {
+        recoveringRegistration = true
+        Task {
+            defer { recoveringRegistration = false }
+            guard let firebase, let result = try? await IOSRelayTransport.refresh(record, firebase: firebase),
+                  let until = try? await IOSRelayTransport.confirmation(record, token: result.token, requestID: nil),
+                  until == IOSRelayTransport.permanent, lease?.device == record.device,
+                  lease?.epoch == record.epoch, !UserDefaults.standard.bool(forKey: "profileSignedOut")
+            else { return }
+            var updated = record
+            updated.credential = result.refresh
+            updated.until = until
+            guard (try? save(updated)) != nil else { return }
+            paired = true
+            auth = result.token
+            nextRefresh = .now.addingTimeInterval(45 * 60)
+            try? savePairing(nil)
+            submitIfReady()
+        }
+    }
+
     private func expireTicketIfNeeded() {
         guard paired, ticketExpired else { return }
         registration?.cancel()
@@ -564,7 +590,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
         expireTicketIfNeeded()
         let available = diskReady && (operatorID.map(contacts.contains) ?? false)
         if available != operatorAvailable { operatorAvailable = available }
-        guard available, PushNotifications.enabled, canRequestPairing, ticketExpired,
+        guard !recoveringRegistration, available, PushNotifications.enabled, canRequestPairing, ticketExpired,
               let lease, lease.descriptor == standard?.relay,
               let profile = try? ProfileKey.load(),
               Invitation.digest(profile.publicKey.derRepresentation) == lease.profile else { return }
@@ -992,10 +1018,14 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
                 guard PushNotifications.enabled, lease?.device == record.device, lease?.epoch == record.epoch,
                       self.registrationTarget?.token == target.token else { return }
                 if unchanged, target.platform == "web",
-                   try await IOSRelayTransport.confirmation(record, token: token, requestID: nil) != nil {
+                   let until = try await IOSRelayTransport.confirmation(record, token: token, requestID: nil) {
                     try Task.checkCancellation()
                     guard PushNotifications.enabled, lease?.device == record.device, lease?.epoch == record.epoch,
                           self.registrationTarget?.token == target.token else { return }
+                    if var updated = lease, updated.until != until {
+                        updated.until = until
+                        try save(updated)
+                    }
                     finishRegistration(web: true)
                     return
                 }
