@@ -46,7 +46,7 @@ async function restoreBadge() {
 }
 function openOnLaunch() {
   if (!installed || localStorage.getItem('submarineConfigured') !== '1' || document.visibilityState !== 'visible') return;
-  restoreBadge().catch(() => showError('Не удалось обновить значок. Проверьте «Настройки» → «Уведомления» → «Submarine Push» → «Наклейки».'));
+  restoreBadge().catch(() => showError('Не удалось обновить значок. Проверьте «Настройки» → «Уведомления» → «Submarine» → «Наклейки».'));
   if (new URLSearchParams(location.search).get('call') === '1') showCall();
   openNative();
 }
@@ -67,9 +67,9 @@ function readCode(value) {
 let subscription;
 let pushManager;
 function permissionError(error, diagnostic = '') {
-  if (!installed) return 'Откройте Submarine Push с экрана «Домой». В iOS 26 при добавлении включите «Открыть как веб-приложение».';
+  if (!installed) return 'Откройте Submarine с экрана «Домой». В iOS 26 при добавлении включите «Открыть как веб-приложение».';
   if (Notification.permission === 'denied') {
-    return 'iOS отклонила запрос уведомлений. Откройте Настройки → Приложения → Submarine Push → Уведомления → Допуск уведомлений. Также проверьте общий раздел «Уведомления». Если пункта нет, удалите только иконку спутника, добавьте сайт заново как веб-приложение и повторите запрос.';
+    return 'iOS отклонила запрос уведомлений. Откройте Настройки → Приложения → Submarine → Уведомления → Допуск уведомлений. Также проверьте общий раздел «Уведомления». Если пункта нет, удалите только иконку спутника, добавьте сайт заново как веб-приложение и повторите запрос.';
   }
   if (Notification.permission === 'default') {
     return 'Разрешение ещё не получено. Нажмите кнопку снова и подтвердите системный запрос iOS. Если окно не появляется, проверьте, что спутник открыт как веб-приложение с экрана «Домой».';

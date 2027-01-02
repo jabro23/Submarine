@@ -1,7 +1,7 @@
 {
   "id": "./",
-  "name": "Submarine Push",
-  "short_name": "Submarine Push",
+  "name": "Submarine",
+  "short_name": "Submarine",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

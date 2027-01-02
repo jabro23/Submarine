@@ -95,7 +95,7 @@ node('subscribe').addEventListener('click', async () => {
     if (!registration) throw new Error('Подождите загрузки сервиса уведомлений.');
     // Request permission within the explicit button gesture.
     if (Notification.permission !== 'granted' && await Notification.requestPermission() !== 'granted') {
-      throw new Error('Разрешите уведомления для Submarine Push в настройках iOS.');
+      throw new Error('Разрешите уведомления для Submarine в настройках iOS.');
     }
     let subscription = await registration.pushManager.getSubscription();
     if (subscription && encode64(subscription.options.applicationServerKey) !== pair.publicKey) {
