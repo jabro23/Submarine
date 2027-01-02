@@ -18,6 +18,7 @@ private final class CleanupDisk {
     var folders: [String: [Entry]] = [:]
     var reads: [String: Int] = [:]
     var moved: [String] = []
+    var fileHashes: [String: String] = [:]
     var incomplete: String?
     var rejected: String?
     var status = 403
@@ -45,12 +46,17 @@ private final class CleanupDisk {
         precondition(path == root || path.hasPrefix(root + "/"))
         if request.httpMethod == "DELETE" {
             precondition(query.contains { $0.name == "permanently" && $0.value == "false" })
-            precondition(path.hasSuffix(".meta") && folders[path] != nil)
+            precondition((path.hasSuffix(".meta") && folders[path] != nil) ||
+                         (path.hasSuffix(".bin") && fileHashes[path] != nil))
             moved.append(path)
             if asynchronous { return try response(202, ["href": "https://cloud-api.yandex.net/v1/disk/operations/test"]) }
             return try response(204)
         }
         precondition(request.httpMethod == "GET")
+        if let hash = fileHashes[path] {
+            return try response(200, ["type": "file", "size": 11 * 1024 * 1024,
+                                      "modified": "2024-01-01T00:00:00Z", "revision": 7, "sha256": hash])
+        }
         let offset = Int(query.first { $0.name == "offset" }!.value!)!
         if offset == 0 {
             reads[path, default: 0] += 1
@@ -217,4 +223,39 @@ func checkPacketCleanup(store: ChatStore, own: String, peer: Invitation) async t
     try await wait()
     precondition(cleanup.result?.interruption != nil && disk.moved.isEmpty)
     print("PASS: incomplete responses, denied access, profile change, cancellation, retry and asynchronous trash confirmation.")
+
+    let document = OutgoingFile(name: "report.pdf", mime: "application/pdf",
+                                bytes: Data(repeating: 3, count: 10 * 1024 * 1024))
+    let message = ChatEvent(peer: peer.id, own: own, text: "", attachment: document.reference,
+                            date: Date(timeIntervalSince1970: 1_700_000_000))
+    try store.queue(message, file: document.bytes)
+    let row = try store.directOutbox(peer: peer.id, includingAttachments: true).first { $0.eventID == message.id }!
+    try store.uploaded(row, at: .now)
+    let delivered = try store.acknowledgeDiskReceipts(peer: peer.id, ids: [message.id])
+    precondition(delivered)
+    let path = root + "/" + message.id + ".bin"
+    disk.fileHashes[path] = String(repeating: "a", count: 64)
+    disk.asynchronous = false
+    func checkFiles(_ confirmed: [LargeDiskCopy]? = nil) async throws {
+        cleanup.checkFiles(account: account, own: own, store: store, api: api, confirmed: confirmed,
+                           current: { profile == own }, busy: { busy.contains($0) })
+        for _ in 0..<500 where cleanup.checkingFiles { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(!cleanup.checkingFiles)
+    }
+    try await checkFiles()
+    precondition(cleanup.files.count == 1 && disk.moved.isEmpty)
+    let offered = cleanup.files
+    cleanup.dismissFiles()
+    try await checkFiles(offered)
+    precondition(disk.moved.isEmpty)
+    try await checkFiles()
+    disk.fileHashes[path] = String(repeating: "b", count: 64)
+    try await checkFiles(cleanup.files)
+    precondition(disk.moved.isEmpty)
+    try await checkFiles()
+    try await checkFiles(cleanup.files)
+    precondition(disk.moved == [path])
+    let saved = try store.attachment(eventID: message.id, usePreviewCache: false)
+    precondition(saved == document.bytes && row.delivered && !row.pending)
+    print("PASS: large standalone file confirmation, dismissal, changed remote copy and local preservation.")
 }

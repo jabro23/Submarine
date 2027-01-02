@@ -15,6 +15,7 @@ struct DiskQuotaSettings: View {
     @State private var checking = false
     @State private var cleaning = false
     @State private var confirm = false
+    @State private var confirmLargeFiles = false
 
     init(cloud: CloudSession, authorizeQuota: @escaping () -> Void) {
         self.cloud = cloud
@@ -50,7 +51,7 @@ struct DiskQuotaSettings: View {
             Button("Найти и удалить повреждённые пакеты", systemImage: "trash", role: .destructive) {
                 cloud.startPacketCleanup()
             }
-            .disabled(packetCleanup.running || cleaning || !cloud.diskSignedIn)
+            .disabled(packetCleanup.running || packetCleanup.checkingFiles || cleaning || !cloud.diskSignedIn)
             if packetCleanup.running { ProgressView("Проверяем пакеты") }
             if let result = packetCleanup.result {
                 LabeledContent("Проверено пакетов", value: String(result.checked))
@@ -61,11 +62,29 @@ struct DiskQuotaSettings: View {
                     Text("Проверка завершена.").font(.footnote).foregroundStyle(.secondary)
                 }
             }
+            Button("Найти и удалить крупные файлы", systemImage: "doc.badge.magnifyingglass") {
+                cloud.checkLargeFiles()
+            }
+            .disabled(packetCleanup.running || packetCleanup.checkingFiles || cleaning || !cloud.diskSignedIn)
+            Text("За один проход можно переместить в корзину до четырёх отдельно отправленных документов от 10 МиБ. Копии должны быть старше 30 дней, доставлены и сохранены на устройстве.")
+                .font(.footnote).foregroundStyle(.secondary)
+            if packetCleanup.checkingFiles { ProgressView("Проверяем крупные файлы") }
+            if !packetCleanup.fileResult.isEmpty { Text(packetCleanup.fileResult).font(.footnote) }
+            if !packetCleanup.files.isEmpty {
+                Button("Показать найденные файлы") { confirmLargeFiles = true }
+            }
+        }
+        .onChange(of: packetCleanup.files) { _, files in confirmLargeFiles = !files.isEmpty }
+        .alert("Переместить крупные файлы в корзину?", isPresented: $confirmLargeFiles, presenting: packetCleanup.files) { files in
+            Button("Переместить в корзину", role: .destructive) { cloud.checkLargeFiles(confirmed: files) }
+            Button("Отмена", role: .cancel) { packetCleanup.dismissFiles() }
+        } message: { files in
+            Text(files.map { "\($0.file.name) · \(bytes(Int64($0.size)))" }.joined(separator: "\n"))
         }
         Section {
             Toggle("Освобождать место при заполнении Диска", isOn: $autoClean)
             Button("Удалить старые копии вложений", role: .destructive) { confirm = true }
-                .disabled(checking || cleaning || packetCleanup.running)
+                .disabled(checking || cleaning || packetCleanup.running || packetCleanup.checkingFiles)
             if cleaning { ProgressView("Проверяем доставленные вложения") }
             if !cleanupMessage.isEmpty { Text(cleanupMessage).font(.footnote) }
         } header: {

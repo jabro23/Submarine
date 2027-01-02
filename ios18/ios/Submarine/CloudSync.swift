@@ -682,6 +682,9 @@ final class DiskPacketCleanup: ObservableObject {
 
     @Published private(set) var result: Result?
     @Published private(set) var running = false
+    @Published private(set) var checkingFiles = false
+    @Published private(set) var files: [LargeDiskCopy] = []
+    @Published private(set) var fileResult = ""
     private var task: Task<Void, Never>?
 
     func start(account: DiskAccount, own: String, store: ChatStore, api: DiskAPI,
@@ -712,7 +715,47 @@ final class DiskPacketCleanup: ObservableObject {
         }
     }
 
-    func cancel() { task?.cancel() }
+    func checkFiles(account: DiskAccount, own: String, store: ChatStore, api: DiskAPI,
+                    confirmed: [LargeDiskCopy]?, current: @escaping @MainActor () -> Bool,
+                    busy: @escaping @MainActor (String) -> Bool) {
+        guard task == nil, current(), confirmed == nil || confirmed == files else { return }
+        files = []
+        fileResult = ""
+        checkingFiles = true
+        task = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.task = nil
+                self.checkingFiles = false
+            }
+            var moved = 0
+            do {
+                if let confirmed {
+                    for copy in confirmed {
+                        if try await api.trashLargeFile(copy, account: account, own: own, store: store,
+                                                       current: current, busy: busy) { moved += 1 }
+                    }
+                    self.fileResult = "Перемещено в корзину: \(moved) из \(confirmed.count)."
+                } else {
+                    let found = try await api.findLargeFiles(account: account, own: own, store: store,
+                                                             current: current, busy: busy)
+                    guard current(), !Task.isCancelled else { throw CancellationError() }
+                    self.files = found
+                    if found.isEmpty { self.fileResult = "Подходящих крупных файлов не найдено." }
+                }
+            } catch {
+                let detail = Task.isCancelled || error is CancellationError ? "" : " " + error.localizedDescription
+                self.fileResult = "Проверка прервана. Перемещено в корзину: \(moved)." + detail
+            }
+        }
+    }
+
+    func dismissFiles() { files = [] }
+
+    func cancel() {
+        task?.cancel()
+        dismissFiles()
+    }
 }
 
 @MainActor
@@ -1188,15 +1231,25 @@ final class CloudSession: ObservableObject {
     func startPacketCleanup() {
         guard diskSignedIn, let account, let own = identityID, let store else { return }
         packetCleanup.start(account: account, own: own, store: store, api: DiskAPI(token: account.token),
-                            current: { [weak self] in
+                            current: cleanupProfile(account, own, store), busy: packetBusy)
+    }
+
+    func checkLargeFiles(confirmed: [LargeDiskCopy]? = nil) {
+        guard diskSignedIn, let account, let own = identityID, let store else { return }
+        packetCleanup.checkFiles(account: account, own: own, store: store, api: DiskAPI(token: account.token),
+                                 confirmed: confirmed, current: cleanupProfile(account, own, store), busy: packetBusy)
+    }
+
+    private func cleanupProfile(_ account: DiskAccount, _ own: String, _ store: ChatStore) -> @MainActor () -> Bool {
+        { [weak self] in
             guard let self else { return false }
             return self.diskSignedIn && self.account == account && self.identityID == own && self.store === store
                 && !UserDefaults.standard.bool(forKey: "profileSignedOut")
-        }, busy: { [weak self] id in
-            guard let self else { return true }
-            return self.diskSending.contains(id) || self.sync?.isUploadingPacket(id) == true
-                || DirectRouteArbiter.shared.active(id)
-        })
+        }
+    }
+
+    private func packetBusy(_ id: String) -> Bool {
+        diskSending.contains(id) || sync?.isUploadingPacket(id) == true || DirectRouteArbiter.shared.active(id)
     }
 
     private func rebuildSync() {

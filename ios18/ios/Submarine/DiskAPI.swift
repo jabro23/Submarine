@@ -122,6 +122,21 @@ extension CloudMailbox {
     }
 }
 
+struct DiskFileID: Equatable, Sendable {
+    let peer: String
+    let event: String
+    let object: String
+    let name: String
+}
+
+struct LargeDiskCopy: Equatable, Sendable {
+    let file: DiskFileID
+    let size: Int
+    let modified: String
+    let revision: Int64?
+    let sha256: String
+}
+
 actor DiskAPI: CloudMailbox, AttachmentArchiveStorage {
     private struct Resource: Decodable {
         let href: String?
@@ -442,6 +457,53 @@ actor DiskAPI: CloudMailbox, AttachmentArchiveStorage {
                 await progress(true)
             }
         }
+    }
+
+    private func filePath(account: DiskAccount, own: String, file: DiskFileID) throws -> String {
+        guard Self.validAppPath(account.path), account.token == token, ChatEvent.validID(file.object),
+              !file.object.hasPrefix("00000000-") else { throw ImportError.invalid }
+        let mailbox = CloudPayload.mailbox(sender: own, recipient: file.peer)
+        return account.path + "/" + mailbox + "/" + file.object + ".bin"
+    }
+
+    private func largeCopy(account: DiskAccount, own: String, file: DiskFileID) async throws -> LargeDiskCopy? {
+        let path = try filePath(account: account, own: own, file: file)
+        let item: Resource
+        do {
+            item = try await request("GET", "/resources", [
+                "path": path, "fields": "type,size,sha256,modified,revision"
+            ])
+        } catch let error as DiskError where error.status == 404 { return nil }
+        guard item.httpStatus == 200, item.type == "file", let size = item.size,
+              (10 * 1024 * 1024...CloudCrypto.maxEnvelope).contains(size),
+              let hash = item.sha256, AttachmentArchiveRecord.validHash(hash),
+              let modified = item.modified, Self.oldEnough(modified, before: Date().addingTimeInterval(-30 * 86400))
+        else { return nil }
+        return LargeDiskCopy(file: file, size: size, modified: modified, revision: item.revision, sha256: hash)
+    }
+
+    func findLargeFiles(account: DiskAccount, own: String, store: ChatStore,
+                        current: @MainActor () -> Bool, busy: @MainActor (String) -> Bool) async throws -> [LargeDiskCopy] {
+        var matches: [LargeDiskCopy] = []
+        for file in try await store.largeDiskFiles(own: own) {
+            guard await current() else { throw CancellationError() }
+            guard !(await busy(file.event)), let copy = try await largeCopy(account: account, own: own, file: file) else { continue }
+            matches.append(copy)
+            if matches.count == 4 { break }
+        }
+        return matches
+    }
+
+    func trashLargeFile(_ copy: LargeDiskCopy, account: DiskAccount, own: String, store: ChatStore,
+                        current: @MainActor () -> Bool, busy: @MainActor (String) -> Bool) async throws -> Bool {
+        guard await current() else { throw CancellationError() }
+        guard try await store.largeDiskFiles(own: own, eventID: copy.file.event).contains(copy.file),
+              !(await busy(copy.file.event)),
+              try await largeCopy(account: account, own: own, file: copy.file) == copy else { return false }
+        guard await current() else { throw CancellationError() }
+        guard !(await busy(copy.file.event)) else { return false }
+        try await movePacketToTrash(filePath(account: account, own: own, file: copy.file))
+        return true
     }
 
     private func movePacketToTrash(_ path: String) async throws {

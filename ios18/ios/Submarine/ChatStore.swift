@@ -1417,18 +1417,25 @@ final class ChatStore {
         return true
     }
 
-    func diskCleanupCandidates(own: String, now: Date) throws -> [ChatRecord] {
+    func diskCleanupCandidates(own: String, now: Date, largeFilesOnly: Bool = false,
+                               eventID: String? = nil) throws -> [ChatRecord] {
         let query = FetchDescriptor<ChatRecord>(predicate: #Predicate {
             $0.outgoing && $0.delivered && !$0.pending && $0.encryptedAttachment != nil
         }, sortBy: [SortDescriptor(\.ordinal)])
         let cutoff = Int64(now.timeIntervalSince1970 * 1000) - 30 * 24 * 60 * 60 * 1000
         var matches: [ChatRecord] = []
         for row in try context.fetch(query) where row.diskCopyPruned != true {
+            if let eventID, row.eventID != eventID { continue }
             let event = try decode(row)
             guard event.kind == "MESSAGE", event.origin == own, event.timestamp > 0, event.timestamp <= cutoff,
                   let file = event.attachment, file.mime != "application/x-submarine-link-preview",
                   event.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   event.quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, event.replyTo == nil else { continue }
+            if largeFilesOnly {
+                guard (1...16).contains(row.attempt), row.peer != Self.savedPeer,
+                      file.size >= 10 * 1024 * 1024, !file.isVisualPreview, !file.isGIF,
+                      !file.mime.lowercased().hasPrefix("audio/") else { continue }
+            }
             let changes = try messages(peer: row.peer, messageID: row.messageID, outgoing: true)
             let edited = try changes.contains { try decode($0).kind == "EDIT" }
             if edited { continue }
@@ -1438,6 +1445,20 @@ final class ChatStore {
             if matches.count == 12 { break }
         }
         return matches
+    }
+
+    func largeDiskFiles(own: String, eventID: String? = nil) throws -> [DiskFileID] {
+        let peers = try packetCleanupPeers(own: own)
+        let rows = try diskCleanupCandidates(own: own, now: .now, largeFilesOnly: true, eventID: eventID)
+        var files: [DiskFileID] = []
+        for row in rows where peers.contains(row.peer) {
+            guard let file = try decode(row).attachment else { continue }
+            for attempt in 0..<row.attempt {
+                let id = attempt == 0 ? row.eventID : CloudPayload.stableID("retry:\(row.eventID):\(attempt)")
+                files.append(DiskFileID(peer: row.peer, event: row.eventID, object: id, name: file.name))
+            }
+        }
+        return files
     }
 
     // Only delete transport packets whose removal is already confirmed by the recipients.
