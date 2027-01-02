@@ -1540,10 +1540,16 @@ struct ChatRecovery {
         precondition(marks("webrtc")[rowID]?.routes == ["webrtc"] && markBuilds == 2)
         var circleLookups = 0
         for _ in 0..<100 {
-            let id = cache.newestCircle(for: lastPage) { circleLookups += 1; return nil }
+            let id = cache.newestCircle(for: lastPage) {
+                circleLookups += 1
+                return nil
+            }
             precondition(id == nil)
         }
-        let changedCircle = cache.newestCircle(for: receivedAlbum) { circleLookups += 1; return rowID }
+        let changedCircle = cache.newestCircle(for: receivedAlbum) {
+            circleLookups += 1
+            return rowID
+        }
         precondition(changedCircle == rowID && circleLookups == 2)
         print("PASS: scroll reuses album rows and changes invalidate the cache.")
         let groupTimeline = AlbumHistoryRow<GroupMessage>.grouped(receivedAlbum, album: \.albumKey, position: { Int64($0.line.album!.position) })
