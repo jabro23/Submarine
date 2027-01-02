@@ -20,6 +20,7 @@ private final class CleanupDisk {
     var moved: [String] = []
     var incomplete: String?
     var rejected: String?
+    var status = 403
     var asynchronous = false
     var operationStatus = "success"
     var beforeRead: ((String) async throws -> Void)?
@@ -55,7 +56,7 @@ private final class CleanupDisk {
             reads[path, default: 0] += 1
             try await beforeRead?(path)
         }
-        if path == rejected { return try response(403) }
+        if path == rejected { return try response(status) }
         guard let entries = folders[path] else { return try response(404) }
         let limit = 2
         let page = entries.dropFirst(offset).prefix(limit)
@@ -63,7 +64,7 @@ private final class CleanupDisk {
             "total": entries.count + (path == incomplete ? 1 : 0), "offset": offset,
             "limit": limit, "items": page.map(\.fields)
         ]
-        return try response(200, ["type": "dir", "modified": Entry("").modified!, "revision": 7, "_embedded": embedded])
+        return try response(200, ["type": "dir", "modified": Entry(name: "").modified!, "revision": 7, "_embedded": embedded])
     }
 }
 
@@ -196,5 +197,24 @@ func checkPacketCleanup(store: ChatStore, own: String, peer: Invitation) async t
     start()
     try await wait()
     precondition(cleanup.result?.moved == 1 && cleanup.result?.interruption == nil)
+    disk.moved = []
+    disk.rejected = target
+    disk.status = 404
+    start()
+    try await wait()
+    precondition(cleanup.result?.checked == 0 && disk.moved.isEmpty)
+    disk.rejected = nil
+    disk.beforeRead = { path in
+        if path == target { throw URLError(.timedOut) }
+    }
+    start()
+    try await wait()
+    precondition(cleanup.result?.interruption != nil && disk.moved.isEmpty)
+    disk.beforeRead = nil
+    disk.rejected = target
+    disk.status = 429
+    start()
+    try await wait()
+    precondition(cleanup.result?.interruption != nil && disk.moved.isEmpty)
     print("PASS: incomplete responses, denied access, profile change, cancellation, retry and asynchronous trash confirmation.")
 }
