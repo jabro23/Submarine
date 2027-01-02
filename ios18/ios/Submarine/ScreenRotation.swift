@@ -15,6 +15,7 @@ final class SubmarineAppDelegate: NSObject, UIApplicationDelegate, UNUserNotific
                                             withCompletionHandler completion: @escaping (UNNotificationPresentationOptions) -> Void) {
         let content = notification.request.content
         let isMessage = content.userInfo[PushNotifications.messageNotificationKey] as? Bool == true
+        let chat = PushNotifications.chat(from: content.userInfo)
         let hasChat = content.userInfo["submarine_chat"] != nil
         let isRedacted = content.userInfo[NotificationPrivacy.privateKey] as? Bool == true
         let includesPreview = content.userInfo[NotificationPrivacy.previewIncludedKey] as? Bool ?? isMessage
@@ -23,6 +24,10 @@ final class SubmarineAppDelegate: NSObject, UIApplicationDelegate, UNUserNotific
         Task { @MainActor in
             if hasChat && !isRedacted && (NotificationPrivacy.hidesDetails || (includesPreview && !NotificationPrivacy.showsPreviews)) {
                 center.removeDeliveredNotifications(withIdentifiers: [identifier])
+                completion([])
+                return
+            }
+            if isMessage, let chat, PushNotifications.shared.suppressVisibleMessage(chat) {
                 completion([])
                 return
             }

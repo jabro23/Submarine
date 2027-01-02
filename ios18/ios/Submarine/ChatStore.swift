@@ -305,6 +305,16 @@ final class ConversationTimelineCache<Message: Identifiable & Equatable> where M
     private var previous: [Message]?
     private var cached: [AlbumHistoryRow<Message>] = []
     private var cachedMarks: (grouping: Bool, eachTime: Bool, values: [String: HistorySeries.Mark])?
+    private var cachedCircle: (messages: [Message], id: String?)?
+
+    func invalidateMarks() { cachedMarks = nil }
+
+    func newestCircle(for messages: [Message], find: () -> String?) -> String? {
+        if let cachedCircle, cachedCircle.messages == messages { return cachedCircle.id }
+        let id = find()
+        cachedCircle = (messages, id)
+        return id
+    }
 
     func marks(grouping: Bool, eachTime: Bool, build: () -> [HistorySeries]) -> [String: HistorySeries.Mark] {
         if let cachedMarks, cachedMarks.grouping == grouping, cachedMarks.eachTime == eachTime {

@@ -303,7 +303,6 @@ struct ChatView: View {
     @State private var resumeSavedOnExit = false
     @State private var positionBookmark: ConversationResume.Bookmark?
     @State private var atChatEnd = true
-    @State private var historyFade: CGFloat = 0
     @State private var historyTailVisible = false
     @State private var atExactChatEnd = true
     @State private var followingEnd = true
@@ -979,7 +978,7 @@ struct ChatView: View {
         let reactionTokens = Dictionary(reactionTargets.map { ($0.id, $0.reaction) }, uniquingKeysWith: { first, _ in first })
         let historyEnd = "conversation/history/end"
         let rows = timelineRows
-        let hasCircles = lines.contains { !$0.deleted && $0.attachment?.isVideoCircle == true }
+        let hasCircles = latestCircleID != nil
         let byID = timelineCache.marks(grouping: bubbleStyle == "grouped", eachTime: showEachTime) {
             rows.map { row in
                 let item = row.items[0]
@@ -1021,9 +1020,14 @@ struct ChatView: View {
                         .accessibilityHidden(true)
                         .id(historyEnd)
                 }
+                .coordinateSpace(name: rowVisibility.coordinateSpace)
             }
             .scrollPosition($historyPosition, anchor: followingEnd ? .bottom : .top)
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, value in rowVisibility.scrollY = value }
+            .onScrollGeometryChange(for: CGPoint.self) { geometry in
+                CGPoint(x: geometry.contentInsets.top, y: geometry.contentOffset.y)
+            } action: { _, value in
+                rowVisibility.updateScroll(offset: value.y, topInset: value.x)
+            }
         .onChange(of: incomingTransfers.completed[contact.fingerprint]) { _, targets in
             for target in targets ?? [] where rowVisibility.visible.contains(target.id) {
                 incomingTransfers.seen(chat: contact.fingerprint, id: target.id)
@@ -1062,8 +1066,8 @@ struct ChatView: View {
                 do { try await Task.sleep(for: .milliseconds(70)) } catch { return }
                 reader.scrollTo(target, anchor: .top)
                 do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-                if let offset = bookmark.viewportOffset, let frame = rowVisibility.rowFrames[target] {
-                    historyPosition.scrollTo(y: max(0, rowVisibility.scrollY + frame.minY - CGFloat(offset)))
+                if let offset = bookmark.viewportOffset, let y = rowVisibility.scrollTarget(id: target, viewportOffset: offset) {
+                    historyPosition.scrollTo(y: y)
                     do { try await Task.sleep(for: .milliseconds(70)) } catch { return }
                 }
                 positionBookmark = .init(message: destination.id, position: destination.ordinal, viewportOffset: bookmark.viewportOffset)
@@ -1086,6 +1090,7 @@ struct ChatView: View {
                 if !atExactChatEnd { endJump.request(verifyAfterLayout: true) }
             }
             .onScrollPhaseChange { previousPhase, phase, context in
+                rowVisibility.setScrolling(phase != .idle)
                 scrollingHistory = phase != .idle
                 circleScrollInProgress = phase == .interacting || phase == .decelerating
                 if phase == .idle, historyRefreshPending {
@@ -1107,17 +1112,10 @@ struct ChatView: View {
                     } else { captureHistoryPosition() }
                 }
             }
-            .onScrollGeometryChange(for: ConversationEndLayout.self) { geometry in
-                ConversationEndLayout(geometry, nearby: 48)
-            } action: { _, current in
-                let fade = followingEnd && (!scrollingHistory || endJump.interruptsScroll) ? 0 : current.fade
-                if historyFade != fade { historyFade = fade }
-                if atChatEnd != current.nearEnd { atChatEnd = current.nearEnd }
-                if atExactChatEnd != current.atEnd { atExactChatEnd = current.atEnd }
-                if historyCanScroll != current.canScroll { historyCanScroll = current.canScroll }
-            }
-            .oceanScrollBottomFade(depth: layout.fadeDepth * historyFade)
-            .animation(reduceMotion || scrollingHistory ? nil : .easeOut(duration: 0.34), value: historyFade)
+            .observeConversationEnd(depth: layout.fadeDepth, nearby: 48,
+                                    pinned: followingEnd && (!scrollingHistory || endJump.interruptsScroll),
+                                    scrolling: scrollingHistory, nearEnd: $atChatEnd,
+                                    atEnd: $atExactChatEnd, canScroll: $historyCanScroll)
             // Lay out the rows and apply the saved offset before drawing the history.
             .opacity(pendingBookmark == nil ? 1 : 0)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: pendingBookmark == nil)
@@ -1567,10 +1565,13 @@ struct ChatView: View {
         }
     }
 
-    private var newestCirclePreview: String? {
-        guard atChatEnd else { return nil }
-        return lines.first { !$0.deleted && $0.attachment?.isVideoCircle == true }?.id
+    private var latestCircleID: String? {
+        timelineCache.newestCircle(for: lines) {
+            lines.first { !$0.deleted && $0.attachment?.isVideoCircle == true }?.id
+        }
     }
+
+    private var newestCirclePreview: String? { atChatEnd ? latestCircleID : nil }
 
     private var canPreviewCircles: Bool {
         expandedCircle == nil && !voicePlayback.playing && !recordingCircle && circleHold == nil

@@ -742,6 +742,14 @@ struct Home: View {
         }
     }
 
+    private var visibleMessageChats: Set<String> {
+        guard scenePhase == .active, !showSettings, !showsCallScreen, listSheet == nil,
+              renaming == nil, removing == nil, publicGroupPreview == nil, publicContactPreview == nil,
+              pending == nil, widgetMacro == nil, error.isEmpty else { return [] }
+        if let chat = landscape ? selectedConversation : compactDetail { return [chat.id] }
+        return visibleChatIDs
+    }
+
     private var presentedScene: some View {
         sceneWithCalls
         .sheet(item: $listSheet, onDismiss: importSubmitted) { sheet in
@@ -801,6 +809,7 @@ struct Home: View {
             }
         }
         .onDisappear {
+            push.visibleMessageChats = []
             if UserDefaults.standard.bool(forKey: "profileSignedOut") {
                 cloud.packetCleanup.cancel()
                 network.stop()
@@ -851,7 +860,13 @@ struct Home: View {
                 push.openChat = nil
             }
         }
-        .onAppear { configureMessageSync() }
+        .onChange(of: visibleMessageChats, initial: true) { _, chats in
+            push.visibleMessageChats = chats
+        }
+        .onAppear {
+            push.visibleMessageChats = visibleMessageChats
+            configureMessageSync()
+        }
         .onChange(of: unreadWaterActive, initial: true) { _, active in unreadMotion.setActive(active) }
         .onDisappear { unreadMotion.setActive(false) }
         .task(id: scenePhase) {
@@ -1123,7 +1138,7 @@ struct Home: View {
         let age = Date().timeIntervalSince1970 - Double(event.timestamp) / 1000
         guard settings.object(forKey: "messageNotifications") as? Bool ?? true,
               (-15...180).contains(age),
-              UIApplication.shared.applicationState != .active || selectedConversation?.id != peer || showSettings,
+              !push.suppressVisibleMessage(peer),
               let contact = contacts.first(where: { $0.fingerprint == peer }), contact.notificationsMuted != true else { return }
         var body = "Новое сообщение"
         if NotificationPrivacy.showsPreviews {
@@ -1148,16 +1163,19 @@ struct Home: View {
     private func notifyGroup(_ note: GroupNotification) {
         let group = note.group
         let settings = UserDefaults.standard
-        guard settings.object(forKey: "messageNotifications") as? Bool ?? true,
-              UIApplication.shared.applicationState != .active || selectedConversation?.id != group.id || showSettings else { return }
+        guard settings.object(forKey: "messageNotifications") as? Bool ?? true, !group.muted else { return }
         let body: String
         if let line = note.line {
+            guard !push.suppressVisibleMessage(group.id) else { return }
             let age = Date().timeIntervalSince1970 - Double(line.time) / 1000
             guard (-15...180).contains(age) else { return }
             if NotificationPrivacy.showsPreviews, let snippet = line.text.isEmpty ? line.attachment?.notificationName : String(line.text.prefix(140)) {
                 body = line.name + " · " + snippet
             } else { body = "Новое сообщение" }
-        } else { body = "Приглашение в группу" }
+        } else {
+            guard UIApplication.shared.applicationState != .active || selectedConversation?.id != group.id || showSettings else { return }
+            body = "Приглашение в группу"
+        }
         postNotification(id: note.eventID, title: group.title, body: body, peer: group.id,
                          sound: group.soundMuted != true, isMessage: note.line != nil,
                          includesPreview: note.line != nil && body != "Новое сообщение")

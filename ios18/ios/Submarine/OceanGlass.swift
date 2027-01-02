@@ -759,19 +759,44 @@ struct ConversationJumpButtons: View {
 
 @Observable
 final class ConversationRowVisibility {
+    let coordinateSpace = UUID()
     @ObservationIgnored private(set) var visible = Set<String>()
-    @ObservationIgnored var rowFrames: [String: CGRect] = [:]
-    @ObservationIgnored var scrollY: CGFloat = 0
+    @ObservationIgnored fileprivate var rowFrames: [String: CGRect] = [:]
+    @ObservationIgnored private var offset: CGFloat = 0
+    @ObservationIgnored private var topInset: CGFloat = 0
+    @ObservationIgnored private var scrolling = false
+    @ObservationIgnored private var needsRefresh = false
     private var reactionRevision = 0
+
+    func setScrolling(_ value: Bool) {
+        scrolling = value
+        if !scrolling && needsRefresh {
+            needsRefresh = false
+            reactionRevision &+= 1
+        }
+    }
 
     func setVisible(_ isVisible: Bool, id: String, hasPendingReaction: Bool) {
         let changed = isVisible ? visible.insert(id).inserted : visible.remove(id) != nil
-        if changed && hasPendingReaction { reactionRevision &+= 1 }
+        guard changed && hasPendingReaction else { return }
+        if scrolling { needsRefresh = true }
+        else { reactionRevision &+= 1 }
+    }
+
+    func updateScroll(offset: CGFloat, topInset: CGFloat) {
+        self.offset = offset
+        self.topInset = topInset
+    }
+
+    func scrollTarget(id: String, viewportOffset: Double) -> CGFloat? {
+        rowFrames[id].map { max(0, $0.minY + topInset - CGFloat(viewportOffset)) }
     }
 
     func leadingRow(header: CGFloat) -> (String, CGRect)? {
-        rowFrames.filter { $0.value.height > 0 && $0.value.maxY > header }
-            .min { $0.value.minY < $1.value.minY }
+        let edge = header + offset
+        guard let row = rowFrames.lazy.filter({ $0.value.height > 0 && $0.value.maxY > edge })
+            .min(by: { $0.value.minY < $1.value.minY }) else { return nil }
+        return (row.key, row.value.offsetBy(dx: 0, dy: -offset))
     }
 
     func containsForReaction(_ id: String) -> Bool {
@@ -782,8 +807,10 @@ final class ConversationRowVisibility {
 
 extension View {
     func trackHistoryPosition(id: String, tracker: ConversationRowVisibility) -> some View {
-        self.onGeometryChange(for: CGRect.self) { geometry in
-            geometry.frame(in: .scrollView(axis: .vertical))
+        // Content coordinates stay stable while the viewport moves.
+        let space = tracker.coordinateSpace
+        return self.onGeometryChange(for: CGRect.self) { geometry in
+            geometry.frame(in: .named(space))
         } action: { frame in
             tracker.rowFrames[id] = frame
         }
@@ -1334,20 +1361,54 @@ struct ConversationEndJump: Equatable {
     }
 }
 
-struct ConversationEndLayout: Equatable {
-    let endOffset: CGFloat
+private struct ConversationEndLayout: Equatable {
     let fade: CGFloat
     let atEnd: Bool
     let nearEnd: Bool
     let canScroll: Bool
 
     init(_ geometry: ScrollGeometry, nearby: CGFloat) {
-        endOffset = geometry.conversationEndOffset
+        let endOffset = geometry.conversationEndOffset
         let distance = endOffset - geometry.contentOffset.y
         fade = min(1, max(0, distance / 96))
         canScroll = endOffset + geometry.contentInsets.top > 2
         atEnd = !canScroll || distance <= 2
         nearEnd = !canScroll || distance <= nearby
+    }
+}
+
+private struct ConversationEndObserver: ViewModifier {
+    let depth: CGFloat
+    let nearby: CGFloat
+    let pinned: Bool
+    let scrolling: Bool
+    @Binding var nearEnd: Bool
+    @Binding var atEnd: Bool
+    @Binding var canScroll: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var fade: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        let amount = pinned ? 0 : fade
+        content
+            .onScrollGeometryChange(for: ConversationEndLayout.self) {
+                ConversationEndLayout($0, nearby: nearby)
+            } action: { _, current in
+                if fade != current.fade { fade = current.fade }
+                if nearEnd != current.nearEnd { nearEnd = current.nearEnd }
+                if atEnd != current.atEnd { atEnd = current.atEnd }
+                if canScroll != current.canScroll { canScroll = current.canScroll }
+            }
+            .oceanScrollBottomFade(depth: depth * amount)
+            .animation(reduceMotion || scrolling ? nil : .easeOut(duration: 0.34), value: amount)
+    }
+}
+
+extension View {
+    func observeConversationEnd(depth: CGFloat, nearby: CGFloat, pinned: Bool, scrolling: Bool,
+                                nearEnd: Binding<Bool>, atEnd: Binding<Bool>, canScroll: Binding<Bool>) -> some View {
+        modifier(ConversationEndObserver(depth: depth, nearby: nearby, pinned: pinned, scrolling: scrolling,
+                                         nearEnd: nearEnd, atEnd: atEnd, canScroll: canScroll))
     }
 }
 

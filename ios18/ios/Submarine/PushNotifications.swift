@@ -92,6 +92,7 @@ final class PushNotifications: ObservableObject {
     }
     nonisolated static let refreshID = "app.submarine.refresh"
     nonisolated static let foregroundMessageBannersKey = "foregroundMessageBanners"
+    nonisolated static let hideVisibleMessagesKey = "hideVisibleMessageNotifications"
     nonisolated static let messageNotificationKey = "submarine_is_message"
     private static let preference = "remoteWakeEnabled"
 
@@ -106,6 +107,15 @@ final class PushNotifications: ObservableObject {
     @Published private(set) var lastDiskCheck: Date?
     @Published private(set) var checkingDisk = false
     @Published var openChat: String?
+    // Transient screen state, shared with the notification delegate at presentation time.
+    var visibleMessageChats = Set<String>()
+
+    func suppressVisibleMessage(_ chat: String) -> Bool {
+        guard UIApplication.shared.applicationState == .active, !NotificationPrivacy.hidesDetails else { return false }
+        let enabled = UserDefaults.standard.object(forKey: Self.hideVisibleMessagesKey) as? Bool ?? true
+        return enabled && visibleMessageChats.contains(chat)
+    }
+
     var refresh: (() async -> UIBackgroundFetchResult)?
     var hostingMaintenanceNeeded: (() -> Bool)?
     var refreshHosting: (() async -> Void)?
@@ -400,6 +410,7 @@ struct PushNotificationSettings: View {
     @AppStorage("messageNotifications") private var messages = true
     @AppStorage("showTransportNotices") private var showTransportNotices = false
     @AppStorage(PushNotifications.foregroundMessageBannersKey) private var foregroundBanners = true
+    @AppStorage(PushNotifications.hideVisibleMessagesKey) private var hideVisibleMessages = true
     @AppStorage("callNotifications") private var calls = true
 
     private var needsCompanion: Bool {
@@ -438,6 +449,10 @@ struct PushNotificationSettings: View {
                     Toggle("Показывать уведомления о способе доставки", isOn: $showTransportNotices)
                     Toggle("Баннеры сообщений в открытом приложении", isOn: $foregroundBanners)
                         .disabled(!messages)
+                    Toggle("Скрывать уведомления видимых чатов", isOn: $hideVisibleMessages)
+                        .disabled(!messages)
+                    Text("В списке чатов сообщения на видимых карточках приходят без баннера и звука. В открытом диалоге уведомления из других чатов продолжают приходить.")
+                        .font(.footnote).foregroundStyle(.secondary)
                     Toggle("Входящие и пропущенные звонки", isOn: $calls)
                 }
                 if push.permission == .denied {

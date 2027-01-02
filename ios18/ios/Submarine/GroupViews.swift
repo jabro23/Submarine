@@ -158,7 +158,6 @@ struct GroupChatView: View {
     @State private var timelineCache = ConversationTimelineCache<GroupMessage>()
     @State private var scrollingHistory = false
     @State private var atChatEnd = true
-    @State private var historyFade: CGFloat = 0
     @State private var historyTailVisible = false
     @State private var atExactChatEnd = true
     @State private var followingEnd = true
@@ -961,12 +960,13 @@ struct GroupChatView: View {
     private func history(layout: ConversationHistoryLayout) -> some View {
         let reactionTokens = Dictionary(reactionTargets.map { ($0.id, $0.reaction) }, uniquingKeysWith: { first, _ in first })
         let rows = timelineRows
-        let marks = HistorySeries.marks(rows.map { row in
-            let item = row.items[0]
-            return HistorySeries(author: item.deleted || item.line.system == true || row.items.count > 1 ? nil : item.line.author,
-                                 time: item.line.time, forwarded: false, routes: groupDeliveryRoutes(item))
-        }, grouping: bubbleStyle == "grouped", eachTime: showEachTime)
-        let byID = Dictionary(uniqueKeysWithValues: zip(rows.map(\.id), marks))
+        let byID = timelineCache.marks(grouping: bubbleStyle == "grouped", eachTime: showEachTime) {
+            rows.map { row in
+                let item = row.items[0]
+                return HistorySeries(author: item.deleted || item.line.system == true || row.items.count > 1 ? nil : item.line.author,
+                                     time: item.line.time, forwarded: false, routes: groupDeliveryRoutes(item))
+            }
+        }
         let historyEnd = "group/history/end"
         return ScrollViewReader { reader in
             ScrollView {
@@ -1012,9 +1012,14 @@ struct GroupChatView: View {
                     .accessibilityHidden(true)
                     .id(historyEnd)
                 }
+                .coordinateSpace(name: rowVisibility.coordinateSpace)
             }
             .scrollPosition($groupScroll, anchor: followingEnd ? .bottom : .top)
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, value in rowVisibility.scrollY = value }
+            .onScrollGeometryChange(for: CGPoint.self) { geometry in
+                CGPoint(x: geometry.contentInsets.top, y: geometry.contentOffset.y)
+            } action: { _, value in
+                rowVisibility.updateScroll(offset: value.y, topInset: value.x)
+            }
             .onChange(of: incomingTransfers.completed[id]) { _, targets in
                 for target in targets ?? [] where rowVisibility.visible.contains(target.id) {
                     incomingTransfers.seen(chat: id, id: target.id)
@@ -1038,8 +1043,8 @@ struct GroupChatView: View {
                 do { try await Task.sleep(for: .milliseconds(70)) } catch { return }
                 groupScroll.scrollTo(id: target, anchor: .top)
                 do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-                if let offset = bookmark.viewportOffset, let frame = rowVisibility.rowFrames[target] {
-                    groupScroll.scrollTo(y: max(0, rowVisibility.scrollY + frame.minY - CGFloat(offset)))
+                if let offset = bookmark.viewportOffset, let y = rowVisibility.scrollTarget(id: target, viewportOffset: offset) {
+                    groupScroll.scrollTo(y: y)
                     do { try await Task.sleep(for: .milliseconds(70)) } catch { return }
                 }
                 positionBookmark = .init(message: destination.id, position: destination.line.time, viewportOffset: bookmark.viewportOffset)
@@ -1067,6 +1072,7 @@ struct GroupChatView: View {
                 if !atExactChatEnd { endJump.request(verifyAfterLayout: true) }
             }
             .onScrollPhaseChange { previousPhase, phase, context in
+                rowVisibility.setScrolling(phase != .idle)
                 scrollingHistory = phase != .idle
                 circleScrollInProgress = phase == .interacting || phase == .decelerating
                 if phase == .idle, historyRefreshPending {
@@ -1088,15 +1094,6 @@ struct GroupChatView: View {
                     captureHistoryPosition()
                 }
             }
-            .onScrollGeometryChange(for: ConversationEndLayout.self) { geometry in
-                ConversationEndLayout(geometry, nearby: 56)
-            } action: { _, current in
-                let fade = followingEnd && (!scrollingHistory || endJump.interruptsScroll) ? 0 : current.fade
-                if historyFade != fade { historyFade = fade }
-                if atChatEnd != current.nearEnd { atChatEnd = current.nearEnd }
-                if atExactChatEnd != current.atEnd { atExactChatEnd = current.atEnd }
-                if historyCanScroll != current.canScroll { historyCanScroll = current.canScroll }
-            }
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(.bottom, for: .alignment)
             .defaultScrollAnchor(followingEnd ? .bottom : nil, for: .sizeChanges)
@@ -1106,8 +1103,10 @@ struct GroupChatView: View {
                     endJump.request()
                 }
             }
-            .oceanScrollBottomFade(depth: layout.fadeDepth * historyFade)
-            .animation(reduceMotion || scrollingHistory ? nil : .easeOut(duration: 0.34), value: historyFade)
+            .observeConversationEnd(depth: layout.fadeDepth, nearby: 56,
+                                    pinned: followingEnd && (!scrollingHistory || endJump.interruptsScroll),
+                                    scrolling: scrollingHistory, nearEnd: $atChatEnd,
+                                    atEnd: $atExactChatEnd, canScroll: $historyCanScroll)
         }
     }
 
@@ -1318,7 +1317,9 @@ struct GroupChatView: View {
 
     private var newestCirclePreview: String? {
         guard atChatEnd else { return nil }
-        return messages.last { !$0.deleted && $0.line.attachment?.isVideoCircle == true }?.id
+        return timelineCache.newestCircle(for: messages) {
+            messages.last { !$0.deleted && $0.line.attachment?.isVideoCircle == true }?.id
+        }
     }
 
     private var canPreviewCircles: Bool {
@@ -1728,6 +1729,7 @@ struct GroupChatView: View {
     private func refreshDeliveryPackets() {
         let own = messages.filter { $0.line.author == cloud.identityID }.map(\.id)
         if let updated = try? cloud.store?.groupDeliveryPackets(id, messages: own), updated != deliveryPackets {
+            timelineCache.invalidateMarks()
             deliveryPackets = updated
         }
     }

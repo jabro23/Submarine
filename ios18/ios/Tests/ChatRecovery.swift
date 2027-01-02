@@ -1523,6 +1523,28 @@ struct ChatRecovery {
             }
         }
         precondition(builds == 2)
+        var markBuilds = 0
+        func marks(_ route: String) -> [String: HistorySeries.Mark] {
+            cache.marks(grouping: true, eachTime: false) {
+                markBuilds += 1
+                return [.init(author: "peer", time: 1, forwarded: false, routes: [route])]
+            }
+        }
+        let lastPage = Array(receivedAlbum.dropLast())
+        let rowID = lastPage[0].id
+        for _ in 0..<100 {
+            precondition(marks("disk")[rowID]?.routes == ["disk"])
+        }
+        precondition(markBuilds == 1)
+        cache.invalidateMarks()
+        precondition(marks("webrtc")[rowID]?.routes == ["webrtc"] && markBuilds == 2)
+        var circleLookups = 0
+        for _ in 0..<100 {
+            let id = cache.newestCircle(for: lastPage) { circleLookups += 1; return nil }
+            precondition(id == nil)
+        }
+        let changedCircle = cache.newestCircle(for: receivedAlbum) { circleLookups += 1; return rowID }
+        precondition(changedCircle == rowID && circleLookups == 2)
         print("PASS: scroll reuses album rows and changes invalidate the cache.")
         let groupTimeline = AlbumHistoryRow<GroupMessage>.grouped(receivedAlbum, album: \.albumKey, position: { Int64($0.line.album!.position) })
         precondition(groupTimeline.count == 1 && groupTimeline[0].items.map { $0.line.album!.position } == [0, 1])
