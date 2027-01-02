@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.collectAsState
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.submarine.ui.InvitationHostingDialog
@@ -240,7 +241,10 @@ class InvitationHostingUiTest {
         ActivityScenario.launch(MainActivity::class.java).use { screen ->
             screen.onActivity { activity ->
                 val app=activity.application as SubmarineApp
-                activity.setContent { MaterialTheme { ContactInvitationsDialog(app.repository.state.value,app.publicGroupJoin,{}) } }
+                activity.setContent {
+                    val state = app.repository.state.collectAsState()
+                    MaterialTheme { ContactInvitationsDialog(state.value, app.publicGroupJoin, {}) }
+                }
             }
             waitFor("Быстрый обмен контактами")
             click("PythonAnywhere для групп и контактов")
