@@ -411,6 +411,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
     private var desiredBadge: Int?
     @Published private(set) var sentBadge: Int?
     @Published private(set) var badgeSendFailed = false
+    @Published private(set) var manualBadgeRefresh = false
     private var badgeRevision = 0
     private var sentBadgeRevision = -1
     private var registration: Task<Void, Never>?
@@ -1036,6 +1037,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
         guard webConnected, let desiredBadge else { return }
         badgeSendFailed = false
         sentBadge = nil
+        manualBadgeRefresh = !sendBadgeNotifications
         updateWebBadge(desiredBadge, force: true)
     }
 
@@ -1046,7 +1048,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
     }
 
     private func dispatchWakeIfNeeded() {
-        let pendingBadge = sendBadgeNotifications && webConnected && desiredBadge != nil &&
+        let pendingBadge = (sendBadgeNotifications || manualBadgeRefresh) && webConnected && desiredBadge != nil &&
             (sentBadge != desiredBadge || sentBadgeRevision != badgeRevision)
         guard registered, PushNotifications.enabled, wakeDispatch == nil,
               !pendingWakePeers.isEmpty || pendingBadge, let record = lease else { return }
@@ -1055,12 +1057,17 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
             defer {
                 wakeDispatch = nil
                 if submitted && !Task.isCancelled { dispatchWakeIfNeeded() }
+                else if manualBadgeRefresh {
+                    manualBadgeRefresh = false
+                    badgeSendFailed = !Task.isCancelled
+                }
             }
             do {
                 try await Task.sleep(for: .milliseconds(500))
                 guard registered, PushNotifications.enabled, lease?.device == record.device else { return }
                 let targets = Array(pendingWakePeers.sorted().prefix(32))
-                let badge = sendBadgeNotifications && webConnected ? desiredBadge : nil
+                let manual = manualBadgeRefresh
+                let badge = (sendBadgeNotifications || manual) && webConnected ? desiredBadge : nil
                 let revision = badgeRevision
                 let includeBadge = badge != nil && (sentBadge != badge || sentBadgeRevision != revision)
                 var payload: [String: Any] = ["profile": record.profile, "targets": targets]
@@ -1074,6 +1081,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
                 submitted = true
                 pendingWakePeers.subtract(targets)
                 if includeBadge {
+                    if manual { manualBadgeRefresh = false }
                     badgeSendFailed = false
                     sentBadge = badge
                     sentBadgeRevision = revision
@@ -1081,7 +1089,8 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
                 // The RTDB wake mailbox also carries outgoing peer signals. Allow the relay to consume this batch.
                 try await Task.sleep(for: .seconds(1))
             } catch {
-                if !Task.isCancelled && sendBadgeNotifications && webConnected && desiredBadge != nil {
+                if !Task.isCancelled && (sendBadgeNotifications || manualBadgeRefresh) && webConnected && desiredBadge != nil {
+                    manualBadgeRefresh = false
                     badgeSendFailed = true
                 }
             }
@@ -1112,6 +1121,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
         wakeDispatch?.cancel()
         pendingWakePeers.removeAll()
         badgeSendFailed = false
+        manualBadgeRefresh = false
         sentBadge = nil
         sentBadgeRevision = -1
         let oldRegistration = registration

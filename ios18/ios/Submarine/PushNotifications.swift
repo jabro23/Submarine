@@ -501,7 +501,7 @@ struct PushNotificationSettings: View {
                             .onChange(of: webBadgeNotifications) { _, enabled in
                                 if enabled { relay.resendWebBadge() }
                             }
-                        Text("Без этих уведомлений спутник не получает точное число непрочитанных. Уведомления о сообщениях и звонках продолжают приходить.")
+                        Text("При выключенной настройке значок спутника может сохранять старое число после чтения. Значок самого Submarine обновляется отдельно.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     VStack(alignment: .leading, spacing: 5) {
@@ -616,9 +616,14 @@ struct PushNotificationSettings: View {
                     }
                     if !relay.pairingStatus.isEmpty { Text(relay.pairingStatus).foregroundStyle(.secondary) }
                 }
-                if relay.webConnected && webBadgeNotifications {
+                if relay.webConnected {
                     Button("Обновить значок спутника", systemImage: "arrow.clockwise") {
                         relay.resendWebBadge()
+                    }
+                    .disabled(!remoteWake || relay.manualBadgeRefresh)
+                    if !webBadgeNotifications {
+                        Text("Ручное обновление отправит одно уведомление с текущим счётчиком, в том числе нулевым.")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                     if relay.badgeSendFailed {
                         Text("Не удалось отправить счётчик в Relay. Повторите попытку.").foregroundStyle(.red)
