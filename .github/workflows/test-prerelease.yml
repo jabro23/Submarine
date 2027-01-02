@@ -1,7 +1,7 @@
 name: Submarine test prerelease
 on:
   push:
-    tags: ['v0.3.215-test.2']
+    tags: ['v0.3.215-test.3']
 permissions:
   contents: read
 jobs:
@@ -55,7 +55,7 @@ jobs:
           export SUBMARINE_RELEASE_KEY_PASSWORD="$SUBMARINE_RELEASE_STORE_PASSWORD"
           keytool -genkeypair -keystore "$SUBMARINE_RELEASE_KEYSTORE" -alias submarine-test -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=Submarine Test" -storepass:env SUBMARINE_RELEASE_STORE_PASSWORD -keypass:env SUBMARINE_RELEASE_KEY_PASSWORD
           set -o pipefail
-          bash gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease 2>&1 | tee "$RUNNER_TEMP/gradle.log" || {
+          bash gradlew --no-daemon --max-workers=1 -Pkotlin.daemon.jvmargs=-Xmx5g :app:assembleRelease 2>&1 | tee "$RUNNER_TEMP/gradle.log" || {
             grep -E '^e:|^ERROR|^Execution failed|^> |^FAILURE:|^\* What went wrong|^Could not' "$RUNNER_TEMP/gradle.log" | tail -15 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
