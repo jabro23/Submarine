@@ -2,6 +2,26 @@ import CryptoKit
 import Foundation
 import SwiftData
 
+@MainActor
+private final class TestPairing: PairingMailboxClient {
+    let operatorID: String
+    var pairingNonce: String? = String(repeating: "a", count: 32)
+    var sent = false
+    var received: String?
+    init(_ operatorID: String) { self.operatorID = operatorID }
+    func pairingOutbound(peer: String) -> (nonce: String, data: String)? {
+        guard peer == operatorID, !sent, let nonce = pairingNonce else { return nil }
+        return (nonce, "request")
+    }
+    func pairingSent(_ nonce: String) { sent = pairingNonce == nonce }
+    func shouldPollPairing(peer: String) -> Bool { sent && peer == operatorID }
+    func acceptPairingReply(_ value: String, from peer: String, allowUnsignedDecline: Bool) async {
+        guard peer == operatorID else { return }
+        received = value
+        pairingNonce = nil
+    }
+}
+
 private final class TestMailbox: CloudMailbox {
     var listing: [CloudMailboxEntry]?
     var cap = 1000
@@ -22,6 +42,7 @@ private final class TestMailbox: CloudMailbox {
     var offline = false
     var lostAcknowledgements = false
     var unavailableObjects = Set<String>()
+    var beforeDownload: ((String) async throws -> Void)?
     var timedOutListURLs = Set<String>()
     var objects: [String: Data] = [:]
     private var folders = Set<String>()
@@ -46,6 +67,7 @@ private final class TestMailbox: CloudMailbox {
 
     func download(publicURL: String, path: String) async throws -> Data {
         let key = local(publicURL, path)
+        try await beforeDownload?(path)
         guard !unavailableObjects.contains(key), let data = objects[key] else { throw DiskError(status: 404) }
         return data
     }
@@ -266,6 +288,78 @@ struct ChatRecovery {
         let alice = try identity(4)
         let bob = try identity(7)
         do {
+            let album = ChatEvent.identifier()
+            let file = OutgoingFile(name: "test.jpg", mime: "image/jpeg", bytes: Data([1, 2, 3]))
+            let plan = AlbumPlan(ratios: [100, 100, 50], position: 2)
+            precondition(plan.encoded == "photo-v1:100.100.50:2")
+            let part = GroupWire.AlbumPart(id: album, position: 2, layout: plan.encoded)
+            let wire = GroupWire(op: "say", group: ChatEvent.identifier(), members: [part.token])
+            precondition(wire.albumPart(file: file.reference) == part)
+            precondition(GroupWire(op: "say", group: wire.group, members: [part.token + "0"]).albumPart(file: file.reference) == nil)
+            precondition(AlbumPlan.consistent([plan, plan]) == nil)
+            precondition(AlbumPlan.consistent([plan, nil]) == nil)
+            for invalid in ["photo-v1:29.100:0", "photo-v1:100.301:1", "photo-v1:100:0", "photo-v1:100.100:2", "photo-v1:100..100:1"] {
+                precondition(AlbumPlan(invalid) == nil)
+            }
+            for count in 2...10 {
+                let ratios = (0..<count).map { [100, 112, 50, 180, 90][$0 % 5] }
+                let frames = AlbumPlan.slots(ratios, width: 270, gap: 6)
+                precondition(frames.count == count && frames.allSatisfy { $0.minX >= 0 && $0.maxX <= 270 && $0.height > 0 })
+                for i in frames.indices {
+                    for j in frames.indices where i != j { precondition(!frames[i].intersects(frames[j])) }
+                    let one = AlbumPlan(ratios: ratios, position: i)
+                    precondition(AlbumPlan(one.encoded) == one)
+                    let remaining = AlbumPlan.visible([one], cancelled: [ (i + 1) % count ])
+                    precondition(count == 2 ? remaining == nil : remaining?.first?.ratios.count == count - 1)
+                }
+            }
+            let frames = AlbumPlan.slots(plan.ratios, width: 270, gap: 6)
+            precondition(frames[2].minX > frames[0].minX && frames[2].maxY == frames[1].maxY)
+            print("PASS: album markers, invalid layouts, mixed 2–10 photo grids, tall slot and cancellation reindexing.")
+            let sender = try store("album-sender")
+            let recipient = try store("album-recipient")
+            let photos = (0..<3).map { i in
+                ChatEvent(peer: bob.id, own: alice.id, text: i == 0 ? "Caption" : "", attachment: file.reference,
+                          albumId: album, photoPlan: AlbumPlan(ratios: plan.ratios, position: i).encoded)
+            }
+            for event in photos { try sender.queue(event, file: file.bytes) }
+            let sent = try sender.page(peer: bob.id)
+            try sender.deleteMessages([sent.first { $0.id == photos[1].id }!], own: alice.id)
+            let outbox = try sender.outbox(peer: bob.id, now: .now).map(sender.decode)
+            precondition(outbox.count == 3 && !outbox.contains(photos[1]))
+            let cancel = outbox.first { $0.kind == "DELETE" }!
+            precondition(cancel.photoCancellation?.position == 1 && cancel.revision == 1)
+            for event in [photos[2], cancel, cancel, photos[1], photos[0], photos[2]] {
+                _ = try recipient.importPacket(.init(packet: .init(name: "Peer", event: event, attachment: event.attachment == nil ? nil : file.bytes)),
+                                               peer: alice.id, own: bob.id, marker: nil)
+            }
+            let restored = try store("album-recipient").page(peer: alice.id)
+            precondition(Set(restored.map(\.id)) == [photos[0].id, photos[2].id])
+            precondition(restored.allSatisfy { $0.cancelledPositions == [1] })
+            print("PASS: personal cancellation frees the outbox, suppresses late duplicates and survives reopening the encrypted store.")
+            let transfers = IncomingAttachmentTransfers()
+            let fast = ChatEvent.identifier()
+            transfers.beginVerified(chat: "peer", token: fast)
+            transfers.end(chat: "peer", token: fast)
+            transfers.beginVerified(chat: "peer", token: "anonymous")
+            let ready = restored[0]
+            transfers.beginVerified(chat: "peer", token: ready.id)
+            transfers.beginVerified(chat: "peer", token: ready.id)
+            precondition(transfers.pending.isEmpty)
+            try await Task.sleep(for: .milliseconds(800))
+            precondition(transfers.pending["peer"]?.map(\.id) == [ready.id])
+            transfers.progress(chat: "peer", token: ready.id, fraction: 0.6)
+            precondition(transfers.pending["peer"]?.first?.progress == 0.6)
+            transfers.retry(chat: "peer", token: ready.id, marker: "verified")
+            precondition(transfers.pending["peer"]?.first?.retryMarker == "verified")
+            transfers.beginVerified(chat: "peer", token: ready.id)
+            precondition(transfers.pending["peer"]?.first?.retryMarker == nil)
+            transfers.finish(chat: "peer", target: .init(id: ready.id, position: ready.ordinal, reaction: ready.id))
+            precondition(transfers.pending.isEmpty && transfers.replacing(chat: "peer", id: ready.id))
+            precondition(!transfers.replacing(chat: "other", id: ready.id))
+            print("PASS: verified progress, retry, cancellation, deduplication and chat isolation.")
+        }
+        do {
             let contactLink = try Invitation.create(name: "alice", hosts: [], key: alice.signing)
             let compactLink = try Invitation.create(name: "alice", hosts: [], key: alice.signing, compact: true)
             let address = try GroupJoinAddress.parse("https://groups.example/j/" + String(repeating: "a", count: 32))
@@ -281,6 +375,87 @@ struct ChatRecovery {
 
         let aliceInvite = try invitation("alice", alice, bob.id)
         let bobInvite = try invitation("bob", bob, alice.id)
+        do {
+            let disk = TestMailbox()
+            let recipient = try store("incoming-notices")
+            let now = Date()
+            let sync = CloudSync(mailbox: disk, store: recipient, crypto: bob, account: account("bob"), now: { now })
+            let root = account("alice").path + "/" + CloudPayload.mailbox(sender: alice.id, recipient: bob.id)
+            try await disk.ensure(root)
+            let text = (0..<400).map { _ in UUID().uuidString }.joined()
+            let messages = (0..<4).map { _ in ChatEvent(peer: bob.id, own: alice.id, text: text) }
+            let batch = CloudPayload(packets: messages.map { CloudPacket(name: "Alice", event: $0) })
+            let envelope = try alice.seal(batch.encoded(), to: bobInvite)
+            precondition(envelope.count > 16_384)
+            let name = messages[0].id + ".bin"
+            let incomplete = ChatEvent.identifier() + ".meta"
+            let missing = ChatEvent.identifier() + ".bin"
+            let modified = ISO8601DateFormatter().string(from: now)
+            disk.listing = [name, incomplete, missing].map {
+                CloudMailboxEntry(name: $0, size: envelope.count, modified: modified)
+            }
+            disk.objects[root + "/" + name] = envelope
+            let transfers = IncomingAttachmentTransfers.shared
+            var observed = Set<String>()
+            disk.beforeDownload = { path in
+                let file = (path as NSString).lastPathComponent
+                guard [name, incomplete, missing].contains(file) else { return }
+                observed.insert(file)
+                try await Task.sleep(for: .milliseconds(800))
+                precondition(transfers.pending[alice.id] == nil)
+                if file == incomplete { throw SmallPacketIssue.incomplete }
+            }
+            try await sync.sync(peer: aliceInvite, name: "Bob") {}
+            precondition(observed == [name, incomplete, missing])
+            let saved = try recipient.page(peer: alice.id)
+            precondition(saved.count == messages.count && transfers.pending[alice.id] == nil)
+            precondition(sync.nextFreshRetry != nil)
+            let file = OutgoingFile(name: "real.bin", mime: "application/octet-stream", bytes: Data(repeating: 3, count: 40_000))
+            let event = ChatEvent(peer: bob.id, own: alice.id, text: "Файл", attachment: file.reference)
+            let payload = CloudPayload(packet: .init(name: "Alice", event: event, attachment: file.bytes))
+            let sealed = try alice.seal(payload.encoded(), to: bobInvite)
+            let before = try recipient.directAttachmentStart(peer: alice.id, eventID: event.id, size: sealed.count)
+            precondition(before == .receive)
+            let fileName = event.id + ".bin"
+            disk.listing = [.init(name: fileName, size: sealed.count, modified: modified)]
+            disk.objects[root + "/" + fileName] = sealed
+            disk.beforeDownload = { path in
+                guard path.hasSuffix(fileName) else { return }
+                try await Task.sleep(for: .milliseconds(800))
+                precondition(transfers.pending[alice.id] == nil)
+            }
+            try await sync.sync(peer: aliceInvite, name: "Bob") {}
+            let bytes = try recipient.attachment(eventID: event.id)
+            precondition(bytes == file.bytes && transfers.pending[alice.id] == nil)
+            let replay = try recipient.directAttachmentStart(peer: alice.id, eventID: event.id, size: sealed.count)
+            let unrelated = try recipient.directAttachmentStart(peer: bob.id, eventID: event.id, size: sealed.count)
+            let textID = try recipient.directAttachmentStart(peer: alice.id, eventID: messages[0].id, size: sealed.count)
+            let invalid = try recipient.directAttachmentStart(peer: alice.id, eventID: "anonymous", size: sealed.count)
+            precondition(replay == .alreadyStored && unrelated == .reject && textID == .reject && invalid == .reject)
+            transfers.seen(chat: alice.id, id: event.id)
+            let repeated = try recipient.importPacket(payload, peer: alice.id, own: bob.id, marker: "replayed")
+            precondition(repeated == [event.id] && transfers.completed[alice.id]?.contains { $0.id == event.id } != true)
+            print("PASS: large text, incomplete metadata, 404, real personal attachment and duplicate delivery.")
+        }
+        do {
+            let client = TestPairing(bob.id)
+            let channel = TestMailbox()
+            let sync = CloudSync(mailbox: channel, store: try store("relay-mail"), crypto: alice, account: account("alice"))
+            let nonce = client.pairingNonce!
+            await sync.exchangePushPairing(peer: bobInvite, name: "Alice", relay: client)
+            precondition(client.sent && client.received == nil && channel.objects.count == 2)
+            let root = account("alice").path + "/" + CloudPayload.mailbox(sender: alice.id, recipient: bob.id)
+            for name in ["push-pair-request.bin", "push-pair-request-\(nonce).bin"] {
+                let payload = try CloudPayload.decode(bob.open(channel.objects[root + "/" + name]!, from: aliceInvite))
+                precondition(payload.packet?.data == "request")
+            }
+            let response = CloudPayload(packet: CloudPacket(name: "Bob", controlData: "response"))
+            let reply = account("bob").path + "/" + CloudPayload.mailbox(sender: bob.id, recipient: alice.id) + "/push-pair-reply-\(nonce).meta"
+            channel.objects[reply] = try bob.seal(response.encoded(), to: aliceInvite)
+            await sync.exchangePushPairing(peer: bobInvite, name: "Alice", relay: client)
+            precondition(client.received == "response" && client.pairingNonce == nil)
+            print("PASS: automatic Relay mailbox request and delayed response over encrypted cloud transport.")
+        }
         do {
             let disk = TestMailbox()
             let database = try store("split-listing")
@@ -550,9 +725,13 @@ struct ChatRecovery {
         let oldStore = ChatStore(context: oldContext, key: storageKey)
         let wasConsumed = try oldStore.hasReceipt(oldMarker)
         precondition(!wasConsumed)
+        let beforeRepair = try oldStore.consumedReceipts([oldMarker, "missing"])
+        precondition(beforeRepair.isEmpty)
         let repaired = try oldStore.importPacket(.init(packet: .init(name: "alice", event: corruptedFile, attachment: bytes)), peer: alice.id, own: bob.id, marker: oldMarker)
         let isConsumed = try oldStore.hasReceipt(oldMarker)
         precondition(repaired == [corruptedFile.id] && isConsumed)
+        let afterRepair = try oldStore.consumedReceipts([oldMarker, "missing"])
+        precondition(afterRepair == [oldMarker])
         let repairedFile = try oldStore.attachment(eventID: corruptedFile.id)
         precondition(repairedFile == bytes)
         print("PASS: previously skipped attachment with an empty legacy receipt can be recovered.")
@@ -636,6 +815,9 @@ struct ChatRecovery {
         precondition(directSignal.valid(at: clock) && !directSignal.valid(at: clock.addingTimeInterval(91)))
         let directMessage = ChatEvent(peer: bob.id, own: alice.id, text: "По прямому каналу")
         try sent.queue(directMessage)
+        let pendingRecipients = try sent.pendingPeers()
+        precondition(pendingRecipients.contains(bob.id))
+        print("PASS: pending outbox identifies the recipient before dispatch.")
         let directPacket = CloudPayload(packet: CloudPacket(name: "alice", event: directMessage))
         let directReceipt = try bobStore.importPacket(directPacket, peer: alice.id, own: bob.id, marker: nil)
         precondition(directReceipt == [directMessage.id])
@@ -1240,12 +1422,36 @@ struct ChatRecovery {
         try await transit.upload(path: fileRoot + "/" + fileEvent.id + ".bin", bytes: bob.seal(metadata.encoded(), to: aliceInvite))
         try await transit.upload(path: account("bob").path + "/group-media/" + fileLine.id + ".bin",
                                  bytes: encryptedBlob.ciphertext + encryptedBlob.tag)
+        let groupTransfers = IncomingAttachmentTransfers.shared
+        let blobPath = "/group-media/" + fileLine.id + ".bin"
+        var observedGroupTransfer = false
+        transit.beforeDownload = { path in
+            guard path == blobPath else { return }
+            try await Task.sleep(for: .milliseconds(800))
+            precondition(groupTransfers.pending[groupID]?.map(\.id) == [fileLine.id])
+            precondition(groupTransfers.pending[bob.id] == nil)
+            observedGroupTransfer = true
+            throw URLError(.timedOut)
+        }
+        do {
+            try await ownerSend.sync(peer: bobInvite, name: "Алиса") {}
+            preconditionFailure("An interrupted group download must remain retryable")
+        } catch let error as URLError where error.code == .timedOut {}
+        precondition(observedGroupTransfer)
+        let marker = groupTransfers.pending[groupID]?.first?.retryMarker
+        precondition(marker != nil)
+        ownerSend.retryDownload(marker!)
+        transit.beforeDownload = nil
         try await ownerSend.sync(peer: bobInvite, name: "Алиса") {}
+        precondition(groupTransfers.pending[groupID] == nil)
         let importedGroupFile = try groupOwner.groupMessages(groupID).first { $0.id == fileLine.id }
         let importedGroupBytes = try groupOwner.attachment(eventID: fileEvent.id)
         precondition(importedGroupFile?.line.text == "Подпись фото" && importedGroupBytes == groupFile.bytes)
-        print("PASS: Android encrypted group-media blob and caption are imported together.")
-        
+        let duplicate = try groupOwner.isNewGroupAttachment(fileWire, peer: bob.id, eventID: fileEvent.id)
+        let wrongSender = try groupOwner.isNewGroupAttachment(fileWire, peer: alice.id, eventID: ChatEvent.identifier())
+        precondition(!duplicate && !wrongSender)
+        print("PASS: authenticated group attachment, isolated retry, receipt and replay suppression.")
+
         let albumFiles = [OutgoingFile(name: "1.jpg", mime: "image/jpeg", bytes: Data(repeating: 81, count: 100)),
                           OutgoingFile(name: "2.jpg", mime: "image/jpeg", bytes: Data(repeating: 82, count: 100))]
         let localAlbum = try store("personal-album")
@@ -1275,6 +1481,20 @@ struct ChatRecovery {
         let surviving = try localAlbum.page(peer: bob.id)
         precondition(surviving.count == 1 && surviving[0].albumKey != nil)
 
+        do {
+            let album = ChatEvent.identifier()
+            let cancelled = AlbumCancellation(album: album, position: 0)
+            let wire = GroupWire(op: "meshAlbumCancel", group: groupID, value: cancelled.encoded, author: bob.id)
+            let request = ChatEvent(peer: alice.id, own: bob.id, text: String(decoding: try JSONEncoder().encode(wire), as: UTF8.self),
+                                    messageId: ChatEvent.identifier(), kind: "GROUP", revision: 0)
+            for _ in 0..<2 {
+                try groupOwner.importPacket(.init(packet: .init(name: "Bob", event: request)), peer: bob.id, own: alice.id, marker: nil)
+            }
+            let snapshot = try groupStore("group-alice").group(groupID)
+            precondition(snapshot?.cancelledPhotos?[bob.id + "/" + album] == [0])
+            precondition(snapshot?.cancelledPhotos?[alice.id + "/" + album] == nil)
+            print("PASS: author-scoped group cancellation survives duplicate receipt and store reopening.")
+        }
         try groupGuest.groupAlbum(.init(op: "say", group: groupID, value: "Альбом группы"), own: bob.id, name: "Боб", files: albumFiles)
         let albumOutbox = try groupGuest.outbox(peer: alice.id, now: .now)
         let packets = try albumOutbox.map { try groupGuest.decode($0) }.filter { event in
@@ -1291,6 +1511,16 @@ struct ChatRecovery {
             try groupGuest.importPacket(.init(ack: event.id), peer: alice.id, own: bob.id, marker: nil, route: "yggdrasil")
         }
         let receivedAlbum = try groupOwner.groupMessages(groupID).filter { $0.line.album?.id == parts[0].id }
+        let cache = ConversationTimelineCache<GroupMessage>()
+        var builds = 0
+        for page in [receivedAlbum, receivedAlbum, Array(receivedAlbum.dropLast())] {
+            _ = cache.rows(for: page) {
+                builds += 1
+                return AlbumHistoryRow<GroupMessage>.grouped(page, album: \.albumKey, position: { Int64($0.line.album!.position) })
+            }
+        }
+        precondition(builds == 2)
+        print("PASS: scroll reuses album rows and changes invalidate the cache.")
         let groupTimeline = AlbumHistoryRow<GroupMessage>.grouped(receivedAlbum, album: \.albumKey, position: { Int64($0.line.album!.position) })
         precondition(groupTimeline.count == 1 && groupTimeline[0].items.map { $0.line.album!.position } == [0, 1])
         let senderAlbum = try groupGuest.groupMessages(groupID).filter { $0.line.album?.id == parts[0].id }

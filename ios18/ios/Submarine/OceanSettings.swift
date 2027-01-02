@@ -58,9 +58,9 @@ struct OceanSettings: View {
             case .profile: "аватар имя статус аккаунт выход импорт экспорт перенос профиль backup"
             case .profileInvitation: "поделиться ссылка QR постквантовое приглашение"
             case .profileDisk, .connection: "облако OAuth свободное место авторизация очередь история"
-            case .general: "открывать клавиатуру при ответе скрепка чаты категории избранное сортировка автоповорот прямое соединение кнопки голосовые вибрация плеер эквалайзер запись GIF гифки пауза прокрутка видео повтор yggdrasil WebRTC"
+            case .general: "Запоминать последнюю камеру camera супер-зум открывать клавиатуру при ответе скрепка чаты категории избранное сортировка автоповорот прямое соединение кнопки голосовые вибрация плеер эквалайзер запись GIF гифки пауза прокрутка видео повтор yggdrasil WebRTC"
             case .appearance: "палитра светлая тёмная тема стекло размытие шрифт гирлянда подлодка ободок видеокружка пузырьки"
-            case .messageAppearance: "реакции реакция отдельно крупные сообщения пузырьки время объединять группировка минута"
+            case .messageAppearance: "меню сообщений коротким касанием удержание реакции реакция отдельно крупные сообщения пузырьки время объединять группировка минута"
             case .wallpapers: "обои яркость картинка свой фон"
             case .macros: "Яндекс расписания API ключ погода электричка станции котик осьминог девочка питомцы танец cat pet dancer octopus"
             case .storage: "GIF гифки очистка кэш память экспорт"
@@ -249,7 +249,7 @@ struct OceanSettings: View {
         GeometryReader { viewport in
             let top = settingsHeaderHeight + viewport.safeAreaInsets.top
             ZStack(alignment: .top) {
-                settingsContent(page)
+                settingsContent(page, panelWidth: viewport.size.width)
                     .environment(\.settingsScrollInsets, .init(top: top, bottom: viewport.safeAreaInsets.bottom))
                     .ignoresSafeArea(.container, edges: .vertical)
                 pageHeader(title: page == .debug ? Page.general.label.0 : page.label.0) { self.page = page == .debug ? nil : page.parent }
@@ -259,7 +259,7 @@ struct OceanSettings: View {
         .toolbar(.hidden, for: .navigationBar)
     }
 
-    @ViewBuilder private func settingsContent(_ page: Page) -> some View {
+    @ViewBuilder private func settingsContent(_ page: Page, panelWidth: CGFloat) -> some View {
         switch page {
         case .quick: QuickSetupView(cloud: cloud, network: network)
         case .profile:
@@ -269,7 +269,7 @@ struct OceanSettings: View {
         case .profileInvitation: MyInvitation(cloud: cloud)
         case .profileDisk: DiskSettings(cloud: cloud)
         case .general, .debug:
-            OceanGeneral(openStorage: { self.page = .storage },
+            OceanGeneral(panelWidth: panelWidth, openStorage: { self.page = .storage },
                          openMacros: { self.page = .macros }, focusDebug: page == .debug)
         case .appearance: OceanAppearance { self.page = .wallpapers }
         case .messageAppearance: OceanSettingsForm { MessageAppearanceSettings() }
@@ -917,6 +917,8 @@ struct OceanProfile: View {
 }
 
 private struct OceanGeneral: View {
+    let panelWidth: CGFloat
+    @ScaledMetric(relativeTo: .body) private var singleLineWidth: CGFloat = 385
     let openStorage: () -> Void
     let openMacros: () -> Void
     var focusDebug = false
@@ -941,7 +943,15 @@ private struct OceanGeneral: View {
                 Toggle("Показывать «Сохранённое»", isOn: $showSaved)
                 FolderVisibilitySettings()
                 Button("Управление категориями", systemImage: "folder.badge.gearshape") { folders = true }
-                Toggle("Показывать счётчик очереди", isOn: $pending)
+                Toggle(isOn: $pending) {
+                    // Form temporarily proposes a narrower row while the previous screen is removed.
+                    let fits = panelWidth >= singleLineWidth
+                    Text(fits ? "Показывать счётчик очереди" : "Показывать счётчик\nочереди")
+                        .font(.body)
+                        .fixedSize(horizontal: fits, vertical: true)
+                        .layoutPriority(1)
+                        .accessibilityLabel("Показывать счётчик очереди")
+                }
             }
             Section {
                 Toggle("Автоповорот экрана", isOn: $autoRotate)
@@ -999,6 +1009,8 @@ private struct MessageAppearanceSettings: View {
     @AppStorage("showEachMessageTime") private var showEachTime = true
     @AppStorage("separateReactions") private var separateReactions = true
     @AppStorage("largeReactions") private var largeReactions = false
+    @AppStorage("classicMessageMenu") private var classicMessageMenu = false
+    @AppStorage("tapMessageMenu") private var tapMessageMenu = true
 
     var body: some View {
         SettingsChoices("Пузырьки сообщений", selection: $bubble) {
@@ -1010,6 +1022,10 @@ private struct MessageAppearanceSettings: View {
             Toggle("Показывать время каждого сообщения", isOn: $showEachTime).disabled(bubble != "grouped")
             Toggle("Реакции отдельно под сообщением", isOn: $separateReactions)
             Toggle("Крупные реакции", isOn: $largeReactions)
+            Toggle("Меню сообщений коротким касанием", isOn: $tapMessageMenu)
+            Text("При выключении удерживайте сообщение, чтобы открыть меню.")
+                .font(.footnote).foregroundStyle(.secondary)
+            Toggle("Классическое меню сообщений", isOn: $classicMessageMenu)
         }
     }
 }
@@ -1036,7 +1052,7 @@ private struct OceanAppearance: View {
     @AppStorage("glassOpacity") private var glassOpacity = 0.52
     @AppStorage("glassHighlight") private var glassHighlight = "volume"
     @AppStorage("blurMessageBubbles") private var blurBubbles = true
-    @AppStorage("chatPanelOpacity") private var panelOpacity = 0.62
+    @AppStorage("chatPanelOpacity") private var panelOpacity = 0.82
 
     init(openWallpapers: @escaping () -> Void) { self.openWallpapers = openWallpapers }
 
@@ -1083,6 +1099,7 @@ private struct OceanAppearance: View {
             Section("Размытие интерфейса") {
                 Toggle("Включить размытие", isOn: $blurEnabled)
                 if blurEnabled {
+                    ConversationGlassPreview()
                     glassSlider("Сила размытия", value: $blur, in: 0...32, step: 1)
                     glassSlider("Непрозрачность карточек и кнопок", value: $glassOpacity, in: 0.1...0.95)
                     glassSlider("Непрозрачность панелей", value: $panelOpacity, in: 0.1...0.95)
@@ -1139,6 +1156,62 @@ private struct OceanAppearance: View {
     }
 }
 
+private struct ConversationGlassPreview: View {
+    @AppStorage("chatWallpaper") private var wallpaper = true
+    @AppStorage("chatWallpaperBrightness") private var brightness = WallpaperBrightness.initial
+    @State private var glass = ConversationGlass()
+    private var colors = OceanColors()
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            VStack(spacing: 8) {
+                Text("Привет!").font(colors.font(.body))
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .oceanGlass(in: RoundedRectangle(cornerRadius: 18), tint: colors.surface, role: .bubble)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .conversationRefraction()
+                Text("На связи 🌊").font(colors.font(.body))
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .oceanGlass(in: RoundedRectangle(cornerRadius: 18), tint: colors.outgoing, role: .bubble)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .conversationRefraction()
+                HStack {
+                    Image(systemName: "face.smiling")
+                    Text("Сообщение").foregroundStyle(colors.secondary).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Image(systemName: "paperclip")
+                }
+                .font(colors.font(.subheadline))
+                .padding(.horizontal, 12).frame(height: 37)
+                .oceanGlass(in: Capsule(), tint: colors.surface, role: .panel)
+            }
+            .padding(.top, 40)
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.left").frame(width: 36, height: 36)
+                    .oceanGlass(in: Circle(), tint: colors.raised, role: .control)
+                HStack(spacing: 8) {
+                    Image(systemName: "person.circle.fill").font(.title2).foregroundStyle(colors.accent)
+                    Text("Диалог").font(colors.font(.subheadline, weight: .semibold)).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Image(systemName: "phone")
+                    Image(systemName: "video")
+                }
+                .padding(.horizontal, 10).frame(height: 36)
+                .oceanGlass(in: Capsule(), tint: colors.surface, role: .panel)
+            }
+        }
+        .padding(9)
+        .foregroundStyle(colors.foreground)
+        .conversationGlass(glass)
+        .modifier(OceanScene(wallpaper: wallpaper, brightness: brightness))
+        .frame(height: 194)
+        .clipShape(RoundedRectangle(cornerRadius: 20))
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Предпросмотр оформления диалога")
+    }
+}
+
 private struct PortholeChoices: View {
     let title: String
     @Binding var selection: String
@@ -1183,6 +1256,8 @@ private struct PortholeChoices: View {
 private struct GeneralMediaSettings: View {
     @AppStorage("mirrorCircleRecording") private var mirrorRecording = false
     @AppStorage("stabilizeCircleRecording") private var stabilizeCircleRecording = true
+    @AppStorage("circleSuperZoom") private var superZoom = false
+    @AppStorage(CircleCameraPreference.key) private var rememberCamera = false
 
     @AppStorage("closeFloatingVideoOnEnd") private var closeFloatingVideoOnEnd = true
     @AppStorage("previewHeldVoice") private var previewHeldVoice = true
@@ -1227,6 +1302,13 @@ private struct GeneralMediaSettings: View {
             Section("Видеокружки") {
                 Toggle("Зеркальная запись с фронтальной камеры", isOn: $mirrorRecording)
                 Toggle("Стабилизация видеокружков", isOn: $stabilizeCircleRecording)
+                Toggle("Супер-зум", isOn: $superZoom)
+                Toggle("Запоминать последнюю камеру", isOn: $rememberCamera)
+                    .onChange(of: rememberCamera) {
+                        if !rememberCamera { UserDefaults.standard.removeObject(forKey: CircleCameraPreference.key + ".lens") }
+                    }
+                Text("Открывать видеокружок с камеры, на которую записали предыдущий")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
         }
     }
@@ -1323,7 +1405,7 @@ enum WallpaperBrightness {
 
 private struct OceanWallpapers: View {
     @AppStorage("listWallpaper") private var listWallpaper = true
-    @AppStorage("chatWallpaper") private var chatWallpaper = false
+    @AppStorage("chatWallpaper") private var chatWallpaper = true
     @AppStorage("listWallpaperBrightness") private var listBrightness = WallpaperBrightness.initial
     @AppStorage("chatWallpaperBrightness") private var chatBrightness = WallpaperBrightness.initial
     @AppStorage("customListWallpaper") private var customListWallpaper = ""

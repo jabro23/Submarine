@@ -351,6 +351,13 @@ final class YggMessages: ObservableObject {
         return transfers.count >= 2 ? .busy : .ready
     }
 
+    func cancelTransfer(_ id: String) {
+        guard let transfer = transfers.removeValue(forKey: id) else { return }
+        transfer.task.cancel()
+        DirectRouteArbiter.shared.release(id, route: .yggdrasil)
+        sending.remove(id)
+    }
+
     func dispatch(_ event: ChatEvent, to peer: Invitation) -> Bool {
 #if canImport(SubmarineYgg)
         guard Self.enabled, nodeReady, let endpoint = endpoints[peer.id], endpoint.until > .now,
@@ -488,28 +495,14 @@ final class YggMessages: ObservableObject {
     nonisolated private static let receiveCallback: SubmarineYggReceive = { request, fingerprint, bytes, count in
         guard let fingerprint, count <= CloudCrypto.maxEnvelope else { return }
         let peer = Data(bytes: fingerprint, count: 32).map { String(format: "%02x", $0) }.joined()
-        let token = "ygg/\(request)"
-        guard let bytes else {
-            Task { @MainActor in
-                let transport = YggMessages.shared
-                guard transport.contacts[peer] != nil, transport.groupScopes[peer] == nil else { return }
-                if count > 65_536 { IncomingAttachmentTransfers.shared.begin(chat: peer, token: token) }
-                else { IncomingAttachmentTransfers.shared.end(chat: peer, token: token) }
-            }
-            return
-        }
-        guard count > 0 else { return }
+        guard let bytes, count > 0 else { return }
         let envelope = Data(bytes: bytes, count: count)
         Task { @MainActor in await YggMessages.shared.receive(request: request, peerID: peer, envelope: envelope) }
     }
 
     private func receive(request: UInt64, peerID: String, envelope: Data) async {
-        let token = "ygg/\(request)"
-        defer { IncomingAttachmentTransfers.shared.end(chat: peerID, token: token) }
         guard Self.enabled, let peer = contacts[peerID], let crypto, let store else { return }
         let generation = self.generation
-        let possibleAttachment = envelope.count > 65_536 && groupScopes[peerID] == nil
-        if possibleAttachment { IncomingAttachmentTransfers.shared.begin(chat: peerID, token: token) }
         do {
             let packet = try await Task.detached(priority: .utility) {
                 let bytes = try crypto.open(envelope, from: peer)

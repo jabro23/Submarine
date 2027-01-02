@@ -2,11 +2,25 @@
 import AVKit
 import SwiftUI
 
+enum CircleCameraPreference {
+    static var key: String {
+        guard let profile = try? ProfileKey.load() else { return "circleCamera.unavailable" }
+        return "circleCamera." + Invitation.digest(profile.publicKey.derRepresentation)
+    }
+
+    static func remember(_ device: AVCaptureDevice, key: String) {
+        guard UserDefaults.standard.bool(forKey: key) else { return }
+        let lens = device.position == .front ? "front" : device.deviceType == .builtInTelephotoCamera ? "telephoto" : "back"
+        UserDefaults.standard.set(lens, forKey: key + ".lens")
+    }
+}
+
 enum CircleHoldGesture { case holding, released }
 
 struct CircleCamera: View {
     @AppStorage("videoPorthole") private var porthole = PortholeStyle.thin.rawValue
     @AppStorage("circleBubbles") private var bubbles = CircleBubblesMode.audio.rawValue
+    @AppStorage("circleSuperZoom") private var superZoom = false
     @AppStorage("frontCircleCamera") private var preferFront = true
     @AppStorage("mirrorCircleRecording") private var mirrorRecording = false
     @AppStorage("stabilizeCircleRecording") private var stabilize = true
@@ -67,7 +81,10 @@ struct CircleCamera: View {
             else { OceanBackground().ignoresSafeArea() }
         }
         .task {
-            await camera.prepare(front: preferFront, stabilized: stabilize)
+            let key = CircleCameraPreference.key
+            let lens = UserDefaults.standard.bool(forKey: key) ? UserDefaults.standard.string(forKey: key + ".lens") : nil
+            let front = lens.map { $0 == "front" } ?? preferFront
+            await camera.prepare(front: front, telephoto: superZoom && lens == "telephoto", stabilized: stabilize, profileKey: key)
             captureAngle = camera.rotationAngle
             if autoStart && hold != .released { camera.start(mirrorSelfie: mirrorRecording) }
         }
@@ -173,12 +190,21 @@ struct CircleCamera: View {
                     Button("Сменить камеру", systemImage: "camera.rotate") {
                         Task {
                             if await camera.flip(stabilized: stabilize) {
-                                preferFront = camera.front
+                                if !UserDefaults.standard.bool(forKey: CircleCameraPreference.key) { preferFront = camera.front }
                                 captureAngle = camera.rotationAngle
                             }
                         }
                     }
-                    .disabled(camera.started != nil || !camera.canFlip || camera.switching)
+                    .disabled(!camera.canFlip || camera.switching)
+                    if superZoom && !camera.front && camera.hasTelephoto {
+                        Button("Сменить объектив", systemImage: camera.telephoto ? "camera" : "magnifyingglass") {
+                            Task {
+                                if await camera.flip(stabilized: stabilize, switchLens: true) {
+                                    captureAngle = camera.rotationAngle
+                                }
+                            }
+                        }.disabled(camera.switching)
+                    }
                     Button(camera.front ? "Подсветка экрана" : "Фонарик",
                            systemImage: camera.light ? "bolt.fill" : "bolt.slash") { camera.toggleLight() }
                         .disabled(!camera.front && !camera.hasTorch)
@@ -277,7 +303,13 @@ private final class CircleCapture: NSObject, ObservableObject, AVCaptureFileOutp
     private var starting: Task<Void, Never>?
     private var closed = false
 
-    func prepare(front requestedFront: Bool, stabilized: Bool) async {
+    private var profileKey = ""
+    private var activeDevice: AVCaptureDevice?
+    @Published private(set) var telephoto = false
+    let hasTelephoto = AVCaptureDevice.default(.builtInTelephotoCamera, for: .video, position: .back) != nil
+
+    func prepare(front requestedFront: Bool, telephoto: Bool, stabilized: Bool, profileKey: String) async {
+        self.profileKey = profileKey
         guard AVCaptureDevice.default(for: .video) != nil else {
             #if targetEnvironment(simulator)
             issue = "Этот симулятор не предоставляет камеру. Запись можно проверить на iPhone."
@@ -298,7 +330,8 @@ private final class CircleCapture: NSObject, ObservableObject, AVCaptureFileOutp
         let output = self.output
         let camera: AVCaptureDevice? = await withCheckedContinuation { continuation in
             queue.async {
-                let position = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video,
+                let position = (telephoto ? AVCaptureDevice.default(.builtInTelephotoCamera, for: .video, position: .back) : nil)
+                    ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video,
                                                        position: requestedFront ? .front : .back)
                     ?? AVCaptureDevice.default(for: .video)
                 guard let position, let microphone = AVCaptureDevice.default(for: .audio),
@@ -329,17 +362,18 @@ private final class CircleCapture: NSObject, ObservableObject, AVCaptureFileOutp
         if !ready { issue = "Не удалось запустить камеру." }
     }
 
-    func flip(stabilized: Bool) async -> Bool {
-        guard canFlip else { return false }
-        let position: AVCaptureDevice.Position = front ? .back : .front
-        guard ready, !switching, starting == nil, started == nil, recorded == nil, !closed else { return false }
+    func flip(stabilized: Bool, switchLens: Bool = false) async -> Bool {
+        guard switchLens ? hasTelephoto && !front : canFlip else { return false }
+        let position: AVCaptureDevice.Position = switchLens || front ? .back : .front
+        let type: AVCaptureDevice.DeviceType = switchLens && !telephoto ? .builtInTelephotoCamera : .builtInWideAngleCamera
+        guard ready, !switching, starting == nil, recorded == nil, !closed else { return false }
         switching = true
         defer { switching = false }
         if light { toggleLight() }
         let (session, output) = (self.session, self.output)
         let camera: AVCaptureDevice? = await withCheckedContinuation { continuation in
             queue.async {
-                guard !output.isRecording, let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position),
+                guard let device = AVCaptureDevice.default(type, for: .video, position: position),
                       device.isConnected, !device.isSuspended,
                       let input = try? AVCaptureDeviceInput(device: device),
                       let previous = session.inputs.compactMap({ $0 as? AVCaptureDeviceInput })
@@ -378,6 +412,8 @@ private final class CircleCapture: NSObject, ObservableObject, AVCaptureFileOutp
     }
 
     private func updateActiveDevice(_ device: AVCaptureDevice) {
+        activeDevice = device
+        telephoto = device.deviceType == .builtInTelephotoCamera
         front = device.position == .front
         hasTorch = device.hasTorch
         zoomFactor = device.videoZoomFactor
@@ -518,7 +554,10 @@ private final class CircleCapture: NSObject, ObservableObject, AVCaptureFileOutp
 
     func takeRecording() -> URL? {
         let url = recorded
-        if url != nil { folder = nil }
+        if url != nil {
+            if let activeDevice { CircleCameraPreference.remember(activeDevice, key: profileKey) }
+            folder = nil
+        }
         return url
     }
 

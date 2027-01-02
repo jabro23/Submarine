@@ -393,6 +393,7 @@ struct PushNotificationSettings: View {
     @State private var issue = ""
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("webBadgeNotifications") private var webBadgeNotifications = false
     @AppStorage("remoteWakeEnabled") private var remoteWake = false
     @AppStorage("warnActiveVPN") private var warnActiveVPN = true
     @AppStorage("sendTypingStatus") private var sendTypingStatus = true
@@ -480,6 +481,14 @@ struct PushNotificationSettings: View {
             Section {
                 if relay.webCompanion || PushNotifications.nativeAPNSEnabled {
                     Toggle("Фоновая доставка", isOn: Binding(get: { remoteWake }, set: { push.setEnabled($0) }))
+                    if relay.webCompanion {
+                        Toggle("Уведомления об обновлении счётчика", isOn: $webBadgeNotifications)
+                            .onChange(of: webBadgeNotifications) { _, enabled in
+                                if enabled { relay.resendWebBadge() }
+                            }
+                        Text("Без этих уведомлений спутник не получает точное число непрочитанных. Уведомления о сообщениях и звонках продолжают приходить.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     VStack(alignment: .leading, spacing: 5) {
                         Text("Регистрация").font(.subheadline.weight(.semibold))
                         HStack(alignment: .top, spacing: 8) {
@@ -592,7 +601,7 @@ struct PushNotificationSettings: View {
                     }
                     if !relay.pairingStatus.isEmpty { Text(relay.pairingStatus).foregroundStyle(.secondary) }
                 }
-                if relay.webConnected {
+                if relay.webConnected && webBadgeNotifications {
                     Button("Обновить значок спутника", systemImage: "arrow.clockwise") {
                         relay.resendWebBadge()
                     }

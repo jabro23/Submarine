@@ -1,6 +1,102 @@
 import Foundation
 import CryptoKit
 
+struct AlbumPlan: Equatable {
+    let ratios: [Int]
+    let position: Int
+    var encoded: String { "photo-v1:" + ratios.map(String.init).joined(separator: ".") + ":\(position)" }
+
+    init(ratios: [Int], position: Int) {
+        self.ratios = ratios
+        self.position = position
+    }
+
+    init?(_ value: String) {
+        let fields = value.split(separator: ":", omittingEmptySubsequences: false)
+        guard value.utf8.count <= 64, fields.count == 3, fields[0] == "photo-v1",
+              let position = Int(fields[2]) else { return nil }
+        let parts = fields[1].split(separator: ".", omittingEmptySubsequences: false)
+        let ratios = parts.compactMap { Int($0) }
+        guard parts.count == ratios.count, (2...10).contains(ratios.count),
+              ratios.allSatisfy({ (30...300).contains($0) }), ratios.indices.contains(position) else { return nil }
+        self.init(ratios: ratios, position: position)
+    }
+
+    static func slots(_ ratios: [Int], width: CGFloat, gap: CGFloat) -> [CGRect] {
+        guard width > gap + 1, (2...10).contains(ratios.count) else { return [] }
+        let sizes = ratios.map { CGFloat($0) / 100 }
+        var result = Array(repeating: CGRect.zero, count: ratios.count)
+        let available = width - gap
+        var index = 0
+        var top: CGFloat = 0
+        while index < sizes.count {
+            let count = sizes.count - index
+            if count == 3 {
+                let indices = Array(index..<sizes.count)
+                let narrow = indices.min { sizes[$0] < sizes[$1] }!
+                let others = indices.filter { $0 != narrow }
+                let a = sizes[others[0]], b = sizes[others[1]], c = sizes[narrow]
+                if c < 0.85 && c < min(a, b) * 0.85 {
+                    let left = max(1, min(available - 1, ((available - c * gap) / (1 + c * (1 / a + 1 / b))).rounded()))
+                    let h1 = (left / a).rounded(), h2 = (left / b).rounded()
+                    result[others[0]] = CGRect(x: 0, y: top, width: left, height: h1)
+                    result[others[1]] = CGRect(x: 0, y: top + h1 + gap, width: left, height: h2)
+                    result[narrow] = CGRect(x: left + gap, y: top, width: available - left, height: h1 + gap + h2)
+                    break
+                }
+            }
+            if count == 1 {
+                result[index] = CGRect(x: 0, y: top, width: width, height: (width / sizes[index]).rounded())
+                break
+            }
+            let a = sizes[index], b = sizes[index + 1]
+            let left = abs(a - b) <= max(a, b) * 0.08 ? (available / 2).rounded(.down) : (available * a / (a + b)).rounded()
+            let height = (available / (a + b)).rounded()
+            result[index] = CGRect(x: 0, y: top, width: left, height: height)
+            result[index + 1] = CGRect(x: left + gap, y: top, width: available - left, height: height)
+            top += height + gap
+            index += 2
+        }
+        return result
+    }
+
+    static func visible(_ plans: [AlbumPlan?], cancelled: Set<Int>) -> [AlbumPlan]? {
+        guard let plans = consistent(plans), let first = plans.first else { return nil }
+        let indices = first.ratios.indices.filter { !cancelled.contains($0) }
+        guard indices.count > 1 else { return nil }
+        let ratios = indices.map { first.ratios[$0] }
+        let adjusted = plans.compactMap { part in
+            indices.firstIndex(of: part.position).map { AlbumPlan(ratios: ratios, position: $0) }
+        }
+        return adjusted.count == plans.count ? adjusted : nil
+    }
+
+    static func consistent(_ plans: [AlbumPlan?]) -> [AlbumPlan]? {
+        let parts = plans.compactMap { $0 }
+        guard let first = parts.first, parts.count == plans.count,
+              parts.allSatisfy({ $0.ratios == first.ratios }), Set(parts.map(\.position)).count == parts.count else { return nil }
+        return parts
+    }
+}
+
+struct AlbumCancellation {
+    let album: String
+    let position: Int
+    var encoded: String { "cancel-photo:\(album):\(position)" }
+
+    init(album: String, position: Int) {
+        self.album = album
+        self.position = position
+    }
+
+    init?(_ value: String) {
+        let fields = value.split(separator: ":", omittingEmptySubsequences: false)
+        guard value.utf8.count <= 55, fields.count == 3, fields[0] == "cancel-photo",
+              ChatEvent.validID(String(fields[1])), let position = Int(fields[2]), (0...9).contains(position) else { return nil }
+        self.init(album: String(fields[1]), position: position)
+    }
+}
+
 struct CallHistoryEntry: Codable, Equatable {
     let incoming: Bool
     let video: Bool
@@ -93,10 +189,10 @@ struct ChatEvent: Codable, Equatable {
 
     init(peer: String, own: String, text: String, reading messageId: String? = nil,
          reply: ReplyReference? = nil, forwarded: Bool = false, attachment: AttachmentReference? = nil,
-         albumId: String = "", date: Date = .now) {
+         albumId: String = "", photoPlan: String = "", date: Date = .now) {
         self.init(peer: peer, own: own, text: text, messageId: messageId ?? Self.identifier(),
                   kind: messageId == nil ? "MESSAGE" : "READ", revision: 0,
-                  targetAuthor: messageId == nil ? "" : peer, reply: reply, forwarded: forwarded,
+                  targetAuthor: messageId == nil ? photoPlan : peer, reply: reply, forwarded: forwarded,
                   attachment: attachment, albumId: albumId, date: date)
     }
 
@@ -138,6 +234,16 @@ struct ChatEvent: Codable, Equatable {
         albumId = try c.decodeIfPresent(String.self, forKey: .albumId) ?? ""
         attachment = try c.decodeIfPresent(AttachmentReference.self, forKey: .attachment)
         callHistory = try c.decodeIfPresent(CallHistoryEntry.self, forKey: .callHistory)
+    }
+
+    var photoCancellation: AlbumCancellation? {
+        guard kind == "DELETE", revision == 1, attachment == nil, text.isEmpty else { return nil }
+        return AlbumCancellation(targetAuthor)
+    }
+
+    var photoPlan: AlbumPlan? {
+        guard kind == "MESSAGE", Self.validID(albumId), attachment?.isAlbumPhoto == true else { return nil }
+        return AlbumPlan(targetAuthor)
     }
 
     func validate(from peer: String, to recipient: String) throws {
@@ -501,6 +607,10 @@ struct YggRtcControl: Codable {
 struct GroupBlobKey: Codable, Sendable {
     let key: String
     let nonce: String
+
+    var hasValidParameters: Bool {
+        Data(base64Encoded: key)?.count == 32 && Data(base64Encoded: nonce)?.count == 12
+    }
 
     func decrypt(_ encrypted: Data, group: String, line: String, author: String, file: ChatEvent.AttachmentReference) throws -> Data {
         guard let keyBytes = Data(base64Encoded: key), keyBytes.count == 32,

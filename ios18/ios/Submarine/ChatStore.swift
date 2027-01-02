@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import ImageIO
 import SwiftData
 
 @Model
@@ -125,6 +126,7 @@ final class ChatRecord {
     var deliveryRoute: String?
     var wireGroup: String?
     var groupLineID: String?
+    var photoScope: String?
     var unseenReaction: Bool?
 
     init(event: ChatEvent, peer: String, ordinal: Int64, outgoing: Bool, encrypted: Data) {
@@ -175,6 +177,23 @@ struct OutgoingFile {
     let mime: String
     let bytes: Data
 
+    static func albumRatios(_ files: [Self]) -> [Int]? {
+        guard (2...10).contains(files.count) else { return nil }
+        var values: [Int] = []
+        for file in files {
+            guard file.mime.hasPrefix("image/"), file.mime.lowercased() != "image/gif",
+                  let source = CGImageSourceCreateWithData(file.bytes as CFData, nil),
+                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
+                  let height = properties[kCGImagePropertyPixelHeight] as? NSNumber,
+                  width.doubleValue > 0, height.doubleValue > 0 else { return nil }
+            let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+            let ratio = (5...8).contains(orientation) ? height.doubleValue / width.doubleValue : width.doubleValue / height.doubleValue
+            values.append(Int(min(300, max(30, (ratio * 100).rounded()))))
+        }
+        return values
+    }
+
     var reference: ChatEvent.AttachmentReference {
         .init(id: ChatEvent.identifier(), name: name, mime: mime,
               size: bytes.count, sha256: Invitation.digest(bytes))
@@ -204,6 +223,7 @@ struct ChatLine: Identifiable, Equatable {
     let reactions: [String: [String]]
     let attachment: ChatEvent.AttachmentReference?
     let attachmentEventID: String
+    var cancelledPositions: Set<Int> = []
     var id: String { event.id }
 
     var preview: String {
@@ -280,6 +300,32 @@ enum GroupDeliveryProgress: String {
     }
 }
 
+// Scroll geometry changes do not change the album membership.
+final class ConversationTimelineCache<Message: Identifiable & Equatable> where Message.ID == String {
+    private var previous: [Message]?
+    private var cached: [AlbumHistoryRow<Message>] = []
+    private var cachedMarks: (grouping: Bool, eachTime: Bool, values: [String: HistorySeries.Mark])?
+
+    func marks(grouping: Bool, eachTime: Bool, build: () -> [HistorySeries]) -> [String: HistorySeries.Mark] {
+        if let cachedMarks, cachedMarks.grouping == grouping, cachedMarks.eachTime == eachTime {
+            return cachedMarks.values
+        }
+        let series = HistorySeries.marks(build(), grouping: grouping, eachTime: eachTime)
+        let values = Dictionary(uniqueKeysWithValues: zip(cached.map(\.id), series))
+        cachedMarks = (grouping, eachTime, values)
+        return values
+    }
+
+    func rows(for messages: [Message], build: () -> [AlbumHistoryRow<Message>]) -> [AlbumHistoryRow<Message>] {
+        if previous != messages {
+            cached = build()
+            cachedMarks = nil
+            previous = messages
+        }
+        return cached
+    }
+}
+
 struct AlbumHistoryRow<Message: Identifiable>: Identifiable where Message.ID == String {
     let id: String
     var items: [Message]
@@ -309,7 +355,7 @@ struct AlbumHistoryRow<Message: Identifiable>: Identifiable where Message.ID == 
 extension ChatLine {
     var albumKey: String? {
         guard !event.albumId.isEmpty, (attachment ?? event.attachment)?.isAlbumPhoto == true else { return nil }
-        return event.origin + "/album/" + event.albumId
+        return event.chatId + "/" + event.origin + "/album/" + event.albumId + "/" + String(event.forwarded)
     }
 }
 
@@ -332,6 +378,8 @@ private final class CachedChatPayload<Value> {
 
 @MainActor
 final class ChatStore {
+    var onCancelTransfer: ((String) -> Void)?
+    private var cancelledTransfers = Set<String>()
     nonisolated static let savedPeer = "saved"
     var onGroupNotification: ((GroupNotification) -> Void)?
     private let context: ModelContext
@@ -416,6 +464,12 @@ final class ChatStore {
         var receipts = FetchDescriptor<DiskReceipt>(predicate: #Predicate { $0.pending })
         receipts.fetchLimit = 1
         return try !context.fetch(receipts).isEmpty
+    }
+
+    func pendingPeers() throws -> Set<String> {
+        var query = FetchDescriptor<ChatRecord>(predicate: #Predicate { $0.pending })
+        query.propertiesToFetch = [\.peer]
+        return Set(try context.fetch(query).map(\.peer))
     }
 
     func pendingCount() throws -> Int {
@@ -539,8 +593,12 @@ final class ChatStore {
                 let revision = try changes(peer: row.peer, messageIDs: [line.event.messageId])
                     .filter { $0.origin == own && ["EDIT", "DELETE"].contains($0.kind) }
                     .map(\.revision).max() ?? 0
+                let cancel = row.pending ? line.event.photoPlan.map {
+                    AlbumCancellation(album: line.event.albumId, position: $0.position).encoded
+                } : nil
                 let event = ChatEvent(peer: row.peer, own: own, text: "", messageId: line.event.messageId,
-                                      kind: "DELETE", revision: revision + 1)
+                                      kind: "DELETE", revision: cancel == nil ? revision + 1 : 1,
+                                      targetAuthor: cancel ?? "", forwarded: line.event.forwarded)
                 try event.validate(from: own, to: row.peer)
                 try insert(event, peer: row.peer, outgoing: true)
                 row.hidden = true
@@ -583,9 +641,12 @@ final class ChatStore {
                   kind == "DELETE" || !text.isEmpty || line.attachment != nil || file != nil,
                   kind == "EDIT" || file == nil else { throw ImportError.invalid }
             let last = newest(previous.filter { $0.origin == own && ["EDIT", "DELETE"].contains($0.kind) })
+            let cancel = kind == "DELETE" && row.pending ? base.photoPlan.map {
+                AlbumCancellation(album: base.albumId, position: $0.position).encoded
+            } : nil
             let event = ChatEvent(peer: row.peer, own: own, text: text, messageId: base.messageId,
-                                  kind: kind, revision: (last?.revision ?? 0) + 1,
-                                  attachment: file?.reference)
+                                  kind: kind, revision: cancel == nil ? (last?.revision ?? 0) + 1 : 1,
+                                  targetAuthor: cancel ?? "", forwarded: base.forwarded, attachment: file?.reference)
             if kind == "DELETE" {
                 try transaction { try insert(event, peer: row.peer, outgoing: true); row.hidden = true }
             } else { try queue(event, file: file?.bytes) }
@@ -883,11 +944,20 @@ final class ChatStore {
         return result.reversed().joined(separator: "\n")
     }
 
+    private func cancelledPhotos(_ scope: String) throws -> Set<Int> {
+        let query = FetchDescriptor<ChatRecord>(predicate: #Predicate { $0.photoScope == scope && !$0.visible })
+        return Set(try context.fetch(query).compactMap { try decode($0).photoCancellation?.position })
+    }
+
     private func project(_ rows: [ChatRecord], peer: String) throws -> [ChatLine] {
         let controls = Dictionary(grouping: try changes(peer: peer, messageIDs: rows.map(\.messageID)),
                                   by: \.messageId)
+        var cancellations: [String: Set<Int>] = [:]
         return try rows.map { row in
             let event = try decode(row)
+            if let scope = row.photoScope, cancellations[scope] == nil {
+                cancellations[scope] = try cancelledPhotos(scope)
+            }
             let events = event.callHistory == nil ? (controls[event.messageId] ?? []) : []
             let edits = events.filter { $0.origin == event.origin && $0.kind == "EDIT" }
             let edit = newest(edits)
@@ -903,7 +973,8 @@ final class ChatStore {
                             uploaded: row.attempt > 0, directRoute: row.directRoute == true, deliveryRoute: row.deliveryRoute, read: row.read, text: edit?.text ?? event.text, edited: edit != nil, deleted: deleted,
                             pinned: row.pinned == true, favorite: row.favorite == true, reactions: reactions,
                             attachment: replacement?.attachment ?? event.attachment,
-                            attachmentEventID: replacement?.id ?? event.id)
+                            attachmentEventID: replacement?.id ?? event.id,
+                            cancelledPositions: row.photoScope.flatMap { cancellations[$0] } ?? [])
         }
     }
 
@@ -1012,6 +1083,26 @@ final class ChatStore {
         #endif
     }
 
+    enum DirectAttachmentStart {
+        case receive, alreadyStored, reject
+    }
+
+    func directAttachmentStart(peer: String, eventID: String, size: Int) throws -> DirectAttachmentStart {
+        guard ChatEvent.validID(eventID), (1...CloudCrypto.maxEnvelope).contains(size) else { return .reject }
+        guard let previous = try record(eventID) else { return .receive }
+        guard previous.peer == peer, !previous.outgoing else { return .reject }
+        let event = try decode(previous)
+        guard event.attachment != nil, ["MESSAGE", "EDIT"].contains(event.kind) else { return .reject }
+        return .alreadyStored
+    }
+
+    func isNewGroupAttachment(_ wire: GroupWire, peer: String, eventID: String) throws -> Bool {
+        guard let line = wire.line, line.author == peer, let file = line.attachment,
+              line.album == nil, wire.albumPart(file: file) == nil,
+              try record(eventID) == nil, try groupMessage(wire.group, line.id) == nil else { return false }
+        return try groupReadState(wire.group, message: GroupMessage(line: line)) == nil
+    }
+
     func hasStoredEvent(_ event: ChatEvent, from peer: String) throws -> Bool {
         guard let previous = try record(event.id), previous.peer == peer, !previous.outgoing else { return false }
         return try plaintext(previous) == encoder.encode(event)
@@ -1078,9 +1169,9 @@ final class ChatStore {
                             .contains { $0.kind == "DELETE" && $0.origin == peer }
                         let alreadyRead = try messages(peer: peer, messageID: event.messageId, outgoing: false)
                             .contains { $0.visible && $0.read && $0.eventID != event.id }
-                        if deleted || alreadyRead { inserted.read = true }
+                        if deleted || alreadyRead || inserted.hidden == true { inserted.read = true }
                         else { newMessages.append(event) }
-                        if !deleted, !alreadyRead, event.attachment != nil {
+                        if !deleted, !alreadyRead, inserted.hidden != true, event.attachment != nil, event.albumId.isEmpty {
                             attachments.append((peer, .init(id: event.id, position: inserted.ordinal, reaction: event.id)))
                         }
                     }
@@ -1105,9 +1196,9 @@ final class ChatStore {
                                 groupNotifications.append(.init(group: current, eventID: event.id, line: nil))
                             } else if ["line", "say", "meshLine"].contains(wire.op), existing == nil, !current.invited, let id,
                                       let inserted = try groupMessage(wire.group, id), inserted.line.author != own,
-                                      inserted.line.system != true, try groupReadState(wire.group, message: inserted) == nil {
+                                      !inserted.hidden, inserted.line.system != true, try groupReadState(wire.group, message: inserted) == nil {
                                 try groupMessageRecord(wire.group, id)?.unread = true
-                                if inserted.line.attachment != nil {
+                                if inserted.line.attachment != nil, inserted.line.album == nil {
                                     attachments.append((wire.group, .init(id: inserted.id, position: inserted.line.time, reaction: event.id)))
                                 }
                                 if !current.muted {
@@ -1149,7 +1240,17 @@ final class ChatStore {
 
     func hasReceipt(_ marker: String) throws -> Bool {
         guard let receipt = try diskReceipt(marker) else { return false }
-        let name = marker.split(separator: ":").last.map(String.init) ?? ""
+        return isConsumed(receipt)
+    }
+
+    func consumedReceipts(_ markers: [String]) throws -> Set<String> {
+        guard !markers.isEmpty else { return [] }
+        let query = FetchDescriptor<DiskReceipt>(predicate: #Predicate { markers.contains($0.marker) })
+        return Set(try context.fetch(query).filter(isConsumed).map(\.marker))
+    }
+
+    private func isConsumed(_ receipt: DiskReceipt) -> Bool {
+        let name = receipt.marker.split(separator: ":").last.map(String.init) ?? ""
         let id = String(name.dropLast(name.hasSuffix(".meta") ? 5 : 4))
         if receipt.acknowledgements.isEmpty, receipt.verifiedEmptyReceipt != true,
            !name.hasPrefix("00000000-"), ChatEvent.validID(id) { return false }
@@ -1199,13 +1300,16 @@ final class ChatStore {
         return group.progressivePeers?.contains(peer) == true
     }
 
-    private func acceptsMesh(_ wire: GroupWire, from peer: String, own: String, attachment: ChatEvent.AttachmentReference?) throws -> Bool {
+    func acceptsMesh(_ wire: GroupWire, from peer: String, own: String, attachment: ChatEvent.AttachmentReference?) throws -> Bool {
         guard let group = try group(wire.group), !group.invited, !group.closed,
               group.members.contains(own), group.members.contains(peer), peer != own else { return false }
         if ["contactAsk", "contactAccept", "contactDecline"].contains(wire.op) {
             guard attachment == nil, wire.author == peer else { return false }
             if wire.op == "contactDecline" { return wire.value.isEmpty }
             return (try? Invitation.parse(wire.value, own: own))?.id == peer
+        }
+        if wire.op == "meshAlbumCancel" {
+            return attachment == nil && wire.line == nil && wire.author == peer && AlbumCancellation(wire.value) != nil
         }
         let epoch = wire.op == "meshLine" ? wire.version : Int64(wire.members.first ?? "") ?? 0
         guard epoch > 0, epoch <= max(1, group.rosterRevision, group.sequence) else { return false }
@@ -1386,6 +1490,9 @@ final class ChatStore {
             throw ImportError.invalid
         }
         let row = ChatRecord(event: event, peer: peer, ordinal: ordinal, outgoing: outgoing, encrypted: encrypted)
+        if let album = event.photoCancellation?.album ?? (event.photoPlan == nil ? nil : event.albumId) {
+            row.photoScope = Invitation.digest(Data("\(peer)/\(event.origin)/\(album)/\(event.forwarded)".utf8))
+        }
         if peer == Self.savedPeer { row.pending = false }
         if let call = event.callHistory {
             row.read = !call.incoming || call.connectedSeconds != nil || call.outcome != "Пропущенный звонок"
@@ -1406,6 +1513,20 @@ final class ChatStore {
             throw ImportError.invalid
         }
         context.insert(row)
+        if let scope = row.photoScope {
+            if let cancel = event.photoCancellation {
+                let query = FetchDescriptor<ChatRecord>(predicate: #Predicate { $0.photoScope == scope && $0.visible })
+                for photo in try context.fetch(query) where try decode(photo).photoPlan?.position == cancel.position {
+                    photo.hidden = true
+                    photo.read = true
+                    if photo.pending { cancelledTransfers.insert(photo.eventID) }
+                    photo.pending = false
+                }
+            } else if let position = event.photoPlan?.position, try cancelledPhotos(scope).contains(position) {
+                row.hidden = true
+                row.read = true
+            }
+        }
         if row.visible {
             row.timelineTime = Self.timelineTime(event.timestamp)
             try placeIncoming(row, event: event)
@@ -1493,9 +1614,11 @@ final class ChatStore {
     }
 
     private func transaction(_ changes: () throws -> Void) throws {
+        defer { cancelledTransfers.removeAll() }
         do {
             try changes()
             try context.save()
+            for id in cancelledTransfers { onCancelTransfer?(id) }
         } catch {
             context.rollback()
             throw error
@@ -1982,6 +2105,37 @@ extension ChatStore {
         }
     }
 
+    @discardableResult
+    private func cancelGroupPhoto(_ cancel: AlbumCancellation, author: String, group: inout GroupSnapshot) throws -> Bool {
+        let key = author + "/" + cancel.album
+        var positions = group.cancelledPhotos ?? [:]
+        guard positions[key, default: []].insert(cancel.position).inserted else { return false }
+        group.cancelledPhotos = positions
+        let id = group.id
+        let query = FetchDescriptor<LocalGroupMessageRecord>(predicate: #Predicate { $0.groupID == id })
+        for record in try context.fetch(query) {
+            var photo = try decodeGroupMessage(record)
+            guard photo.line.author == author, photo.line.album?.id == cancel.album,
+                  let position = photo.line.album?.plan?.position else { continue }
+            photo.cancelledPositions = positions[key]
+            if position == cancel.position {
+                photo.hidden = true
+                photo.pending = false
+                let lineID = photo.id
+                let packets = FetchDescriptor<ChatRecord>(predicate: #Predicate {
+                    $0.wireGroup == id && $0.groupLineID == lineID && $0.outgoing && $0.pending
+                })
+                for packet in try context.fetch(packets) {
+                    packet.pending = false
+                    cancelledTransfers.insert(packet.eventID)
+                }
+            }
+            try saveGroupMessage(photo, in: id)
+        }
+        try saveGroup(group)
+        return true
+    }
+
     func deleteOwnGroupMessages(_ id: String, messages: [String], own: String, name: String) throws {
         guard var group = try group(id), !group.closed, !group.invited, group.members.contains(own) else {
             throw ImportError.invalid
@@ -1990,6 +2144,23 @@ extension ChatStore {
             for message in messages {
                 guard var row = try groupMessage(id, message), row.line.author == own, !row.deleted,
                       row.line.system != true else { throw ImportError.invalid }
+                if let part = row.line.album, part.plan != nil {
+                    let packets = FetchDescriptor<ChatRecord>(predicate: #Predicate {
+                        $0.wireGroup == id && $0.groupLineID == message && $0.outgoing && $0.pending
+                    })
+                    if try row.pending || !context.fetch(packets).isEmpty {
+                        let cancel = AlbumCancellation(album: part.id, position: part.position)
+                        try cancelGroupPhoto(cancel, author: own, group: &group)
+                        let wire = GroupWire(op: row.directMesh == true ? "meshAlbumCancel" : "albumCancel",
+                                             group: id, value: cancel.encoded, author: own)
+                        if row.directMesh == true || group.owner == own {
+                            _ = try broadcast(wire, targets: group.members.subtracting([own]), own: own)
+                        } else {
+                            try queueGroup(wire, to: group.owner, own: own)
+                        }
+                        continue
+                    }
+                }
                 let wire = GroupWire(op: "removeLine", group: id, author: message)
                 if group.owner == own {
                     guard try administer(wire, group: &group, actor: own, own: own, name: name,
@@ -2025,9 +2196,11 @@ extension ChatStore {
     func groupAlbum(_ wire: GroupWire, own: String, name: String, files: [OutgoingFile]) throws {
         guard wire.op == "say", (1...10).contains(files.count), files.allSatisfy({ $0.mime.hasPrefix("image/") }) else { throw ImportError.invalid }
         let album = ChatEvent.identifier()
+        let ratios = OutgoingFile.albumRatios(files)
         try transaction {
             for (index, file) in files.enumerated() {
-                let part = GroupWire.AlbumPart(id: album, position: index)
+                let part = GroupWire.AlbumPart(id: album, position: index,
+                    layout: ratios.map { AlbumPlan(ratios: $0, position: index).encoded })
                 let members: Set<String> = files.count > 1 ? [part.token] : []
                 let item = GroupWire(op: "say", group: wire.group, value: index == 0 ? wire.value : "",
                                      members: members, author: index == 0 ? wire.author : "")
@@ -2240,7 +2413,12 @@ extension ChatStore {
         row.unseenReactions = pending
     }
 
-    private func saveGroupMessage(_ item: GroupMessage, in group: String) throws {
+    private func saveGroupMessage(_ original: GroupMessage, in group: String) throws {
+        var item = original
+        if let part = item.line.album, part.plan != nil, let positions = try self.group(group)?.cancelledPhotos?[item.line.author + "/" + part.id] {
+            item.cancelledPositions = positions
+            if positions.contains(part.position) { item.hidden = true; item.pending = false }
+        }
         let id = group + "/" + item.line.id
         let encrypted = try sealGroupBlob(item, key: "group-line:" + id)
         if let row = try groupMessageRecord(group, item.line.id) {
@@ -2372,6 +2550,8 @@ extension ChatStore {
                 guard previous.line.author == actor, previous.line.text == row.text,
                       previous.line.attachment == reference, !previous.deleted else { return false }
             }
+            if let part = row.album, part.plan != nil,
+               group.cancelledPhotos?[actor + "/" + part.id]?.contains(part.position) == true { return true }
             let reply = try groupReply(group.id, target: action.author)
             let replyText = try reply.map { String(decoding: try encoder.encode($0), as: UTF8.self) } ?? ""
             outgoing = .init(op: "line", group: group.id, value: replyText, line: row, version: rev, author: action.author)
@@ -2386,6 +2566,13 @@ extension ChatStore {
             group.sequence = rev
             group.activity = .now
             try saveGroup(group)
+            return true
+        case "albumCancel":
+            guard member, reference == nil, action.line == nil, let cancel = AlbumCancellation(action.value) else { return false }
+            if try cancelGroupPhoto(cancel, author: actor, group: &group) {
+                let notice = GroupWire(op: "albumCancel", group: group.id, value: cancel.encoded, author: actor)
+                _ = try broadcast(notice, targets: targets.subtracting([own, actor]), own: own)
+            }
             return true
         case "react", "pin", "editLine", "removeLine":
             guard member, reference == nil, var row = try groupMessage(group.id, action.author),
@@ -2711,6 +2898,12 @@ extension ChatStore {
         }
         guard var group = existing, !group.closed else { return }
 
+        if wire.op == "meshAlbumCancel" {
+            guard try acceptsMesh(wire, from: sender, own: own, attachment: event.attachment),
+                  let cancel = AlbumCancellation(wire.value) else { return }
+            try cancelGroupPhoto(cancel, author: sender, group: &group)
+            return
+        }
         if wire.op == "meshRouteAck" {
             guard !group.invited, group.members.contains(own), group.members.contains(sender),
                   sender != own, event.attachment == nil, wire.members == group.members, ["", "confirmed"].contains(wire.author),
@@ -2758,6 +2951,11 @@ extension ChatStore {
         }
         guard sender == group.owner else { return }
         switch wire.op {
+        case "albumCancel":
+            guard !group.invited, group.members.contains(own), group.members.contains(wire.author),
+                  wire.line == nil, event.attachment == nil, let cancel = AlbumCancellation(wire.value) else { return }
+            try cancelGroupPhoto(cancel, author: wire.author, group: &group)
+            return
         case "revokeInvite":
             guard group.invited, wire.version > group.invitationRevision, event.attachment == nil else { return }
             group.closed = true

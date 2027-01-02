@@ -80,7 +80,7 @@ struct EmojiPanel: View {
                     .padding(.horizontal, 9)
                 }
                 .scrollIndicators(.hidden)
-                .mask(edgeFade(horizontal: true))
+                .horizontalScrollFade()
                 ScrollView {
                     if emojis.isEmpty {
                         Text(category == "recent" ? "Недавние эмодзи появятся здесь." : "Категория недоступна.")

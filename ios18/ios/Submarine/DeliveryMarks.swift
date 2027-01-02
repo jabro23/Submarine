@@ -341,48 +341,32 @@ struct MessageTextWithReactions: View {
     let tint: Color
 
     var body: some View {
-        if emoji.isEmpty {
+        VStack(alignment: .leading, spacing: 4) {
             text
-        } else {
-            InlineReactionLayout {
-                text
+            if !emoji.isEmpty {
                 HistoryReactions(emoji: emoji, tint: tint, separate: false)
             }
         }
     }
 }
 
-private struct InlineReactionLayout: Layout {
-    private let gap: CGFloat = 6
-
-    private func frames(_ subviews: Subviews, width: CGFloat?) -> (CGRect, CGRect) {
-        let text = subviews[0].sizeThatFits(.unspecified)
-        let marks = subviews[1].sizeThatFits(.unspecified)
-        let cap = max(0, width ?? (text.width + gap + marks.width))
-        if text.width + gap + marks.width <= cap {
-            let height = max(text.height, marks.height)
-            return (CGRect(x: 0, y: (height - text.height) / 2, width: text.width, height: text.height),
-                    CGRect(x: text.width + gap, y: (height - marks.height) / 2, width: marks.width, height: marks.height))
-        }
-        let fit = ProposedViewSize(width: cap, height: nil)
-        let wrapped = subviews[0].sizeThatFits(fit)
-        let reactions = subviews[1].sizeThatFits(fit)
-        return (CGRect(origin: .zero, size: wrapped),
-                CGRect(x: 0, y: wrapped.height + 4, width: min(cap, reactions.width), height: reactions.height))
+private struct AlbumPhotoHeart: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: 12, y: 22))
+        path.addCurve(to: CGPoint(x: 1, y: 8), control1: CGPoint(x: 9, y: 19), control2: CGPoint(x: 1, y: 14))
+        path.addCurve(to: CGPoint(x: 12, y: 5), control1: CGPoint(x: 1, y: 1), control2: CGPoint(x: 9, y: 0))
+        path.addCurve(to: CGPoint(x: 23, y: 8), control1: CGPoint(x: 15, y: 0), control2: CGPoint(x: 23, y: 1))
+        path.addCurve(to: CGPoint(x: 12, y: 22), control1: CGPoint(x: 23, y: 14), control2: CGPoint(x: 15, y: 19))
+        path.closeSubpath()
+        return path.applying(CGAffineTransform(translationX: rect.minX, y: rect.minY)
+            .scaledBy(x: rect.width / 24, y: rect.height / 24))
     }
+}
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let (text, marks) = frames(subviews, width: proposal.width)
-        return text.union(marks).size
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let (text, marks) = frames(subviews, width: bounds.width)
-        for (index, frame) in [text, marks].enumerated() {
-            subviews[index].place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
-                                  anchor: .topLeading, proposal: ProposedViewSize(frame.size))
-        }
-    }
+struct ReplyReactionBounds: PreferenceKey {
+    static var defaultValue: [CGRect] { [] }
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) { value.append(contentsOf: nextValue()) }
 }
 
 struct HistoryReactions: View {
@@ -405,12 +389,27 @@ struct HistoryReactions: View {
         let marks = HStack(spacing: 5) {
             ForEach(counts.keys.sorted(), id: \.self) { mark in
                 let count = counts[mark, default: []].count
+                let photoHeart = individualPhoto && mark == "❤️"
                 HStack(spacing: 3) {
-                    Text(mark).font(.system(size: size * (large ? 1.2 : 1)))
-                    if count > 1 { Text(String(count)).font(.caption2.weight(.semibold)) }
+                    if photoHeart {
+                        let heart = AlbumPhotoHeart()
+                        heart.stroke(Color(red: 48 / 255, green: 21 / 255, blue: 33 / 255).opacity(0.8),
+                                     style: StrokeStyle(lineWidth: 2, lineJoin: .round))
+                            .shadow(color: .black.opacity(0.6), radius: 1.5, x: 0, y: 1)
+                            .overlay { heart.fill(Color(red: 240 / 255, green: 68 / 255, blue: 85 / 255)) }
+                            .frame(width: large ? 23 : 19, height: large ? 23 : 19)
+                            .offset(x: count == 1 ? 2 : 0)
+                            .accessibilityLabel("❤️")
+                    } else {
+                        Text(mark).font(.system(size: size * (large ? 1.2 : 1)))
+                    }
+                    if count > 1 {
+                        Text(String(count)).font(.caption2.weight(.semibold))
+                            .shadow(color: photoHeart ? .black.opacity(0.9) : .clear, radius: 1, y: 1)
+                    }
                 }
                 .padding(.horizontal, 7).padding(.vertical, 3)
-                .background(individualPhoto && mark == "❤️" && count == 1 ? Color.clear : tint, in: Capsule())
+                .background(photoHeart ? Color.clear : tint, in: Capsule())
                 .contentShape(Capsule())
                 .onTapGesture { toggle?(mark) }
                 .onLongPressGesture {
@@ -421,10 +420,16 @@ struct HistoryReactions: View {
                 .transition(.scale(scale: 0.7).combined(with: .opacity))
             }
         }
-        let targetHeight = emoji.isEmpty ? 0 : max(measuredHeight, size + 9)
+        let markHeight = max(size * (large ? 1.2 : 1) * 1.3, individualPhoto ? (large ? 23 : 19) : 0) + 7
+        let targetHeight = emoji.isEmpty ? 0 : max(measuredHeight, markHeight + (separate ? 3 : 0))
         return ViewThatFits(in: .horizontal) {
-            marks
-            ScrollView(.horizontal) { marks }.scrollIndicators(.hidden)
+            marks.fixedSize(horizontal: true, vertical: true)
+            ScrollView(.horizontal) {
+                marks.fixedSize(horizontal: true, vertical: true)
+            }
+            .scrollIndicators(.hidden)
+            .horizontalScrollFade()
+            .frame(height: markHeight)
         }
         .padding(.top, separate ? 3 : 0)
         .fixedSize(horizontal: false, vertical: true)
@@ -432,8 +437,16 @@ struct HistoryReactions: View {
             if height > 0 { measuredHeight = height }
         }
         .frame(height: inAlbumFooter ? nil : targetHeight, alignment: .top)
-        .clipped()
+        .clipShape(Rectangle().inset(by: individualPhoto && counts["❤️"] != nil ? -4 : 0))
         .opacity(emoji.isEmpty ? 0 : 1)
+        .background {
+            if !emoji.isEmpty {
+                GeometryReader { proxy in
+                    Color.clear.preference(key: ReplyReactionBounds.self,
+                                           value: [proxy.frame(in: .named("replySwipe"))])
+                }
+            }
+        }
         .allowsHitTesting(!emoji.isEmpty)
         .accessibilityHidden(emoji.isEmpty)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: emoji)

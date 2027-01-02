@@ -109,8 +109,9 @@ private struct IOSRelayTicket: Decodable {
         guard cleaned.hasPrefix(prefix), cleaned.utf8.count <= 4096 else { throw RelayIOSError.ticket }
         self = try JSONDecoder().decode(Self.self, from: Data(cleaned.dropFirst(prefix.count).utf8))
         try descriptor.validate(firebase)
+        guard until > IOSRelayTransport.now else { throw RelayIOSError.expired }
         guard RelayFirebase.matches(device, "[a-f0-9]{64}"), RelayFirebase.matches(epoch, "[a-f0-9]{32}"),
-              until > IOSRelayTransport.now, RelayFirebase.matches(customToken, #"[a-zA-Z0-9_.-]{40,3500}"#)
+              RelayFirebase.matches(customToken, #"[a-zA-Z0-9_.-]{40,3500}"#)
         else { throw RelayIOSError.ticket }
     }
 }
@@ -198,7 +199,7 @@ private enum IOSRelayTransport {
         return id
     }
 
-    static func confirmation(_ lease: IOSRelayLease, token: String, requestID: String) async throws -> Int64? {
+    static func confirmation(_ lease: IOSRelayLease, token: String, requestID: String, probe: Bool = false) async throws -> Int64? {
         let signed = try await request(path(lease, "status/" + lease.device), parameters: ["auth": token])
         guard !signed.isEmpty else { return nil }
         guard let value = signed["data"] as? String, value.utf8.count <= 8192,
@@ -211,8 +212,12 @@ private enum IOSRelayTransport {
               status["relayId"] as? String == lease.descriptor.relayId
         else { throw RelayIOSError.confirmation }
         guard status["request"] as? String == requestID else { return nil }
-        guard status["result"] as? String == "registered",
+        guard status["result"] as? String == (probe ? "probe" : "registered"),
               let date = status["until"] as? Int64, date > now else { throw RelayIOSError.confirmation }
+        if probe {
+            guard let webRegistered = status["webRegistered"] as? Bool else { throw RelayIOSError.confirmation }
+            return webRegistered ? date : 0
+        }
         return date
     }
 
@@ -310,7 +315,7 @@ private struct WebCompanionSubscription: Decodable {
 }
 
 @MainActor
-final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
+final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, PairingMailboxClient {
     static let shared = IOSPushRelay()
     private static let configKey = "ios-firebase-client-v1"
     private static let leaseKey = "ios-push-relay-lease-v2"
@@ -339,6 +344,9 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
     @Published private(set) var configurationRestartRequired = false
     @Published private(set) var paired = false
     @Published private(set) var registered = false
+    @Published private(set) var checkingRegistration = false
+    @Published private(set) var relayCheck = ""
+    @Published private(set) var checkingRelay = false
     @Published private(set) var busy = false
     @Published private(set) var pairingStatus = ""
     @Published private(set) var pairingWaiting = false
@@ -353,6 +361,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
     private var pairingNextSend = Date.distantPast
     var operatorID: String? { standard?.operatorProfile }
     var pairingNonce: String? { pendingPair?.request.nonce }
+    var onPairingRequest: (() -> Void)?
     var hasStandardChannel: Bool { standard != nil }
     var canRequestPairing: Bool { configured && hasStandardChannel && !hasActiveTicket && !pairingWaiting && !busy }
 
@@ -373,7 +382,11 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
     }
 
     func acceptStandaloneEnrollment(_ response: String) async {
-        guard let operatorID else { return }
+        guard let operatorID, signedEnrollment != nil else {
+            pairingStatus = "Нет действующей заявки. Сначала запросите подключение Relay."
+            return
+        }
+        pairingStatus = "Ответ Relay не прошёл проверку. Выберите ответ на текущую заявку."
         var signedResponse = response
         if let wrapper = try? JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any],
            let nonce = wrapper["nonce"] as? String, let data = wrapper["data"] as? String {
@@ -539,7 +552,10 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
     func requestPairing() {
         expireTicketIfNeeded()
         guard canRequestPairing else { return }
-        do { try createPairingRequest(renewals: 0) }
+        do {
+            try createPairingRequest(renewals: 0)
+            onPairingRequest?()
+        }
         catch { pairingStatus = error.localizedDescription }
     }
 
@@ -584,9 +600,8 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
             return nil
         }
         if let sent = pending.sentAt {
-            guard Date.now.timeIntervalSince(sent) >= Double(600 * (pending.renewals + 1)), pending.renewals < 2 else { return nil }
-            do { try createPairingRequest(renewals: pending.renewals + 1) }
-            catch { pairingStatus = error.localizedDescription; return nil }
+            // Keep the original reply key and nonce while the operator is processing the request.
+            guard Date.now.timeIntervalSince(sent) >= 3600 else { return nil }
         }
         guard let current = pendingPair else { return nil }
         pairingNextSend = .now.addingTimeInterval(30)
@@ -597,7 +612,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
         guard var pending = pendingPair, pending.request.nonce == nonce else { return }
         pending.sentAt = .now
         try? savePairing(pending)
-        pairingStatus = "Заявка отправлена. Ожидаем разрешение оператора"
+        pairingStatus = "Заявка отправлена. Ожидаем ответ оператора"
     }
 
     func shouldPollPairing(peer: String) -> Bool {
@@ -643,18 +658,52 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
             guard ticket.descriptor == standard.relay, ticket.until <= pending.request.expires,
                   profile == pending.request.profile, pendingPair?.request.nonce == pending.request.nonce else { return }
             pairingStatus = "Разрешение получено. Подключаем Relay"
-            await pair(ticketText)
-            if paired, pendingPair?.request.nonce == pending.request.nonce {
+            guard await pair(ticketText) else { pairingStatus = status; return }
+            if pendingPair?.request.nonce == pending.request.nonce {
                 try savePairing(nil)
                 pairingStatus = "Оператор разрешил подключение"
             }
         } catch { pairingStatus = error.localizedDescription }
     }
 
-    func pair(_ raw: String) async {
-        guard !busy else { return }
+    static func readFile(_ url: URL) throws -> String {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        guard let bytes = try file.read(upToCount: 8193), bytes.count <= 8192,
+              let value = String(data: bytes, encoding: .utf8) else { throw RelayIOSError.ticket }
+        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw RelayIOSError.ticket }
+        return text
+    }
+
+    func importRelay(_ value: String) async -> String {
+        guard !busy else { return "Подключение Relay уже выполняется." }
+        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("submarine-push-v2:") {
+            if await pair(text) {
+                if !PushNotifications.enabled { return "Relay подключён. Включите фоновую доставку в уведомлениях." }
+                if !webCompanion && !PushNotifications.nativeAPNSEnabled {
+                    return "Relay подключён. Для уведомлений подключите Submarine Push."
+                }
+                return "Relay подключён. Проверяем регистрацию устройства."
+            }
+            return status
+        }
+        if text.hasPrefix("{") {
+            await acceptStandaloneEnrollment(text)
+            return pairingStatus
+        }
+        return "Выберите текстовый билет Relay или подписанный ответ на заявку."
+    }
+
+    @discardableResult
+    func pair(_ raw: String) async -> Bool {
+        guard !busy else { return false }
         busy = true
         defer { busy = false }
+        status = "Проверяем билет Relay…"
         do {
             guard let firebase else { throw RelayIOSError.configuration }
             let ticket = try IOSRelayTicket(raw, firebase: firebase)
@@ -672,11 +721,13 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
             registered = false
             status = "Relay подключён. Ожидается регистрация Firebase."
             submitIfReady(force: true)
+            return true
         } catch let error as RelayIOSError {
             status = error.localizedDescription
         } catch {
             status = RelayIOSError.ticket.localizedDescription
         }
+        return false
     }
 
     static func companionSite(_ input: String) -> URL? {
@@ -684,6 +735,42 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
               parts.scheme == "https", parts.host != nil, parts.user == nil, parts.password == nil,
               parts.fragment == nil, parts.query == nil else { return nil }
         return parts.url
+    }
+
+    func checkRelayConnection(fromCompanion: Bool = false) async {
+        guard !checkingRelay, !checkingRegistration, hasActiveTicket, let record = lease,
+              !UserDefaults.standard.bool(forKey: "profileSignedOut") else { return }
+        checkingRelay = true
+        defer {
+            checkingRelay = false
+            if webCompanion && !registered { submitIfReady(force: true) }
+        }
+        relayCheck = "Проверяем связь с Relay…"
+        do {
+            relayCheck = "Получаем токен Firebase…"
+            let token = try await authorization(record)
+            relayCheck = "Отправляем запрос в очередь Firebase…"
+            let signing = try ProfileKey.load()
+            let request = try await IOSRelayTransport.submit(record, token: token, kind: "register", operation: "register",
+                payload: ["profile": record.profile, "spki": signing.publicKey.derRepresentation.base64URL, "probe": true], signing: signing)
+            relayCheck = "Запрос передан в Firebase. Ждём ответ роутера…"
+            for delay in [1, 2, 3, 5, 5, 5] {
+                try await Task.sleep(for: .seconds(delay))
+                guard lease?.device == record.device, lease?.epoch == record.epoch else { return }
+                if let result = try await IOSRelayTransport.confirmation(record, token: token, requestID: request, probe: true) {
+                    if fromCompanion && result == 0 {
+                        relayCheck = "Спутник → Submarine → Relay → Submarine. Ответ проверен. WebKit не выдал адрес доставки."
+                    } else {
+                        relayCheck = result == 0 ? "Relay ответил. Подписка Web Push ещё не зарегистрирована."
+                                                : "Relay ответил. Подписка Web Push зарегистрирована."
+                    }
+                    return
+                }
+            }
+            relayCheck = "Firebase принял запрос, но Relay не вернул подтверждение."
+        } catch {
+            relayCheck += " " + error.localizedDescription
+        }
     }
 
     func createCompanionCode(site: URL) async throws -> (code: String, expires: Date) {
@@ -698,6 +785,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
         try ProfileKey.replace(JSONEncoder().encode(pending), account: Self.webPendingKey)
         webPending = pending
         webSetupStatus = "Код готов. Вставьте его в приложение Submarine Push на экране «Домой»."
+        if hasActiveTicket && !webCompanion { Task { await checkRelayConnection() } }
         return (code, Date(timeIntervalSince1970: Double(pending.expires) / 1000))
     }
 
@@ -728,18 +816,36 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
     }
 
     func acceptCompanion(_ url: URL) {
+        var failure = "Код подключения истёк. Получите новый код в Submarine."
         do {
             guard !UserDefaults.standard.bool(forKey: "profileSignedOut"),
-                  let current = webPending, current.expires > IOSRelayTransport.now,
-                  Invitation.digest(try ProfileKey.load().publicKey.derRepresentation) == current.profile,
-                  let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
-                  query.count == 2, query.first(where: { $0.name == "nonce" })?.value == current.nonce,
+                  let current = webPending, current.expires > IOSRelayTransport.now else { throw RelayIOSError.ticket }
+            failure = "Код создан для другого профиля Submarine."
+            guard Invitation.digest(try ProfileKey.load().publicKey.derRepresentation) == current.profile else { throw RelayIOSError.identity }
+            failure = "Спутник прислал неполный ответ. Повторите передачу в Submarine."
+            guard let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                  query.count == 2, let nonce = query.first(where: { $0.name == "nonce" })?.value,
                   let box = query.first(where: { $0.name == "box" })?.value, box.count <= 8192,
                   let bytes = Data(base64URL: box), bytes.count >= 28 else { throw RelayIOSError.ticket }
+            failure = "Спутник использовал другой код. Скопируйте текущий код и настройте уведомления заново."
+            guard nonce == current.nonce else { throw RelayIOSError.ticket }
+            failure = "Не удалось расшифровать ответ спутника. Повторите подключение с новым кодом."
             let clear = try AES.GCM.open(.init(combined: bytes), using: SymmetricKey(data: current.secret),
                                          authenticating: Data(current.nonce.utf8))
+            if let report = try? JSONDecoder().decode([String: String].self, from: clear),
+               report == ["problem": "empty-endpoint"] {
+                webSetupStatus = "Спутник передал результат проверки. WebKit не вернул адрес доставки."
+                Task { await checkRelayConnection(fromCompanion: true) }
+                return
+            }
+            failure = "Спутник передал неполные данные подписки."
             let subscription = try JSONDecoder().decode(WebCompanionSubscription.self, from: clear)
+            failure = "WebKit не выдал адрес Apple Web Push. Проверьте подписку на физическом iPhone."
+            guard let host = URLComponents(string: subscription.endpoint)?.host,
+                  host.hasSuffix(".push.apple.com") else { throw RelayIOSError.configuration }
+            failure = "WebKit вернул некорректные параметры подписки. Настройте уведомления заново."
             try subscription.validate()
+            failure = "Не удалось сохранить подписку в связке ключей Submarine."
             let token = try JSONSerialization.data(withJSONObject: ["endpoint": subscription.endpoint,
                 "p256dh": subscription.p256dh, "auth": subscription.auth, "vapid": current.vapidPrivate.base64URL,
                 "subject": current.subject], options: [.sortedKeys]).base64URL
@@ -759,7 +865,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
             webSetupStatus = paired ? "Подписка получена. Регистрируем спутник в Relay." : "Подписка получена. Подключите Firebase и Relay."
             PushNotifications.shared.setEnabled(true)
         } catch {
-            webSetupStatus = "Не удалось подтвердить спутник. Получите новый код и повторите подключение."
+            webSetupStatus = failure
         }
     }
 
@@ -831,10 +937,12 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
         expireTicketIfNeeded()
         dispatchWakeIfNeeded()
         guard !configurationRestartRequired, PushNotifications.enabled, !UserDefaults.standard.bool(forKey: "profileSignedOut"),
-              paired, let target = registrationTarget, registration == nil, webPause == nil,
+              paired, let target = registrationTarget, registration == nil, webPause == nil, !checkingRelay,
               force || Date.now >= nextRegistrationAttempt else { return }
+        checkingRegistration = true
         registration = Task {
             defer {
+                checkingRegistration = false
                 registration = nil
                 if self.registrationTarget?.token != target.token { submitIfReady(force: true) }
             }
@@ -859,7 +967,10 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
                                                                             "token": target.token, "platform": target.platform,
                                                                             "allow": ["wake": wakeContacts, "call": callContacts]],
                                                                   signing: signing)
-                for wait in [1, 2, 4] {
+                if target.platform == "web" {
+                    webSetupStatus = "Подписка отправлена. Ждём подписанный ответ Relay…"
+                }
+                for wait in [1, 2, 4, 5, 5, 5] {
                     try await Task.sleep(for: .seconds(wait))
                     guard PushNotifications.enabled, lease?.device == record.device, lease?.epoch == record.epoch,
                           self.registrationTarget?.token == target.token else { return }
@@ -888,7 +999,11 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
                 registered = false
                 nextRegistrationAttempt = .now.addingTimeInterval(30)
                 status = (error as? RelayIOSError ?? .network).localizedDescription
-                if target.platform == "web" { webSetupStatus = status }
+                if target.platform == "web" {
+                    webSetupStatus = (error as? RelayIOSError) == .confirmation
+                        ? "Relay не подтвердил подписку. Повторите проверку подключения."
+                        : status
+                }
             }
         }
     }
@@ -902,6 +1017,10 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
         guard receivedSignals[signal.id] == nil else { return nil }
         receivedSignals[signal.id] = signal.expires
         return signal.kind
+    }
+
+    private var sendBadgeNotifications: Bool {
+        UserDefaults.standard.bool(forKey: "webBadgeNotifications")
     }
 
     func updateWebBadge(_ count: Int, force: Bool = false) {
@@ -927,7 +1046,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
     }
 
     private func dispatchWakeIfNeeded() {
-        let pendingBadge = webConnected && desiredBadge != nil &&
+        let pendingBadge = sendBadgeNotifications && webConnected && desiredBadge != nil &&
             (sentBadge != desiredBadge || sentBadgeRevision != badgeRevision)
         guard registered, PushNotifications.enabled, wakeDispatch == nil,
               !pendingWakePeers.isEmpty || pendingBadge, let record = lease else { return }
@@ -941,7 +1060,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
                 try await Task.sleep(for: .milliseconds(500))
                 guard registered, PushNotifications.enabled, lease?.device == record.device else { return }
                 let targets = Array(pendingWakePeers.sorted().prefix(32))
-                let badge = webConnected ? desiredBadge : nil
+                let badge = sendBadgeNotifications && webConnected ? desiredBadge : nil
                 let revision = badgeRevision
                 let includeBadge = badge != nil && (sentBadge != badge || sentBadgeRevision != revision)
                 var payload: [String: Any] = ["profile": record.profile, "targets": targets]
@@ -962,7 +1081,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate {
                 // The RTDB wake mailbox also carries outgoing peer signals. Allow the relay to consume this batch.
                 try await Task.sleep(for: .seconds(1))
             } catch {
-                if !Task.isCancelled && webConnected && desiredBadge != nil {
+                if !Task.isCancelled && sendBadgeNotifications && webConnected && desiredBadge != nil {
                     badgeSendFailed = true
                 }
             }

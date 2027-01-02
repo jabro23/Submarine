@@ -14,6 +14,9 @@ struct ComposerMacro: Codable, Identifiable {
     let name: String
     var description: String?
     var command: String?
+    var direct: Bool?
+    var groups: Bool?
+    var showCommandInComposer: Bool?
     var reply: String?
     var variable: String?
     var source: Source?
@@ -175,7 +178,7 @@ struct ComposerInputMeasure: View {
 
 struct ComposerMacroSettings: View {
     @AppStorage("showComposerMacros") private var show = false
-    @AppStorage("weatherMacroEnabled") private var weather = false
+    @AppStorage("weatherMacroEnabled") private var weather = true
     @AppStorage("trainMacroEnabled") private var trains = false
     @AppStorage("showComposerServiceCommands") private var serviceCommands = false
     @AppStorage("showRadioMacro") private var radio = false
@@ -197,6 +200,8 @@ struct ComposerMacroSettings: View {
             Section("Кнопка в переписке") {
                 Toggle("Показывать кнопку макросов рядом с эмодзи", isOn: $show)
                 Toggle("Сервисные команды", isOn: $serviceCommands)
+                Text("Показывать команды и переменные из импортированных макросов, например /status и {{weather}}.")
+                    .font(.footnote).foregroundStyle(.secondary)
                 Toggle("Радиограмма", isOn: $radio)
                 Toggle("Погода", isOn: $weather)
                 Toggle("Электрички", isOn: $trains)
@@ -327,10 +332,12 @@ struct ComposerMacroSettings: View {
 }
 
 struct ComposerMacrosPicker: View {
+    enum Conversation { case personal, group, saved }
     let account: DiskAccount?
+    let conversation: Conversation
     let insert: (String) -> Void
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("weatherMacroEnabled") private var weather = false
+    @AppStorage("weatherMacroEnabled") private var weather = true
     @AppStorage("trainMacroEnabled") private var trains = false
     @AppStorage("showComposerServiceCommands") private var serviceCommands = false
     @AppStorage("showRadioMacro") private var radio = false
@@ -349,8 +356,8 @@ struct ComposerMacrosPicker: View {
                         dismiss()
                     }
                 }
-                if serviceCommands && (weather || trains) {
-                    Section("Сервисы") {
+                if weather || trains {
+                    Section("Прогноз и расписание") {
                         if weather {
                             NavigationLink {
                                 WeatherMacroView(insert: finish)
@@ -363,8 +370,37 @@ struct ComposerMacrosPicker: View {
                         }
                     }
                 }
+                let definitions = ComposerMacro.decodeList(stored)
+                if serviceCommands {
+                    Section("Сервисные команды") {
+                        let commands = definitions.filter { macro in
+                            guard macro.command != nil, macro.showCommandInComposer != false else { return false }
+                            switch conversation {
+                            case .personal: return macro.direct != false
+                            case .group: return macro.groups != false
+                            case .saved: return false
+                            }
+                        }.sorted { ($0.command ?? "") < ($1.command ?? "") }
+                        let variables = definitions.filter { $0.variable != nil }
+                            .sorted { ($0.variable ?? "") < ($1.variable ?? "") }
+                        ForEach(commands) { macro in
+                            if let command = macro.command {
+                                Button("\(command) · \(macro.name)") { finish(command) }
+                            }
+                        }
+                        ForEach(variables) { macro in
+                            if let name = macro.variable {
+                                let token = "{{" + name + "}}"
+                                Button("\(token) · \(macro.name)") { finish(token) }
+                            }
+                        }
+                        if commands.isEmpty && variables.isEmpty {
+                            Text("Импортируйте JSON с командами или переменными в настройках макросов.")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 Section("Собственные макросы") {
-                    let definitions = ComposerMacro.decodeList(stored)
                     ForEach(definitions) { macro in
                         Button {
                             loading = true

@@ -343,11 +343,15 @@ final class SubmarineCalls: NSObject, ObservableObject {
         let failure = error as NSError
         let reason = "\(setupStep) · \(failure.domain) (\(failure.code))"
         NSLog("Submarine call setup: %@", reason)
+        if failure.domain == NSOSStatusErrorDomain && failure.code == 561145203 {
+            finish(detail: "Аудиовход недоступен. Проверьте микрофон и подключение гарнитуры, затем повторите вызов.", notify: true)
+            return
+        }
         finish(detail: "Не удалось установить вызов. " + reason, notify: true)
     }
 
     private func prepare(id: String) {
-        VoicePlayback.shared.pause()
+        VoicePlayback.shared.close()
         negotiation?.cancel()
         negotiation = Task {
             let allowed = await AVAudioApplication.requestRecordPermission()
@@ -554,6 +558,7 @@ final class SubmarineCalls: NSObject, ObservableObject {
         try ensureCurrent(call.id)
         shareTurn = !call.incoming && shareWith.contains(call.peer.id) ? turn : nil
         setupStep = "Аудиосессия"
+        try await activateCallAudio(call)
         try openConnection(call, turn: turn)
         guard let connection else { throw ImportError.invalid }
         if call.incoming {
@@ -571,22 +576,37 @@ final class SubmarineCalls: NSObject, ObservableObject {
         try ensureCurrent(call.id)
     }
 
-    private func openConnection(_ call: Call, turn: CallTurn?) throws {
-        let audioSession = AVAudioSession.sharedInstance()
-        do {
-            try audioSession.setCategory(.playAndRecord, mode: call.video ? .videoChat : .voiceChat,
-                                         options: [.allowBluetoothHFP])
-            try audioSession.setActive(true)
-        } catch {
-            // Some routes reject voice processing or the Bluetooth option.
-            try audioSession.setCategory(.playAndRecord, mode: .default, options: [])
-            try audioSession.setActive(true)
+    private func activateCallAudio(_ call: Call) async throws {
+        let session = AVAudioSession.sharedInstance()
+        let rtc = RTCAudioSession.sharedInstance()
+        let mode: AVAudioSession.Mode = call.video ? .videoChat : .voiceChat
+        for attempt in 0...2 {
+            try ensureCurrent(call.id)
+            do {
+                rtc.lockForConfiguration()
+                defer { rtc.unlockForConfiguration() }
+                try session.setCategory(.playAndRecord, mode: attempt == 0 ? mode : .default,
+                                        options: attempt == 0 ? [.allowBluetoothHFP] : [])
+                try rtc.setActive(true)
+                break
+            } catch {
+                let failure = error as NSError
+                guard attempt < 2 else { throw error }
+                if failure.domain == NSOSStatusErrorDomain && failure.code == 561145203 {
+                    self.call?.detail = "Ожидаем доступ к микрофону"
+                    try await Task.sleep(for: .milliseconds(attempt == 0 ? 300 : 650))
+                } else if attempt > 0 {
+                    throw error
+                }
+            }
         }
         audioActive = true
         NotificationCenter.default.addObserver(self, selector: #selector(audioRouteChanged(_:)),
-                                               name: AVAudioSession.routeChangeNotification, object: audioSession)
+                                               name: AVAudioSession.routeChangeNotification, object: session)
         refreshAudioRoute()
+    }
 
+    private func openConnection(_ call: Call, turn: CallTurn?) throws {
         setupStep = "Создание соединения WebRTC"
         let config = RTCConfiguration()
         config.sdpSemantics = .unifiedPlan
@@ -917,7 +937,10 @@ final class SubmarineCalls: NSObject, ObservableObject {
         NotificationCenter.default.removeObserver(self, name: AVAudioSession.routeChangeNotification,
                                                   object: AVAudioSession.sharedInstance())
         if audioActive {
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            let rtc = RTCAudioSession.sharedInstance()
+            rtc.lockForConfiguration()
+            defer { rtc.unlockForConfiguration() }
+            try? rtc.setActive(false)
             audioActive = false
         }
         refreshAudioRoute()

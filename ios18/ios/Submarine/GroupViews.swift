@@ -106,7 +106,7 @@ struct GroupChatView: View {
     private var mode: ComposerMode { ComposerMode(rawValue: composerMode) ?? .voice }
     private var showsRadioMode: Bool { mode == .radio && editing == nil }
 
-    @AppStorage("chatWallpaper") private var wallpaper = false
+    @AppStorage("chatWallpaper") private var wallpaper = true
     @AppStorage("chatWallpaperBrightness") private var brightness = WallpaperBrightness.initial
     @State private var group: GroupSnapshot?
     @State private var groupAvatarImage: UIImage?
@@ -154,6 +154,8 @@ struct GroupChatView: View {
     @State private var circlePreviews = CirclePreviewSelection()
     @State private var circleFocus: CGFloat?
     @State private var circleScrollInProgress = false
+    @State private var historyRefreshPending = false
+    @State private var timelineCache = ConversationTimelineCache<GroupMessage>()
     @State private var scrollingHistory = false
     @State private var atChatEnd = true
     @State private var historyFade: CGFloat = 0
@@ -178,6 +180,8 @@ struct GroupChatView: View {
     @State private var albumPreview: AlbumPreview?
     @State private var albumReactionIDs: [String] = []
     @State private var reaction: GroupMessage?
+    @AppStorage("classicMessageMenu") private var classicMessageMenu = false
+    @AppStorage("tapMessageMenu") private var tapMessageMenu = true
     @State private var messageMenu: GroupMessage?
     @State private var selected = Set<String>()
     @State private var showBatchForward = false
@@ -257,9 +261,9 @@ struct GroupChatView: View {
                 }
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chatHeaderHeight = $0 }
-            .oceanNoticeOverlay(gap: transportGap) {
+            .oceanNoticeOverlay(gap: transportGap, interactive: incomingAttachments.first?.retryMarker != nil) {
                 if !incomingAttachments.isEmpty {
-                    IncomingAttachmentRows(transfers: incomingAttachments)
+                    IncomingAttachmentRows(transfers: incomingAttachments, retry: cloud.retryDownload)
                 } else if selected.isEmpty && showTransportNotices && showDiskRoute {
                     Label("через Яндекс Диск", systemImage: "externaldrive")
                         .font(colors.font(.caption, weight: .medium))
@@ -377,6 +381,7 @@ struct GroupChatView: View {
             if group != nil {
                 do { try await Task.sleep(for: .milliseconds(65)) } catch { return }
             }
+            if group != nil, circleScrollInProgress { historyRefreshPending = true; return }
             let firstLoad = group == nil
             load()
             if firstLoad, pendingBookmark == nil {
@@ -389,19 +394,24 @@ struct GroupChatView: View {
     private func mediaPresentation<Content: View>(_ content: Content) -> some View {
         content
         .sheet(isPresented: $choosingMacros) {
-            ComposerMacrosPicker(account: cloud.account) { value in
+            ComposerMacrosPicker(account: cloud.account, conversation: .group) { value in
                 draft += draft.isEmpty ? value : "\n" + value
                 choosingMacros = false
             }
         }
-        .fileImporter(isPresented: $attachments, allowedContentTypes: [.item]) { result in
+        .fileImporter(isPresented: $attachments, allowedContentTypes: [.item],
+                      allowsMultipleSelection: editing == nil) { result in
+            guard !preparingAttachment else { return }
             perform {
-                let url = try result.get()
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                let media = try url.resourceValues(forKeys: [.contentTypeKey]).contentType
-                file = .init(name: String(url.lastPathComponent.prefix(170)),
-                             mime: media?.preferredMIMEType ?? "application/octet-stream", bytes: try MediaFile.read(url))
+                let urls = try result.get()
+                guard !urls.isEmpty else { return }
+                preparingAttachment = true
+                Task { @MainActor in
+                    defer { preparingAttachment = false }
+                    do {
+                        draftFiles = try await OutgoingFile.importFiles(urls)
+                    } catch { self.error = error.localizedDescription }
+                }
             }
         }
         .photosPicker(isPresented: $choosingPhoto, selection: $photos, maxSelectionCount: editing == nil ? 10 : 1, selectionBehavior: .ordered, matching: .images)
@@ -427,6 +437,19 @@ struct GroupChatView: View {
                 if let url { convert(url) }
             }
         }
+    }
+
+    @ViewBuilder private var focusedMenu: some View {
+        if !classicMessageMenu, let item = messageMenu {
+                FocusedMessageMenu(preview: item.line.text.isEmpty ? (item.line.attachment?.displayName ?? "") : item.line.text,
+                                   deleted: item.deleted, selected: item.reactions[cloud.identityID ?? ""] ?? [],
+                                   dismiss: { messageMenu = nil }, react: { emoji in
+                    messageMenu = nil
+                    action("react", value: emoji, author: item.id)
+                }, more: { messageMenu = nil; reaction = item }) {
+                    messageActions(item, own: item.line.author == cloud.identityID)
+                }
+            }
     }
 
     private func messagePresentation<Content: View>(_ content: Content) -> some View {
@@ -478,7 +501,9 @@ struct GroupChatView: View {
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Готово") { showPins = false } } }
             }
         }
-        .sheet(item: $messageMenu) { item in
+        .overlay { focusedMenu }
+        .animation(.easeInOut(duration: 0.22), value: messageMenu?.id)
+        .sheet(item: classicMessageMenu ? $messageMenu : .constant(nil)) { item in
             NavigationStack {
                 OceanSettingsForm {
                     if !item.deleted {
@@ -494,6 +519,8 @@ struct GroupChatView: View {
                                 }
                             }
                         }
+                        .scrollIndicators(.hidden)
+                        .horizontalScrollFade()
                     }
                     }
                     Section { messageActions(item, own: item.line.author == cloud.identityID) }
@@ -577,7 +604,7 @@ struct GroupChatView: View {
                     headerButton("Удалить выбранное", symbol: "trash") { showBatchDelete = true }
                 }
                 .padding(.leading, 10)
-                .oceanGlass(in: Capsule(), tint: colors.raised, role: .control)
+                .oceanGlass(in: Capsule(), tint: colors.raised, role: .panel)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: selected.count)
             }
             .scrollIndicators(.hidden)
@@ -611,7 +638,7 @@ struct GroupChatView: View {
                 }
                 .padding(.leading, 7).padding(.trailing, 10)
                 .frame(maxWidth: .infinity, minHeight: 48, maxHeight: 48, alignment: .leading)
-                .oceanGlass(in: Capsule(), tint: colors.raised, role: .control)
+                .oceanGlass(in: Capsule(), tint: colors.raised, role: .panel)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -776,7 +803,7 @@ struct GroupChatView: View {
         let token = line.line.author == cloud.identityID ? reactionToken : (checkedIncoming.contains(line.id) ? nil : line.id)
         return message(line, mark: mark)
             .historySearchHighlight(revealedSearchHit?.id == line.id, tint: colors.accent)
-            .conversationRefraction(enabled: line.line.attachment == nil)
+            .conversationRefraction(enabled: line.line.attachment == nil && line.reactions.isEmpty)
             .id(line.id)
             .chatVisibleRead(token: token,
                 settled: reaction == nil && messageMenu == nil && !scrollingHistory && selected.isEmpty && circle == nil && video == nil,
@@ -792,7 +819,9 @@ struct GroupChatView: View {
     }
 
     private var timelineRows: [AlbumHistoryRow<GroupMessage>] {
-        AlbumHistoryRow<GroupMessage>.grouped(messages, album: \.albumKey, position: { Int64($0.line.album?.position ?? 0) })
+        timelineCache.rows(for: messages) {
+            AlbumHistoryRow<GroupMessage>.grouped(messages, album: \.albumKey, position: { Int64($0.line.album?.position ?? 0) })
+        }
     }
 
     private func timelineID(_ message: String) -> String {
@@ -832,6 +861,7 @@ struct GroupChatView: View {
     }
 
     private func albumRow(_ row: AlbumHistoryRow<GroupMessage>, reactionTokens: [String: String]) -> some View {
+        let plans = AlbumPlan.visible(row.items.map { $0.line.album?.plan }, cancelled: row.items.first?.cancelledPositions ?? [])
         let first = row.items[0]
         let active = row.items.filter { !$0.deleted }
         let common = AlbumReactions.common(active.map { $0.reactions })
@@ -839,7 +869,7 @@ struct GroupChatView: View {
         let own = first.line.author == cloud.identityID
         return ConversationPhotoAlbum(id: row.id, items: row.items, outgoing: own,
                                       date: Date(timeIntervalSince1970: Double(first.line.time) / 1000),
-                                      selectReaction: {
+                                      plans: plans, selectReaction: {
             guard let target = active.first else { return }
             albumReactionIDs = active.map(\.id)
             reaction = target
@@ -860,7 +890,7 @@ struct GroupChatView: View {
             VStack(alignment: .leading, spacing: 4) {
                 if item.deleted { Text("Сообщение удалено").font(.caption).padding(5) }
                 else if let ref = item.line.attachment, let packet = item.packet {
-                    AlbumPhotoTile(reference: ref, revision: cloud.version) {
+                    AlbumPhotoTile(reference: ref, revision: cloud.version, planned: plans != nil) {
                         try await cloud.store?.attachmentForPreview(eventID: packet, reference: ref)
                     }
                     .onTapGesture {
@@ -876,7 +906,7 @@ struct GroupChatView: View {
                             albumMarks(individual, ids: [item.id], tint: tint, separate: false, individualPhoto: true).padding(5)
                         }
                     }
-                    if item.id != first.id && !item.line.text.isEmpty {
+                    if plans == nil && item.id != first.id && !item.line.text.isEmpty {
                         Text(item.line.text).font(.caption)
                     }
                 }
@@ -884,8 +914,7 @@ struct GroupChatView: View {
             .overlay(alignment: .topTrailing) {
                 if selected.contains(item.id) { Image(systemName: "checkmark.circle.fill").foregroundStyle(colors.accent).padding(4) }
             }
-            .onLongPressGesture { toggleSelection(item.id) }
-            .contextMenu { messageActions(item, own: own) }
+            .modifier(MessageHold { activateMessage(item) })
             .historySearchHighlight(revealedSearchHit?.id == item.id, tint: colors.accent)
             .chatVisibleRead(token: token, settled: reaction == nil && messageMenu == nil && !scrollingHistory && selected.isEmpty && circle == nil && video == nil,
                 topInset: chatHeaderHeight, bottomInset: composerHeight, observe: { visible in
@@ -897,7 +926,7 @@ struct GroupChatView: View {
                     }
                 })
         } caption: {
-            if !first.deleted && !first.line.text.isEmpty { Text(first.line.text).font(colors.font(.body)) }
+            if (plans == nil || first.line.album?.plan?.position == 0) && !first.deleted && !first.line.text.isEmpty { Text(first.line.text).font(colors.font(.body)) }
         }
     }
 
@@ -950,13 +979,14 @@ struct GroupChatView: View {
                             .id("older/\(oldest.id)")
                         }
                         ConversationRows(rows: rows) { row in
-                            if row.items.count > 1 {
+                            let replacing = incomingTransfers.replacing(chat: id, id: row.id)
+                            if row.items.count > 1 || AlbumPlan.visible(row.items.map { $0.line.album?.plan }, cancelled: row.items.first?.cancelledPositions ?? []) != nil {
                                 albumRow(row, reactionTokens: reactionTokens).id(row.id)
-                                    .messageEntrance(row.items.contains { arrivals.contains($0.id) }, gap: row.id == rows.first?.id && !hasOlder ? 0 : 7)
+                                    .messageEntrance(row.items.first.map { arrivals.contains($0.id) } == true, gap: row.id == rows.first?.id && !hasOlder ? 0 : 7)
                                     .trackHistoryPosition(id: row.id, tracker: rowVisibility)
                             } else if let line = row.items.first {
                                 historyRow(line, mark: byID[row.id] ?? .init(routes: []), reactionToken: reactionTokens[line.id]).id(row.id)
-                                    .messageEntrance(arrivals.contains(line.id), gap: row.id == rows.first?.id && !hasOlder ? 0 : 7)
+                                    .messageEntrance(!replacing && arrivals.contains(line.id), gap: row.id == rows.first?.id && !hasOlder ? 0 : 7)
                                     .trackHistoryPosition(id: row.id, tracker: rowVisibility)
                             }
                         }
@@ -1039,6 +1069,10 @@ struct GroupChatView: View {
             .onScrollPhaseChange { previousPhase, phase, context in
                 scrollingHistory = phase != .idle
                 circleScrollInProgress = phase == .interacting || phase == .decelerating
+                if phase == .idle, historyRefreshPending {
+                    historyRefreshPending = false
+                    load()
+                }
                 if phase == .interacting { followingEnd = false }
                 if phase == .idle, pendingBookmark == nil {
                     let atEnd = context.geometry.isAtConversationEnd || historyTailVisible
@@ -1231,7 +1265,7 @@ struct GroupChatView: View {
                             if own && !item.deleted { groupDeliveryFooter(item, routes: []) }
                         }
                         .font(.caption2).foregroundStyle(colors.secondary)
-                        
+
                     .padding(.horizontal, bareCircle ? 8 : 0).padding(.vertical, bareCircle ? 3 : 0)
                     .background(bareCircle ? tint : .clear, in: Capsule())
                     .fixedSize(horizontal: bareCircle, vertical: false)
@@ -1246,7 +1280,7 @@ struct GroupChatView: View {
                 .padding(.top, bareCircle ? 4 : 0)
                 .frame(minWidth: bareCircle ? 176 : nil, maxWidth: bareCircle ? 240 : nil)
                 .contentShape(Rectangle().inset(by: -6))
-                .onTapGesture { activateMessage(item) }
+                .onTapGesture { if tapMessageMenu || !selected.isEmpty { activateMessage(item) } }
                         }
                     }
                     VStack(alignment: own ? .trailing : .leading, spacing: 0) {
@@ -1269,11 +1303,11 @@ struct GroupChatView: View {
                                 .padding(4).allowsHitTesting(false)
                         }
                     }
-                    .onTapGesture { if !bareCircle { activateMessage(item) } }
+                    .onTapGesture { if !bareCircle && (tapMessageMenu || !selected.isEmpty) { activateMessage(item) } }
                     .modifier(MessageReplySwipe(outgoing: own, enabled: selected.isEmpty && editing == nil && !item.deleted) {
                         reply = item
                     })
-                    .contextMenu { if !bareCircle { messageActions(item, own: own) } }
+                    .modifier(MessageHold(enabled: !bareCircle) { activateMessage(item) })
                     if !own {
                         MessageActionSpace(minimumWidth: 40) { activateMessage(item) }
                     }
@@ -1368,28 +1402,46 @@ struct GroupChatView: View {
     }
 
     @ViewBuilder private func messageActions(_ item: GroupMessage, own: Bool) -> some View {
-        Button(selected.contains(item.id) ? "Снять выделение" : "Выбрать", systemImage: "checkmark.circle") {
-            toggleSelection(item.id)
-        }
+
         if !item.deleted {
-            Button("Ответить", systemImage: "arrowshape.turn.up.left") { reply = item; editing = nil }
-            if messageMenu == nil { Button("Поставить реакцию", systemImage: "face.smiling") { reaction = item } }
-            Button(item.pinned ? "Открепить" : "Закрепить", systemImage: "pin") {
-                action("pin", value: item.pinned ? "false" : "true", author: item.id)
-            }
             if own && item.line.attachment?.isVideoCircle != true {
                 Button("Редактировать", systemImage: "pencil") {
+                    messageMenu = nil
                     if editing == nil { previousDraft = draft; filesBeforeEdit = draftFiles; draftFiles = [] }
                     editing = item
                     reply = nil
                     draft = ChatEvent.radiogramText(item.line.text) ?? item.line.text
                 }
             }
+            Button("Ответить", systemImage: "arrowshape.turn.up.left") { messageMenu = nil; reply = item; editing = nil }
+            Button("Переслать", systemImage: "arrowshape.turn.up.right") {
+                messageMenu = nil
+                selected = [item.id]
+                showBatchForward = true
+            }
+            Button(selected.contains(item.id) ? "Снять выделение" : "Выбрать", systemImage: "checkmark.circle") {
+                messageMenu = nil
+                toggleSelection(item.id)
+            }
+            if messageMenu == nil { Button("Поставить реакцию", systemImage: "face.smiling") { reaction = item } }
+            Button(item.pinned ? "Открепить" : "Закрепить", systemImage: "pin") {
+                messageMenu = nil
+                action("pin", value: item.pinned ? "false" : "true", author: item.id)
+            }
+
             if own {
-                Button("Удалить у всех", systemImage: "trash", role: .destructive) { action("removeLine", author: item.id) }
+                Button("Удалить у всех", systemImage: "trash", role: .destructive) {
+                    messageMenu = nil
+                    perform {
+                        guard let own = cloud.identityID else { throw ImportError.invalid }
+                        try cloud.localChange { try $0.deleteOwnGroupMessages(id, messages: [item.id], own: own, name: profileName) }
+                        cloud.onOutgoing?()
+                    }
+                }
             }
         }
         Button("Скрыть у меня", systemImage: "eye.slash") {
+            messageMenu = nil
             perform { try cloud.localChange { try $0.hideGroupMessage(id, message: item.id) } }
         }
     }
@@ -1493,9 +1545,9 @@ struct GroupChatView: View {
                     }
                 }
                 ZStack {
-                    if preparingAttachment || !draft.isEmpty || file != nil || editing != nil {
+                    if preparingAttachment || converting || !draft.isEmpty || file != nil || editing != nil {
                         ComposerSendButton(title: editing == nil ? "Отправить" : "Сохранить правку",
-                                           icon: editing != nil ? "checkmark" : mode == .radio ? "waveform" : "paperplane.fill",
+                                           icon: preparingAttachment || converting ? "paperplane.fill" : editing != nil ? "checkmark" : mode == .radio ? "waveform" : "paperplane.fill",
                                            action: send)
                         .disabled(preparingAttachment || converting || (draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && file == nil)
                                   || draft.utf16.count > 3_000)
@@ -1624,6 +1676,7 @@ struct GroupChatView: View {
                     try store.groupAction(wire, own: own, name: profileName, file: edit == nil ? file : nil)
                 }
             }
+            cloud.onOutgoing?()
             draft = edit == nil ? "" : (previousDraft ?? "")
             previousDraft = nil
             draftFiles = edit == nil ? [] : filesBeforeEdit
@@ -1649,6 +1702,7 @@ struct GroupChatView: View {
             }
             let wire = GroupWire(op: op, group: id, value: value, author: author)
             try cloud.localChange { try $0.groupAction(wire, own: own, name: profileName) }
+            cloud.onOutgoing?()
         }
     }
 

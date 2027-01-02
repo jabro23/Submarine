@@ -698,6 +698,9 @@ struct ChatVideoPlayer: View {
     @State private var exitTask: Task<Void, Never>?
     @State private var playing = false
     @State private var expanded = false
+    @State private var windowScale: CGFloat = 1
+    @GestureState private var magnification: CGFloat = 1
+    @State private var pinching = false
     @State private var rotated = false
     @State private var showTools = false
     @State private var controls = true
@@ -720,7 +723,8 @@ struct ChatVideoPlayer: View {
             let frame = CGRect(origin: .zero, size: geometry.size)
             let viewport = compactViewport(in: frame)
             let source = sourceFrame(in: viewport)
-            let compact = source ?? dockedFrame(in: frame, viewport: viewport)
+            let base = source ?? dockedFrame(in: frame, viewport: viewport)
+            let compact = scaledFrame(base, in: viewport)
             let origin = closing ? compact : (openingAnchor ?? compact)
             let folded = origin.insetBy(dx: origin.width * 0.07, dy: origin.height * 0.07)
             let target = visible ? (expanded ? frame : compact) : folded
@@ -743,6 +747,24 @@ struct ChatVideoPlayer: View {
                     .allowsHitTesting(visible && !closing && (expanded || viewport.height >= 48))
                     .accessibilityHidden(!expanded && viewport.height < 48)
                     .animation(motion, value: anchored)
+                    .simultaneousGesture(MagnifyGesture(minimumScaleDelta: 0.01)
+                        .updating($magnification) { value, scale, _ in scale = value.magnification }
+                        .onChanged { _ in
+                            pinching = true
+                            if adjusting {
+                                adjusting = false
+                                seekPosition = nil
+                                if playing { player.play() }
+                            }
+                        }
+                        .onEnded { value in
+                            let maximum = min(viewport.width / max(1, base.width), viewport.height / max(1, base.height))
+                            windowScale = min(maximum, max(0.65, windowScale * value.magnification))
+                            pinching = false
+                        }, including: expanded ? .none : .all)
+                    .onChange(of: magnification) { _, value in
+                        if value == 1 { pinching = false }
+                    }
             }
             .mask(alignment: .top) {
                 if expanded {
@@ -787,6 +809,17 @@ struct ChatVideoPlayer: View {
     }
 
     private var motion: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.25) }
+
+    private func scaledFrame(_ base: CGRect, in viewport: CGRect) -> CGRect {
+        guard base.width > 0, base.height > 0, viewport.height > 0 else { return base }
+        let limit = min(viewport.width / base.width, viewport.height / base.height)
+        let scale = min(limit, max(0.65, windowScale * magnification))
+        let width = base.width * scale
+        let height = base.height * scale
+        let left = min(viewport.maxX - width, max(viewport.minX, base.midX - width / 2))
+        let top = min(viewport.maxY - height, max(viewport.minY, base.midY - height / 2))
+        return CGRect(x: left, y: top, width: width, height: height)
+    }
 
     private func compactViewport(in frame: CGRect) -> CGRect {
         let top = min(frame.height, max(0, topInset) + 6)
@@ -870,6 +903,7 @@ struct ChatVideoPlayer: View {
             .opacity(decoded ? 1 : 0)
             .allowsHitTesting(false)
             Color.clear.contentShape(Rectangle()).onTapGesture {
+                guard !pinching else { return }
                 if playing { pause() }
                 else if !failed { play() }
             }
@@ -963,6 +997,7 @@ struct ChatVideoPlayer: View {
             .gesture(DragGesture(minimumDistance: 0)
                 .updating($draggingSeekBar) { _, active, _ in active = true }
                 .onChanged { drag in
+                    guard !pinching else { return }
                     if !adjusting {
                         adjusting = true
                         seekRequest = nil
@@ -972,6 +1007,7 @@ struct ChatVideoPlayer: View {
                     seekPosition = min(1, max(0, (drag.location.x - thumb / 2) / length)) * duration
                 }
                 .onEnded { drag in
+                    guard adjusting, !pinching else { return }
                     adjusting = false
                     commitSeek(min(1, max(0, (drag.location.x - thumb / 2) / length)) * duration)
                 })
@@ -1229,6 +1265,7 @@ struct RadiogramPlayer: View {
     @State private var playback: Task<Void, Never>?
     @State private var player: AVAudioPlayer?
     @State private var showText = false
+    @State private var transcriptHeight: CGFloat = 0
     @State private var issue = ""
     @State private var pulse = false
     @State private var revealed = 0
@@ -1275,7 +1312,6 @@ struct RadiogramPlayer: View {
                 .background(screen, in: RoundedRectangle(cornerRadius: 11))
                 .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(signalColor.opacity(0.22)) }
                 .clipShape(RoundedRectangle(cornerRadius: 11))
-            transcriptPanel
             HStack(spacing: 8) {
                 Button {
                     if playback != nil { stop() } else { start() }
@@ -1296,7 +1332,10 @@ struct RadiogramPlayer: View {
                     .frame(width: 38)
                     .lineLimit(1)
             }
-            Button(showText ? "Скрыть текст" : "Показать текст") { showText.toggle() }.font(.caption)
+            Button(showText ? "Скрыть текст" : "Показать текст") {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.26)) { showText.toggle() }
+            }.font(.caption)
+            transcriptPanel
             if !issue.isEmpty { Text(issue).font(.caption).foregroundStyle(.secondary) }
         }
         .frame(minWidth: 180, idealWidth: 236, maxWidth: 236)
@@ -1353,26 +1392,25 @@ struct RadiogramPlayer: View {
     }
 
     private var transcriptPanel: some View {
-        Group {
-            if showText {
-                ScrollView {
-                    Text(transcript(full: true))
-                        .font(.system(.footnote, design: receiver ? .default : .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(height: 76)
-            } else {
-                // Keep the receiver's text area fixed throughout playback.
-                Text(transcript(full: false))
+        Text(text)
+            .font(.system(.footnote, design: receiver ? .default : .monospaced))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(6)
+            .hidden()
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { transcriptHeight = $0 }
+            .overlay(alignment: .topLeading) {
+                Text(transcript(full: playback == nil))
                     .font(.system(.footnote, design: receiver ? .default : .monospaced))
-                    .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .frame(height: 34, alignment: .topLeading)
-                    .clipped()
+                    .padding(6)
+                    .textSelection(.enabled)
             }
-        }
-        .padding(6)
-        .background(screen, in: RoundedRectangle(cornerRadius: 8))
+            .frame(height: showText ? transcriptHeight : 0, alignment: .top)
+            .background(screen, in: RoundedRectangle(cornerRadius: 8))
+            .clipped()
+            .opacity(showText ? 1 : 0)
+            .accessibilityHidden(!showText)
     }
 
     private func transcript(full: Bool) -> AttributedString {
@@ -1483,6 +1521,9 @@ struct RadiogramPlayer: View {
 
     private func start() {
         guard !waveform.isEmpty, playback == nil else { return }
+        if !showText {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.26)) { showText = true }
+        }
         if playIndex >= waveform.count { playIndex = 0; elapsed = 0; revealed = 0 }
         issue = ""
         playback = Task {

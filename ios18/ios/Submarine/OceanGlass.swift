@@ -169,7 +169,7 @@ struct GlassSurface<S: Shape>: ViewModifier {
     @AppStorage("glassHighlight") private var highlight = "volume"
     @AppStorage("blurMessageBubbles") private var blurBubbles = true
     @AppStorage("glassOpacity") private var opacity = 0.52
-    @AppStorage("chatPanelOpacity") private var panelOpacity = 0.62
+    @AppStorage("chatPanelOpacity") private var panelOpacity = 0.82
 
     func body(content: Content) -> some View {
         let selected = GlassStyle(rawValue: style) ?? .extra
@@ -513,17 +513,11 @@ struct FloatingCountButton: View {
 
 struct IncomingAttachmentCard: View {
     let transfer: PendingIncomingAttachment
+    let retry: (String) -> Void
     private var colors = OceanColors()
-
-    init(transfer: PendingIncomingAttachment) {
-        self.transfer = transfer
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if !transfer.caption.isEmpty {
-                Text(transfer.caption).font(colors.font(.body)).lineLimit(1)
-            }
             HStack(spacing: 10) {
                 if let progress = transfer.progress {
                     ProgressView(value: progress).progressViewStyle(.circular)
@@ -532,8 +526,10 @@ struct IncomingAttachmentCard: View {
                     ProgressView().tint(colors.accent)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Ожидаем вложение").font(colors.font(.subheadline, weight: .semibold))
-                    if let progress = transfer.progress {
+                    Text("Получаем вложение…").font(colors.font(.subheadline, weight: .semibold))
+                    if let marker = transfer.retryMarker {
+                        Button("Повторить загрузку") { retry(marker) }.font(colors.font(.caption))
+                    } else if let progress = transfer.progress {
                         Text("\(Int(progress * 100)) %").font(colors.font(.caption)).foregroundStyle(colors.secondary)
                     }
                 }
@@ -549,12 +545,13 @@ struct IncomingAttachmentCard: View {
 
 struct IncomingAttachmentRows: View {
     let transfers: [PendingIncomingAttachment]
+    let retry: (String) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             if let transfer = transfers.first {
-                IncomingAttachmentCard(transfer: transfer)
+                IncomingAttachmentCard(transfer: transfer, retry: retry)
                     .frame(maxWidth: 280)
                 if transfers.count > 1 {
                     Text("Ещё вложений: \(transfers.count - 1)").font(.caption)
@@ -562,6 +559,156 @@ struct IncomingAttachmentRows: View {
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: transfers.map(\.id))
+    }
+}
+
+private struct HorizontalScrollFade: ViewModifier {
+    @State private var edges = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: Int.self) { geometry in
+                let offset = geometry.contentOffset.x + geometry.contentInsets.leading
+                let end = geometry.contentSize.width + geometry.contentInsets.trailing - geometry.containerSize.width
+                return (offset > 1 ? 1 : 0) + (offset < end - 1 ? 2 : 0)
+            } action: { _, value in
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { edges = value }
+            }
+            .mask {
+                HStack(spacing: 0) {
+                    LinearGradient(colors: [edges & 1 == 0 ? .black : .clear, .black],
+                                   startPoint: .leading, endPoint: .trailing).frame(width: 14)
+                    Color.black
+                    LinearGradient(colors: [.black, edges & 2 == 0 ? .black : .clear],
+                                   startPoint: .leading, endPoint: .trailing).frame(width: 14)
+                }
+            }
+    }
+}
+
+extension View {
+    func horizontalScrollFade() -> some View { modifier(HorizontalScrollFade()) }
+}
+
+struct FocusedMessageMenu<Commands: View>: View {
+    let preview: String
+    let deleted: Bool
+    let selected: Set<String>
+    let dismiss: () -> Void
+    let react: (String) -> Void
+    let more: () -> Void
+    @ViewBuilder let commands: () -> Commands
+
+    init(preview: String, deleted: Bool, selected: Set<String>, dismiss: @escaping () -> Void,
+         react: @escaping (String) -> Void, more: @escaping () -> Void, @ViewBuilder commands: @escaping () -> Commands) {
+        self.preview = preview
+        self.deleted = deleted
+        self.selected = selected
+        self.dismiss = dismiss
+        self.react = react
+        self.more = more
+        self.commands = commands
+    }
+    @State private var commandsHeight: CGFloat?
+    @State private var fadeTop = false
+    @State private var fadeBottom = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var colors = OceanColors()
+
+    private var reactions: some View {
+        HStack(spacing: 4) {
+            ScrollView(.horizontal) {
+                HStack(spacing: 4) {
+                    ForEach(ChatEvent.reactions, id: \.self) { emoji in
+                        Button { react(emoji) } label: {
+                            ReactionChoice(emoji: emoji)
+                                .background(selected.contains(emoji) ? colors.accent.opacity(0.3) : .clear, in: Capsule())
+                        }
+                        .accessibilityAddTraits(selected.contains(emoji) ? .isSelected : [])
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+            .horizontalScrollFade()
+            Button("Все реакции", systemImage: "plus.circle", action: more)
+                .labelStyle(.iconOnly).frame(width: 44, height: 44)
+        }
+        .buttonStyle(.plain)
+        .frame(height: 46)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let height = max(1, geo.size.height - 24)
+            let inline = height < 240
+            let showPreview = height >= 315 && !preview.isEmpty
+            let width = min(max(1, geo.size.width - 24), 370)
+            let commandWidth = min(width, 250)
+            let reactionSpace: CGFloat = !inline && !deleted ? 68 : 0
+            let previewSpace: CGFloat = showPreview ? (height >= 390 ? 90 : 50) : 0
+            let commandLimit = max(1, min(420, height - reactionSpace - previewSpace))
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial).ignoresSafeArea(.container)
+                    .contentShape(Rectangle()).onTapGesture(perform: dismiss)
+                    .accessibilityHidden(true)
+                VStack(spacing: 8) {
+                    if !inline && !deleted {
+                        reactions
+                            .padding(.horizontal, 10).padding(.vertical, 7)
+                            .frame(width: width)
+                            .oceanGlass(in: Capsule(), tint: colors.raised, role: .panel)
+                    }
+                    if showPreview {
+                        Text(preview).font(colors.font(.body)).lineLimit(height >= 390 ? 3 : 1)
+                            .padding(.horizontal, 14).padding(.vertical, 10)
+                            .frame(maxWidth: width, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .oceanGlass(in: RoundedRectangle(cornerRadius: 18), tint: colors.surface, role: .bubble)
+                    }
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            if inline && !deleted { reactions }
+                            commands()
+                                .font(colors.font(.body))
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, 14).padding(.vertical, 6)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { value in
+                            if value > 0 { commandsHeight = value }
+                        }
+                    }
+                    .frame(width: commandWidth, height: min(commandLimit, commandsHeight ?? commandLimit))
+                    .scrollIndicators(.hidden)
+                    .onScrollGeometryChange(for: Int.self) { g in
+                        let top = g.contentOffset.y + g.contentInsets.top
+                        return (top > 1 ? 1 : 0) + (top + g.containerSize.height < g.contentSize.height - 1 ? 2 : 0)
+                    } action: { _, edges in
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+                            fadeTop = edges & 1 != 0
+                            fadeBottom = edges & 2 != 0
+                        }
+                    }
+                    .mask {
+                        VStack(spacing: 0) {
+                            LinearGradient(colors: [fadeTop ? .clear : .black, .black], startPoint: .top, endPoint: .bottom)
+                                .frame(height: 16)
+                            Color.black
+                            LinearGradient(colors: [.black, fadeBottom ? .clear : .black], startPoint: .top, endPoint: .bottom)
+                                .frame(height: 16)
+                        }
+                    }
+                    .oceanGlass(in: RoundedRectangle(cornerRadius: 22), tint: colors.raised, role: .panel)
+                }
+                .foregroundStyle(colors.foreground)
+                .accessibilityAction(.escape, dismiss)
+                .accessibilityAddTraits(.isModal)
+                .transition(.scale(scale: 0.94).combined(with: .opacity))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 }
 
@@ -824,14 +971,14 @@ extension AnyTransition {
 }
 
 extension View {
-    func oceanNoticeOverlay<Notice: View>(gap: CGFloat, @ViewBuilder notice: @escaping () -> Notice) -> some View {
+    func oceanNoticeOverlay<Notice: View>(gap: CGFloat, interactive: Bool = false, @ViewBuilder notice: @escaping () -> Notice) -> some View {
         overlay(alignment: .top) {
             GeometryReader { header in
                 notice()
                     .frame(maxWidth: .infinity, alignment: .top)
                     .offset(y: header.size.height + gap)
             }
-            .allowsHitTesting(false)
+            .allowsHitTesting(interactive)
         }
     }
 
@@ -1120,7 +1267,25 @@ private struct MessageEntranceLayout: Layout {
     }
 }
 
+// Crop the rising row only during insertion. A settled row needs room for
+// the press transform and its shadow without changing the scroll layout.
+private struct MessageEntranceClip: Shape {
+    var progress: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        guard progress >= 1 else { return Path(rect) }
+        return Path(rect.insetBy(dx: -max(12, rect.width * 0.04),
+                                 dy: -max(12, rect.height * 0.04)))
+    }
+}
+
 private struct MessageEntrance: ViewModifier {
+    let duration: Double
     let arriving: Bool
     let gap: CGFloat
     @State private var appeared = false
@@ -1128,20 +1293,21 @@ private struct MessageEntrance: ViewModifier {
 
     func body(content: Content) -> some View {
         let hidden = arriving && !appeared && !reduceMotion
-        MessageEntranceLayout(progress: hidden ? 0 : 1, gap: gap) {
-            content.opacity(hidden ? 0 : 1)
+        let progress: CGFloat = hidden ? 0 : 1
+        MessageEntranceLayout(progress: progress, gap: gap) {
+            content.opacity(progress)
         }
-        .clipped()
+        .clipShape(MessageEntranceClip(progress: progress))
         .onAppear {
             guard !appeared else { return }
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.34)) { appeared = true }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: duration)) { appeared = true }
         }
     }
 }
 
 extension View {
-    func messageEntrance(_ arriving: Bool, gap: CGFloat) -> some View {
-        modifier(MessageEntrance(arriving: arriving, gap: gap))
+    func messageEntrance(_ arriving: Bool, gap: CGFloat, duration: Double = 0.34) -> some View {
+        modifier(MessageEntrance(duration: duration, arriving: arriving, gap: gap))
     }
 }
 

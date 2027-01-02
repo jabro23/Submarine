@@ -556,6 +556,7 @@ struct Home: View {
     @Query(sort: \ContactFolder.name) private var folders: [ContactFolder]
     @StateObject private var cloud = CloudSession()
     @StateObject private var network = NetworkDiagnostics()
+    @State private var needsOutgoingPass = false
     @State private var activeExchange: Task<UIBackgroundFetchResult, Never>?
     @State private var backgroundGrant = UIBackgroundTaskIdentifier.invalid
     @State private var finishingExchange: Task<Void, Never>?
@@ -588,7 +589,7 @@ struct Home: View {
     @AppStorage("redUnreadBadges") private var redUnreadBadges = true
     @State private var unreadMotion = UnreadWaterMotion()
     @AppStorage("listWallpaper") private var wallpaper = true
-    @AppStorage("chatWallpaper") private var chatWallpaper = false
+    @AppStorage("chatWallpaper") private var chatWallpaper = true
     @AppStorage("listWallpaperBrightness") private var brightness = WallpaperBrightness.initial
     @AppStorage("chatWallpaperBrightness") private var chatBrightness = WallpaperBrightness.initial
     @AppStorage("customListWallpaper") private var customListWallpaper = ""
@@ -777,7 +778,12 @@ struct Home: View {
         .environmentObject(pets)
         .sheet(item: $widgetMacro) { MacroWidgetSettingsPage(kind: $0, trainRouteID: widgetTrainRouteID) }
         .onOpenURL { url in
-            if url.scheme == "submarine", url.host() == "push" {
+            if url.isFileURL {
+                do {
+                    let value = try IOSPushRelay.readFile(url)
+                    Task { self.error = await IOSPushRelay.shared.importRelay(value) }
+                } catch { self.error = "Не удалось прочитать файл Relay." }
+            } else if url.scheme == "submarine", url.host() == "push" {
                 switch url.path() {
                 case "/register": IOSPushRelay.shared.acceptCompanion(url)
                 case "/open": Task {
@@ -809,6 +815,9 @@ struct Home: View {
                 push.refreshHosting = nil
                 push.hostingMaintenanceNeeded = nil
                 cloud.onPublished = nil
+                cloud.onOutgoing = nil
+                IOSPushRelay.shared.onPairingRequest = nil
+                needsOutgoingPass = false
                 IOSPushRelay.shared.grants = { [] }
                 IOSPushRelay.shared.webGrants = { _ in [] }
                 push.unregister()
@@ -957,6 +966,12 @@ struct Home: View {
         push.refreshHosting = { [weak cloud] in await cloud?.tickHostingRenewals() }
         push.scheduleRefresh()
         cloud.onPublished = { IOSPushRelay.shared.wake($0) }
+        cloud.onOutgoing = {
+            needsOutgoingPass = true
+            beginExchangeGrant()
+            if activeExchange == nil { Task { _ = await exchangeOnce() } }
+        }
+        IOSPushRelay.shared.onPairingRequest = { [weak cloud] in cloud?.onOutgoing?() }
         IOSPushRelay.shared.grants = {
             let peers = contacts.map(\.fingerprint)
             let activeGroups = chatGroups.filter { !$0.invited && !$0.closed }
@@ -995,7 +1010,14 @@ struct Home: View {
     private func exchangeOnce() async -> UIBackgroundFetchResult {
         if let activeExchange { return await activeExchange.value }
         beginExchangeGrant()
-        let job = Task { await synchronizeMessages() }
+        let job = Task {
+            var result: UIBackgroundFetchResult
+            repeat {
+                needsOutgoingPass = false
+                result = await synchronizeMessages()
+            } while needsOutgoingPass && !Task.isCancelled
+            return result
+        }
         activeExchange = job
         let result = await job.value
         activeExchange = nil

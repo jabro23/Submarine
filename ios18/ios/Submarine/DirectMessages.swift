@@ -198,6 +198,14 @@ final class DirectMessages: ObservableObject, DirectMessageTransport {
 
     func outgoingReady(peer: String) -> Bool { enabled && readiness == true && sessions[peer]?.confirmedDirect == true }
 
+    func cancelTransfer(_ id: String) {
+        guard let session = sessions.values.first(where: { $0.attachmentSending == id }) else { return }
+        session.attachmentTask?.cancel()
+        session.attachmentSending = nil
+        DirectRouteArbiter.shared.release(id, route: .webRTC)
+        sending.remove(id)
+    }
+
     func send(_ event: ChatEvent, to peer: Invitation) -> Bool {
         guard enabled, readiness == true,
               (event.kind != "GROUP" || (event.meshWire != nil || event.relayInvitationWire != nil) && event.attachment == nil), let session = sessions[peer.id], session.confirmedDirect else { return false }
@@ -213,7 +221,7 @@ final class DirectMessages: ObservableObject, DirectMessageTransport {
             session.attachmentTask = Task { [weak self, weak session] in
                 guard let self, let session else { return }
                 defer {
-                    session.attachmentSending = nil
+                    if session.attachmentSending == event.id { session.attachmentSending = nil }
                     DirectRouteArbiter.shared.release(event.id, route: .webRTC)
                     self.sending.remove(event.id)
                 }
@@ -421,7 +429,11 @@ final class DirectMessages: ObservableObject, DirectMessageTransport {
     }
 }
 
-private struct AttachmentStart: Codable { let event: String; let size: Int }
+private struct AttachmentStart: Codable {
+    let event: String
+    let size: Int
+    var album: Bool? = nil
+}
 private struct AttachmentPart: Codable { let attachment: String; let session: String; let offset: Int; let part: String }
 private struct DirectDiskReceipts: Codable { let nonce: String; let events: [String] }
 
@@ -667,12 +679,13 @@ private final class DirectSession: NSObject {
         attachmentReady = false
         attachmentDelivered = false
         receiptWindow.record(id: event.id, now: directTime)
-        guard send(.init(session: id, attachmentStart: .init(event: event.id, size: envelope.count))) else { return false }
+        guard send(.init(session: id, attachmentStart: .init(event: event.id, size: envelope.count, album: !event.albumId.isEmpty || event.meshWire?.albumPart(file: event.attachment) != nil ? true : nil))) else { return false }
         let readyDeadline = Date.now.addingTimeInterval(2)
         let deadline = Date.now.addingTimeInterval(45)
-        while !Task.isCancelled, canTransferAttachments, !attachmentReady, Date.now < readyDeadline {
+        while !Task.isCancelled, canTransferAttachments, !attachmentReady, !attachmentDelivered, Date.now < readyDeadline {
             try? await Task.sleep(for: .milliseconds(20))
         }
+        if attachmentDelivered { return true }
         guard attachmentReady else { return false }
         var offset = 0
         while offset < envelope.count {
@@ -698,9 +711,19 @@ private final class DirectSession: NSObject {
     }
 
     func startReceiving(_ start: AttachmentStart) {
-        guard canTransferAttachments, !receivingAttachment, ChatEvent.validID(start.event), (1...CloudCrypto.maxEnvelope).contains(start.size) else { return }
+        guard canTransferAttachments, !receivingAttachment,
+              let decision = try? store.directAttachmentStart(peer: peer.id, eventID: start.event, size: start.size) else { return }
+        switch decision {
+        case .reject: return
+        case .alreadyStored:
+            _ = send(.init(session: id, receipt: start.event))
+            return
+        case .receive: break
+        }
         incoming = (start, Data(), .now.addingTimeInterval(45))
-        IncomingAttachmentTransfers.shared.begin(chat: peer.id, token: start.event)
+        if start.album != true {
+            IncomingAttachmentTransfers.shared.beginVerified(chat: peer.id, token: start.event)
+        }
         if !send(.init(session: id, attachmentReady: start.event)) {
             incoming = nil
             IncomingAttachmentTransfers.shared.end(chat: peer.id, token: start.event)
@@ -736,9 +759,10 @@ private final class DirectSession: NSObject {
             let packet = try? await Task.detached(priority: .utility) { [crypto, peer] in
                 try JSONDecoder().decode(CloudPacket.self, from: crypto.open(complete.data, from: peer))
             }.value
-            guard self.isOpen, let packet, packet.version == 1, let event = packet.event,
+            guard self.isOpen, let packet, packet.version == 1, packet.call == nil, let event = packet.event,
                   event.id == complete.start.event, event.origin == self.peer.id, event.attachment != nil,
-                  ["MESSAGE", "EDIT"].contains(event.kind) else { return }
+                  ["MESSAGE", "EDIT"].contains(event.kind),
+                  (try? event.validate(from: self.peer.id, to: self.crypto.id)) != nil else { return }
             self.onAttachment(packet)
         }
     }

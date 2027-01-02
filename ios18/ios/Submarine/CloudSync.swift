@@ -16,6 +16,7 @@ protocol DirectMessageTransport: AnyObject {
                   read: (String) async throws -> CloudPayload,
                   write: (String, CloudPayload) async throws -> Void) async
     func stop()
+    func cancelTransfer(_ id: String)
     func canTransferAttachments(peer: String) -> Bool
     func attachmentState(eventID: String, peer: String) -> DirectAttachmentState
     func sendDiskReceipts(peer: String, ids: [String]) async -> Bool
@@ -23,6 +24,7 @@ protocol DirectMessageTransport: AnyObject {
 }
 
 extension DirectMessageTransport {
+    func cancelTransfer(_ id: String) {}
     func focus(_ peer: String?) {}
     func outgoingReady(peer: String) -> Bool { false }
     func canTransferAttachments(peer: String) -> Bool { false }
@@ -35,8 +37,8 @@ extension DirectMessageTransport {
 
 struct PendingIncomingAttachment: Identifiable, Equatable {
     let id: String
-    var caption: String
     var progress: Double?
+    var retryMarker: String?
 }
 
 @MainActor
@@ -44,19 +46,40 @@ final class IncomingAttachmentTransfers: ObservableObject {
     static let shared = IncomingAttachmentTransfers()
     @Published private(set) var pending: [String: [PendingIncomingAttachment]] = [:]
     @Published private(set) var completed: [String: [ChatJumpTarget]] = [:]
+    private var replaced: [String: Date] = [:]
+
+    func replacing(chat: String, id: String) -> Bool {
+        guard let time = replaced[chat + "/" + id] else { return false }
+        return time.timeIntervalSinceNow > -1
+    }
     private var expiry: [String: Task<Void, Never>] = [:]
 
-    func begin(chat: String, token: String, caption: String = "") {
+    // Called only for a verified group attachment or a decrypted direct start frame.
+    func beginVerified(chat: String, token: String) {
+        guard ChatEvent.validID(token) else { return }
         let key = chat + "/" + token
-        expiry.removeValue(forKey: key)?.cancel()
-        var items = pending[chat] ?? []
-        if let index = items.firstIndex(where: { $0.id == token }) {
-            if !caption.isEmpty { items[index].caption = caption }
-            items[index].progress = nil
-        } else {
-            items.append(.init(id: token, caption: caption, progress: nil))
+        if let index = pending[chat]?.firstIndex(where: { $0.id == token }) {
+            pending[chat]?[index].retryMarker = nil
+            pending[chat]?[index].progress = nil
+            scheduleExpiry(chat: chat, token: token)
+            return
         }
-        pending[chat] = items
+        guard expiry[key] == nil else { return }
+        expiry[key] = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(700)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.pending[chat, default: []].append(.init(id: token))
+            self.scheduleExpiry(chat: chat, token: token)
+        }
+    }
+
+    func retry(chat: String, token: String, marker: String) {
+        guard let index = pending[chat]?.firstIndex(where: { $0.id == token }) else {
+            end(chat: chat, token: token)
+            return
+        }
+        pending[chat]?[index].retryMarker = marker
+        pending[chat]?[index].progress = nil
         scheduleExpiry(chat: chat, token: token)
     }
 
@@ -80,11 +103,17 @@ final class IncomingAttachmentTransfers: ObservableObject {
     func end(chat: String, token: String) {
         expiry.removeValue(forKey: chat + "/" + token)?.cancel()
         guard let items = pending[chat], items.contains(where: { $0.id == token }) else { return }
-        pending[chat] = items.filter { $0.id != token }
+        let remaining = items.filter { $0.id != token }
+        pending[chat] = remaining.isEmpty ? nil : remaining
     }
 
     func finish(chat: String, target: ChatJumpTarget) {
+        if pending[chat]?.contains(where: { $0.id == target.id || $0.id == target.reaction }) == true {
+            replaced = replaced.filter { $0.value.timeIntervalSinceNow > -1 }
+            replaced[chat + "/" + target.id] = .now
+        }
         end(chat: chat, token: target.reaction)
+        if target.id != target.reaction { end(chat: chat, token: target.id) }
         var targets = completed[chat] ?? []
         targets.removeAll { $0.id == target.id }
         targets.append(target)
@@ -95,6 +124,15 @@ final class IncomingAttachmentTransfers: ObservableObject {
         guard let targets = completed[chat], targets.contains(where: { $0.id == id }) else { return }
         completed[chat] = targets.filter { $0.id != id }
     }
+}
+
+@MainActor
+protocol PairingMailboxClient: AnyObject {
+    var pairingNonce: String? { get }
+    func pairingOutbound(peer: String) -> (nonce: String, data: String)?
+    func pairingSent(_ nonce: String)
+    func shouldPollPairing(peer: String) -> Bool
+    func acceptPairingReply(_ value: String, from peer: String, allowUnsignedDecline: Bool) async
 }
 
 @MainActor
@@ -112,6 +150,20 @@ final class CloudSync {
         let failures: Int
         let due: Date
     }
+    func retryDownload(_ marker: String) {
+        fetchBackoff.removeValue(forKey: marker)
+    }
+
+    private var uploads: [String: Task<Void, Error>] = [:]
+
+    func cancelTransfer(_ id: String) {
+        uploads.removeValue(forKey: id)?.cancel()
+        direct?.cancelTransfer(id)
+        #if os(iOS)
+        YggMessages.shared.cancelTransfer(id)
+        #endif
+    }
+
     private var fetchBackoff: [String: Retry] = [:]
 
     var nextFreshRetry: Date? {
@@ -287,8 +339,22 @@ final class CloudSync {
             if groupScope == nil, event.attachment != nil, event.kind == "MESSAGE" || event.kind == "EDIT",
                dispatchDirectAttachment(event, to: peer) { continue }
             let object = row.attempt == 0 ? event.id : CloudPayload.stableID("retry:\(event.id):\(row.attempt)")
-            try await upload(.init(packet: CloudPacket(name: name, event: event, status: groupScope == nil ? status : "", attachment: attachment)),
-                             to: peer, path: "\(outbound)/\(object).bin")
+            let payload = CloudPayload(packet: CloudPacket(name: name, event: event, status: groupScope == nil ? status : "", attachment: attachment))
+            let path = "\(outbound)/\(object).bin"
+            if event.attachment != nil {
+                let task = Task { try await self.upload(payload, to: peer, path: path) }
+                uploads[event.id] = task
+                defer { uploads[event.id] = nil }
+                do {
+                    try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+                } catch {
+                    if !row.pending && !Task.isCancelled { continue }
+                    throw error
+                }
+                guard row.pending else { continue }
+            } else {
+                try await upload(payload, to: peer, path: path)
+            }
             try store.uploaded(row, at: now())
             onPublished(peer.id)
             onChange()
@@ -359,9 +425,7 @@ final class CloudSync {
         return false
     }
 
-    #if os(iOS)
-    func exchangePushPairing(peer: Invitation, name: String) async {
-        let relay = IOSPushRelay.shared
+    func exchangePushPairing(peer: Invitation, name: String, relay: any PairingMailboxClient) async {
         let inbound = "/" + CloudPayload.mailbox(sender: peer.id, recipient: crypto.id)
         let outbound = account.path + "/" + CloudPayload.mailbox(sender: crypto.id, recipient: peer.id)
         if let request = relay.pairingOutbound(peer: peer.id) {
@@ -383,12 +447,10 @@ final class CloudSync {
                let payload = try? CloudPayload.decode(crypto.open(envelope, from: peer)),
                let packet = payload.packet, packet.event == nil, packet.call == nil, packet.status.isEmpty,
                let data = packet.data {
-                await relay.acceptPairingReply(data, from: peer.id)
+                await relay.acceptPairingReply(data, from: peer.id, allowUnsignedDecline: true)
             }
         }
     }
-    #endif
-
     func sendCall(_ signal: CallSignal, to peer: Invitation, name: String, status: String) async throws {
         guard signal.isValid(at: now()) else { throw ImportError.invalid }
         let outbound = account.path + "/" + CloudPayload.mailbox(sender: crypto.id, recipient: peer.id)
@@ -421,16 +483,17 @@ final class CloudSync {
             for entry in names.reversed() {
                 let name = entry.name
                 guard !name.isEmpty, !name.hasPrefix("00000000-"), !CloudPayload.directFiles.contains(name),
+                      !name.hasPrefix("push-pair-"),
                       groupScope == nil || !name.hasPrefix("call-"), visited.insert(name).inserted else { continue }
                 let marker = scope + ":" + name
                 let revision = "\(entry.revision ?? 0):\(entry.modified ?? ""):\(entry.size ?? 0):\(entry.md5 ?? "")"
                 if fetchBackoff[marker]?.revision != revision { fetchBackoff[marker] = nil }
                 if let retry = fetchBackoff[marker], retry.due > now { continue }
-                if try !store.hasReceipt(marker) {
-                    pending.append((name, marker, entry.size, revision, entry.modified))
-                }
+                pending.append((name, marker, entry.size, revision, entry.modified))
             }
         }
+        let consumed = try store.consumedReceipts(pending.map(\.marker))
+        pending.removeAll { consumed.contains($0.marker) }
         var failure: Error?
         let ordered = pending.filter { $0.name.hasPrefix("call-0-") }
             + pending.filter { $0.name.hasPrefix("call-") && !$0.name.hasPrefix("call-0-") }
@@ -444,26 +507,29 @@ final class CloudSync {
             }
             try Task.checkCancellation()
             let transfers = IncomingAttachmentTransfers.shared
-            let personalNotice = groupScope == nil && (item.size ?? 0) > 16_384
-                && !item.name.hasPrefix("ack-") && !item.name.hasPrefix("call-")
-            if personalNotice { transfers.begin(chat: peer.id, token: item.name) }
+            let modified = item.modified.flatMap { ISO8601DateFormatter().date(from: $0) }
             var groupNotice: (chat: String, event: String)?
             do {
                 let envelope = try await mailbox.download(publicURL: peer.diskUrl, path: remote + "/" + item.name)
                 var payload = try await Task.detached(priority: .utility) { [crypto] in
                     try CloudPayload.decode(crypto.open(envelope, from: peer))
                 }.value
+                try Task.checkCancellation()
                 if let key = payload.groupBlob {
                     guard var packet = payload.packet, let event = packet.event, let wire = event.meshWire,
                           wire.op == "meshLine", let line = wire.line, let file = event.attachment,
                           packet.data == nil, line.author == peer.id, line.attachment == file else { throw ImportError.invalid }
                     try event.validate(from: peer.id, to: crypto.id)
+                    guard groupScope?.contains(wire.group) ?? true,
+                          try store.acceptsMesh(wire, from: peer.id, own: crypto.id, attachment: file),
+                          key.hasValidParameters else { throw ImportError.invalid }
                     if try !store.hasStoredEvent(event, from: peer.id) {
-                        guard let group = try store.group(wire.group), !group.closed, !group.invited,
-                              group.members.contains(peer.id), group.members.contains(crypto.id) else { throw ImportError.transport }
-                        transfers.begin(chat: wire.group, token: event.id, caption: line.text)
-                        groupNotice = (wire.group, event.id)
+                        if try store.isNewGroupAttachment(wire, peer: peer.id, eventID: event.id) {
+                            transfers.beginVerified(chat: wire.group, token: line.id)
+                            groupNotice = (wire.group, line.id)
+                        }
                         let encrypted = try await mailbox.download(publicURL: peer.diskUrl, path: "/group-media/\(line.id).bin")
+                        try Task.checkCancellation()
                         let bytes = try await Task.detached(priority: .utility) {
                             try key.decrypt(encrypted, group: wire.group, line: line.id, author: peer.id, file: file)
                         }.value
@@ -471,6 +537,7 @@ final class CloudSync {
                         payload.packet = packet
                     }
                 }
+                try Task.checkCancellation()
                 try store.importPacket(payload, peer: peer.id, own: crypto.id, marker: item.marker, groupScope: groupScope, onMessage: onMessage)
                 for packet in payload.events {
                     if groupScope == nil, packet.nickname != nil { onProfile(packet, nil) }
@@ -481,15 +548,21 @@ final class CloudSync {
                 }
                 fetchBackoff[item.marker] = nil
                 if !payload.events.isEmpty || !payload.acknowledgements.isEmpty { onChange() }
-                if personalNotice { transfers.end(chat: peer.id, token: item.name) }
                 if let groupNotice { transfers.end(chat: groupNotice.chat, token: groupNotice.event) }
             } catch {
-                if personalNotice { transfers.end(chat: peer.id, token: item.name) }
-                if let groupNotice { transfers.end(chat: groupNotice.chat, token: groupNotice.event) }
+                if let groupNotice {
+                    let retryable = (error as? URLError).map {
+                        [.timedOut, .networkConnectionLost, .notConnectedToInternet].contains($0.code)
+                    } == true
+                    if retryable && !Task.isCancelled && (fetchBackoff[item.marker]?.failures ?? 0) < 5 {
+                        transfers.retry(chat: groupNotice.chat, token: groupNotice.event, marker: item.marker)
+                    } else {
+                        transfers.end(chat: groupNotice.chat, token: groupNotice.event)
+                    }
+                }
+                let incomplete = (error as? SmallPacketIssue) == .incomplete || (error as? DiskError)?.status == 404
                 if error is CancellationError { throw CancellationError() }
                 if let diskError = error as? DiskError, [429, 401, 403].contains(diskError.status) { throw diskError }
-                let incomplete = (error as? SmallPacketIssue) == .incomplete || (error as? DiskError)?.status == 404
-                let modified = item.modified.flatMap { ISO8601DateFormatter().date(from: $0) }
                 let fresh = incomplete && now.timeIntervalSince(modified ?? now) < 300
                 let failures = max(fresh ? 1 : 6, (fetchBackoff[item.marker]?.failures ?? 0) + 1)
                 let delays: [TimeInterval] = [1, 2, 4, 8, 15, 60, 120, 300]
@@ -623,6 +696,7 @@ final class CloudSession: ObservableObject {
     var onCall: ((Invitation, CallSignal) -> Void)?
     private var receivedCallSignals: [String: Date] = [:]
     var onMessage: ((String, ChatEvent) -> Void)?
+    var onOutgoing: (() -> Void)?
     var onPublished: ((String) -> Void)?
     weak var direct: (any DirectMessageTransport)? {
         didSet { sync?.direct = direct }
@@ -673,6 +747,7 @@ final class CloudSession: ObservableObject {
         guard store == nil else { return }
         do {
             store = try ChatStore(container: container)
+            store?.onCancelTransfer = { [weak self] id in self?.sync?.cancelTransfer(id) }
             crypto = try CloudCrypto.load()
             if let own = crypto?.id {
                 do { contactInvitations = try PublicContactInvitations.load(own: own) }
@@ -788,6 +863,7 @@ final class CloudSession: ObservableObject {
         try store.queue(event, file: file?.bytes)
         if !peer.isPostQuantum { direct?.request(peer.id) }
         version += 1
+        onOutgoing?()
     }
 
     func saveLocally(text: String, reply: ChatEvent.ReplyReference? = nil,
@@ -808,14 +884,17 @@ final class CloudSession: ObservableObject {
         let target = peer?.id ?? ChatStore.savedPeer
         let album = files.count > 1 ? ChatEvent.identifier() : ""
         let now = Date.now
+        let ratios = OutgoingFile.albumRatios(files)
         let batch: [(ChatEvent, Data?)] = files.enumerated().map { index, file in
             (ChatEvent(peer: target, own: crypto.id, text: index == 0 ? text : "",
                        reply: index == 0 ? reply : nil, attachment: file.reference, albumId: album,
+                       photoPlan: ratios.map { AlbumPlan(ratios: $0, position: index).encoded } ?? "",
                        date: now.addingTimeInterval(Double(index) / 1000)), file.bytes)
         }
         try store.queueBatch(batch)
         if let peer, !peer.isPostQuantum { direct?.request(peer.id) }
         version += 1
+        if peer != nil { onOutgoing?() }
     }
 
     func forwardBatch(_ messages: [(text: String, file: OutgoingFile?)], to peer: Invitation?) throws {
@@ -831,12 +910,19 @@ final class CloudSession: ObservableObject {
         try store.queueBatch(batch)
         if let peer, !peer.isPostQuantum { direct?.request(peer.id) }
         version += 1
+        if peer != nil { onOutgoing?() }
+    }
+
+    func retryDownload(_ marker: String) {
+        sync?.retryDownload(marker)
+        onOutgoing?()
     }
 
     func deleteBatch(_ messages: [ChatLine]) throws {
         guard let crypto, let store, account?.publicURL.isEmpty == false else { throw ImportError.transport }
         try store.deleteMessages(messages, own: crypto.id)
         version += 1
+        onOutgoing?()
     }
 
     func mutate(_ line: ChatLine, kind: String, text: String = "", file: OutgoingFile? = nil) throws {
@@ -846,6 +932,7 @@ final class CloudSession: ObservableObject {
             throw ImportError.transport
         }
         try store.mutate(line, own: crypto.id, kind: kind, text: text, file: file)
+        if line.event.chatId != ChatStore.savedPeer { onOutgoing?() }
         version += 1
     }
 
@@ -938,7 +1025,7 @@ final class CloudSession: ObservableObject {
             guard !Task.isCancelled, self.sync === sync else { return }
             #if os(iOS)
             if scope == nil, peer.id == IOSPushRelay.shared.operatorID, IOSPushRelay.shared.pairingWaiting {
-                await sync.exchangePushPairing(peer: peer, name: name)
+                await sync.exchangePushPairing(peer: peer, name: name, relay: IOSPushRelay.shared)
             }
             #endif
             do {
@@ -970,7 +1057,14 @@ final class CloudSession: ObservableObject {
             issues.removeValue(forKey: peer.id)
         }
         let preferred = peers.first { $0.0.id == focusedPeer }
-        let background = peers.filter { $0.0.id != focusedPeer }
+        var pending = (try? store?.pendingPeers()) ?? []
+        #if os(iOS)
+        if IOSPushRelay.shared.pairingWaiting, let operatorID = IOSPushRelay.shared.operatorID {
+            pending.insert(operatorID)
+        }
+        #endif
+        let others = peers.filter { $0.0.id != focusedPeer }
+        let background = others.filter { pending.contains($0.0.id) } + others.filter { !pending.contains($0.0.id) }
         await withTaskGroup(of: Void.self) { workers in
             if let preferred, !background.isEmpty {
                 var backgroundFinished = false

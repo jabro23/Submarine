@@ -14,8 +14,13 @@ struct GroupWire: Codable, Equatable {
     struct AlbumPart: Codable, Equatable {
         let id: String
         let position: Int
-        var valid: Bool { ChatEvent.validID(id) && (0...9).contains(position) }
-        var token: String { "album:\(id):\(position)" }
+        var valid: Bool { ChatEvent.validID(id) && (0...9).contains(position) && (layout == nil || plan != nil) }
+        var layout: String? = nil
+        var plan: AlbumPlan? {
+            guard let layout, let plan = AlbumPlan(layout), plan.position == position else { return nil }
+            return plan
+        }
+        var token: String { "album:\(id):" + (plan.map { $0.encoded + ":" } ?? "") + String(position) }
     }
 
     struct Line: Codable, Equatable, Identifiable {
@@ -66,8 +71,9 @@ struct GroupWire: Codable, Equatable {
         let tokens = members.filter { $0.hasPrefix("album:") }
         guard tokens.count == 1, let token = tokens.first else { return nil }
         let fields = token.split(separator: ":", omittingEmptySubsequences: false)
-        guard fields.count == 3, let position = Int(fields[2]) else { return nil }
-        let part = AlbumPart(id: String(fields[1]), position: position)
+        guard [3, 6].contains(fields.count), let position = Int(fields[fields.count - 1]) else { return nil }
+        let layout = fields.count == 6 ? fields[2...4].joined(separator: ":") : nil
+        let part = AlbumPart(id: String(fields[1]), position: position, layout: layout)
         return part.valid ? part : nil
     }
 
@@ -107,7 +113,7 @@ extension ChatEvent {
     }
 
     var meshWire: GroupWire? {
-        guard kind == "GROUP", let wire = try? GroupWire.parse(text), ["meshLine", "meshReaction"].contains(wire.op) || (["contactAsk", "contactAccept", "contactDecline"].contains(wire.op) && wire.author == origin) else { return nil }
+        guard kind == "GROUP", let wire = try? GroupWire.parse(text), ["meshLine", "meshReaction", "meshAlbumCancel"].contains(wire.op) || (["contactAsk", "contactAccept", "contactDecline"].contains(wire.op) && wire.author == origin) else { return nil }
         return wire
     }
 }
@@ -200,6 +206,7 @@ struct GroupSnapshot: Codable, Equatable, Identifiable {
     var requestedContacts: Set<String> = []
     var resolvedContactRequests: [String: String]?
     var pendingRemovals: Set<String>?
+    var cancelledPhotos: [String: Set<Int>]?
     var proposals: [GroupProposal] = []
     var avatarEvent: String?
     var wallpaperEvent: String?
@@ -257,6 +264,7 @@ struct GroupMessage: Codable, Equatable, Identifiable {
     var meshDeliveryPackets: [String]?
     var deliveryRoutes: Set<String>?
     var directMesh: Bool?
+    var cancelledPositions: Set<Int>?
     var id: String { line.id }
 }
 
