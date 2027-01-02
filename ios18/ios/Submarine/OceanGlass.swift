@@ -514,7 +514,7 @@ struct FloatingCountButton: View {
 struct IncomingAttachmentCard: View {
     let transfer: PendingIncomingAttachment
     let retry: (String) -> Void
-    private var colors = OceanColors()
+    private let colors = OceanColors()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
