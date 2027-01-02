@@ -259,13 +259,18 @@ actor DiskAPI: CloudMailbox, AttachmentArchiveStorage {
 
     static let pageSize = 100
     private let token: String
-    private let transport: (@Sendable (URLRequest) async throws -> (Data, HTTPURLResponse))?
     private var retryAfter = Date.distantPast
 
-    init(token: String, transport: (@Sendable (URLRequest) async throws -> (Data, HTTPURLResponse))? = nil) {
+    init(token: String) { self.token = token }
+
+    #if DISK_CLEANUP_TESTS
+    private var testTransport: (@Sendable (URLRequest) async throws -> (Data, HTTPURLResponse))?
+
+    init(token: String, testTransport: @escaping @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)) {
         self.token = token
-        self.transport = transport
+        self.testTransport = testTransport
     }
+    #endif
 
     func space() async throws -> DiskSpace {
         let response = try await request("GET", "", ["fields": "total_space,used_space"])
@@ -793,7 +798,9 @@ actor DiskAPI: CloudMailbox, AttachmentArchiveStorage {
     }
 
     private func receive(_ request: URLRequest, limit: Int) async throws -> (Data, HTTPURLResponse) {
-        if let transport { return try await transport(request) }
+        #if DISK_CLEANUP_TESTS
+        if let testTransport { return try await testTransport(request) }
+        #endif
         let (bytes, response) = try await Self.session.bytes(for: request)
         guard let response = response as? HTTPURLResponse else { throw ImportError.invalid }
         guard (200...299).contains(response.statusCode) else { return (Data(), response) }
