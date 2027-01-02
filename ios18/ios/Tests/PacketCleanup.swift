@@ -239,14 +239,17 @@ func checkPacketCleanup(store: ChatStore, own: String, peer: Invitation) async t
     let path = root + "/" + message.id + ".bin"
     disk.fileHashes[path] = String(repeating: "a", count: 64)
     disk.asynchronous = false
+    disk.rejected = nil
     func checkFiles(_ confirmed: [LargeDiskCopy]? = nil) async throws {
-        cleanup.checkFiles(account: account, own: own, store: store, api: api, confirmed: confirmed,
+        // Every manual pass gets its own API instance, as in CloudSession.
+        let fileAPI = DiskAPI(token: account.token) { request in try await disk.request(request) }
+        cleanup.checkFiles(account: account, own: own, store: store, api: fileAPI, confirmed: confirmed,
                            current: { profile == own }, busy: { busy.contains($0) })
         for _ in 0..<500 where cleanup.checkingFiles { try await Task.sleep(for: .milliseconds(10)) }
         precondition(!cleanup.checkingFiles)
     }
     try await checkFiles()
-    precondition(cleanup.files.count == 1 && disk.moved.isEmpty)
+    precondition(cleanup.files.count == 1 && disk.moved.isEmpty, cleanup.fileResult)
     let offered = cleanup.files
     cleanup.dismissFiles()
     try await checkFiles(offered)
