@@ -186,7 +186,7 @@ final class PushNotifications: ObservableObject {
         }
     }
 
-    func startRegistration() {
+    func startRegistration(force: Bool = false) {
         guard !UserDefaults.standard.bool(forKey: "profileSignedOut"),
               !IOSPushRelay.shared.configurationRestartRequired else { return }
         if IOSPushRelay.shared.webCompanion {
@@ -195,7 +195,7 @@ final class PushNotifications: ObservableObject {
             deviceToken = nil
             UIApplication.shared.unregisterForRemoteNotifications()
             registration = IOSPushRelay.shared.paired ? "Доставка через Submarine Push" : "Подписка Submarine Push получена. Подключите Relay."
-            IOSPushRelay.shared.submitIfReady(force: true)
+            IOSPushRelay.shared.submitIfReady(force: force)
             return
         }
         guard Self.nativeAPNSEnabled else { return }
@@ -527,9 +527,9 @@ struct PushNotificationSettings: View {
                         }
                     } else if remoteWake && (!relay.webCompanion || relay.hasActiveTicket) {
                         Button(relay.webCompanion ? "Повторить регистрацию Web Push" : "Повторить регистрацию в APNs", systemImage: "arrow.clockwise") {
-                            push.startRegistration()
+                            push.startRegistration(force: true)
                         }
-                        .disabled(push.registrationInProgress || relay.webConnected)
+                        .disabled(push.registrationInProgress || relay.checkingRegistration || relay.webConnected)
                         if push.registrationInProgress {
                             Button("Отменить ожидание", role: .cancel) { push.cancelRegistrationWait() }
                         }

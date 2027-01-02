@@ -5,6 +5,8 @@ import Foundation
 
 private enum RelayIOSError: LocalizedError {
     case configuration, ticket, expired, identity, network, confirmation
+    case firebaseHTTP(Int, String)
+    case timeout
 
     var errorDescription: String? {
         switch self {
@@ -13,6 +15,9 @@ private enum RelayIOSError: LocalizedError {
         case .expired: "Срок действия билета Relay истёк. Запросите новый билет у оператора."
         case .identity: "Билет Relay привязан к другому профилю или устройству."
         case .network: "Firebase или Relay не ответил на запрос."
+        case .timeout: "Истекло время ожидания ответа Firebase. Проверьте сеть."
+        case let .firebaseHTTP(code, stage):
+            "Firebase отклонил запрос (HTTP \(code)). \(stage)"
         case .confirmation: "Relay не подтвердил регистрацию. Проверьте поддержку iOS на сервере."
         }
     }
@@ -199,7 +204,7 @@ private enum IOSRelayTransport {
         return id
     }
 
-    static func confirmation(_ lease: IOSRelayLease, token: String, requestID: String, probe: Bool = false) async throws -> Int64? {
+    static func confirmation(_ lease: IOSRelayLease, token: String, requestID: String?, probe: Bool = false) async throws -> Int64? {
         let signed = try await request(path(lease, "status/" + lease.device), parameters: ["auth": token])
         guard !signed.isEmpty else { return nil }
         guard let value = signed["data"] as? String, value.utf8.count <= 8192,
@@ -211,7 +216,13 @@ private enum IOSRelayTransport {
               status["device"] as? String == lease.device, status["profile"] as? String == lease.profile,
               status["relayId"] as? String == lease.descriptor.relayId
         else { throw RelayIOSError.confirmation }
-        guard status["request"] as? String == requestID else { return nil }
+        if let requestID, status["request"] as? String != requestID { return nil }
+        if requestID == nil {
+            // A cold launch can reuse the saved subscription only after checking its signed receipt.
+            guard status["result"] as? String == "registered", status["until"] as? Int64 == lease.until,
+                  lease.until > now else { return nil }
+            return lease.until
+        }
         guard status["result"] as? String == (probe ? "probe" : "registered"),
               let date = status["until"] as? Int64, date > now else { throw RelayIOSError.confirmation }
         if probe {
@@ -248,8 +259,21 @@ private enum IOSRelayTransport {
         if body != nil { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
         do {
             let (bytes, response) = try await session.bytes(for: request)
-            guard let status = (response as? HTTPURLResponse)?.statusCode, (200...299).contains(status),
-                  response.expectedContentLength <= 32768 else { throw RelayIOSError.network }
+            guard let status = (response as? HTTPURLResponse)?.statusCode else { throw RelayIOSError.network }
+            guard (200...299).contains(status) else {
+                let stage: String
+                if url.path.hasSuffix("/register.json") && (status == 401 || status == 403) {
+                    stage = "Проверьте доступ к очереди регистрации. Предыдущая заявка может ещё ожидать обработки."
+                } else if url.path.contains("/queue/") {
+                    stage = "Не удалось передать запрос в очередь Relay."
+                } else if url.path.contains("/status/") {
+                    stage = "Не удалось получить подтверждение Relay."
+                } else {
+                    stage = "Не удалось получить токен Firebase."
+                }
+                throw RelayIOSError.firebaseHTTP(status, stage)
+            }
+            guard response.expectedContentLength <= 32768 else { throw RelayIOSError.network }
             var data = Data()
             for try await byte in bytes {
                 guard data.count < 32768 else { throw RelayIOSError.network }
@@ -259,6 +283,8 @@ private enum IOSRelayTransport {
             guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw RelayIOSError.network }
             return json
         } catch is CancellationError { throw CancellationError() }
+        catch let error as RelayIOSError { throw error }
+        catch let error as URLError where error.code == .timedOut { throw RelayIOSError.timeout }
         catch { throw RelayIOSError.network }
     }
 }
@@ -336,7 +362,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
     private var webRegistration: WebCompanionRegistration?
     private var webPending: WebCompanionPending?
     private var webPause: Task<Void, Never>?
-    var webGrants: (_ kind: String) -> [String] = { _ in [] }
+    var webGrants: ((_ kind: String) -> [String])?
 
 
     @Published private(set) var status = "Firebase не настроен"
@@ -404,6 +430,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
     private var auth: String?
     private var nextRefresh = Date.distantPast
     private var nextRegistrationAttempt = Date.distantPast
+    private var registrationFailures = 0
     private var nextWake: [String: Date] = [:]
     private var receivedSignals: [String: Int64] = [:]
     private var pendingWakePeers = Set<String>()
@@ -938,6 +965,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
         dispatchWakeIfNeeded()
         guard !configurationRestartRequired, PushNotifications.enabled, !UserDefaults.standard.bool(forKey: "profileSignedOut"),
               paired, let target = registrationTarget, registration == nil, webPause == nil, !checkingRelay,
+              target.platform != "web" || webGrants != nil,
               force || Date.now >= nextRegistrationAttempt else { return }
         checkingRegistration = true
         registration = Task {
@@ -951,17 +979,26 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
                 let signing = try ProfileKey.load()
                 guard target.platform != "web" || webRegistration?.profile == record.profile else { throw RelayIOSError.identity }
                 let contacts = allowList(grants())
-                let wakeContacts = target.platform == "web" ? allowList(webGrants("wake")) : contacts
-                let callContacts = target.platform == "web" ? allowList(webGrants("call")) : contacts
+                let wakeContacts = target.platform == "web" ? allowList(webGrants?("wake") ?? []) : contacts
+                let callContacts = target.platform == "web" ? allowList(webGrants?("call") ?? []) : contacts
                 let digest = Invitation.digest(try JSONSerialization.data(withJSONObject: [target.platform, target.token, wakeContacts, callContacts]))
-                if !force, registered, record.registrationDigest == digest,
-                   record.until - IOSRelayTransport.now > 6 * 24 * 60 * 60 * 1000 { return }
+                let unchanged = !force && record.registrationDigest == digest
+                    && record.until - IOSRelayTransport.now > 6 * 24 * 60 * 60 * 1000
+                if unchanged && registered { return }
                 status = target.platform == "web" ? "Регистрируем Submarine Push в Relay" : "Передаём идентификатор Firebase в Relay"
                 if target.platform == "web" { webSetupStatus = status }
                 let token = try await authorization(record)
                 try Task.checkCancellation()
                 guard PushNotifications.enabled, lease?.device == record.device, lease?.epoch == record.epoch,
                       self.registrationTarget?.token == target.token else { return }
+                if unchanged, target.platform == "web",
+                   try await IOSRelayTransport.confirmation(record, token: token, requestID: nil) != nil {
+                    try Task.checkCancellation()
+                    guard PushNotifications.enabled, lease?.device == record.device, lease?.epoch == record.epoch,
+                          self.registrationTarget?.token == target.token else { return }
+                    finishRegistration(web: true)
+                    return
+                }
                 let request = try await IOSRelayTransport.submit(record, token: token, kind: "register", operation: "register",
                                                                   payload: ["profile": record.profile, "spki": signing.publicKey.derRepresentation.base64URL,
                                                                             "token": target.token, "platform": target.platform,
@@ -981,14 +1018,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
                         current.until = until
                         current.registrationDigest = digest
                         try save(current)
-                        registered = true
-                        nextRegistrationAttempt = .distantPast
-                        status = target.platform == "web" ? "Relay подтвердил Web Push" : "Relay подтвердил токен iOS"
-                        if target.platform == "web" {
-                            webSetupStatus = "Submarine Push подключён и готов к уведомлениям"
-                            sentBadgeRevision = -1
-                        }
-                        dispatchWakeIfNeeded()
+                        finishRegistration(web: target.platform == "web")
                         return
                     }
                 }
@@ -997,15 +1027,28 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
             } catch {
                 guard !Task.isCancelled else { return }
                 registered = false
-                nextRegistrationAttempt = .now.addingTimeInterval(30)
+                registrationFailures = min(registrationFailures + 1, 6)
+                nextRegistrationAttempt = .now.addingTimeInterval(30 * pow(2, Double(registrationFailures - 1)))
                 status = (error as? RelayIOSError ?? .network).localizedDescription
                 if target.platform == "web" {
-                    webSetupStatus = (error as? RelayIOSError) == .confirmation
-                        ? "Relay не подтвердил подписку. Повторите проверку подключения."
-                        : status
+                    if case .confirmation? = error as? RelayIOSError {
+                        webSetupStatus = "Firebase принял регистрацию, но Relay не подтвердил её вовремя."
+                    } else { webSetupStatus = status }
                 }
             }
         }
+    }
+
+    private func finishRegistration(web: Bool) {
+        registered = true
+        registrationFailures = 0
+        nextRegistrationAttempt = .distantPast
+        status = web ? "Relay подтвердил Web Push" : "Relay подтвердил токен iOS"
+        if web {
+            webSetupStatus = "Submarine Push подключён и готов к уведомлениям"
+            sentBadgeRevision = -1
+        }
+        dispatchWakeIfNeeded()
     }
 
     func acceptSignal(_ payload: [AnyHashable: Any]) -> IOSRelaySignal.Kind? {
@@ -1116,6 +1159,10 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
         sentBadgeRevision = -1
         let oldRegistration = registration
         if let web = webRegistration, let record = lease, webPause == nil {
+            // Pausing delivery changes the server allowlist. Do not reuse the previous receipt.
+            var paused = record
+            paused.registrationDigest = nil
+            try? save(paused)
             webPause = Task {
                 defer { webPause = nil; submitIfReady(force: true) }
                 _ = await oldRegistration?.value
@@ -1143,6 +1190,7 @@ final class IOSPushRelay: NSObject, ObservableObject, MessagingDelegate, Pairing
         installationID = nil
         receivedSignals.removeAll()
         registered = false
+        registrationFailures = 0
         nextRegistrationAttempt = .distantPast
         if configured {
             Messaging.messaging().isAutoInitEnabled = false

@@ -829,7 +829,7 @@ struct Home: View {
                 IOSPushRelay.shared.onPairingRequest = nil
                 needsOutgoingPass = false
                 IOSPushRelay.shared.grants = { [] }
-                IOSPushRelay.shared.webGrants = { _ in [] }
+                IOSPushRelay.shared.webGrants = nil
                 push.unregister()
                 push.updateNativeBadge(0)
                 direct.onMessage = { _, _ in }
